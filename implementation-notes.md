@@ -76,6 +76,8 @@ Release 0.8 includes the implemented Sprint 1 foundation. Earlier entries remain
 
 **Remaining:** Windows junction and POSIX permission validation on capable hosts; Ruff/mypy on an allowed host; all Qwen/SAM/embedding/editor/live-quality work belongs to later authorized sprints.
 
+**Delivery:** Sprint 1 implementation commit `25f6f602d55ad6cbdef3b38a9fe198702bfc8257` was pushed normally to `origin/main`. The project state returned to `PLANNING`; no later AI-integration sprint is implied or authorized by this delivery.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

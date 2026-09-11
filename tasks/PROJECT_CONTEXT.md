@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-11. Owner: project PM. Project state: `READY TO RELEASE` after Sprint 1 review; Git delivery is pending.
+Updated: 2026-09-11. Owner: project PM. Project state: `PLANNING` after completed Sprint 1 delivery.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -37,7 +37,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current work state
 
-- Sprint 1 foundation implementation and CPU review are complete. Commit/push is the remaining delivery step.
+- Sprint 1 foundation implementation, CPU review and Git delivery are complete. The next sprint is not yet authorized.
 - No model service, GPU allocation, live inference or quality benchmark is running.
 
 ## Confirmed decisions and research direction
@@ -78,7 +78,7 @@ Wait for the user's next sprint command. Preserve Sprint 1 interfaces and eviden
 
 ## Handoff note
 
-- **Current status:** `READY TO RELEASE`; Sprint 1 is reviewed and awaiting Git delivery, while later AI integration is not started.
+- **Current status:** `PLANNING`; Sprint 1 is delivered, while later AI integration is not started or authorized.
 - **What was already done:** Foundation code, isolated dependencies, CPU tests, prompt/reference/security/service contracts and stop-on-idle resources are complete.
 - **What the next agent must do:** Read this snapshot and N005/test report, then plan only the next user-authorized AI integration scope.
 - **What must not be repeated:** Do not reimplement Sprint 1, read secret contents, choose a universal runtime, flatten the reference graph, install globally, write outside the root, leave owned resources idle or claim AI quality from foundation tests.

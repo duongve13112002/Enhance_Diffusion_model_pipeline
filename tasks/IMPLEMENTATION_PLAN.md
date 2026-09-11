@@ -14,7 +14,7 @@ This is a detailed starting roadmap for the coding agent, not completed implemen
 
 ## Approved Sprint 1: Foundation and Contracts
 
-Approval status: approved by the user on 2026-09-11. Execution status: reviewed and ready for Git delivery. State path: `PLANNING` to `IMPLEMENTING` to `TESTING` to `REVIEWING` to `READY TO RELEASE`; successful delivery returns the project to `PLANNING` for the next sprint.
+Approval status: approved by the user on 2026-09-11. Execution status: complete and delivered. State path: `PLANNING` to `IMPLEMENTING` to `TESTING` to `REVIEWING` to `READY TO RELEASE` to `PLANNING` for the next sprint.
 
 ### Sprint objective
 
@@ -84,7 +84,7 @@ The secret directory and files are Git-ignored. Configuration stores only valida
 
 ### Sprint handoff
 
-- **Current status:** Sprint 1 Foundation and Contracts is implemented and CPU-tested; Git delivery is pending.
+- **Current status:** Sprint 1 Foundation and Contracts is implemented, CPU-tested and delivered.
 - **What was already done:** Environment/bootstrap, contracts, prompt/reference models, path/secret/resource controls, service/API/state foundation, dependency evidence and CPU QA are complete.
 - **What the next agent must do:** Use the project snapshot and Sprint 1 test report to plan the next user-authorized sprint without assuming AI runtime readiness.
 - **What must not be repeated:** Do not redo foundation contracts, read real secret files, install globally, write outside the project, download models without policy, leave owned processes/models idle or replace missing AI adapters with success-shaped mocks.

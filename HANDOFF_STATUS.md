@@ -40,8 +40,8 @@ Sprint 1 Foundation and Contracts is implemented and CPU-tested. The repository 
 - M0 environment/discovery: done.
 - M1 contracts/configuration/scheduler foundation: done.
 - M2-M6 AI integration, end-to-end acceptance and release: not started.
-- Current state: `READY TO RELEASE`; reviewed Sprint 1 changes await normal Git commit and push.
+- Current state: `PLANNING`; Sprint 1 is delivered and the next AI-integration sprint requires user authorization.
 
 ## Git delivery
 
-Report the release 0.8 commit identifier and verified `origin/main` push outcome in the final task response. A commit cannot contain its own identifier without creating a new identifier.
+The Sprint 1 implementation was committed as `25f6f602d55ad6cbdef3b38a9fe198702bfc8257` and pushed normally to `origin/main`. The final task response reports both this implementation commit and the later state-checkpoint commit.

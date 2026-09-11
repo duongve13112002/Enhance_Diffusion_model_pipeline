@@ -2,7 +2,7 @@
 
 Documentation release **0.8 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-11**.
 
-This repository contains the task specification, system design, runtime prompts and the reviewed Sprint 1 Python foundation. The foundation covers validated contracts/configuration, safe prompt parsing, reference applicability/rights, evidence-based capability gating, artifact ownership, job state, project-local paths, opaque secret loading and stop-on-idle resource ownership. Git delivery is the remaining Sprint 1 step. It does not yet contain Qwen, SAM 3, embedding, Gemini or local-editor adapters, model weights, credentials or a successful AI inference benchmark.
+This repository contains the task specification, system design, runtime prompts and the delivered Sprint 1 Python foundation. The foundation covers validated contracts/configuration, safe prompt parsing, reference applicability/rights, evidence-based capability gating, artifact ownership, job state, project-local paths, opaque secret loading and stop-on-idle resource ownership. It does not yet contain Qwen, SAM 3, embedding, Gemini or local-editor adapters, model weights, credentials or a successful AI inference benchmark.
 
 ## Start here
 
