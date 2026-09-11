@@ -2,7 +2,7 @@
 
 This file must be updated continuously during implementation. It records decisions beyond the specification, necessary deviations, tradeoffs, rejected alternatives, risks and anything the user needs to know. Do not wait until final delivery to reconstruct the history.
 
-Release 0.8 includes the implemented Sprint 1 foundation. Earlier entries remain historical decision records; later AI adapters and live inference are still pending.
+Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit implementation. Earlier proposal entries remain historical decision records.
 
 ## 2026-09-11: English documentation and synchronized agent rules
 
@@ -91,6 +91,30 @@ Release 0.8 includes the implemented Sprint 1 foundation. Earlier entries remain
 **Security/lifecycle:** Do not use global installation or implicit `-hf` caching. Normal inference is local-only from a verified artifact set. Do not read the Hugging Face token for a public anonymous download. Bind to loopback, disallow redirects/remote image URLs and stop the owned server when idle.
 
 **Evidence and unresolved decisions:** See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md). User approval is needed for the third-party artifacts, prebuilt versus source-built llama.cpp and controlled download/live GPU scope. No dependency installation, model/runtime download, secret access or inference occurred during planning.
+
+## 2026-09-11: Sprint 2 Qwen vision audit implemented and live-tested
+
+**Task:** Implement the approved local/remote-compatible Qwen audit service, keep every project artifact local, stop all owned resources when idle and support Windows plus Linux globally.
+
+**Artifact decision:** Pin the user-approved non-MTP Unsloth `Qwen3.5-2B-UD-Q2_K_XL.gguf` and same-revision `mmproj-F16.gguf` at revision `f6d5376be1edb4d416d56da11e5397a961aca8ae`. Pin official llama.cpp b10883/`91f6a6cf361385700bbe15981f0f39909df77498`. Windows uses verified CUDA 13.3 release archives; Linux uses a project-local static source build because the release does not provide the equivalent Linux CUDA bundle. Downloads are command-gated, staged, hash-checked and atomically promoted. The public model repository was downloaded anonymously, so the available Hugging Face token was not read.
+
+**Transport/service decision:** Use `openai==3.13.0` with explicit base URL, zero automatic retries, disabled redirects/proxies, ordered in-memory data URLs and JSON-schema output. Managed-local mode is numeric loopback and owns the llama.cpp process. External mode accepts an explicitly authorized HTTPS endpoint on another backend with a lazily loaded project-local service credential; it cannot claim local runtime artifacts or fall back to a public provider.
+
+**Validation decision:** Treat all VLM output as untrusted. AuditPlan validation binds exact source spans, registries, candidate/reference IDs, normalized geometry, dependency graphs, policy permissions, violated requirements and no-op/review/edit consistency. Raw responses remain private run-owned artifacts. One optional schema-repair call can correct only bounded structural errors and shares the request budget.
+
+**CUDA finding:** The first full-GPU image request failed at CUDA synchronization while llama.cpp reasoning/template behavior was automatic. Capacity was ruled out as the simple explanation: CPU-model/GPU-projector, partial-model/GPU-projector and full 25/25 model plus GPU projector all passed after `--reasoning off --reasoning-budget 0`. The final full-GPU image-dependence test used about 2,328 MiB sampled board VRAM, not the 8 GB limit. The failure resembles upstream Qwen3.5 M-RoPE/image-position reports but is recorded as a supported hypothesis, not a proven identical root cause. CPU projector remains a slower fallback.
+
+**Live evidence:** The final generated fox/car test returned the correct distinct subjects with 2.094-second startup and 3.281/0.703-second calls. A separate `A fox.` V06 audit was rerun after the last prompt change, recorded both current template hashes, and produced one validated satisfied requirement with `unchanged`. Both stopped the owned server and returned observed project GPU use to zero. See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md) and the [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md).
+
+**CPU evidence:** 305 passed, 2 platform skips and 85.01% branch-aware coverage after independent QA repairs and final static-type cleanup. Ruff check/format, strict mypy across 22 source modules, Flake8, compileall, `pip check`, offline artifact verification and offline wheel resolution passed. Windows/Ubuntu CI is defined with pinned actions and independent failure steps; actual CI and Linux/H200 live results remain pending until GitHub execution and target-host validation.
+
+**Extended quality finding:** Count output improved after explicit prompt constraints, but the 2-bit model still emitted an unjustified full-frame box. It omitted the negative clause in `A fox with no car.`, collapsed `A red fox standing in a green meadow.` into one entity requirement, and looped to truncation while claiming the absent car in `A fox beside a blue car.` required no edit. Transport, raw retention and cleanup failed closed, but no structural validator can detect requirements the model never emits.
+
+**Independent QA repairs:** The final review closed fail-open reference scopes, untrusted metadata forwarding, enhanced-prompt omission, requirement status/observation inconsistencies, edit-policy gating, raw-artifact I/O redaction, Hub/Xet cache escape, exact artifact-set verification, CPU/GPU placement ambiguity, Windows child-process cleanup, supervisor handle loss, CI failure masking and fixed-port test flakiness. The current-template AuditPlan live rerun closed the final prompt-provenance blocker.
+
+**Proposal requiring user decision:** Keep the small Qwen model as a visual observer and supply a frozen requirement ledger from a separately evaluated text stage/upstream contract, or first test a higher Qwen3.5-2B quantization against the same fixed matrix. Do not silently substitute the model or promote this proposal to an approved architecture.
+
+**Remaining:** Production requirement-planner decision, broader human-reviewed Qwen accuracy, Linux/H200 source build/live smoke, SAM 3, embeddings, Gemini, local editor and end-to-end quality. Do not infer those results from the basic Sprint 2 smoke.
 
 ## Entry format for future work
 

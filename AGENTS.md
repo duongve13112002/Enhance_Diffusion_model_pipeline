@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.8. Updated: 2026-09-11.
+Documentation release: 0.9. Updated: 2026-09-12.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -37,6 +37,8 @@ Install dependencies only inside the virtual environment. Never install into the
 The project virtual environment must not inherit or rely on system or user site-packages as a substitute for declared project dependencies. Every package installation, wheel build, source build, and compiled-library build must run through the project environment and place its download cache, build cache, temporary trees, build-isolation environments, wheelhouse, built wheels, and compiled outputs under the project root. Configure and verify the supported cache, temporary-directory, and build-output settings for package managers, build tools, and subprocesses before invoking them. If a required tool cannot keep these artifacts inside the project, stop and report the blocker rather than writing to an operating-system temporary directory, user-home cache, global cache, or another project.
 
 Separate CPU and GPU dependency profiles when necessary. Record actual tested versions and relevant driver/runtime details; do not fabricate a lockfile or infer compatibility from model names. See [docs/dependencies-and-environments.md](docs/dependencies-and-environments.md).
+
+The entire project must support both Windows and Linux. Keep application contracts and provider protocols platform-neutral. Use cross-platform Python APIs and explicit platform adapters for virtual-environment executables, native binaries, process termination, path normalization, permissions and accelerator discovery; do not embed one operating system's path separators, shell syntax, executable suffixes, signals or temporary-directory behavior into shared logic. Native runtime artifacts and dependency locks may differ by OS, architecture and accelerator, but their manifests must identify that platform explicitly and reject an incompatible artifact set. Run the CPU suite on both Windows and Linux in CI. Hardware- or OS-specific live tests must remain separately reported and `not_run` on unavailable targets rather than being inferred from another platform.
 
 ## 5. Implement complete, configurable behavior
 
@@ -94,7 +96,7 @@ Research notes belong under `docs/note/`; update [its index](docs/note/README.md
 
 Implement the task described in [docs/architecture.md](docs/architecture.md) and [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md). Keep the existing prompt-enhancement/generation pipeline separate; this phase accepts its generated image and original prompt.
 
-Use Qwen3.5-2B GGUF with the correct local multimodal projector, called through the `openai` Python library at the configured local endpoint. Use SAM 3 through Hugging Face Transformers with `Sam3Model` and `Sam3Processor`, not the original repository API disguised as a Transformers backend. Implement both Gemini editing and a real local editing adapter with explicit capability differences.
+Use Qwen3.5-2B GGUF with the correct multimodal projector, called through the `openai` Python library at the configured self-hosted endpoint. Managed-local mode owns a loopback service; an external microservice may run on another backend only through an explicit HTTPS endpoint, opaque project-local service credential and the same validated protocol. Do not assume localhost, silently fall back to a public provider or claim ownership of remote artifacts. Use SAM 3 through Hugging Face Transformers with `Sam3Model` and `Sam3Processor`, not the original repository API disguised as a Transformers backend. Implement both Gemini editing and a real local editing adapter with explicit capability differences.
 
 Handle objects, attributes, counts, identity, relations, events, global context, and negation. Do not build the core around clothing slots or exact keyword matching. Reference examples are not universal standards. Missing objects require host-region or placement logic; SAM cannot segment an object that is not present.
 

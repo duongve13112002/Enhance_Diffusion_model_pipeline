@@ -10,9 +10,15 @@ The agent can implement complete adapters and run lightweight tests on CPU. Live
 
 Use the project virtualenv for every test. Default test commands use tiny fixtures, bounded steps/threads/timeouts and no paid API calls or large model downloads. Heavy CPU model inference is not automatically acceptable just because CUDA is unavailable. Provide opt-in live commands and document their resource needs.
 
+## Tested Qwen development profile
+
+The Sprint 2 Windows profile uses one llama.cpp slot, all 25 Qwen3.5-2B layers and the F16 projector on `CUDA0`, exactly 1,024 image tokens, 16,384 context tokens and server-level reasoning disabled. The final two-image smoke sampled about 2,328 MiB total board VRAM and 1.81 GB process working set. The server stopped after the bounded task and observed board use returned to 0 MiB.
+
+An earlier run with automatic reasoning/template behavior failed inside CUDA during image processing. Partial/full GPU offload tests showed that 2B capacity itself was not the cause; full GPU operation passed after `--reasoning off --reasoning-budget 0`. Keep this regression gate when changing the model, projector, llama.cpp, CUDA or prompt ordering. CPU projector remains a slower fallback.
+
 ## Gemini development profile
 
-If system RAM permits, keep Qwen GGUF/projector and embeddings on CPU, use the GPU for SAM 3 image-only inference, and send editing to Google only after cloud authorization. CPU Qwen may be slow; that is a development tradeoff, not evidence of H200 latency.
+When SAM 3 is added, stop Qwen before loading SAM on the shared 8 GB GPU. If a later measured profile requires it, Qwen can move the projector or model layers to CPU, but that is an explicit fallback rather than silent adaptation. Gemini editing remains cloud-gated and does not justify keeping local GPU services resident.
 
 ## Fully local development profile
 

@@ -1,6 +1,6 @@
 # Runtime Prompt Registry
 
-Prompt revision: **V06**. Wire schema: **0.5**. The prompts below are specifications to implement and evaluate, not proven outputs. The instructions to the coding agent are in [AGENTS.md](../AGENTS.md), not in these runtime prompts.
+Prompt revision: **V06**. Wire schema: **0.5**. Audit and schema-repair rendering are implemented in Sprint 2; other stage templates remain specifications for later adapters. One minimal live audit passed, but that does not certify broad prompt quality. The instructions to the coding agent are in [AGENTS.md](../AGENTS.md), not in these runtime prompts.
 
 Write runtime instructions and ordinary generated explanations in English. Original prompt spans, required image text, proper names and intentional multilingual fixtures retain the language needed by the task. The user's conversational language is independent of repository language.
 

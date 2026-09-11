@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import Iterable
 
 
 class ProjectPathError(ValueError):
@@ -30,7 +30,7 @@ def _has_foreign_windows_drive(candidate: str | Path, root: Path) -> bool:
     if not windows_candidate.drive:
         return False
     root_drive = PureWindowsPath(str(root)).drive
-    return bool(root_drive and windows_candidate.drive.casefold() != root_drive.casefold())
+    return not root_drive or windows_candidate.drive.casefold() != root_drive.casefold()
 
 
 def resolve_project_root(root: str | Path) -> Path:

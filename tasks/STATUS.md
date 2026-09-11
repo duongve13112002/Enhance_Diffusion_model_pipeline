@@ -6,7 +6,7 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 |---|---|---|
 | M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
-| M2: Qwen local | planning | Sprint 2 plan and N006 research exist; artifact/runtime/live-scope decisions and implementation authorization are pending. |
+| M2: Qwen local | ready_to_release | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA and Windows/RTX 5070 live gates are complete; Git/CI delivery is active. |
 | M3: SAM 3 Transformers | not_started | Complete adapter; actual masks, coordinates, memory and cache parity. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
 | M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
@@ -45,3 +45,19 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Planned typed AuditPlan validation, V06 rendering, OpenAI-compatible local client, project-owned llama.cpp supervisor, atomic artifact bootstrap, bounded repair, CPU adversarial tests and optional authorized RTX 5070 live smoke.
 - Decision gates: third-party Unsloth GGUF/projector versus project-local conversion, prebuilt versus source-built llama.cpp, and whether controlled downloads/live GPU testing are included.
 - Research evidence: [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md). No dependency installation, model/runtime download, secret access, server launch, GPU use or inference occurred.
+
+## 2026-09-11 Sprint 2 implementation start
+
+- User approved the recommended non-MTP Unsloth `UD-Q2_K_XL` plus F16 projector direction, project-local pinned llama.cpp CUDA runtime, controlled downloads and bounded RTX 5070 live smoke.
+- Project state moved from `PLANNING` to `IMPLEMENTING`. Exact revisions/hashes and runtime compatibility remain verification gates rather than assumed facts.
+- Active work is split across AuditPlan contracts, artifact/bootstrap/configuration, client/prompt/service lifecycle, integration QA and documentation.
+
+## 2026-09-11 Sprint 2 implementation checkpoint
+
+- Implemented strict AuditPlan/context validation, deterministic V06 rendering, bounded OpenAI transport, external HTTPS service mode, raw-response ownership, llama.cpp lifecycle and explicit bootstrap/live-smoke commands.
+- Pinned and verified the approved Qwen pair plus official llama.cpp b10883. Windows uses release manifests; Linux has a same-commit project-local CUDA source-build path. Windows/Ubuntu CPU CI is configured with commit-pinned actions.
+- Final Windows full-GPU fox/car image-dependence and minimal no-op AuditPlan smokes passed. Sampled peak board use was about 2.33 GiB; both teardowns returned observed use to zero and left no server process.
+- CPU gate after QA repairs: 305 passed, 2 platform skips, 85.01% coverage; Ruff check/format, strict mypy, Flake8 and compileall pass. Linux/H200 live, SAM, embeddings and editors remain not run/not started.
+- State moved through `REVIEWING` to `READY TO RELEASE` after independent diff/QA review and final local validation; normal commit and push are next.
+- Extended Qwen quality did not meet the production planner gate: negation/missing-object coverage was omitted, multi-obligation prompts were collapsed and one missing-object response looped to truncation. The implementation fails closed and cleans up; the next architecture/model-quality decision remains open.
+- Independent final QA passed the CPU/static gates and identified prompt-hash freshness as the last live-evidence blocker. The final tracked V06 template was rerun successfully on the RTX 5070 with both template hashes recorded; teardown returned observed board GPU use to 0 MiB and left no server process. Git delivery remains the active step.

@@ -25,6 +25,11 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.credential_paths["huggingface"].name == "huggingface.token"
     assert resolved.credential_paths["gemini"].name == "gemini.api-key"
     assert resolved.component_paths["knowledge"].is_relative_to(project_root)
+    assert resolved.settings.vision.artifact_revision == (
+        "f6d5376be1edb4d416d56da11e5397a961aca8ae"
+    )
+    assert resolved.settings.vision.runtime_os == "windows"
+    assert resolved.component_paths["vision_runtime_executable"].is_relative_to(project_root)
 
 
 def test_config_rejects_path_outside_project(project_root: Path) -> None:
@@ -108,3 +113,78 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
 def test_configuration_rejects_policy_type_coercion(payload: dict[str, object]) -> None:
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+def test_linux_profile_uses_platform_specific_runtime_without_changing_contracts(
+    project_root: Path,
+) -> None:
+    resolved = load_runtime_settings("configs/linux-h200.yaml", project_root)
+
+    assert resolved.settings.vision.runtime_os == "linux"
+    assert resolved.settings.vision.runtime_accelerator == "cuda"
+    assert resolved.settings.vision.runtime_executable_path is not None
+    assert not resolved.settings.vision.runtime_executable_path.endswith(".exe")
+    assert resolved.settings.schema_version == "0.5"
+
+
+def test_external_qwen_profile_requires_https_and_opaque_service_key_path(
+    project_root: Path,
+) -> None:
+    resolved = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
+
+    assert resolved.settings.vision.deployment_mode == "external"
+    assert resolved.settings.vision.base_url.startswith("https://")
+    assert resolved.settings.vision.runtime_os is None
+    assert resolved.settings.vision.server_device is None
+    assert "vision_gguf" not in resolved.component_paths
+    assert resolved.credential_paths["qwen_service"].name == "qwen-service.api-key"
+
+
+def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> None:
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(
+            {
+                "profile": "bad-external",
+                "vision": {
+                    "deployment_mode": "external",
+                    "base_url": "http://qwen.internal.example:8080/v1",
+                    "allow_remote_endpoint": True,
+                    "service_api_key_file": ".secrets/qwen-service.api-key",
+                },
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "vision",
+    [
+        {"transport_retries": 1},
+        {"image_min_tokens": 2_000, "image_max_tokens": 1_000},
+        {"runtime_os": "windows", "runtime_accelerator": "rocm"},
+    ],
+)
+def test_vision_profile_rejects_invalid_runtime_invariants(
+    vision: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate({"profile": "invalid-vision", "vision": vision})
+
+
+def test_cpu_vision_placement_is_authoritative() -> None:
+    settings = RuntimeSettings.model_validate(
+        {
+            "profile": "cpu-qwen",
+            "vision": {
+                "placement": "cpu",
+                "server_gpu_layers": 0,
+                "server_device": None,
+                "mmproj_offload": False,
+            },
+        }
+    )
+    assert settings.vision.server_gpu_layers == 0
+    assert settings.vision.server_device is None
+    assert settings.vision.mmproj_offload is False
+
+    with pytest.raises(ValueError, match="cannot allocate GPU"):
+        RuntimeSettings.model_validate({"profile": "bad-cpu-qwen", "vision": {"placement": "cpu"}})

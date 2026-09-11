@@ -18,6 +18,8 @@ Use tiny images and in-memory fake model outputs for mask logic. Keep network of
 
 A simple documented script must accept model/config paths, output directory, GPU IDs/count or supported auto-discovery, worker limits, precision, sample count and time budget. It must support one GPU and multiple GPUs without code changes.
 
+Sprint 2 delivers the Qwen subset through `qwen-live-smoke` and `qwen-audit-smoke`. The former proves image dependence with two generated fixtures; the latter validates one real V06 AuditPlan. Both record model/runtime identity, timings, sampled process RAM/board VRAM, raw-response provenance and teardown. Later sprints must extend this without relabeling the Qwen-only result as a complete pipeline test.
+
 Run actual SAM 3 Transformers on a small licensed fixture, check original-size masks, no-detection behavior and multi-instance selection. Run a configured local editor with a reviewed plan when available. Record actual devices, model/runtime revisions, effective configuration, source/region/result artifacts and peak process memory. Do not interpret process memory as total board memory.
 
 A multi-GPU run should dispatch independent samples through the dynamic queue and verify which devices did actual work. If only one GPU exists, record the multi-GPU live test as not_run; do not silently pass a one-device run under a multi-GPU label.
@@ -33,3 +35,5 @@ Write a tiny bounded CPU training smoke using the actual training control flow w
 ## Evidence categories
 
 Report unit, mock/contract, replay, CPU live, GPU live, cloud live, human-reviewed quality and server performance separately. Mark unavailable prerequisites as not_run/blocked and provide a reproducer for the user's GPU environment. Compilation is not inference. A passing mock is not an acceptable substitute for a required live gate.
+
+Run the CPU contract suite on both Windows and Linux. Run native/live evidence separately for each operating system and accelerator. The current Windows/RTX 5070 Qwen result does not certify the Linux/H200 source build or deployment behavior.

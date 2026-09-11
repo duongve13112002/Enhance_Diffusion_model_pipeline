@@ -7,10 +7,10 @@ not capability or quality evidence.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from enum import StrEnum
-import re
 from typing import Annotated
 
 from pydantic import (
@@ -26,7 +26,6 @@ from pydantic import (
 )
 
 from image_correction.immutables import deep_freeze, deep_thaw
-
 
 PublicText = Annotated[str, Field(min_length=1, max_length=256)]
 Revision = Annotated[str, Field(min_length=1, max_length=256)]
@@ -97,7 +96,7 @@ class ImmutablePublicModel(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def reject_nested_secret_or_path_text(self) -> "ImmutablePublicModel":
+    def reject_nested_secret_or_path_text(self) -> ImmutablePublicModel:
         """Apply the public-data rule to collection elements as well as fields."""
 
         def validate(value: object) -> None:
@@ -172,7 +171,7 @@ class ReadinessEvidence(ImmutablePublicModel):
     observed_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @model_validator(mode="after")
-    def passed_readiness_requires_components(self) -> "ReadinessEvidence":
+    def passed_readiness_requires_components(self) -> ReadinessEvidence:
         if self.status is EvidenceStatus.PASSED and not self.loaded_components:
             raise ValueError("passed readiness requires loaded component evidence")
         return self
@@ -227,7 +226,7 @@ class ServiceRequestMetadata(ImmutablePublicModel):
         return value
 
     @model_validator(mode="after")
-    def revision_requires_expected_model(self) -> "ServiceRequestMetadata":
+    def revision_requires_expected_model(self) -> ServiceRequestMetadata:
         if self.expected_artifact_revision and not self.expected_model_id:
             raise ValueError("expected artifact revision requires an expected model identifier")
         if len(self.required_capabilities) != len(set(self.required_capabilities)):
@@ -244,7 +243,7 @@ class ServiceError(ImmutablePublicModel):
     retry_after_seconds: Annotated[StrictInt, Field(ge=0)] | None = None
 
     @model_validator(mode="after")
-    def prevent_unsafe_unknown_completion_retry(self) -> "ServiceError":
+    def prevent_unsafe_unknown_completion_retry(self) -> ServiceError:
         if self.code is ServiceErrorCode.UNKNOWN_COMPLETION and self.retryable:
             raise ValueError("unknown completion requires idempotent result lookup before retry")
         return self
@@ -272,7 +271,7 @@ class ServiceInfo(ImmutablePublicModel):
         return value
 
     @model_validator(mode="after")
-    def require_evidence_consistency(self) -> "ServiceInfo":
+    def require_evidence_consistency(self) -> ServiceInfo:
         model_ids = [model.logical_id for model in self.models]
         capability_ids = [item.capability for item in self.capabilities]
         if len(model_ids) != len(set(model_ids)):
@@ -286,9 +285,11 @@ class ServiceInfo(ImmutablePublicModel):
             raise ValueError("ready service status requires passed readiness evidence")
         if self.models and self.readiness.status is not EvidenceStatus.PASSED:
             raise ValueError("listed models require passed readiness evidence")
-        if any(item.status is EvidenceStatus.PASSED for item in self.capabilities):
-            if self.readiness.status is not EvidenceStatus.PASSED:
-                raise ValueError("passed capability evidence requires passed readiness evidence")
+        if (
+            any(item.status is EvidenceStatus.PASSED for item in self.capabilities)
+            and self.readiness.status is not EvidenceStatus.PASSED
+        ):
+            raise ValueError("passed capability evidence requires passed readiness evidence")
         return self
 
 

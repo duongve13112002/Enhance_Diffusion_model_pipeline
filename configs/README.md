@@ -1,103 +1,36 @@
 # Configuration Specification
 
-The example below is implemented as [dev.yaml](dev.yaml) and validated by the Sprint 1 configuration loader/doctor. It does not prove any model or cloud provider is available. All deployment choices must be configurable, validated and recorded with their effective values. Stable safety/protocol constants are not interchangeable with user settings.
+Configuration is validated as immutable schema 0.5 data. Unknown fields, type coercion, paths outside the repository and contradictory deployment permissions fail closed. Files contain only credential paths, never credential values.
 
-## Configuration precedence
+## Implemented profiles
 
-Define and document one precedence order, for example defaults, file configuration, permitted environment overrides and explicit CLI overrides. Resolve relative model paths against a documented project/config base, not a varying working directory. Reject unknown settings, contradictory permissions and invalid ranges. Never let VLM output choose providers, credentials, device counts, paths or verified-capability flags.
+- [dev.yaml](dev.yaml) is the Windows 11 / RTX 5070 8 GB managed-Qwen profile. It selects the immutable Qwen3.5-2B Q2_K_XL pair, official b10883 Windows CUDA runtime, 25 GPU layers, GPU projector, one service slot, 1,024 image tokens and immediate unload when idle.
+- [linux-h200.yaml](linux-h200.yaml) is the Linux / single-H200 managed-Qwen profile. It uses the same application contract and artifact pins, but builds llama.cpp from the pinned source tag entirely below the project root. It is configuration/source-build support, not live H200 evidence.
+- [external-qwen.example.yaml](external-qwen.example.yaml) shows how the orchestrator calls an OpenAI-compatible Qwen microservice on another backend. It requires explicit HTTPS, remote-endpoint authorization and `.secrets/qwen-service.api-key`. It makes no claim about artifacts or runtime topology owned by the remote service.
+- [artifacts/](artifacts/) contains trusted native release manifests. Each identifies OS, architecture and accelerator and is rejected on a mismatched target.
 
-## Illustrative 8GB development profile
+## Precedence and authority
 
-```yaml
-schema_version: "0.5"
-profile: dev_gemini_8gb
-paths:
-  project_root: .
-  model_root: ./models
-  cache_root: ./.cache
-  temp_root: ./.tmp
-  wheelhouse_root: ./wheelhouse
-  build_root: ./build
-  output_root: ./runs
-  secret_root: ./.secrets
-model_setup:
-  download_missing: false
-  allow_network: false
-  inference_local_only: true
-  hf_token_file: ./.secrets/huggingface.token
-vision:
-  provider: openai_compatible
-  base_url: http://127.0.0.1:8080/v1
-  model_alias: qwen35-2b
-  required_weight_format: gguf
-  required_quantization_bits: 2
-  quantization_variant: null
-  artifact_manifest_path: null
-  gguf_model_path: null
-  mmproj_path: null
-  placement: cpu
-  thinking: false
-  structured_output: capability_checked
-segmentation:
-  backend: transformers_sam3
-  model_path: null
-  local_files_only: true
-  device: cuda
-  dtype: bfloat16
-  image_profile: pretrained_default
-  instance_threshold: 0.5
-  mask_threshold: 0.5
-  reuse_vision_features: true
-  worker_lifecycle: per_request
-editor:
-  provider: gemini
-  model: gemini-3.1-flash-image
-  mask_mode: visual_hint
-  visual_mask_guide: true
-  api_key_file: ./.secrets/gemini.api-key
-retrieval:
-  backend: local_semantic_index
-  device: cpu
-  knowledge_path: ./data/knowledge.jsonl
-  embedding_model_path: null
-policy:
-  allow_cloud: false
-  allow_pose_change: false
-  allow_layout_change: false
-  allow_global_edit: false
-  placement_approval: review_required
-  preservation_mode: pixel_exact
-  require_same_size: true
-  reference_asset_paste: false
-  generated_region_reinsert: false
-execution:
-  strategy: dynamic_queue
-  gpu_ids: [0]
-  gpu_count: 1
-  max_gpu_workers: 1
-  max_concurrent_requests: 1
-  max_edit_rounds: 1
-  max_extra_vlm_calls: 1
-  resource_residency: unload_when_idle
-  idle_grace_seconds: 0
-  allow_warm_pool: false
-  save_artifacts: true
-```
+The current loader applies model defaults, then the selected YAML file. No environment-variable or ad-hoc CLI override changes model identity, policy or provider. Bootstrap CLI flags grant a one-command acquisition/build permission but cannot replace the configured immutable revisions or hashes.
 
-Null model paths mean resolve the documented per-component location under the model root, not search global caches. Every configured environment/model/cache/temp/wheel/build/secret/output path must resolve inside the project root; an invalid or escaping path must fail. The example disables downloads and cloud until authorized; enabling permitted bootstrap downloads must store artifacts under the project root. Gemini model IDs and capabilities must be verified at implementation time, not assumed current because they appear here.
+The application owns providers, endpoints, credential paths, runtime artifacts, device selection, worker counts, timeouts, token/image budgets and edit policy. VLM output cannot change any of them.
 
-The Qwen configuration deliberately marks the exact 2-bit quantization profile and artifact manifest as unpinned. Implementation must replace these with a validated exact variant, GGUF/projector revisions and hashes before readiness; it must not resolve the generic alias to another quantization silently.
+## Paths and secrets
 
-The example uses the user's preferred `pixel_exact` mode. The user may select `semantic`; the effective mode is recorded per run. `pixel_exact` requires tested backend evidence and returns `unsupported` or `needs_review` when unavailable. It never authorizes hidden source-pixel compositing.
+Every environment, model, cache, temporary, wheel, build, source-build, secret and output path must resolve inside the project root after normalization and link checks. Portable configuration paths use forward slashes. Windows drive-qualified paths are rejected on Linux; native executable suffixes and platform manifests must match the selected OS.
 
-Thresholds of 0.5 are starting examples, not optimized measured values. Log effective non-thinking, dtype, cache and JSON modes. Do not silently ignore an unsupported setting.
+The secret directory and individual credential files are ignored. Python loads only the credential required by the selected operation. A public Hugging Face download remains anonymous even when a token file exists. External Qwen credentials are loaded lazily for direct SDK handoff. See [the opaque secret policy](../.secrets/README.md).
 
-`unload_when_idle` means no model, GPU lease, CPU worker or project-owned server remains resident after the queue has no runnable or in-flight task. Cleanup applies after success, failure, timeout, cancellation and tests. A future warm-pool profile requires explicit user approval plus bounded resource budgets and an idle timeout; it is never inferred from a performance target.
+## Artifact and network gates
 
-## Other profiles to implement
+`model_setup.allow_network` and `model_setup.download_missing` record that a profile permits an explicit bootstrap. Nothing downloads during import, `doctor`, ordinary tests or inference. The operator must also pass `qwen-bootstrap --download`; `--use-hf-token` is separate and should be omitted for public artifacts.
 
-The CPU-agent profile disables GPU-heavy/live model work and uses bounded test fixtures; it does not silently mock a requested live run. The local profile selects its own endpoint, alias, model path, mask mode and evidence file, and forbids cloud fallback. A multi-GPU server profile changes device discovery/IDs, count, capacity and workers without source edits.
+Windows uses a verified official release archive. Linux CUDA uses the source builder because b10883 has no equivalent official Linux CUDA release archive. The builder fetches only the pinned release tag, verifies the resolved commit, disables external CMake fetch paths used by this build, keeps source/build/logs under the project and promotes a hashed executable with provenance.
 
-Document the semantics of automatic device selection, invalid/duplicate GPU IDs, count/ID mismatches, per-worker residency and backend-specific sharding. A worker pool is not model parallelism. Configuration contains only project-local secret-file paths, never secret values. Python loads the value only inside the service that needs it according to [the opaque secret policy](../.secrets/README.md).
+## Resource and policy invariants
 
-Provide all relevant size, precision, timeout, seed, reference, token, download, queue and storage settings; do not hide additional operational constants in source. Changes to the configuration schema require documentation and regression tests. See [model storage](../docs/model-storage.md) and [GPU execution](../docs/gpu-execution.md).
+`resource_residency: unload_when_idle`, `idle_grace_seconds: 0` and `allow_warm_pool: false` are mandatory. One request owns one local server lifecycle in the current profile. Cleanup runs after success, failure, timeout and cancellation.
+
+`pixel_exact` and `semantic` are user-selectable preservation policies. `pixel_exact` requires later editor-specific evidence and returns unsupported/review when unavailable; it never permits hidden source-pixel reinsertion. Reference asset paste and generated-region reinsertion remain exactly false.
+
+Configuration schema changes require regression tests and updates to this file, [model storage](../docs/model-storage.md), [dependencies](../docs/dependencies-and-environments.md) and the active test report.

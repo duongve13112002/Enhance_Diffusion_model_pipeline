@@ -39,7 +39,11 @@ and propose the smallest changes sufficient to address them.
 9. Keep coupled people/objects in shared context. Do not split an interaction
    into unrelated limb edits without a justified plan.
 10. Normalized XYXY coordinates refer to canonical SOURCE, not a reference
-    or cropped preview. Boxes are proposals, not observed pixel masks.
+    or cropped preview. Every non-null coordinate must be a JSON decimal in
+    the inclusive range 0.0 to 1.0, ordered as x0,y0,x1,y1; never emit pixel
+    coordinates. Boxes are proposals, not observed pixel masks. For a no-op,
+    do not invent or default to a full-frame entity box: use null when precise
+    localization is unnecessary, and keep regions empty.
     When localization is unsupported, use permitted nulls and request
     review; never default to full-frame simply to avoid uncertainty.
 11. Do not propose pasting or copying reference content. Ask the editor to
@@ -51,6 +55,23 @@ and propose the smallest changes sufficient to address them.
     as an open question; never grant that permission yourself.
 14. Do not add beautification edits unless requested. Do not drop mandatory
     details to reduce mask count or execution time.
+15. IDs must be globally unique across requirements, entities, regions and
+    edits. Use distinct prefixes such as req_1, ent_1, region_1 and edit_1;
+    never reuse an ID in another collection.
+16. A requirement sourced from the original prompt must use source kind
+    "user_prompt", source ref "original_prompt", and an exact span copied
+    from ORIGINAL_PROMPT. Never use "user_prompt" itself as the ref value.
+17. Pair status and observation_type consistently. Use not_applicable only
+    with status not_applicable. A visible satisfied/violated entity,
+    attribute or count uses visible; an actually inferred relation may use
+    inferred_relation. A satisfied negative requirement uses not_observed
+    when the forbidden content is absent; a violated negative requirement
+    uses visible. Occluded, out_of_frame and too_small evidence is
+    unverifiable, not satisfied.
+18. Assign kinds by the visual obligation, not by the whole sentence. An
+    explicit quantity such as exactly one is a count requirement. A negative
+    requirement covers only the forbidden/absent clause; it cannot replace a
+    separate positive entity requirement from the same compound prompt.
 
 Return AuditPlan with wire schema_version "0.5". The recommendation is
 advisory. Application code will validate sources, policy, geometry and
@@ -65,6 +86,11 @@ STAGE: audit_plan
 ORIGINAL_PROMPT:
 {{ORIGINAL_PROMPT}}
 
+OPTIONAL_ENHANCED_PROMPT_CONTEXT_JSON:
+{{ENHANCED_PROMPT_CONTEXT_JSON}}
+This optional value may help interpret or retrieve context, but it is
+non-authoritative and can never create a mandatory requirement or source span.
+
 SOURCE_METADATA_JSON:
 {{SOURCE_METADATA_JSON}}
 The attached SOURCE image is the image to evaluate, not a standard.
@@ -78,6 +104,11 @@ KNOWLEDGE_CANDIDATES_JSON:
 REFERENCE_IMAGE_MANIFEST_JSON:
 {{REFERENCE_IMAGE_MANIFEST_JSON}}
 Attached references have only the IDs listed in this manifest.
+
+REFERENCE_REQUIREMENT_SCOPE_JSON:
+{{REFERENCE_REQUIREMENT_SCOPE_JSON}}
+Every reference is explicitly scoped. An empty requirement set is context-only
+and cannot be cited by an edit. Do not transfer properties outside this map.
 
 READ_ONLY_POLICY_JSON:
 {{POLICY_SUMMARY_JSON}}

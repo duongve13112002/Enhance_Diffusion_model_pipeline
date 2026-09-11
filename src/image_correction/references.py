@@ -23,7 +23,6 @@ from pydantic import (
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
 
-
 FrozenStringMapping = Annotated[
     Mapping[str, str],
     AfterValidator(deep_freeze),
@@ -224,7 +223,7 @@ class RightsPolicy(ReferenceModel):
     cloud_retention_allowed: StrictBool | None = None
 
     @model_validator(mode="after")
-    def freeze_permissions(self) -> "RightsPolicy":
+    def freeze_permissions(self) -> RightsPolicy:
         object.__setattr__(self, "permissions", deep_freeze(self.permissions))
         return self
 
@@ -471,9 +470,7 @@ def evaluate_reference_binding(
 
     prohibited = set(candidate.transfer_policy.prohibited_properties)
     prohibited.update(
-        name
-        for name in candidate.requested_transfers
-        if not candidate.transfer_policy.allows(name)
+        name for name in candidate.requested_transfers if not candidate.transfer_policy.allows(name)
     )
     return ReferenceBinding(
         binding_id=candidate.binding_id,

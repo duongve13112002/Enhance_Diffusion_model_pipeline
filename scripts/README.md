@@ -1,17 +1,23 @@
-# Required Script Deliverables for the Coding Agent
+# Project Commands and Remaining Script Deliverables
 
-The installed `image-correction` console entrypoint and `python -m image_correction` currently provide two read-only Sprint 1 commands:
+The installed `image-correction` console entrypoint and `python -m image_correction` provide bounded project-local commands:
 
 - `doctor --project-root . --config configs/dev.yaml` validates the project environment/configured paths without reading credentials or loading models.
 - `service-info` returns the truthful unconfigured orchestrator contract with no claimed model, capability or quality evidence.
+- `qwen-bootstrap --project-root . --config <profile>` verifies the immutable Qwen/projector/runtime already present without network or credential use.
+- `qwen-bootstrap ... --download` permits the configured acquisition or source build for that command only. Add `--use-hf-token` only when Hugging Face authentication is required. Linux source builds also accept bounded `--build-jobs` and repeatable `--cuda-architecture` values.
+- `qwen-live-smoke --fox-image <runs/...png> --car-image <runs/...png> --output-dir <runs/...>` starts the managed service, runs the same schema against two different images, writes private evidence and stops the server.
+- `qwen-audit-smoke --source-image <runs/...png> --original-prompt <text> --output-dir <runs/...>` runs one full V06 AuditPlan validation and stops the server.
 
-The remaining commands below are future deliverables; no fake pass-through implementations or claimed live results are included.
+Use `.venv\Scripts\python.exe -m image_correction` on Windows and `.venv/bin/python -m image_correction` on Linux. Every image/output argument must remain below `runs/`. External Qwen profiles are consumed by the application client and do not run local bootstrap/live-smoke commands.
+
+The remaining commands below belong to later sprints; no fake pass-through implementations or claimed live results are included.
 
 ## CPU default smoke command
 
 Provide one documented entrypoint that validates configuration, paths, schemas, masks/coordinates, lifecycle, scheduling and adapter contracts on tiny fixtures within a CPU/time budget. Use only the active project virtualenv. No model download, paid call, long inference or training is allowed by default. Identify each test double and do not save mock images as genuine editor outputs.
 
-## GPU live smoke command
+## Later full-pipeline GPU live smoke command
 
 Provide a simple user-run entrypoint covering actual SAM 3 Transformers inference, original-size masks, optional real local editing, and artifacts/metadata. It must accept configured GPU IDs/count, automatic discovery where supported, one or multiple workers, model paths, batch/task limits, output directory, precision and timeout. No source edits should be needed to move from one GPU to multiple GPUs.
 
@@ -21,9 +27,7 @@ Independent samples use a dynamic work queue. Report actual devices and complete
 
 Require explicit Gemini authorization, bounded requests and a budget-conscious fixture. Load the ignored project-local Gemini credential only through the authorized Python adapter and preserve the raw response. Do not auto-retry an ambiguous timeout. This does not certify the local editor.
 
-## Model setup command
-
-When the selected adapters support downloading, provide a command that resolves configured per-model paths or project defaults, checks access, and downloads supported artifacts only into approved project paths/caches. It must support offline validation and actionable missing-file errors. No silent global-cache downloads.
+The Qwen setup path is implemented. Later SAM/editor setup must reuse the same offline verification, explicit network authorization, project-local staging and actionable failure semantics; no silent global-cache downloads.
 
 ## Training smoke, only if later requested
 

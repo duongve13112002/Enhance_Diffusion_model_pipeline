@@ -1,6 +1,6 @@
 # System Design Index
 
-Release 0.8 specifies the image-correction system and includes the Sprint 1 Python foundation. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before further implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
+Release 0.9 specifies the image-correction system and includes the Sprint 1 foundation plus the Sprint 2 Qwen vision-audit implementation. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before further implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
 
 | Document | Responsibility |
 |---|---|
@@ -10,7 +10,7 @@ Release 0.8 specifies the image-correction system and includes the Sprint 1 Pyth
 | [retrieval.md](retrieval.md) | Semantic candidates, applicability, reference roles and budgets. |
 | [sam3-transformers.md](sam3-transformers.md) | Transformers-only SAM 3 integration, coordinate and feature paths. |
 | [masking.md](masking.md) | Existing masks, host regions, placements, selection, edit support. |
-| [qwen-vlm.md](qwen-vlm.md) | Local GGUF vision serving, prompts, context and reliability. |
+| [qwen-vlm.md](qwen-vlm.md) | Implemented local/external GGUF vision serving, prompts, context, CUDA finding and reliability boundaries. |
 | [editors.md](editors.md) | Gemini/local adapters, transport and actual capability differences. |
 | [verification.md](verification.md) | Technical checks, visual checks, preservation and result gates. |
 | [dev-8gb.md](dev-8gb.md) | CPU agent, 8GB development profile, process memory ownership. |

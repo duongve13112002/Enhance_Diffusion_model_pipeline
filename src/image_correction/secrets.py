@@ -11,7 +11,6 @@ from pathlib import Path
 
 from .paths import ProjectPathError, ProjectPaths
 
-
 _SDDL_ACE_PATTERN = re.compile(
     r"\((?P<type>[^;]+);[^;]*;(?P<rights>[^;]*);[^;]*;[^;]*;"
     r"(?P<trustee>[^;)]+)[^)]*\)"

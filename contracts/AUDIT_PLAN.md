@@ -20,6 +20,8 @@ Schema version: `0.5`. Runtime prompt revision: `V06`. All explanatory text and 
 
 All root fields are required, although lists can be empty where valid. Use `additionalProperties=false` in the implemented schema. Reject invented fields such as credentials, commands, endpoints or self-approval flags. Validate cross-field semantics after parsing.
 
+Requirement, entity, region and edit IDs are globally unique across those collections, not merely unique within each list. The runtime prompt uses distinct prefixes to reduce ambiguous model output, while the validator remains authoritative.
+
 ## Requirement
 
 Fields: `id`, `kind`, `text`, `source`, `depends_on`, `status`, `evidence`, `observation_type`.

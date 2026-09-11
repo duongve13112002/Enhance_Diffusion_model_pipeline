@@ -1,0 +1,274 @@
+{
+  "schema_version": 1,
+  "source": "github_release",
+  "repository": "ggml-org/llama.cpp",
+  "revision": "91f6a6cf361385700bbe15981f0f39909df77498",
+  "destination": "models/llama.cpp/windows-x86_64-cuda-b10883",
+  "platform": {
+    "operating_system": "windows",
+    "architecture": "x86_64",
+    "accelerator": "cuda"
+  },
+  "files": [],
+  "archives": [
+    {
+      "filename": "llama-b10883-bin-win-cuda-13.3-x64.zip",
+      "sha256": "76ea14ef448ff13fed437cc8039f4721046be733aa18a5731b69093f1d2bc799",
+      "size_bytes": 149707717,
+      "members": [
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cuda.dll",
+          "filename": "ggml-cuda.dll",
+          "sha256": "b326d5607349d99ac952a340a8bd6b678b56e88c191748e45fb67bc30e0e278f",
+          "size_bytes": 144907776
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-completion-impl.dll",
+          "filename": "llama-completion-impl.dll",
+          "sha256": "a0335028c44a904a5c0265582a55425f8477152b7b3c8fe262e4950954d0250b",
+          "size_bytes": 133632
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-perplexity-impl.dll",
+          "filename": "llama-perplexity-impl.dll",
+          "sha256": "b5aa600ffeb28518d24c1b64fed5c85c92f18d445d0bf9ed47230bc1ac463cb8",
+          "size_bytes": 194048
+        },
+        {
+          "role": "runtime_executable",
+          "member_path": "llama-server.exe",
+          "filename": "llama-server.exe",
+          "sha256": "f7446fe14b49ec324f00802d9717121ebde0e63333d7ea3bd766f830ae5bcae8",
+          "size_bytes": 9216
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "libomp.dll",
+          "filename": "libomp.dll",
+          "sha256": "a12116ba72d1d6820407cf30be23da04ce79d6bb8a71a5ee71759c5a1faa6f1c",
+          "size_bytes": 768000
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-cascadelake.dll",
+          "filename": "ggml-cpu-cascadelake.dll",
+          "sha256": "caf15880ad064445bbefc9d94c5eee14bc9ff3ffb33a02cf685102f6338b9291",
+          "size_bytes": 1434112
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-rpc.dll",
+          "filename": "ggml-rpc.dll",
+          "sha256": "68bd22051cd61d48edc1d2a1ad97feaa692fb9d6c569e861a0ea9ad2b5306b14",
+          "size_bytes": 168448
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-cooperlake.dll",
+          "filename": "ggml-cpu-cooperlake.dll",
+          "sha256": "7ee76d1b777751d2dfe2c73250af2b6fa0ca325d758c12b4e825bab6ea21faf3",
+          "size_bytes": 1434624
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-batched-bench-impl.dll",
+          "filename": "llama-batched-bench-impl.dll",
+          "sha256": "8ee51d105cdc2fab53e6794bcbed24294e3c21c294026a8f437f3ff78c434be3",
+          "size_bytes": 61440
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-cli-impl.dll",
+          "filename": "llama-cli-impl.dll",
+          "sha256": "0d87959dd452e0ed685870dca41f93de85b8f83fa4754551c1ce67e5025884be",
+          "size_bytes": 3296256
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-fit-params-impl.dll",
+          "filename": "llama-fit-params-impl.dll",
+          "sha256": "f91a73818b22ed6a73af00c7fb4092547e4d7fe9a2a4e34a6a7219398c50267d",
+          "size_bytes": 41472
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "mtmd.dll",
+          "filename": "mtmd.dll",
+          "sha256": "c2d7dd54dcac926facca9148d33e5852a2df9d232712476c1a40782f5fd2c001",
+          "size_bytes": 1772032
+        },
+        {
+          "role": "runtime_metadata",
+          "member_path": "LICENSE-LLVM-OpenMP",
+          "filename": "LICENSE-LLVM-OpenMP",
+          "sha256": "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4",
+          "size_bytes": 19741
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-haswell.dll",
+          "filename": "ggml-cpu-haswell.dll",
+          "sha256": "233c42fb8405e2338582872b24d6d5a5e380c2a87de839bf9afbd92e9fc6098b",
+          "size_bytes": 1235968
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-sse42.dll",
+          "filename": "ggml-cpu-sse42.dll",
+          "sha256": "8a607b1f92a4f00b72829a6c9b1a2422e4cef176e9c7b8358a9955968d428a5b",
+          "size_bytes": 932352
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-sandybridge.dll",
+          "filename": "ggml-cpu-sandybridge.dll",
+          "sha256": "5ff8469c377c34dade2478bcb26243539611f74f764800ef59b3c70420b5424c",
+          "size_bytes": 1107968
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml.dll",
+          "filename": "ggml.dll",
+          "sha256": "32f9a241f047f20e80b9b047eb0b41096e59149095d579ae1d4491b8d4fa3351",
+          "size_bytes": 79872
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-bench-impl.dll",
+          "filename": "llama-bench-impl.dll",
+          "sha256": "4e9438478f28742e510f5077627a0d8c4c04ab52e7c91d8156deb37800dd46cf",
+          "size_bytes": 397824
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-piledriver.dll",
+          "filename": "ggml-cpu-piledriver.dll",
+          "sha256": "c9d18b5c80b6466e6668ba669bd531800d996045bc8a71883943aa2457c77050",
+          "size_bytes": 1131520
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-alderlake.dll",
+          "filename": "ggml-cpu-alderlake.dll",
+          "sha256": "45bff139b81baea7db799ad0c8cd0c55edd8047129a28c173154b18834b12522",
+          "size_bytes": 1230336
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-icelake.dll",
+          "filename": "ggml-cpu-icelake.dll",
+          "sha256": "31106c2e3ca696c91f62a7cb8db792f0a6256652cc39e6b1568bd8a62a98bc4e",
+          "size_bytes": 1440768
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-server-impl.dll",
+          "filename": "llama-server-impl.dll",
+          "sha256": "6ba36e363fbbdeb8bfa11010eb95a4681a973d231a93388d7e0f0f52ed452d58",
+          "size_bytes": 8893440
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-quantize-impl.dll",
+          "filename": "llama-quantize-impl.dll",
+          "sha256": "9675df4dd1a8083852c03de736f80004991e2bcdad8427d3e94154ba722d0503",
+          "size_bytes": 137216
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama.dll",
+          "filename": "llama.dll",
+          "sha256": "e127a18b6fab93e409cb79917a627c085c858d718ce3f8f77089d7af168557fc",
+          "size_bytes": 3152896
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-cannonlake.dll",
+          "filename": "ggml-cpu-cannonlake.dll",
+          "sha256": "ae816da78b91bb797bc4f42271357e2fd63029ebe501228ab63e96cbd44e5e4c",
+          "size_bytes": 1448448
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-zen4.dll",
+          "filename": "ggml-cpu-zen4.dll",
+          "sha256": "2c5d397f5ecb6cd7b4a1ae42b1e0d73ded28019eaf47092e462fafc1e28fa121",
+          "size_bytes": 1441280
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-skylakex.dll",
+          "filename": "ggml-cpu-skylakex.dll",
+          "sha256": "b396d71ff36b3390b438a69b8a4214d1bf6f07599a1a59c6d98db4bd7db5819f",
+          "size_bytes": 1441792
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-x64.dll",
+          "filename": "ggml-cpu-x64.dll",
+          "sha256": "a490cee64063d6bbbbc8a70aa12fa23d616b45761ee2eb56bb7448a0a2589921",
+          "size_bytes": 924160
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "llama-common.dll",
+          "filename": "llama-common.dll",
+          "sha256": "57f1080a9b7018f5ba16d95862f8cf8a4aae804a5741222297f7f200ed8e6dfe",
+          "size_bytes": 7800320
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-base.dll",
+          "filename": "ggml-base.dll",
+          "sha256": "8e13b43eaa74f9e80b877adedd6e021fa3655db720676b235249f48e0273ecc2",
+          "size_bytes": 796160
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-sapphirerapids.dll",
+          "filename": "ggml-cpu-sapphirerapids.dll",
+          "sha256": "16f5292bf94aede98c2f233092d6859e0efb9ce22fb2bdf6517b296003e488e7",
+          "size_bytes": 1711616
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "ggml-cpu-ivybridge.dll",
+          "filename": "ggml-cpu-ivybridge.dll",
+          "sha256": "36587af7a56bdcef2773196b349abc458f2d57f9b357b1475610ed100a8ba2dc",
+          "size_bytes": 1127424
+        }
+      ]
+    },
+    {
+      "filename": "cudart-llama-bin-win-cuda-13.3-x64.zip",
+      "sha256": "1462a050eb4c684921ba51dcc4cc488a036674c3e73e9945ee705b854808d03e",
+      "size_bytes": 390970417,
+      "members": [
+        {
+          "role": "runtime_library",
+          "member_path": "cublas64_13.dll",
+          "filename": "cublas64_13.dll",
+          "sha256": "f1d500d0cd892f5b8c6b6cdbffd82d0c55d5f5427215668e7ceb55aeeccc1b63",
+          "size_bytes": 51870320
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "cublasLt64_13.dll",
+          "filename": "cublasLt64_13.dll",
+          "sha256": "b592cd016d7673e9cb97716a22b27c4010ee635377a3ba28f37070a9bdb76a68",
+          "size_bytes": 460301424
+        },
+        {
+          "role": "runtime_library",
+          "member_path": "cudart64_13.dll",
+          "filename": "cudart64_13.dll",
+          "sha256": "b00ca6f53699120da815bf3e06e2e4285fae2f201235b883dcbb50eec51e2a2a",
+          "size_bytes": 551024
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 # User Working-Rule Traceability
 
-This checklist maps the latest user requirements to active English documents. It verifies documentary coverage, not runtime compliance by code that has not yet been implemented.
+This checklist maps the latest user requirements to active English documents and implementation gates. Documentary coverage is not substituted for live evidence.
 
 | User requirement | Location and implementation obligation |
 |---|---|
@@ -13,6 +13,7 @@ This checklist maps the latest user requirements to active English documents. It
 | CPU-friendly tests; small smoke training when training applies | Agent rules section 7; tests/CPU_GPU_TEST_PLAN.md; no unnecessary training feature. |
 | Provide GPU smoke scripts | scripts/README.md; actual live output must be reported separately from mocks. |
 | Single-GPU and Multi-GPU support | Agent rules section 8; docs/gpu-execution.md; configuration/CLI changes only. |
+| Entire project supports Windows and Linux | Agent rules section 4; architecture/environment docs; OS-neutral contracts, platform manifests/source builds and Windows/Ubuntu CPU CI. |
 | Dynamic work queues for independent workloads | GPU design and CPU scheduler test cases; do not split coupled scene edits blindly. |
 | DDP/FSDP and sharding for oversized training models | Conditional training policy; DeepSpeed or supported equivalent, not DDP replication alone. |
 | Mandatory virtualenv; no base/global installations | Agent rules section 4; dependencies/environment doc; test interpreter checks. |
@@ -23,7 +24,8 @@ This checklist maps the latest user requirements to active English documents. It
 | Every environment/model/cache/temp/wheel/build/output stays inside the project | Agent rules sections 4 and 6; environment/model-storage/config docs; outside paths and escaping links fail. |
 | Original prompt and generated image required; enhanced prompt optional | Architecture, upstream integration, wire contract and project snapshot; enhanced text cannot add mandatory requirements. |
 | Natural language, tags, JSON, XML and other caption forms | Architecture, upstream integration and N003 prompt envelope; preserve raw input and use safe non-executing parsers. |
-| VLM, embedding and editor as separate project-managed services | N004 and architecture; provider-neutral contracts, project-local service environments/artifacts and explicit GPU lifecycle. |
+| VLM, embedding and editor as separate project-managed services | N004 and architecture; provider-neutral contracts, project-local service environments/artifacts and explicit GPU lifecycle. A service may run on another backend through the same explicit protocol. |
+| Microservices are not localhost-only | Architecture, Qwen/config/upstream docs and external profile; managed-local is loopback, while external Qwen requires explicit HTTPS and an opaque credential without public fallback. |
 | Reference hierarchy/context requires deep research | N003/N004 and retrieval design; typed graph edges, applicability facets, provenance, rights, bindings and QA metrics. |
 | User-selectable `pixel_exact` preservation | Configuration, data model, N003/N004 and verification rules; unsupported strict behavior fails honestly without hidden compositing. |
 | PM preserves state and concise cross-agent context | Agent rules section 13 and tasks/PROJECT_CONTEXT.md; task assignment and mandatory four-part handoff. |

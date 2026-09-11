@@ -34,7 +34,9 @@ Original prompt + generated image + optional enhanced prompt + selections + poli
 
 Boxes in this flow are responsibilities, not necessarily separate models or calls. No segmentation is required for a justified no-op or an authorized global edit. Optional query refinement, instance resolution, placement refinement, and schema repair share a bounded extra-call budget.
 
-The deployment direction is a project-managed monorepo with separate orchestrator, Qwen VLM, SAM 3, embedding and local-editor services. Runtime separation does not permit any service environment, model, cache, temporary tree, wheel, build or output to escape the project root. See [N004](note/N004-service-runtime-and-quality-gates.md).
+The deployment direction is a project-managed monorepo with separate orchestrator, Qwen VLM, SAM 3, embedding and local-editor services. A service may run on another backend/host when it implements the same validated protocol; the orchestrator must use an explicit HTTPS endpoint and opaque project-local credential rather than assume localhost or silently fall back to a public provider. Managed-local development remains loopback-only. Runtime separation does not permit any project-owned service environment, model, cache, temporary tree, wheel, build or output to escape the project root. See [N004](note/N004-service-runtime-and-quality-gates.md).
+
+Windows and Linux are global supported platforms, not a Sprint-specific option. Shared contracts, request payloads and lifecycle semantics are OS-neutral. Native runtime acquisition/build, executable names, permissions and live evidence are platform-specific and must be selected explicitly; Windows evidence never certifies Linux/H200 behavior.
 
 ## Invariants
 
@@ -60,6 +62,9 @@ The deployment direction is a project-managed monorepo with separate orchestrato
 | R18 | Mock, replay, CPU live, GPU live, cloud live and server benchmarks are distinct evidence. |
 | R19 | Cache keys include source, references, policy, prompt and implementation revisions. |
 | R20 | No silent reduction of requirements, references, resolution, or permissions to meet budgets. |
+| R21 | Shared project behavior supports Windows and Linux; platform-native artifacts may never be mixed. |
+| R22 | Managed services unload or stop at zero runnable/in-flight work on success, failure, timeout and cancellation. |
+| R23 | Remote microservice endpoints are explicit HTTPS deployments with credentials and no localhost-only protocol assumption. |
 
 ## Module boundaries
 

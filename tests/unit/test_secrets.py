@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from image_correction.paths import ProjectPaths
-from image_correction.secrets import SecretLoadError, SecretLoader
+from image_correction.secrets import SecretLoader, SecretLoadError
 
 
 @pytest.fixture(autouse=True)
@@ -111,9 +111,7 @@ def test_windows_loader_fails_closed_on_broad_acl(
     monkeypatch.setattr(
         SecretLoader,
         "_read_windows_security",
-        staticmethod(
-            lambda _path: ("O:SYG:SYD:(A;;FA;;;S-1-5-21-9999)", "S-1-5-21-1000")
-        ),
+        staticmethod(lambda _path: ("O:SYG:SYD:(A;;FA;;;S-1-5-21-9999)", "S-1-5-21-1000")),
     )
 
     with pytest.raises(SecretLoadError):

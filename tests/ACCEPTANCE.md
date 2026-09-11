@@ -1,6 +1,6 @@
 # Acceptance Criteria and Release Gates
 
-All cases here are requirements for future testing, not results from this documentation release. Use [CPU/GPU test policy](CPU_GPU_TEST_PLAN.md) and [the report template](TEST_REPORT_TEMPLATE.md).
+These are cumulative release gates. Sprint 2 passes the Qwen image-bearing transport and one minimal no-op AuditPlan gate; the remaining multi-domain/editor/end-to-end cases are future work. Use [CPU/GPU test policy](CPU_GPU_TEST_PLAN.md), [Sprint 2 evidence](SPRINT2_TEST_REPORT.md) and [the report template](TEST_REPORT_TEMPLATE.md).
 
 ## Required functional and capability gates
 
@@ -51,6 +51,8 @@ Models and auxiliary caches default to project-local paths. Explicit valid overr
 GPU-capable scripts support one/multiple GPUs without code changes. Independent workloads use a dynamic queue/worker pool, with CPU tests for scheduling and honest separate live GPU evidence. Oversized-model handling uses an actually supported sharding/offload mechanism or reports a resource limit. Training-specific distributed requirements apply only if training is assigned.
 
 Update research notes/index, implementation notes, README, synchronized AGENTS/CLAUDE and dependencies. Review before commit/push; no Co-Authored-By trailers in new commits; no secrets/weights/unrelated changes in Git. Confirm the destination and actual push outcome.
+
+Shared application behavior must pass Windows and Linux CPU CI. Native runtime/live results remain separate per operating system and accelerator. Managed-local loopback and explicit external service endpoints implement the same application contract; a remote deployment must not weaken authentication, artifact provenance or lifecycle reporting.
 
 ## Quality and performance
 

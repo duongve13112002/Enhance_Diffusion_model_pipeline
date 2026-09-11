@@ -6,8 +6,8 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.service_contracts import (
-    CapabilityEvidence,
     CapabilityDecision,
+    CapabilityEvidence,
     EvidenceStatus,
     ExecutionDescriptor,
     LivenessEvidence,
@@ -40,9 +40,7 @@ def test_ready_service_requires_readiness_evidence() -> None:
         ServiceInfo(
             service_type="sam",
             status=ServiceStatus.READY,
-            runtime=RuntimeDescriptor(
-                name="transformers", version="5.0", build_revision="git-123"
-            ),
+            runtime=RuntimeDescriptor(name="transformers", version="5.0", build_revision="git-123"),
             execution=ExecutionDescriptor(),
             liveness=LivenessEvidence(status=EvidenceStatus.PASSED, probe_revision="probe-v1"),
             readiness=ReadinessEvidence(
@@ -57,9 +55,7 @@ def test_capability_evidence_cannot_replace_readiness_evidence() -> None:
         ServiceInfo(
             service_type="sam",
             status=ServiceStatus.NOT_READY,
-            runtime=RuntimeDescriptor(
-                name="transformers", version="5.0", build_revision="git-123"
-            ),
+            runtime=RuntimeDescriptor(name="transformers", version="5.0", build_revision="git-123"),
             execution=ExecutionDescriptor(),
             liveness=LivenessEvidence(status=EvidenceStatus.PASSED, probe_revision="probe-v1"),
             readiness=ReadinessEvidence(
@@ -129,11 +125,14 @@ def test_request_metadata_requires_timezone_aware_deadline() -> None:
 
 def test_public_capability_names_may_describe_tokens_without_containing_a_secret() -> None:
     info = unconfigured_service_info()
-    assert CapabilityEvidence(
-        capability="token-embedding",
-        status=EvidenceStatus.NOT_EVALUATED,
-        evidence_revision="capability-v1",
-    ).capability == "token-embedding"
+    assert (
+        CapabilityEvidence(
+            capability="token-embedding",
+            status=EvidenceStatus.NOT_EVALUATED,
+            evidence_revision="capability-v1",
+        ).capability
+        == "token-embedding"
+    )
     assert info.models == ()
 
 
@@ -150,9 +149,7 @@ def ready_service_info() -> ServiceInfo:
     return ServiceInfo(
         service_type="segmentation",
         status=ServiceStatus.READY,
-        runtime=RuntimeDescriptor(
-            name="transformers", version="5.0", build_revision="git-123"
-        ),
+        runtime=RuntimeDescriptor(name="transformers", version="5.0", build_revision="git-123"),
         models=(
             ModelDescriptor(
                 logical_id="sam3",
@@ -163,9 +160,7 @@ def ready_service_info() -> ServiceInfo:
             ),
         ),
         execution=ExecutionDescriptor(concurrency_limit=1),
-        liveness=LivenessEvidence(
-            status=EvidenceStatus.PASSED, probe_revision="probe-v1"
-        ),
+        liveness=LivenessEvidence(status=EvidenceStatus.PASSED, probe_revision="probe-v1"),
         readiness=ReadinessEvidence(
             status=EvidenceStatus.PASSED,
             readiness_revision="ready-v1",
@@ -194,19 +189,26 @@ def test_capability_gate_binds_deadline_model_revision_and_evidence() -> None:
         required_capabilities=("text-segmentation",),
     )
 
-    assert evaluate_service_request(
-        request, ready_service_info(), observed_at=now
-    ).decision is CapabilityDecision.SUPPORTED
-    assert evaluate_service_request(
-        request.model_copy(update={"deadline": now}),
-        ready_service_info(),
-        observed_at=now,
-    ).decision is CapabilityDecision.DEADLINE_EXCEEDED
-    assert evaluate_service_request(
-        request.model_copy(update={"required_capabilities": ("box-segmentation",)}),
-        ready_service_info(),
-        observed_at=now,
-    ).decision is CapabilityDecision.UNSUPPORTED
+    assert (
+        evaluate_service_request(request, ready_service_info(), observed_at=now).decision
+        is CapabilityDecision.SUPPORTED
+    )
+    assert (
+        evaluate_service_request(
+            request.model_copy(update={"deadline": now}),
+            ready_service_info(),
+            observed_at=now,
+        ).decision
+        is CapabilityDecision.DEADLINE_EXCEEDED
+    )
+    assert (
+        evaluate_service_request(
+            request.model_copy(update={"required_capabilities": ("box-segmentation",)}),
+            ready_service_info(),
+            observed_at=now,
+        ).decision
+        is CapabilityDecision.UNSUPPORTED
+    )
 
 
 def test_capability_gate_rejects_ambiguous_evidence_and_naive_clock() -> None:
@@ -229,9 +231,7 @@ def test_capability_gate_rejects_ambiguous_evidence_and_naive_clock() -> None:
         deadline="2026-09-11T14:00:00Z",
     )
     with pytest.raises(ValueError, match="timezone"):
-        evaluate_service_request(
-            request, ready_service_info(), observed_at=datetime(2026, 9, 11)
-        )
+        evaluate_service_request(request, ready_service_info(), observed_at=datetime(2026, 9, 11))
 
 
 def test_capability_gate_requires_a_listed_model_to_advertise_capability() -> None:
@@ -257,9 +257,10 @@ def test_capability_gate_requires_a_listed_model_to_advertise_capability() -> No
         required_capabilities=("text-segmentation",),
     )
 
-    assert evaluate_service_request(
-        request, altered, observed_at=now
-    ).decision is CapabilityDecision.UNSUPPORTED
+    assert (
+        evaluate_service_request(request, altered, observed_at=now).decision
+        is CapabilityDecision.UNSUPPORTED
+    )
 
 
 def test_public_contracts_reject_prefixed_secrets_and_type_coercion() -> None:

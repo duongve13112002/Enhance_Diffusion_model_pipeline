@@ -1,5 +1,17 @@
 # Changelog
 
+## Documentation release 0.9: Sprint 2 Qwen vision audit
+
+Implemented strict context-bound AuditPlan validation, deterministic V06 audit/schema-repair rendering, bounded OpenAI-compatible multimodal transport, managed-local and external HTTPS Qwen deployment modes, private raw-response ownership and owned llama.cpp lifecycle.
+
+Pinned the approved Qwen3.5-2B `UD-Q2_K_XL` GGUF and matching F16 projector to an immutable Hugging Face revision with exact sizes/hashes. Added atomic project-local bootstrap, official b10883 Windows CUDA release manifests and a same-commit Windows/Linux source-build path. Added Windows/Ubuntu CPU CI with commit-pinned actions and made dual-platform support a global project rule.
+
+Added explicit artifact verification, two-image vision and full AuditPlan smoke commands. On the Windows/RTX 5070 host, final full-GPU tests distinguished fox/car images and validated a minimal no-op AuditPlan while sampled peak board use stayed near 2.33 GiB; both runs stopped the owned server and returned observed project GPU use to zero. No Hugging Face token or Gemini key was read, and Gemini was not called.
+
+Closed independent security, containment, lifecycle and policy review findings. The final CPU gate passes 305 tests with 2 platform skips and 85.01% branch-aware coverage; Ruff check/format, strict mypy, Flake8, compileall, dependency integrity and offline artifact/wheel verification also pass. Extended semantic tests found omitted negation and missing-object obligations, collapsed multi-obligation prompts and a truncation loop, so this 2-bit VLM is not approved as the sole production requirement planner.
+
+Linux/H200 live execution, broad human-reviewed Qwen accuracy, SAM 3, embeddings, Gemini/local editors and end-to-end correction remain pending and are not implied by this release.
+
 ## Documentation release 0.8: Sprint 1 foundation
 
 Implemented Python package 0.1.0 with wire-schema 0.5 request validation, lossless bounded prompt envelopes for natural language/tags/JSON/XML/opaque content, typed reference/provenance/rights/binding models, deterministic applicability gates and default-deny transfers.

@@ -7,6 +7,7 @@ All local model artifacts default to the project, not the user's home-directory 
 ```text
 <project_root>/models/
   qwen35-2b/
+  llama.cpp/
   sam3/
   embedding/
   editor/
@@ -19,9 +20,9 @@ All local model artifacts default to the project, not the user's home-directory 
 <project_root>/build/
 ```
 
-These are documented defaults, not machine-specific absolute paths. Allow a configurable project model root and explicit per-model path overrides. Distinguish the logical project root from the current working directory; launching from another directory must not relocate model files accidentally.
+These are documented defaults, not machine-specific absolute paths. Qwen and llama.cpp currently use `models/qwen35-2b/` and `models/llama.cpp/<os>-<architecture>-<accelerator>-<release>/`. Allow configurable paths only when they remain under the project root. Distinguish the logical project root from the current working directory; launching from another directory must not relocate model files accidentally.
 
-The root `models/README.md` documents this policy. No model files are bundled in this handoff.
+The root `models/README.md` documents this policy. Model/runtime files are ignored and are never bundled in Git.
 
 ## Resolution algorithm
 
@@ -36,7 +37,7 @@ A default missing-model download is a setup/bootstrap operation with explicit po
 
 ## Artifact sets
 
-Qwen GGUF requires its correct multimodal projector and relevant metadata. SAM 3 Transformers requires its compatible snapshot configuration, processor/tokenizer and weights; a lone native checkpoint is not automatically valid. The embedding model and local editor may each require additional tokenizers, encoders or VAEs. Store every downloaded component under the project defaults unless an explicit user path selects another validated location that still resolves inside the same project root.
+Qwen GGUF requires its correct multimodal projector and relevant metadata. The selected pair is pinned by repository revision, exact filename, size and SHA-256. Windows llama.cpp release archives additionally pin every promoted executable/library member. Linux source builds verify the release tag's commit and write a hash manifest next to the promoted executable. SAM 3 Transformers requires its compatible snapshot configuration, processor/tokenizer and weights; a lone native checkpoint is not automatically valid. The embedding model and local editor may each require additional tokenizers, encoders or VAEs.
 
 A Gemini-hosted model is accessed by configured remote model ID and has no local checkpoint download. Do not invent a local Gemini model folder or confuse it with the local editor requirement.
 

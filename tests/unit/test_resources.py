@@ -35,11 +35,10 @@ def test_sync_context_cleans_up_after_error_and_release_is_idempotent() -> None:
         stop=lambda: events.append("stop"),
     )
 
-    with pytest.raises(RuntimeError):
-        with manager.use("worker") as lease:
-            lease.release()
-            lease.release()
-            raise RuntimeError("work failed")
+    with pytest.raises(RuntimeError), manager.use("worker") as lease:
+        lease.release()
+        lease.release()
+        raise RuntimeError("work failed")
 
     assert events == ["start", "stop"]
     assert manager.snapshot()["worker"] == (ResourceState.STOPPED, 0)

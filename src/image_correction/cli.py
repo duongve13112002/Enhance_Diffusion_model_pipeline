@@ -1,14 +1,42 @@
-"""Read-only command line entrypoints for the Sprint 1 foundation."""
+"""Bounded project-local command line entrypoints."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import platform
 import sys
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
-from .config import ConfigurationError, load_runtime_settings
+from .config import ConfigurationError, ResolvedRuntimeSettings, load_runtime_settings
+from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
+from .model_artifacts import (
+    APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
+    APPROVED_LLAMA_CPP_RELEASE_TAG,
+    APPROVED_LLAMA_CPP_REVISION,
+    AcceleratorRuntime,
+    ArtifactBootstrapError,
+    ArtifactBootstrapper,
+    ArtifactManifestError,
+    ArtifactPlatform,
+    ArtifactVerificationError,
+    DownloadAuthentication,
+    DownloadPolicy,
+    GitHubReleaseDownloader,
+    HuggingFaceHubDownloader,
+    RuntimeArchitecture,
+    RuntimeOperatingSystem,
+    approved_qwen_manifest,
+    load_artifact_manifest,
+)
+from .qwen_service import QwenServiceError
+from .qwen_smoke import (
+    QwenLiveSmokeError,
+    run_qwen_audit_smoke,
+    run_qwen_image_dependence_smoke,
+)
+from .secrets import SecretLoader
 from .service_contracts import unconfigured_service_info
 
 
@@ -19,6 +47,50 @@ def _build_parser() -> argparse.ArgumentParser:
     doctor = subparsers.add_parser("doctor", help="Validate the foundation environment and paths")
     doctor.add_argument("--project-root", type=Path, default=Path.cwd())
     doctor.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
+    bootstrap = subparsers.add_parser(
+        "qwen-bootstrap",
+        help="Verify or explicitly acquire the pinned Qwen and llama.cpp artifacts",
+    )
+    bootstrap.add_argument("--project-root", type=Path, default=Path.cwd())
+    bootstrap.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    bootstrap.add_argument(
+        "--download",
+        action="store_true",
+        help="Permit network acquisition only when the selected config also permits it",
+    )
+    bootstrap.add_argument(
+        "--use-hf-token",
+        action="store_true",
+        help="Load the configured Hugging Face token only if a model download is required",
+    )
+    bootstrap.add_argument("--build-jobs", type=int, default=2)
+    bootstrap.add_argument(
+        "--cuda-architecture",
+        action="append",
+        default=[],
+        help="CMake CUDA architecture for a source build; repeat for multiple targets",
+    )
+
+    smoke = subparsers.add_parser(
+        "qwen-live-smoke",
+        help="Run bounded real inference on distinct fox and car PNG inputs",
+    )
+    smoke.add_argument("--project-root", type=Path, default=Path.cwd())
+    smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    smoke.add_argument("--fox-image", type=Path, required=True)
+    smoke.add_argument("--car-image", type=Path, required=True)
+    smoke.add_argument("--output-dir", type=Path, required=True)
+
+    audit_smoke = subparsers.add_parser(
+        "qwen-audit-smoke",
+        help="Run one real V06 AuditPlan no-op validation",
+    )
+    audit_smoke.add_argument("--project-root", type=Path, default=Path.cwd())
+    audit_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    audit_smoke.add_argument("--source-image", type=Path, required=True)
+    audit_smoke.add_argument("--original-prompt", required=True)
+    audit_smoke.add_argument("--output-dir", type=Path, required=True)
 
     subparsers.add_parser("service-info", help="Print the truthful unconfigured service contract")
     return parser
@@ -54,12 +126,243 @@ def _doctor(project_root: Path, config_path: Path) -> int:
     return 0
 
 
+def _require_project_environment(resolved: ResolvedRuntimeSettings) -> None:
+    paths = resolved.project_paths
+    environment = Path(sys.prefix).resolve()
+    expected = paths.resolve(".venv", approved_directories={".venv"}, require_exists=True)
+    if environment != expected:
+        raise ConfigurationError("command must run from the project virtual environment")
+
+
+def _target_platform(resolved: ResolvedRuntimeSettings) -> ArtifactPlatform:
+    vision = resolved.settings.vision
+    if (
+        vision.runtime_os is None
+        or vision.runtime_architecture is None
+        or vision.runtime_accelerator is None
+    ):
+        raise ConfigurationError("managed runtime platform is incomplete")
+    return ArtifactPlatform(
+        RuntimeOperatingSystem(vision.runtime_os),
+        RuntimeArchitecture(vision.runtime_architecture),
+        AcceleratorRuntime(vision.runtime_accelerator),
+    )
+
+
+def _qwen_bootstrap(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        vision = resolved.settings.vision
+        setup = resolved.settings.model_setup
+        if vision.deployment_mode != "managed_local":
+            raise ConfigurationError("external Qwen services do not own local artifacts")
+        if args.download and not (setup.download_missing and setup.allow_network):
+            raise ConfigurationError("selected config does not authorize artifact download")
+        if args.use_hf_token and not args.download:
+            raise ConfigurationError("Hugging Face token use requires explicit download mode")
+
+        qwen_manifest = approved_qwen_manifest()
+        configured_qwen = (
+            vision.artifact_repository,
+            vision.artifact_revision,
+            vision.gguf_filename,
+            vision.gguf_sha256,
+            vision.mmproj_filename,
+            vision.mmproj_sha256,
+        )
+        expected_qwen = (
+            qwen_manifest.repository,
+            qwen_manifest.revision,
+            qwen_manifest.files[0].filename,
+            qwen_manifest.files[0].sha256,
+            qwen_manifest.files[1].filename,
+            qwen_manifest.files[1].sha256,
+        )
+        if configured_qwen != expected_qwen:
+            raise ConfigurationError("Qwen config does not match the approved immutable pair")
+
+        authentication = (
+            DownloadAuthentication.TOKEN if args.use_hf_token else DownloadAuthentication.ANONYMOUS
+        )
+        policy = DownloadPolicy(
+            enabled=bool(args.download),
+            authentication=authentication,
+            token_path=setup.hf_token_file if args.use_hf_token else None,
+        )
+        qwen = ArtifactBootstrapper(
+            resolved.project_paths,
+            HuggingFaceHubDownloader(),
+            policy=policy,
+            secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
+        ).ensure(qwen_manifest)
+
+        target = _target_platform(resolved)
+        if vision.runtime_revision != APPROVED_LLAMA_CPP_REVISION:
+            raise ConfigurationError("llama.cpp revision does not match the approved pin")
+        if vision.runtime_release != APPROVED_LLAMA_CPP_RELEASE_TAG:
+            raise ConfigurationError("llama.cpp release does not match the approved pin")
+        if vision.runtime_distribution == "release_archive":
+            if vision.runtime_artifact_manifest_path is None:
+                raise ConfigurationError("runtime release manifest is missing")
+            runtime_manifest = load_artifact_manifest(
+                resolved.project_paths,
+                vision.runtime_artifact_manifest_path,
+            )
+            platform_key = (
+                target.operating_system.value,
+                target.architecture.value,
+                target.accelerator.value,
+            )
+            approved_manifest_digest = APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256.get(platform_key)
+            if (
+                approved_manifest_digest is None
+                or runtime_manifest.sha256 != approved_manifest_digest
+            ):
+                raise ConfigurationError(
+                    "runtime release manifest does not match an approved platform pin"
+                )
+            verified_runtime = ArtifactBootstrapper(
+                resolved.project_paths,
+                GitHubReleaseDownloader(vision.runtime_release),
+                policy=DownloadPolicy(enabled=bool(args.download)),
+                target_platform=target,
+            ).ensure(runtime_manifest)
+            runtime_evidence = {
+                "mode": "release_archive",
+                "manifest_sha256": verified_runtime.manifest_sha256,
+                "acquired": verified_runtime.downloaded,
+            }
+        elif vision.runtime_distribution == "source_build":
+            built_runtime = LlamaSourceBuilder(
+                resolved.project_paths,
+                LlamaBuildConfig(
+                    target,
+                    allow_network=bool(args.download),
+                    parallel_jobs=args.build_jobs,
+                    cuda_architectures=tuple(args.cuda_architecture),
+                ),
+            ).build()
+            runtime_evidence = {
+                "mode": "source_build",
+                "manifest_sha256": built_runtime.manifest.sha256,
+                "acquired": not built_runtime.reused,
+            }
+        else:
+            raise ConfigurationError("runtime distribution is invalid")
+    except (
+        ArtifactBootstrapError,
+        ArtifactManifestError,
+        ArtifactVerificationError,
+        ConfigurationError,
+        LlamaBuildError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "artifact_setup"}))
+        return 2
+
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "profile": resolved.settings.profile,
+                "host_os": platform.system().casefold(),
+                "qwen": {
+                    "manifest_sha256": qwen.manifest_sha256,
+                    "acquired": qwen.downloaded,
+                },
+                "runtime": runtime_evidence,
+                "credential_mode": authentication.value,
+                "secrets_exposed": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _qwen_live_smoke(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        result = run_qwen_image_dependence_smoke(
+            resolved,
+            fox_image=args.fox_image,
+            car_image=args.car_image,
+            output_directory=args.output_dir,
+        )
+    except (
+        ConfigurationError,
+        OSError,
+        QwenLiveSmokeError,
+        QwenServiceError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "qwen_live_smoke"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "gpu_live",
+                "startup_seconds": round(result.startup_seconds, 3),
+                "inference_seconds": [round(value, 3) for value in result.inference_seconds],
+                "subjects": [item.subject for item in result.observations],
+                "service_stopped": result.service_stopped,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
+def _qwen_audit_smoke(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        result = run_qwen_audit_smoke(
+            resolved,
+            source_image=args.source_image,
+            original_prompt=args.original_prompt,
+            output_directory=args.output_dir,
+        )
+    except (
+        ConfigurationError,
+        OSError,
+        QwenLiveSmokeError,
+        QwenServiceError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "qwen_audit_smoke"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "gpu_live",
+                "recommendation": result.recommendation,
+                "requirement_count": result.requirement_count,
+                "service_stopped": result.service_stopped,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
     if args.command == "doctor":
         return _doctor(args.project_root, args.config)
+    if args.command == "qwen-bootstrap":
+        return _qwen_bootstrap(args)
+    if args.command == "qwen-live-smoke":
+        return _qwen_live_smoke(args)
+    if args.command == "qwen-audit-smoke":
+        return _qwen_audit_smoke(args)
     if args.command == "service-info":
         print(unconfigured_service_info().model_dump_json())
         return 0

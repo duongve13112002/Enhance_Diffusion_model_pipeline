@@ -676,5 +676,5 @@
     }
   ],
   "new_requirement_map": "tasks/USER_RULES_TRACEABILITY.md",
-  "no_application_implementation": true
+  "no_application_implementation": false
 }

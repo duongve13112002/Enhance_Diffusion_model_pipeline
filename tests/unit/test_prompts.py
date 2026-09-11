@@ -46,9 +46,7 @@ def test_enhanced_prompt_is_marked_non_authoritative() -> None:
 
     assert envelope.authoritative is False
     with pytest.raises(ValidationError):
-        PromptEnvelope.model_validate(
-            {**envelope.model_dump(), "authoritative": True}
-        )
+        PromptEnvelope.model_validate({**envelope.model_dump(), "authoritative": True})
 
 
 def test_prompt_validation_errors_hide_raw_input() -> None:
@@ -166,11 +164,7 @@ def test_xml_is_parsed_without_network_capable_objects() -> None:
 
 def test_xml_dtd_and_entities_are_disabled_with_redacted_diagnostic() -> None:
     secret_fragment = "private-entity-value"
-    raw = (
-        '<!DOCTYPE scene [<!ENTITY leak "'
-        + secret_fragment
-        + '">]><scene>&leak;</scene>'
-    )
+    raw = '<!DOCTYPE scene [<!ENTITY leak "' + secret_fragment + '">]><scene>&leak;</scene>'
     envelope = build_prompt_envelope(
         prompt_id="xml-unsafe",
         role=PromptRole.ORIGINAL,
@@ -187,8 +181,7 @@ def test_xml_dtd_and_entities_are_disabled_with_redacted_diagnostic() -> None:
         prompt_id="xml-external",
         role=PromptRole.ORIGINAL,
         raw_content=(
-            '<!DOCTYPE scene SYSTEM "https://example.invalid/private.dtd">'
-            "<scene>tower</scene>"
+            '<!DOCTYPE scene SYSTEM "https://example.invalid/private.dtd"><scene>tower</scene>'
         ),
         declared_format=PromptFormat.XML,
     )
@@ -233,9 +226,7 @@ def test_parsed_prompt_content_is_deeply_immutable_and_serializable() -> None:
         envelope.parsed_content["new"] = True  # type: ignore[index]
     with pytest.raises(TypeError):
         envelope.parsed_content["items"][0]["new"] = True  # type: ignore[index]
-    assert envelope.model_dump(mode="json")["parsed_content"] == {
-        "items": [{"name": "lake"}]
-    }
+    assert envelope.model_dump(mode="json")["parsed_content"] == {"items": [{"name": "lake"}]}
 
 
 def test_prompt_limits_reject_type_coercion() -> None:

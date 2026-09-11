@@ -138,9 +138,7 @@ def test_artifact_registry_binds_output_path_and_owner_without_overwrite() -> No
     )
     registry = ArtifactRegistry()
     registry.register(artifact)
-    result = CorrectionResult(
-        job_id="job-1", state=JobState.COMPLETED, artifacts=(artifact,)
-    )
+    result = CorrectionResult(job_id="job-1", state=JobState.COMPLETED, artifacts=(artifact,))
 
     assert result.artifacts == (artifact,)
     assert registry.for_job("job-1") == (artifact,)

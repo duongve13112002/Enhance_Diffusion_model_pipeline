@@ -106,6 +106,24 @@ Use: Source/reference/mask routing; not model-quality evidence.
 
 Use: Backbone/resolution settings; not a substitute for memory measurement.
 
+## S18: llama.cpp build documentation
+
+`https://github.com/ggml-org/llama.cpp/blob/master/docs/build.md`
+
+Use: Official CMake and CUDA source-build options. Production builds still pin a commit rather than consuming the moving branch.
+
+## S19: llama.cpp Qwen3.5 CUDA/M-RoPE issue
+
+`https://github.com/ggml-org/llama.cpp/issues/25717`
+
+Use: Upstream reproduction evidence for CUDA failures around Qwen3.5 multimodal position handling. The report supports a hypothesis and regression gate; it does not prove an identical root cause on every device.
+
+## S20: llama.cpp multimodal projector fit issue
+
+`https://github.com/ggml-org/llama.cpp/issues/19980`
+
+Use: Projector memory-accounting risk and the documented `--no-mmproj-offload` workaround when GPU placement does not fit or remains unstable.
+
 ## Research maintenance
 
 Create focused notes when an interface, license, artifact set, device constraint or runtime behavior matters to an implementation decision. Add each note to [the note manager](note/README.md), record its purpose and usage, and link consequential decisions in [implementation-notes.md](../implementation-notes.md). Distinguish inspected documentation, source inspection, mocked contracts and actual live execution.

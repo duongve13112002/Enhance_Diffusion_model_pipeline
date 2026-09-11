@@ -1,0 +1,102 @@
+name: CPU contract tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }} / Python 3.12
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    env:
+      PIP_REQUIRE_VIRTUALENV: "1"
+      PYTHONNOUSERSITE: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Create isolated project environment
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path .cache/pip,.tmp,wheelhouse,build | Out-Null
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          python -m venv .venv
+      - name: Install project-local dependencies
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -m pip install --only-binary=:all: -r requirements-dev.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip install --no-build-isolation -e .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run Flake8
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -m flake8 src tests
+          exit $LASTEXITCODE
+      - name: Run Ruff
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -m ruff check src tests scripts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m ruff format --check src tests scripts
+          exit $LASTEXITCODE
+      - name: Run mypy
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:MYPY_CACHE_DIR = (Resolve-Path .cache).Path + "/mypy"
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -m mypy
+          exit $LASTEXITCODE
+      - name: Run CPU tests and coverage
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -m pytest -q --cov=image_correction --cov-report=term-missing
+          exit $LASTEXITCODE
+      - name: Compile Python sources
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -m compileall -q src tests
+          exit $LASTEXITCODE
+      - name: Verify synchronized agent rules
+        shell: pwsh
+        run: |
+          $env:TEMP = (Resolve-Path .tmp).Path
+          $env:TMP = $env:TEMP
+          $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
+          & $python -c "from pathlib import Path; assert Path('AGENTS.md').read_bytes() == Path('CLAUDE.md').read_bytes()"
+          exit $LASTEXITCODE

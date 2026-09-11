@@ -15,8 +15,8 @@ from image_correction.references import (
     EdgeType,
     GateName,
     GateState,
-    ReferenceBindingCandidate,
     ReferenceAssertion,
+    ReferenceBindingCandidate,
     ReferenceEdge,
     ReferenceRole,
     RightsAction,
@@ -25,7 +25,6 @@ from image_correction.references import (
     TransferPolicy,
     evaluate_reference_binding,
 )
-
 
 SHA = "b" * 64
 
@@ -130,9 +129,7 @@ def test_high_similarity_cannot_override_a_hard_applicability_conflict() -> None
 
 
 def test_unknown_mandatory_fact_and_missing_gate_require_review() -> None:
-    unknown_gates = replace_gate(
-        all_pass_gates(), GateName.VERSION_TIME_MATCH, GateState.UNKNOWN
-    )
+    unknown_gates = replace_gate(all_pass_gates(), GateName.VERSION_TIME_MATCH, GateState.UNKNOWN)
     unknown_result = evaluate_reference_binding(
         candidate(applicability_gates=unknown_gates),
         rights(use_as_editor_input=RightsDecision.GRANTED),
@@ -255,7 +252,8 @@ def test_reference_role_has_bounded_binding_authority() -> None:
 
 
 def test_duplicate_gate_names_are_rejected() -> None:
-    duplicated = all_pass_gates() + (
+    duplicated = (
+        *all_pass_gates(),
         ApplicabilityGate(name=GateName.APPROVED_SOURCE, state=GateState.PASS),
     )
     with pytest.raises(ValidationError):

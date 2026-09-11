@@ -1,7 +1,7 @@
 # Model Artifacts
 
-This directory is the default model root for the future implementation. It contains no weights in this handoff.
+This directory is the default model/runtime root. Only this policy file is tracked; local weights, native binaries and provenance markers remain ignored.
 
-Use project-local subdirectories for Qwen GGUF and projector, SAM 3 Transformers, embedding models and the local editor's components. Explicit per-model configuration can point elsewhere. Without an override, download supported missing models here only when setup policy and permissions allow it; otherwise report an actionable error.
+Sprint 2 uses `qwen35-2b/` for the selected GGUF/projector and `llama.cpp/<os>-<architecture>-<accelerator>-<release>/` for the native server. Later services use project-local subdirectories for SAM 3 Transformers, embeddings and local-editor components. An explicit path is valid only when it still resolves inside this repository. Download/build missing artifacts only through the gated Python bootstrap; normal inference never downloads.
 
 Do not commit checkpoints, tokenizers bundled with restricted/private models, caches or credentials. Record sources and revisions in metadata, not by committing multi-gigabyte binaries. Follow [the full storage policy](../docs/model-storage.md).

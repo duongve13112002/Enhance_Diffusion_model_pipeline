@@ -17,17 +17,16 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
-    ValidationError,
     StrictBool,
     StrictInt,
     StringConstraints,
+    ValidationError,
     field_serializer,
     model_validator,
 )
 
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
-
 
 PARSER_REVISION = "prompt-envelope-v1"
 
@@ -99,7 +98,7 @@ class XmlNode(BaseModel):
     children: tuple[XmlNode, ...] = ()
 
     @model_validator(mode="after")
-    def freeze_attributes(self) -> "XmlNode":
+    def freeze_attributes(self) -> XmlNode:
         object.__setattr__(self, "attributes", deep_freeze(self.attributes))
         return self
 
@@ -251,25 +250,37 @@ def _parse_json(
     limits: PromptParseLimits,
 ) -> tuple[Any, list[SourceLocator], PromptDiagnostic | None]:
     if _json_nesting_exceeds(raw_content, limits.max_nesting):
-        return None, [], PromptDiagnostic(
-            code="json_limit_exceeded",
-            message="JSON nesting exceeds the configured safe limit.",
+        return (
+            None,
+            [],
+            PromptDiagnostic(
+                code="json_limit_exceeded",
+                message="JSON nesting exceeds the configured safe limit.",
+            ),
         )
     try:
         value = json.loads(raw_content, parse_constant=_reject_json_constant)
         if _contains_non_finite_number(value):
             raise ValueError("non-finite JSON number")
     except (json.JSONDecodeError, RecursionError, ValueError):
-        return None, [], PromptDiagnostic(
-            code="json_malformed",
-            message="Declared JSON could not be parsed safely.",
+        return (
+            None,
+            [],
+            PromptDiagnostic(
+                code="json_malformed",
+                message="Declared JSON could not be parsed safely.",
+            ),
         )
 
     locators = _json_locators(value, limits.max_nodes)
     if locators is None:
-        return None, [], PromptDiagnostic(
-            code="json_limit_exceeded",
-            message="JSON structure exceeds the configured safe limits.",
+        return (
+            None,
+            [],
+            PromptDiagnostic(
+                code="json_limit_exceeded",
+                message="JSON structure exceeds the configured safe limits.",
+            ),
         )
     return value, locators, None
 
@@ -354,9 +365,13 @@ def _parse_xml(
             forbid_external=True,
         )
     except (DefusedXmlException, ParseError, ValueError):
-        return None, [], PromptDiagnostic(
-            code="xml_unsafe_or_malformed",
-            message="Declared XML was malformed or used a disabled XML feature.",
+        return (
+            None,
+            [],
+            PromptDiagnostic(
+                code="xml_unsafe_or_malformed",
+                message="Declared XML was malformed or used a disabled XML feature.",
+            ),
         )
 
     stack: list[tuple[Any, int, str]] = [(root, 1, f"/{root.tag}[1]")]
@@ -366,14 +381,22 @@ def _parse_xml(
         element, depth, xpath = stack.pop()
         nodes += 1
         if depth > limits.max_nesting or nodes > limits.max_nodes:
-            return None, [], PromptDiagnostic(
-                code="xml_limit_exceeded",
-                message="XML structure exceeds the configured safe limits.",
+            return (
+                None,
+                [],
+                PromptDiagnostic(
+                    code="xml_limit_exceeded",
+                    message="XML structure exceeds the configured safe limits.",
+                ),
             )
         if len(xpath) > 2_048 or len(element.tag) > 1_024:
-            return None, [], PromptDiagnostic(
-                code="xml_limit_exceeded",
-                message="XML structure exceeds the configured safe limits.",
+            return (
+                None,
+                [],
+                PromptDiagnostic(
+                    code="xml_limit_exceeded",
+                    message="XML structure exceeds the configured safe limits.",
+                ),
             )
         locators.append(SourceLocator(locator=xpath))
         sibling_counts: dict[str, int] = {}
@@ -386,9 +409,13 @@ def _parse_xml(
     try:
         parsed = _xml_node(root)
     except (RecursionError, ValidationError):
-        return None, [], PromptDiagnostic(
-            code="xml_limit_exceeded",
-            message="XML structure exceeds the configured safe limits.",
+        return (
+            None,
+            [],
+            PromptDiagnostic(
+                code="xml_limit_exceeded",
+                message="XML structure exceeds the configured safe limits.",
+            ),
         )
     return parsed, locators, None
 
@@ -420,9 +447,13 @@ def _parse_tags(
         tokens.append(token)
         locators.append(SourceLocator(locator=f"tag[{len(tokens)}]", start=start, end=end))
         if len(tokens) > limits.max_nodes:
-            return None, [], PromptDiagnostic(
-                code="tags_limit_exceeded",
-                message="Tag count exceeds the configured safe limit.",
+            return (
+                None,
+                [],
+                PromptDiagnostic(
+                    code="tags_limit_exceeded",
+                    message="Tag count exceeds the configured safe limit.",
+                ),
             )
     return tokens, locators, None
 

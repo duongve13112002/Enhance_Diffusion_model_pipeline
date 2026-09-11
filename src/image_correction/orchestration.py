@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import PurePosixPath
-import re
 from threading import RLock
-
+from typing import ClassVar
 
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
@@ -176,9 +176,7 @@ class CorrectionResult:
             not isinstance(artifact, ArtifactRecord) for artifact in self.artifacts
         ):
             raise ArtifactRegistrationError("result artifacts must be immutable records")
-        if not isinstance(self.job_id, str) or not _IDENTIFIER_PATTERN.fullmatch(
-            self.job_id
-        ):
+        if not isinstance(self.job_id, str) or not _IDENTIFIER_PATTERN.fullmatch(self.job_id):
             raise ValueError("result job_id is invalid")
         if not self.state.is_terminal:
             raise ValueError("correction result requires a terminal state")
@@ -208,9 +206,7 @@ class ArtifactRegistry:
 
     def for_job(self, job_id: str) -> tuple[ArtifactRecord, ...]:
         with self._lock:
-            return tuple(
-                item for item in self._records.values() if item.owner_job_id == job_id
-            )
+            return tuple(item for item in self._records.values() if item.owner_job_id == job_id)
 
 
 def _validate_reason_code(reason: str | None) -> None:
@@ -223,7 +219,7 @@ def _validate_reason_code(reason: str | None) -> None:
 class JobStateMachine:
     """Validate legal state changes independently of backend implementation."""
 
-    _ALLOWED_TRANSITIONS: dict[JobState, frozenset[JobState]] = {
+    _ALLOWED_TRANSITIONS: ClassVar[dict[JobState, frozenset[JobState]]] = {
         JobState.CREATED: frozenset(
             {
                 JobState.QUEUED,
@@ -344,9 +340,7 @@ class InMemoryJobQueue:
             if self._active_job_id is not None or not self._pending:
                 return None
             job_id = self._pending.popleft()
-            record = self._state_machine.transition(
-                self._records[job_id], JobState.RUNNING
-            )
+            record = self._state_machine.transition(self._records[job_id], JobState.RUNNING)
             self._records[job_id] = record
             self._active_job_id = job_id
             return record

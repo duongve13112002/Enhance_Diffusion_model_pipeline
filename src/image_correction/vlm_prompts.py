@@ -1,0 +1,316 @@
+"""Deterministic rendering for the approved V06 local-VLM prompts."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, ClassVar
+
+from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.paths import resolve_project_root
+
+PROMPT_REVISION = "V06"
+_VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
+_FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
+_IMAGE_LABEL_PATTERN = re.compile(
+    r"^(?:SOURCE|CANDIDATE|REFERENCE:[A-Za-z0-9][A-Za-z0-9._:-]*|"
+    r"REGION_PREVIEW:[A-Za-z0-9][A-Za-z0-9._:-]*)$"
+)
+_REGISTRY_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+
+
+class VlmPromptError(ValueError):
+    """Raised when an approved prompt cannot be loaded or rendered safely."""
+
+
+@dataclass(frozen=True, slots=True)
+class PromptBudget:
+    """Finite UTF-8 bounds for one rendered prompt."""
+
+    max_system_bytes: int = 32_768
+    max_user_bytes: int = 262_144
+    max_total_bytes: int = 294_912
+
+    def __post_init__(self) -> None:
+        values = (self.max_system_bytes, self.max_user_bytes, self.max_total_bytes)
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0 for value in values
+        ):
+            raise VlmPromptError("prompt byte budgets must be positive integers")
+        if self.max_total_bytes < max(self.max_system_bytes, self.max_user_bytes):
+            raise VlmPromptError("total prompt budget cannot be smaller than a component budget")
+
+
+@dataclass(frozen=True, slots=True)
+class PromptTemplateProvenance:
+    """Identity and content hash for one approved prompt source file."""
+
+    prompt_id: str
+    revision: str
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class ImageManifestEntry:
+    """Registry-owned image metadata, excluding filesystem locations."""
+
+    label: str
+    image_id: str
+    sha256: str
+    width: int
+    height: int
+    crop_mapping: Mapping[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        if not _IMAGE_LABEL_PATTERN.fullmatch(self.label):
+            raise VlmPromptError("image label is not permitted by the V06 registry")
+        if not _REGISTRY_ID_PATTERN.fullmatch(self.image_id):
+            raise VlmPromptError("image identifier is invalid")
+        if not _SHA256_PATTERN.fullmatch(self.sha256):
+            raise VlmPromptError("image sha256 must be a lowercase hexadecimal digest")
+        if any(
+            isinstance(value, bool) or not isinstance(value, int) or value <= 0
+            for value in (self.width, self.height)
+        ):
+            raise VlmPromptError("image dimensions must be positive integers")
+        if self.crop_mapping is not None:
+            _canonical_json(self.crop_mapping)
+            object.__setattr__(self, "crop_mapping", deep_freeze(self.crop_mapping))
+
+    def as_json_value(self, order: int) -> dict[str, Any]:
+        """Return the deterministic public manifest representation."""
+
+        return {
+            "order": order,
+            "label": self.label,
+            "image_id": self.image_id,
+            "sha256": self.sha256,
+            "dimensions": {"width": self.width, "height": self.height},
+            "crop_mapping": deep_thaw(self.crop_mapping),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class RenderedVlmPrompt:
+    """A bounded prompt plus its ordered image and template provenance."""
+
+    stage: str
+    system_text: str
+    user_text: str
+    images: tuple[ImageManifestEntry, ...]
+    templates: tuple[PromptTemplateProvenance, ...]
+    system_utf8_bytes: int
+    user_utf8_bytes: int
+
+    @property
+    def total_utf8_bytes(self) -> int:
+        return self.system_utf8_bytes + self.user_utf8_bytes
+
+
+@dataclass(frozen=True, slots=True)
+class _LoadedTemplate:
+    provenance: PromptTemplateProvenance
+    blocks: tuple[str, ...]
+
+
+class VlmPromptRenderer:
+    """Load only repository-approved V06 templates and render them canonically."""
+
+    _APPROVED_FILES: ClassVar[dict[str, tuple[str, Path, int]]] = {
+        "base": ("VLM_BASE_V06", Path("prompts/vlm/base.md"), 1),
+        "audit_plan": ("AUDIT_PLAN_V06", Path("prompts/vlm/audit-plan.md"), 2),
+        "schema_repair": ("SCHEMA_REPAIR_V06", Path("prompts/vlm/schema-repair.md"), 1),
+    }
+
+    def __init__(self, project_root: str | Path, *, budget: PromptBudget | None = None) -> None:
+        self._root = resolve_project_root(project_root)
+        self._budget = budget or PromptBudget()
+        self._templates = {name: self._load_approved(name) for name in self._APPROVED_FILES}
+
+    def render_audit(
+        self,
+        *,
+        original_prompt: str,
+        source_metadata: Mapping[str, Any],
+        user_selections: Mapping[str, Any],
+        knowledge_candidates: Sequence[Mapping[str, Any]],
+        images: Sequence[ImageManifestEntry],
+        policy_summary: Mapping[str, Any],
+        audit_plan_json_schema: Mapping[str, Any],
+        enhanced_prompt: str | None = None,
+        reference_requirement_scope: Mapping[str, Any] | None = None,
+    ) -> RenderedVlmPrompt:
+        """Render the audit stage without normalizing the authoritative prompt."""
+
+        if not original_prompt or not original_prompt.strip():
+            raise VlmPromptError("the authoritative original prompt is required")
+        ordered_images = self._validate_image_order(images, require_source=True)
+        if any(not entry.label.startswith("REFERENCE:") for entry in ordered_images[1:]):
+            raise VlmPromptError("audit images after SOURCE must be approved references")
+        manifest = [entry.as_json_value(index) for index, entry in enumerate(ordered_images)]
+        audit = self._templates["audit_plan"]
+        user_text = _render(
+            audit.blocks[1],
+            {
+                "ORIGINAL_PROMPT": _canonical_json(original_prompt),
+                "ENHANCED_PROMPT_CONTEXT_JSON": _canonical_json(enhanced_prompt),
+                "SOURCE_METADATA_JSON": _canonical_json(source_metadata),
+                "USER_SELECTIONS_JSON": _canonical_json(user_selections),
+                "KNOWLEDGE_CANDIDATES_JSON": _canonical_json(knowledge_candidates),
+                "REFERENCE_IMAGE_MANIFEST_JSON": _canonical_json(manifest),
+                "REFERENCE_REQUIREMENT_SCOPE_JSON": _canonical_json(
+                    reference_requirement_scope or {}
+                ),
+                "POLICY_SUMMARY_JSON": _canonical_json(policy_summary),
+                "AUDIT_PLAN_JSON_SCHEMA": _canonical_json(audit_plan_json_schema),
+            },
+        )
+        base = self._templates["base"]
+        system_text = f"{base.blocks[0]}\n\n{audit.blocks[0]}"
+        return self._bounded(
+            stage="audit_plan",
+            system_text=system_text,
+            user_text=user_text,
+            images=ordered_images,
+            templates=(base.provenance, audit.provenance),
+        )
+
+    def render_schema_repair(
+        self,
+        *,
+        stage_name: str,
+        expected_schema: Mapping[str, Any],
+        validation_errors: Sequence[Mapping[str, Any]],
+        previous_output: str,
+    ) -> RenderedVlmPrompt:
+        """Render one structure-only repair request with the old output as JSON data."""
+
+        if not stage_name or not _REGISTRY_ID_PATTERN.fullmatch(stage_name):
+            raise VlmPromptError("repair stage name is invalid")
+        repair = self._templates["schema_repair"]
+        user_text = _render(
+            repair.blocks[0],
+            {
+                "STAGE_NAME": _canonical_json(stage_name),
+                "EXPECTED_SCHEMA_JSON": _canonical_json(expected_schema),
+                "VALIDATION_ERRORS_JSON": _canonical_json(validation_errors),
+                "PREVIOUS_OUTPUT_JSON_STRING": _canonical_json(previous_output),
+            },
+        )
+        base = self._templates["base"]
+        return self._bounded(
+            stage="schema_repair",
+            system_text=base.blocks[0],
+            user_text=user_text,
+            images=(),
+            templates=(base.provenance, repair.provenance),
+        )
+
+    def _load_approved(self, name: str) -> _LoadedTemplate:
+        try:
+            prompt_id, relative_path, expected_blocks = self._APPROVED_FILES[name]
+        except KeyError as error:
+            raise VlmPromptError("prompt template is not approved") from error
+        path = (self._root / relative_path).resolve(strict=True)
+        approved_parent = (self._root / "prompts" / "vlm").resolve(strict=True)
+        if path.parent != approved_parent or path.name != relative_path.name:
+            raise VlmPromptError("approved prompt path does not resolve to its registry location")
+        raw = path.read_bytes()
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise VlmPromptError("approved prompt template is not UTF-8") from error
+        if not text.startswith(f"# {prompt_id}"):
+            raise VlmPromptError("approved prompt identifier does not match its file")
+        blocks = tuple(block.replace("\r\n", "\n") for block in _FENCE_PATTERN.findall(text))
+        if len(blocks) != expected_blocks:
+            raise VlmPromptError("approved prompt template has an unexpected structure")
+        return _LoadedTemplate(
+            provenance=PromptTemplateProvenance(
+                prompt_id=prompt_id,
+                revision=PROMPT_REVISION,
+                sha256=hashlib.sha256(raw).hexdigest(),
+            ),
+            blocks=blocks,
+        )
+
+    @staticmethod
+    def _validate_image_order(
+        images: Sequence[ImageManifestEntry], *, require_source: bool
+    ) -> tuple[ImageManifestEntry, ...]:
+        ordered = tuple(images)
+        if require_source and (not ordered or ordered[0].label != "SOURCE"):
+            raise VlmPromptError("SOURCE must be the first image in the manifest")
+        labels = [entry.label for entry in ordered]
+        image_ids = [entry.image_id for entry in ordered]
+        if len(labels) != len(set(labels)) or len(image_ids) != len(set(image_ids)):
+            raise VlmPromptError("image manifest labels and identifiers must be unique")
+        if any(entry.label == "SOURCE" for entry in ordered[1:]):
+            raise VlmPromptError("image manifest may contain only one SOURCE")
+        return ordered
+
+    def _bounded(
+        self,
+        *,
+        stage: str,
+        system_text: str,
+        user_text: str,
+        images: tuple[ImageManifestEntry, ...],
+        templates: tuple[PromptTemplateProvenance, ...],
+    ) -> RenderedVlmPrompt:
+        system_bytes = len(system_text.encode("utf-8"))
+        user_bytes = len(user_text.encode("utf-8"))
+        if system_bytes > self._budget.max_system_bytes:
+            raise VlmPromptError("rendered system prompt exceeds its UTF-8 budget")
+        if user_bytes > self._budget.max_user_bytes:
+            raise VlmPromptError("rendered user prompt exceeds its UTF-8 budget")
+        if system_bytes + user_bytes > self._budget.max_total_bytes:
+            raise VlmPromptError("rendered prompt exceeds its total UTF-8 budget")
+        return RenderedVlmPrompt(
+            stage=stage,
+            system_text=system_text,
+            user_text=user_text,
+            images=images,
+            templates=templates,
+            system_utf8_bytes=system_bytes,
+            user_utf8_bytes=user_bytes,
+        )
+
+
+def _render(template: str, values: Mapping[str, str]) -> str:
+    expected = set(_VARIABLE_PATTERN.findall(template))
+    supplied = set(values)
+    if expected != supplied:
+        raise VlmPromptError("prompt variables do not match the approved template")
+    return _VARIABLE_PATTERN.sub(lambda match: values[match.group(1)], template)
+
+
+def _canonical_json(value: Any) -> str:
+    try:
+        return json.dumps(
+            deep_thaw(value),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        raise VlmPromptError("prompt input is not finite canonical JSON data") from error
+
+
+def is_finite_json(value: Any) -> bool:
+    """Return whether nested JSON-like data contains only finite numbers."""
+
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, Mapping):
+        return all(isinstance(key, str) and is_finite_json(item) for key, item in value.items())
+    if isinstance(value, (list, tuple)):
+        return all(is_finite_json(item) for item in value)
+    return value is None or isinstance(value, (str, int, bool))

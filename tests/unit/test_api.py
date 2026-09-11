@@ -92,15 +92,14 @@ async def test_correction_request_receipt_never_echoes_prompt(
     payload = request_payload()
     prompt = str(payload["original_prompt"])
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post(
-            "/v1/contracts/correction-request/validate", json=payload
-        )
+        response = await client.post("/v1/contracts/correction-request/validate", json=payload)
 
     assert response.status_code == 200
     assert prompt not in response.text
-    assert response.json()["original_prompt_sha256"] == hashlib.sha256(
-        prompt.encode("utf-8")
-    ).hexdigest()
+    assert (
+        response.json()["original_prompt_sha256"]
+        == hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    )
 
 
 @pytest.mark.asyncio
@@ -111,9 +110,7 @@ async def test_invalid_request_error_never_echoes_prompt(
     prompt = str(payload["original_prompt"])
     payload["source_sha256"] = "invalid"
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post(
-            "/v1/contracts/correction-request/validate", json=payload
-        )
+        response = await client.post("/v1/contracts/correction-request/validate", json=payload)
 
     assert response.status_code == 422
     assert prompt not in response.text
@@ -128,9 +125,7 @@ async def test_validation_error_does_not_reflect_attacker_controlled_field_names
     marker = "private-attacker-field-name"
     payload[marker] = "private-value"
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        response = await client.post(
-            "/v1/contracts/correction-request/validate", json=payload
-        )
+        response = await client.post("/v1/contracts/correction-request/validate", json=payload)
 
     assert response.status_code == 422
     assert marker not in response.text

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from pathlib import PurePosixPath
 import re
 from collections.abc import Mapping
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import (
@@ -23,8 +23,7 @@ from pydantic import (
 
 from image_correction.immutables import deep_freeze, deep_thaw
 
-
-WIRE_SCHEMA_VERSION = "0.5"
+WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
 _SAFE_RUN_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_RESERVED_NAMES = {
     "CON",
@@ -161,7 +160,7 @@ class CorrectionRequest(ContractModel):
         return value
 
     @model_validator(mode="after")
-    def enforce_reference_budget(self) -> "CorrectionRequest":
+    def enforce_reference_budget(self) -> CorrectionRequest:
         if len(self.explicit_reference_ids) > self.policy.max_reference_images:
             raise ValueError("explicit references exceed policy.max_reference_images")
         return self

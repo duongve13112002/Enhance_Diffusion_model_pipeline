@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-11. Owner: project PM. Project state: `PLANNING` after completed Sprint 1 delivery.
+Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` for approved Sprint 2.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -16,7 +16,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Preservation is user-selectable and includes `pixel_exact`; strict support requires backend evidence.
 - Dev target: Windows 11, 32 GB RAM, one RTX 5070 with 8 GB VRAM.
 - Deployment target described so far: one H200 GPU.
-- Qwen target: Qwen3.5-2B, exact 2-bit GGUF variant and matching multimodal projector still to be pinned.
+- The entire project must support both Windows and Linux. Shared contracts remain OS-neutral; runtime artifacts/configuration and live evidence are platform-specific.
+- Qwen target: pinned Qwen3.5-2B `UD-Q2_K_XL` GGUF and same-revision F16 projector behind official llama.cpp b10883.
 - VLM, SAM, embedding and local editor run as separate services/processes inside this project-managed monorepo boundary.
 - Every service environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root.
 - The local editor is not selected; it must be evaluated before a decision.
@@ -34,15 +35,19 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Sprint 1 scope, acceptance criteria, secret policy and stop-on-idle lifecycle are recorded in the implementation plan.
 - Python package 0.1.0 implements wire/config/prompt/reference/service contracts, project paths, opaque secrets, resource ownership, job state/queue, ASGI validation/discovery and CLI diagnostics.
 - Isolated dependency environment/lock/wheelhouse and the 145-pass CPU suite are documented in N005 and the Sprint 1 test report.
+- Sprint 2 implements strict AuditPlan validation, V06 runtime rendering, local/external OpenAI-compatible Qwen transport, immutable artifact bootstrap, Windows release runtime, Linux source build, owned server lifecycle and live-smoke commands.
+- Windows/RTX 5070 live gates passed for two-image dependence and a minimal validated no-op AuditPlan. Both runs stopped the service and returned observed board use to zero; see N006 and the Sprint 2 report.
 
 ## Current work state
 
-- Sprint 1 foundation implementation, CPU review and Git delivery are complete. A detailed Sprint 2 Qwen vision-audit proposal now awaits user decisions and implementation authorization.
-- No model service, GPU allocation, live inference or quality benchmark is running.
+- Sprint 1 foundation implementation, CPU review and Git delivery are complete. Sprint 2 implementation, independent review, Windows live gates and final local validation are complete; Git delivery and Windows/Linux CI observation are active.
+- No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
 
 - Confirmed: services and all project-managed artifacts stay inside the project root; `pixel_exact` is an explicit user-selectable policy.
+- Confirmed: Windows and Linux are both first-class project targets across every sprint, with CPU CI on both and no cross-platform evidence inference.
+- Confirmed: Qwen services may be managed locally or called on another backend through the same explicit OpenAI-compatible contract. External mode requires HTTPS and a service credential and cannot claim locally owned artifacts.
 - Proposed: use typed graph relationships plus applicability facets; do not use one generic parent/child tree.
 - Proposed: separate `binding_standard`, `identity_reference`, component evidence, `context_reference`, illustration, negative, verification-only and placement-guide roles.
 - Proposed: semantic retrieval proposes candidates; deterministic applicability, provenance and rights gates decide eligibility.
@@ -51,7 +56,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Open risks and decisions
 
-- Exact Qwen GGUF quantization, publisher/revision/hash, projector and llama.cpp build are not pinned or live-tested.
+- Linux/H200 llama.cpp source build and live inference are not yet run; the current Windows result cannot certify them.
+- Qwen extended quality failed the production planner gate: the 2-bit model omitted negation/missing-object obligations, collapsed multi-obligation prompts and looped to truncation. A trusted requirement-ledger stage or higher-quantization evaluation requires user decision; no silent substitution is allowed.
 - Embedding model and local editor checkpoint/runtime are not selected.
 - Authoritative reference corpus, rights policy, curator workflow and labelled evaluation set do not exist yet.
 - Strict `pixel_exact` may be unsupported by generative editor candidates.
@@ -63,6 +69,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `docs/note/N003-reference-knowledge-architecture.md`
 - `docs/note/N004-service-runtime-and-quality-gates.md`
 - `docs/note/N005-sprint1-dependency-verification.md`
+- `docs/note/N006-qwen35-2b-gguf-service-planning.md`
+- `tests/SPRINT2_TEST_REPORT.md`
 - `src/image_correction/`
 - `tests/SPRINT1_TEST_REPORT.md`
 - `docs/architecture.md`
@@ -72,13 +80,13 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `tasks/STATUS.md`
 - `implementation-notes.md`
 
-## Next authorized task
+## Current task
 
-Obtain the user's Sprint 2 decisions recorded in [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md). Preserve Sprint 1 interfaces and evidence; do not install Qwen dependencies, read real secret files, download models or start live inference until the user explicitly authorizes implementation and the applicable live scope.
+Commit the reviewed Sprint 2 files, push normally to `origin/main`, then observe the cross-platform CPU CI result. Do not read either existing Hugging Face/Gemini credential or call Gemini.
 
 ## Handoff note
 
-- **Current status:** `PLANNING`; Sprint 1 is delivered and the proposed Sprint 2 awaits user decisions/authorization.
-- **What was already done:** Foundation code, isolated dependencies, CPU tests, prompt/reference/security/service contracts and stop-on-idle resources are complete.
-- **What the next agent must do:** Read this snapshot, N005, N006 and the Sprint 2 section of the implementation plan, then apply the user's decisions without assuming artifact trust or live-download permission.
-- **What must not be repeated:** Do not reimplement Sprint 1, read secret contents, choose a universal runtime, flatten the reference graph, install globally, write outside the root, leave owned resources idle or claim AI quality from foundation tests.
+- **Current status:** `READY TO RELEASE`; Sprint 2 implementation, independent QA and Windows live gates are complete, Git/CI delivery pending.
+- **What was already done:** Foundation plus Qwen audit code, artifacts, Windows/Linux runtime paths, CPU tests, live smoke and documentation are implemented.
+- **What the next agent must do:** Verify no secret/model/run artifact is staged, deliver normally to `origin/main` and observe Windows/Ubuntu CPU CI.
+- **What must not be repeated:** Do not redownload verified artifacts, rerun risky automatic-reasoning CUDA cases, read secrets, call Gemini, rebuild Sprint 1 or claim Linux/H200 and broad Qwen quality evidence.

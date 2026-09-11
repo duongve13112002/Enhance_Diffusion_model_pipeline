@@ -1,20 +1,22 @@
 # Local Qwen Vision Controller
 
-The selected base model is Qwen3.5-2B, served from GGUF with the matching multimodal projector. Verify the GGUF publisher, exact filenames and revisions before setup; do not invent a `-VL` or `-Instruct` suffix. File size and parameter count do not equal total runtime memory. [S07][S08] See [sources](sources.md).
+The selected base model is Qwen3.5-2B, served from the non-MTP Unsloth `UD-Q2_K_XL` GGUF with the same-revision F16 multimodal projector. The immutable revision, filenames, sizes and SHA-256 values are enforced by the artifact manifest; no `-VL` or `-Instruct` suffix is invented. The GGUF is a third-party conversion of the Qwen model, not a Qwen-published binary. [S07][S08] See [N006](note/N006-qwen35-2b-gguf-service-planning.md).
 
-The current Sprint 2 artifact/runtime proposal and its unresolved supply-chain decisions are recorded in [N006](note/N006-qwen35-2b-gguf-service-planning.md). It is planning evidence, not download or inference evidence.
+The tested Windows runtime is official llama.cpp release `b10883`, commit `91f6a6cf361385700bbe15981f0f39909df77498`, from a hash-pinned CUDA 13.3 release bundle. Linux uses a project-local source build from the same tag/commit because the official release does not publish an equivalent Linux CUDA archive. Linux/H200 execution is not yet live-tested.
 
 ## Transport
 
-Use the official `openai` Python client with an explicitly configured local/self-hosted `base_url`, model alias, timeout and supported structured-output settings. The SDK is transport, not a cloud requirement. A missing base_url must not fall back to the public OpenAI service. [S09][S10][S11]
+Use the pinned official `openai==3.13.0` client with an explicit self-hosted `base_url`, model alias, timeout and JSON-schema response format. The SDK is transport, not a cloud requirement. Managed-local mode is numeric loopback. External mode accepts an explicit HTTPS service on another backend and loads only its configured project-local credential; a missing endpoint cannot fall back to the public OpenAI service. [S09][S10][S11]
 
 The server must actually receive image data through the correct projector/template. Smoke-test the same question on images with different visual content. Valid JSON alone does not demonstrate working vision.
 
-Non-thinking mode must use a parameter supported by the chosen serving stack. Do not invent `/think` or `/nothink` switches, and account for the inherited model-card warnings about thinking loops. Pin the actual server/template behavior and log effective settings. [S07]
+Non-thinking mode is enforced at the tested server boundary with `--reasoning off --reasoning-budget 0`; `/think` and `/nothink` are not used. Images are placed before the final task text in the OpenAI content array. On the RTX 5070, leaving reasoning/template behavior at `auto` reproduced a CUDA synchronization failure when the fully offloaded model and GPU projector processed an image. Full model/projector GPU execution passed after reasoning was disabled. The failure pattern is consistent with open llama.cpp reports involving Qwen3.5 M-RoPE image positions; it is not evidence that every such crash has the same root cause.
 
 ## Stage boundaries
 
 Audit receives the original prompt, source, selected candidate data and a read-only policy summary. Use [the prompt registry](../prompts/README.md). Each call gets one stage's template, minimal schema and relevant images; never send this entire repository to a 2B model.
+
+The optional enhanced prompt is serialized as explicitly non-authoritative context and cannot be used as a requirement source. Arbitrary upstream metadata, internal URLs and registry-private fields are not forwarded to the VLM; only the application-owned source ID, hash and dimensions are sent. Every reference image requires an explicit requirement-scope entry. An empty scope is context-only and cannot be cited by an edit; an absent scope is rejected rather than treated as permission.
 
 Keep concise evidence rather than long narration. Bound output tokens, timeouts, extra calls and any watchdog. Detect truncation; never repair it by dropping requirements or checks. A schema-repair call fixes only unambiguous structural errors and shares the optional-call budget.
 
@@ -29,3 +31,11 @@ For verification, send the frozen requirement ledger, before/after images and ap
 ## Storage and placement
 
 Model, projector and caches follow [project model storage](model-storage.md). CPU placement is a development option if RAM permits; GPU placement requires explicit resource ownership. Do not keep Qwen, SAM and the local editor resident together on 8GB by default. A client-side semaphore does not unload a separate server process. See [development resources](dev-8gb.md).
+
+The tested Windows profile offloads all 25 model layers and the projector to `CUDA0`, uses exactly 1,024 image tokens, one slot and no warm pool. The final two-image smoke observed about 2,328 MiB board VRAM and about 1.81 GB process working set at sampled peaks. Teardown returned observed board VRAM to 0 MiB and left no owned `llama-server` process. These are bounded smoke measurements, not production capacity or a Linux/H200 estimate.
+
+## Quality boundary discovered in Sprint 2
+
+The 2B 2-bit model passed image dependence and a minimal no-op, but failed the extended production-planner gate. It omitted a negative requirement, collapsed several visual obligations into one entity requirement, emitted unjustified full-frame entity boxes and looped to truncation while dismissing an absent requested object. The client and validator rejected malformed/truncated cases and always cleaned up, but cannot detect a requirement that was never emitted without a trusted ledger.
+
+Do not use this model as the sole authority for requirement extraction in production. The recommended next evaluation is either a frozen requirement ledger supplied by a separately evaluated text-understanding/upstream stage, with Qwen restricted to per-requirement visual observation, or a higher 2B quantization measured against the same fixed cases. Both are proposals pending user approval; the implementation must not substitute a model or add calls silently.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,7 +23,6 @@ from pydantic import (
 )
 
 from .paths import ProjectPathError, ProjectPaths
-
 
 MAX_CONFIG_BYTES = 262_144
 
@@ -55,7 +55,7 @@ class ModelSetupSettings(FrozenConfigModel):
     hf_token_file: str = "./.secrets/huggingface.token"
 
     @model_validator(mode="after")
-    def download_requires_network_permission(self) -> "ModelSetupSettings":
+    def download_requires_network_permission(self) -> ModelSetupSettings:
         if self.download_missing and not self.allow_network:
             raise ValueError("download_missing requires allow_network")
         return self
@@ -63,17 +63,53 @@ class ModelSetupSettings(FrozenConfigModel):
 
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
+    deployment_mode: Literal["managed_local", "external"] = "managed_local"
     base_url: str = "http://127.0.0.1:8080/v1"
+    allow_remote_endpoint: StrictBool = False
+    service_api_key_file: str | None = None
     model_alias: str = "qwen35-2b"
     required_weight_format: Literal["gguf"] = "gguf"
     required_quantization_bits: Literal[2] = 2
-    quantization_variant: str | None = None
-    artifact_manifest_path: str | None = None
-    gguf_model_path: str | None = None
-    mmproj_path: str | None = None
-    placement: Literal["cpu", "cuda"] = "cpu"
+    quantization_variant: str | None = "UD-Q2_K_XL"
+    artifact_repository: str | None = "unsloth/Qwen3.5-2B-GGUF"
+    artifact_revision: str | None = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
+    gguf_filename: str | None = "Qwen3.5-2B-UD-Q2_K_XL.gguf"
+    gguf_sha256: str | None = "dbcf28421dece9c86884f9da5a2291c8214be7920623f1fcb663ed8f58b38ccb"
+    mmproj_filename: str | None = "mmproj-F16.gguf"
+    mmproj_sha256: str | None = "7035e9cb8d7c6a9681d07eef9a364783e86ea4cd73faab2eabb4f43a101830c7"
+    artifact_manifest_path: str | None = "./models/qwen35-2b/.artifact-manifest.json"
+    gguf_model_path: str | None = "./models/qwen35-2b/Qwen3.5-2B-UD-Q2_K_XL.gguf"
+    mmproj_path: str | None = "./models/qwen35-2b/mmproj-F16.gguf"
+    runtime_os: Literal["windows", "linux"] | None = "windows"
+    runtime_architecture: Literal["x86_64", "aarch64"] | None = "x86_64"
+    runtime_accelerator: Literal["cpu", "cuda", "rocm", "vulkan"] | None = "cuda"
+    runtime_distribution: Literal["release_archive", "source_build"] | None = "release_archive"
+    runtime_release: str | None = "b10883"
+    runtime_revision: str | None = "91f6a6cf361385700bbe15981f0f39909df77498"
+    runtime_artifact_manifest_path: str | None = (
+        "./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json"
+    )
+    runtime_executable_path: str | None = (
+        "./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe"
+    )
+    placement: Literal["cpu", "cuda"] | None = "cuda"
     thinking: Literal[False] = False
     structured_output: Literal["capability_checked"] = "capability_checked"
+    context_size: StrictInt = Field(default=16_384, ge=1_024, le=262_144)
+    max_output_tokens: StrictInt = Field(default=4_096, ge=1, le=65_536)
+    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
+    max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
+    max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
+    image_min_tokens: StrictInt = Field(default=1_024, ge=1, le=16_384)
+    image_max_tokens: StrictInt = Field(default=1_024, ge=1, le=16_384)
+    request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
+    startup_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
+    shutdown_timeout_seconds: StrictFloat = Field(default=10.0, gt=0, le=600)
+    transport_retries: Literal[0] = 0
+    server_parallel_slots: Literal[1] | None = 1
+    server_gpu_layers: StrictInt | None = Field(default=99, ge=0, le=1_000)
+    server_device: str | None = "CUDA0"
+    mmproj_offload: StrictBool | None = True
 
     @field_validator("required_quantization_bits", "thinking", mode="before")
     @classmethod
@@ -83,6 +119,120 @@ class VisionSettings(FrozenConfigModel):
         if type(value) is not type(expected) or value != expected:
             raise ValueError("vision safety invariant has the wrong exact type or value")
         return value
+
+    @field_validator("transport_retries", "server_parallel_slots", mode="before")
+    @classmethod
+    def require_exact_runtime_invariants(cls, value: object, info: ValidationInfo) -> object:
+        if info.field_name == "server_parallel_slots" and value is None:
+            return value
+        expected = 0 if info.field_name == "transport_retries" else 1
+        if type(value) is not int or value != expected:
+            raise ValueError("vision runtime invariant has the wrong exact value")
+        return value
+
+    @model_validator(mode="after")
+    def validate_deployment_and_artifacts(self) -> VisionSettings:
+        from image_correction.qwen_client import validate_base_url
+
+        validate_base_url(
+            self.base_url,
+            allow_remote_endpoint=self.allow_remote_endpoint,
+        )
+        if self.deployment_mode == "external":
+            if not self.allow_remote_endpoint:
+                raise ValueError("external vision deployment requires remote endpoint approval")
+            if self.service_api_key_file is None:
+                raise ValueError("external vision deployment requires a service credential file")
+        elif self.allow_remote_endpoint or self.service_api_key_file is not None:
+            raise ValueError("managed-local vision deployment cannot use remote credentials")
+        artifact_values = (
+            self.artifact_repository,
+            self.artifact_revision,
+            self.gguf_filename,
+            self.gguf_sha256,
+            self.mmproj_filename,
+            self.mmproj_sha256,
+            self.artifact_manifest_path,
+            self.gguf_model_path,
+            self.mmproj_path,
+            self.runtime_release,
+            self.runtime_revision,
+            self.runtime_executable_path,
+            self.runtime_os,
+            self.runtime_architecture,
+            self.runtime_accelerator,
+            self.runtime_distribution,
+            self.runtime_artifact_manifest_path,
+        )
+        if self.deployment_mode == "managed_local" and any(
+            value is None for value in artifact_values
+        ):
+            raise ValueError("managed-local vision deployment requires pinned artifacts")
+        if self.deployment_mode == "external" and any(
+            value is not None for value in artifact_values
+        ):
+            raise ValueError("external vision deployment cannot claim local artifacts")
+        local_server_values = (
+            self.placement,
+            self.server_parallel_slots,
+            self.server_gpu_layers,
+            self.mmproj_offload,
+        )
+        if self.deployment_mode == "managed_local" and any(
+            value is None for value in local_server_values
+        ):
+            raise ValueError("managed-local vision deployment requires server settings")
+        if self.deployment_mode == "external" and (
+            any(value is not None for value in local_server_values)
+            or self.server_device is not None
+        ):
+            raise ValueError("external vision deployment cannot configure server placement")
+        if (
+            self.deployment_mode == "managed_local"
+            and self.placement == "cpu"
+            and (
+                self.server_gpu_layers != 0
+                or self.server_device is not None
+                or self.mmproj_offload is not False
+            )
+        ):
+            raise ValueError("CPU vision placement cannot allocate GPU resources")
+        if (
+            self.deployment_mode == "managed_local"
+            and self.placement == "cuda"
+            and (self.server_gpu_layers == 0 or self.server_device is None)
+        ):
+            raise ValueError("CUDA vision placement requires an explicit GPU device")
+        for digest in (self.gguf_sha256, self.mmproj_sha256):
+            if digest is not None and not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError("vision artifact sha256 is invalid")
+        for revision in (self.artifact_revision, self.runtime_revision):
+            if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+                raise ValueError("vision artifact revision must be immutable")
+        for filename in (self.gguf_filename, self.mmproj_filename):
+            if filename is not None and Path(filename).name != filename:
+                raise ValueError("vision artifact filename must not contain a path")
+        if self.max_total_image_bytes < self.max_image_bytes:
+            raise ValueError("total image budget cannot be smaller than one image budget")
+        if self.image_min_tokens > self.image_max_tokens:
+            raise ValueError("minimum image tokens cannot exceed the maximum")
+        if self.runtime_accelerator == "rocm" and self.runtime_os != "linux":
+            raise ValueError("ROCm vision runtime requires Linux")
+        if self.deployment_mode == "managed_local":
+            manifest = str(self.runtime_artifact_manifest_path).replace("\\", "/")
+            if (
+                self.runtime_distribution == "release_archive"
+                and not manifest.startswith("configs/")
+                and not manifest.startswith("./configs/")
+            ):
+                raise ValueError("release runtime manifest must be a project config")
+            if (
+                self.runtime_distribution == "source_build"
+                and not manifest.startswith("models/")
+                and not manifest.startswith("./models/")
+            ):
+                raise ValueError("source-build manifest must be stored with the runtime")
+        return self
 
 
 class SegmentationSettings(FrozenConfigModel):
@@ -125,7 +275,7 @@ class PolicySettings(FrozenConfigModel):
     allow_pose_change: StrictBool = False
     allow_layout_change: StrictBool = False
     allow_global_edit: StrictBool = False
-    placement_approval: Literal["review_required", "approved"] = "review_required"
+    placement_approval: Literal["review_required", "approved_scope"] = "review_required"
     preservation_mode: Literal["pixel_exact", "semantic"] = "pixel_exact"
     require_same_size: StrictBool = True
     reference_asset_paste: Literal[False] = False
@@ -154,9 +304,7 @@ class ExecutionSettings(FrozenConfigModel):
 
     @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
     @classmethod
-    def require_exact_disabled_residency(
-        cls, value: object, info: ValidationInfo
-    ) -> object:
+    def require_exact_disabled_residency(cls, value: object, info: ValidationInfo) -> object:
         field_name = info.field_name
         expected: object = 0 if field_name == "idle_grace_seconds" else False
         if type(value) is not type(expected) or value != expected:
@@ -164,7 +312,7 @@ class ExecutionSettings(FrozenConfigModel):
         return value
 
     @model_validator(mode="after")
-    def gpu_count_matches_ids(self) -> "ExecutionSettings":
+    def gpu_count_matches_ids(self) -> ExecutionSettings:
         if len(set(self.gpu_ids)) != len(self.gpu_ids):
             raise ValueError("gpu_ids must be unique")
         if self.gpu_count != len(self.gpu_ids):
@@ -251,6 +399,21 @@ def resolve_runtime_settings(
                 configured,
                 approved_directories={"models"},
             )
+    if settings.vision.runtime_executable_path is not None:
+        components["vision_runtime_executable"] = project_paths.resolve(
+            settings.vision.runtime_executable_path,
+            approved_directories={"build", "models"},
+        )
+    if settings.vision.runtime_artifact_manifest_path is not None:
+        components["vision_runtime_manifest"] = project_paths.resolve(
+            settings.vision.runtime_artifact_manifest_path,
+            approved_directories={"configs", "models"},
+        )
+    if settings.vision.service_api_key_file is not None:
+        credentials["qwen_service"] = _resolve_direct_secret(
+            project_paths,
+            settings.vision.service_api_key_file,
+        )
     return ResolvedRuntimeSettings(
         settings=settings,
         project_paths=project_paths,

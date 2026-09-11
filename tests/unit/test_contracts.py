@@ -7,7 +7,6 @@ from pydantic import ValidationError
 
 from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
 
-
 SHA = "a" * 64
 
 
@@ -78,9 +77,7 @@ def test_unknown_wire_fields_and_duplicate_reference_ids_are_rejected() -> None:
     with pytest.raises(ValidationError):
         CorrectionRequest.model_validate(valid_request(untrusted_path="outside"))
     with pytest.raises(ValidationError):
-        CorrectionRequest.model_validate(
-            valid_request(explicit_reference_ids=["ref-1", "ref-1"])
-        )
+        CorrectionRequest.model_validate(valid_request(explicit_reference_ids=["ref-1", "ref-1"]))
 
 
 @pytest.mark.parametrize(

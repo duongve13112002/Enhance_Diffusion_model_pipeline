@@ -7,14 +7,13 @@ import inspect
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from threading import RLock
-
 
 LifecycleCallback = Callable[[], Awaitable[None] | None]
 
 
-class ResourceState(str, Enum):
+class ResourceState(StrEnum):
     STOPPED = "stopped"
     STARTING = "starting"
     RUNNING = "running"
@@ -86,9 +85,11 @@ class ResourceManager:
     """Synchronously start owned resources on demand and stop them at zero leases."""
 
     def __init__(self, *, allow_warm_pool: bool = False, idle_grace_seconds: float = 0) -> None:
-        if type(allow_warm_pool) is not bool or not isinstance(
-            idle_grace_seconds, (int, float)
-        ) or isinstance(idle_grace_seconds, bool):
+        if (
+            type(allow_warm_pool) is not bool
+            or not isinstance(idle_grace_seconds, (int, float))
+            or isinstance(idle_grace_seconds, bool)
+        ):
             raise TypeError("Resource residency settings must use exact boolean/numeric types.")
         if allow_warm_pool or idle_grace_seconds != 0:
             raise ValueError("Warm resource residency is not enabled by the default profile.")
@@ -230,9 +231,11 @@ class AsyncResourceManager:
     """Asynchronous counterpart with cancellation-safe lease cleanup."""
 
     def __init__(self, *, allow_warm_pool: bool = False, idle_grace_seconds: float = 0) -> None:
-        if type(allow_warm_pool) is not bool or not isinstance(
-            idle_grace_seconds, (int, float)
-        ) or isinstance(idle_grace_seconds, bool):
+        if (
+            type(allow_warm_pool) is not bool
+            or not isinstance(idle_grace_seconds, (int, float))
+            or isinstance(idle_grace_seconds, bool)
+        ):
             raise TypeError("Resource residency settings must use exact boolean/numeric types.")
         if allow_warm_pool or idle_grace_seconds != 0:
             raise ValueError("Warm resource residency is not enabled by the default profile.")

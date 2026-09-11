@@ -89,21 +89,22 @@ The secret directory and files are Git-ignored. Configuration stores only valida
 - **What the next agent must do:** Use the project snapshot and Sprint 1 test report to plan the next user-authorized sprint without assuming AI runtime readiness.
 - **What must not be repeated:** Do not redo foundation contracts, read real secret files, install globally, write outside the project, download models without policy, leave owned processes/models idle or replace missing AI adapters with success-shaped mocks.
 
-## Proposed Sprint 2: Local Qwen Vision Audit Service
+## Approved Sprint 2: Local Qwen Vision Audit Service
 
-Approval status: planning requested by the user on 2026-09-11; implementation is not yet authorized. Current state: `PLANNING`. The artifact publisher, runtime packaging and live-download scope remain decision gates. See [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md).
+Approval status: baseline and implementation authorized by the user on 2026-09-11, including controlled project-local downloads and bounded RTX 5070 live smoke. Current state: `READY TO RELEASE`. Immutable revisions/hashes, the Windows runtime, image-bearing transport, a minimal validated AuditPlan, stop-on-idle behavior and independent local QA passed; Linux/H200 live and broad human-reviewed quality remain separate gates. See [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md).
 
 ### Sprint objective
 
 Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service and application adapter. It must render the V06 audit prompt, transmit the generated source image as real multimodal input, validate a full `AuditPlan`, expose truthful capability evidence, handle bounded structural repair, and stop all owned server/RAM/VRAM resources when idle. Sprint 2 must not implement SAM, retrieval embeddings or either editor.
 
-### Proposed baseline decisions
+### Approved baseline decisions
 
-- Model candidate: non-MTP `unsloth/Qwen3.5-2B-GGUF`, `Qwen3.5-2B-UD-Q2_K_XL.gguf`, with `mmproj-F16.gguf` from the same immutable revision. This is a third-party artifact proposal requiring user approval and local hash verification.
-- Runtime candidate: pinned official llama.cpp `llama-server`, stored or built below the project root and bound only to loopback by default. No WinGet/global install and no implicit Hugging Face cache.
+- Model baseline: non-MTP `unsloth/Qwen3.5-2B-GGUF`, `Qwen3.5-2B-UD-Q2_K_XL.gguf`, with `mmproj-F16.gguf` from immutable revision `f6d5376be1edb4d416d56da11e5397a961aca8ae`; local size/hash verification passed.
+- Runtime baseline: official llama.cpp b10883/`91f6a6cf361385700bbe15981f0f39909df77498`, stored or built below the project root and bound only to loopback in managed mode. Windows release artifacts are verified; Linux source-build support is implemented but not live-run.
 - Transport: pinned `openai` Python client using an explicit validated loopback `base_url`; Chat Completions is the compatibility baseline until the selected server proves another supported contract.
 - Stage scope: implement `audit_plan` plus at most one unambiguous `schema_repair` call sharing the existing extra-call budget. Reuse-ready transport is required; edited-image verification remains a later sprint.
-- Dev execution: one worker on the reported RTX 5070 8 GB profile, bounded CPU fallback for diagnostics, no simultaneous SAM/editor residency, and immediate process termination when the queue drains.
+- Dev execution: one worker, full 25-layer GPU offload, GPU projector, reasoning disabled and 1,024 image tokens on the RTX 5070 8 GB profile. CPU/projector fallback is explicit. No simultaneous SAM/editor residency; the process terminates when the owned task ends.
+- Global platform invariant: all shared project code/contracts support Windows and Linux. Sprint 2 provides platform-aware native runtime manifests, Windows and Linux configuration/smoke entrypoints and CPU CI on both operating systems; only Windows/RTX 5070 live evidence is available in the current host.
 
 ### Work packages and agent assignments
 
@@ -128,6 +129,7 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 - Add `src/image_correction/qwen_service.py` for owned llama.cpp process configuration, start/readiness/stop behavior and capability evidence.
 - Add `src/image_correction/model_artifacts.py` for immutable repository/revision/file/hash manifests, download policy, staging locks, interrupted-download cleanup and atomic promotion.
 - Extend configuration with separate artifact repository/revision/files, runtime executable/build identity, loopback host/port, context/output/image budgets, retry/deadline settings, GPU layers/device choice and explicit CPU fallback.
+- Add platform-aware runtime selection for Windows/Linux, x86-64 architecture and CUDA/CPU variants; reject a runtime bundle selected for another operating system or accelerator.
 - Extend CLI with read-only artifact/service doctor checks and explicit bootstrap/live-smoke commands. Bootstrap and smoke must never run as side effects of import, ordinary tests or the existing doctor.
 - Add CPU unit/contract/integration tests plus a separately labelled user-run GPU smoke script and report.
 
@@ -175,6 +177,7 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 - Gemini or local editor calls and any edited-image quality claim.
 - Full `VERIFY_V06` acceptance of edited candidates.
 - H200 throughput/SLA or multi-GPU live claims.
+- Linux/H200 live success claims without an actual Linux/H200 run; Linux CPU CI and user-run smoke support remain required.
 - Fine-tuning/training and automatic cloud fallback.
 
 ### Risks and stop conditions
@@ -187,10 +190,10 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 
 ### Sprint 2 handoff contract
 
-- **Current status:** Proposed in `PLANNING`; user decisions and implementation authorization are pending.
-- **What was already done:** Sprint 1 foundation is delivered; Qwen/model/runtime research and the file-level Sprint 2 plan are recorded.
-- **What the next agent must do:** Apply the user's decisions, reverify moving artifacts/APIs, then implement S2 packages in order with continuous status and evidence updates.
-- **What must not be repeated:** Do not rebuild Sprint 1, broaden Sprint 2 into SAM/editor work, read unused credentials, use global installers/caches, trust moving `main` artifacts or claim vision from JSON-only/mock tests.
+- **Current status:** `REVIEWING`; implementation, Windows artifact verification, CPU suite and bounded Windows live gates are complete; Git/CI delivery is pending.
+- **What was already done:** Every planned code package and command is implemented. Image-dependence and one minimal no-op AuditPlan passed on the RTX 5070 with measured teardown.
+- **What the next agent must do:** Review the scoped diff/security/lifecycle/cross-platform behavior, verify reports and stage only intended source/docs/config/test files.
+- **What must not be repeated:** Do not redownload artifacts, rerun the known automatic-reasoning CUDA failure, read credentials, call Gemini, rebuild Sprint 1 or infer Linux/H200/broad semantic quality from Windows smoke evidence.
 
 ## M0: Understand, inspect and prepare
 

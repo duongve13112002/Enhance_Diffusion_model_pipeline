@@ -5,7 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from image_correction.paths import ProjectPathError, ProjectPaths, resolve_project_path
+from image_correction.paths import (
+    ProjectPathError,
+    ProjectPaths,
+    _has_foreign_windows_drive,
+    resolve_project_path,
+)
 
 
 def test_resolves_an_approved_path_under_project_root(project_tmp: Path) -> None:
@@ -48,3 +53,7 @@ def test_rejects_other_windows_drive_when_running_on_windows(project_tmp: Path) 
 
     with pytest.raises(ProjectPathError):
         resolve_project_path(root, "Z:\\outside", approved_directories={"models"})
+
+
+def test_windows_drive_syntax_is_foreign_to_a_linux_style_root() -> None:
+    assert _has_foreign_windows_drive("C:\\outside\\model.gguf", Path("/project"))

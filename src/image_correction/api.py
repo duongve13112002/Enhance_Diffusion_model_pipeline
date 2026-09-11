@@ -12,11 +12,8 @@ from starlette.responses import JSONResponse
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.service_contracts import ServiceInfo, ServiceStatus, unconfigured_service_info
 
-
 _PUBLIC_LOCATION_NAMES = frozenset(
-    {"body", "path", "query"}
-    | set(CorrectionRequest.model_fields)
-    | set(ServiceInfo.model_fields)
+    {"body", "path", "query"} | set(CorrectionRequest.model_fields) | set(ServiceInfo.model_fields)
 )
 
 
@@ -24,7 +21,9 @@ def _redact_error_location(location: object) -> tuple[str, ...]:
     if not isinstance(location, (list, tuple)):
         return ("<field>",)
     return tuple(
-        item if isinstance(item, str) and item in _PUBLIC_LOCATION_NAMES else "<index>"
+        item
+        if isinstance(item, str) and item in _PUBLIC_LOCATION_NAMES
+        else "<index>"
         if isinstance(item, int)
         else "<field>"
         for item in location

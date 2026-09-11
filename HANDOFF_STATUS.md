@@ -1,48 +1,51 @@
 # Handoff Status
 
-Documentation release: 0.8 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
+Documentation release: 0.9 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation and Contracts is implemented and CPU-tested. The repository now contains application foundation source, configuration, dependencies and tests. It contains no model weights or credentials and does not yet implement or certify Qwen, SAM 3, embeddings, Gemini or a local editor.
+Sprint 1 Foundation and Contracts is delivered. Sprint 2 Qwen Vision Audit is implemented, independently reviewed and ready to release: Windows artifact/runtime and bounded RTX 5070 live gates passed; Git delivery, cross-platform CI observation and Linux/H200 live validation remain.
 
 ## Implemented scope
 
-- Strict, deeply immutable wire-schema 0.5 correction request and redacted validation receipt.
-- Lossless bounded prompt envelopes for natural language, tags, JSON, XML and opaque formats.
-- Typed reference concepts/edges/assertions/rights/bindings, hard applicability gates and default-deny transfer.
-- Project-root path/config validation, opaque Python-only secret loading, Windows/POSIX permission checks and ignored secret files.
-- Provider-neutral liveness/readiness/capability/quality contracts, deterministic request capability gates and truthful unconfigured ASGI endpoints.
-- Application-owned job states, canonical run-bound artifact ownership, a concurrency-safe bounded one-worker queue and synchronous/asynchronous stop-on-idle resource managers.
-- Read-only doctor/service-info CLI.
+- Sprint 1 strict request/prompt/reference/service contracts, project paths, opaque secrets, application-owned state/artifacts and stop-on-idle resources.
+- Strict context-bound AuditPlan covering object, attribute, count, identity, relation, event, global and negative requirement kinds.
+- Deterministic V06 audit and bounded schema-repair prompts.
+- OpenAI-compatible multimodal client with explicit managed-local or external HTTPS modes, zero automatic retries, image/hash/order validation and private raw-response ownership.
+- Immutable Qwen/projector manifests, official Windows llama.cpp release manifest, atomic gated acquisition and offline verification.
+- Same-commit Windows/Linux llama.cpp source-build support with project-local source, cache, build, logs and promoted runtime.
+- Owned llama.cpp readiness/start/stop lifecycle and Qwen image/AuditPlan smoke commands.
+- Windows/Ubuntu CPU CI definition with commit-pinned GitHub actions.
 
-## Environment and test evidence
+## Current evidence
 
 - Python 3.12.10 in `<project_root>/.venv`; user/system site-packages disabled.
-- Cache/temp/build/wheel artifacts remained below the project root.
-- Exact runtime/development requirements plus a generated 38-package environment lock.
-- Ignored Windows wheelhouse: 38 files; offline resolution dry-run passed.
-- Unit/integration: 145 passed, 2 platform skips.
-- Coverage: 87.83%, exceeding the configured 85% gate.
-- Flake8, compileall, `pip check`, CLI doctor and service-info checks: passed.
-- Ruff and mypy: blocked by Windows Application Control (`WinError 4551`), not reported as passed.
-- Full evidence: [Sprint 1 test report](tests/SPRINT1_TEST_REPORT.md) and [dependency note N005](docs/note/N005-sprint1-dependency-verification.md).
+- Runtime dependencies: `openai==3.13.0`, `huggingface-hub==1.31.0`, `httpx==0.28.1`; `pip check` passed.
+- CPU suite: 305 passed, 2 platform skips, 85.01% branch-aware coverage.
+- Ruff check/format, strict mypy across 22 source modules, Flake8 and compileall: passed.
+- Artifact verification: Qwen/model/projector and official b10883 Windows runtime passed without network or credential access.
+- Windows/RTX 5070 live image dependence: correct `fox`/`car`, 2.094-second startup, 3.281/0.703-second inference, sampled peak 2,328 MiB board VRAM and 1,813,696,512-byte process working set.
+- Minimal live V06 AuditPlan on the final tracked prompt hashes: one satisfied `A fox.` requirement, `unchanged`, sampled peak 2,328 MiB board VRAM and 1,760,858,112-byte working set.
+- Both final live runs stopped the owned server, returned observed board use to 0 MiB and left no `llama-server` process.
+- Hugging Face public artifact acquisition was anonymous. Real Hugging Face/Gemini secret contents were not accessed; Gemini was not called.
 
-## Skipped or not produced
+Full evidence: [Sprint 2 test report](tests/SPRINT2_TEST_REPORT.md) and [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md).
 
-- Skipped: Windows symlink creation test and POSIX permission-mode test.
-- Windows DACL decisions were exercised with synthetic ACL metadata; the real credential files were not inspected.
-- Not run: Windows junction validation, Linux/H200 wheel rebuild, Ruff/mypy on an allowed host.
-- Not run by Sprint design: model download, Qwen/SAM/embedding/editor inference, GPU, Gemini, cloud-live, image-quality, latency or throughput tests.
-- Real `.secrets` file contents were not opened, displayed, searched, hashed, copied or staged.
-- No long-lived project service or model process remains running.
+## Known limits
 
-## Project state
+- Linux/H200 source build and live inference: not run.
+- GitHub Windows/Ubuntu CI: defined; actual result pending push.
+- The current 2-bit Qwen failed the extended production-planner gate through omitted negative/missing requirements, collapsed obligations and one truncation loop. A trusted requirement ledger or higher-quantization evaluation is an open user decision.
+- External HTTPS Qwen mode: contract-tested, no live remote endpoint called.
+- SAM 3, embeddings, Gemini, local editor and end-to-end correction: not implemented.
+- Windows junction and real POSIX secret-mode evidence remain platform-specific pending checks.
 
-- M0 environment/discovery: done.
-- M1 contracts/configuration/scheduler foundation: done.
-- M2 Qwen integration: planning proposal recorded; user decisions and implementation authorization pending.
-- M3-M6 SAM/editor/end-to-end acceptance and release: not started.
-- Current state: `PLANNING`; Sprint 1 is delivered and Sprint 2 is proposed but not authorized for implementation.
+## Current state and handoff
+
+- State: `READY TO RELEASE`.
+- **Current status:** Sprint 2 code/docs/tests, independent review and Windows live evidence are complete; Git/CI delivery is active.
+- **What was already done:** Pinned artifacts, cross-platform runtime paths, audit/client/service/bootstrap code, CPU tests and final full-GPU Windows smokes.
+- **What the next agent must do:** Verify no secret/model/run artifact is staged, then deliver normally to `origin/main` and observe CI.
+- **What must not be repeated:** Do not redownload verified artifacts, read secrets, call Gemini, rerun the automatic-reasoning CUDA crash case, or claim Linux/H200/full-pipeline quality.
 
 ## Git delivery
 
-The Sprint 1 implementation was committed as `25f6f602d55ad6cbdef3b38a9fe198702bfc8257` and pushed normally to `origin/main`. The final task response reports both this implementation commit and the later state-checkpoint commit.
+Latest delivered planning commit before Sprint 2 implementation: `0b6ac94fa5e5289ace7cd2b450ae5fca4b35d454` on `origin/main`. The Sprint 2 implementation commit and push are pending final review.
