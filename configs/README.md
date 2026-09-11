@@ -1,6 +1,6 @@
 # Configuration Specification
 
-These examples describe intended application configuration; they are not proof of an implemented CLI or tested settings. All deployment choices must be configurable, validated and recorded with their effective values. Stable safety/protocol constants are not interchangeable with user settings.
+The example below is implemented as [dev.yaml](dev.yaml) and validated by the Sprint 1 configuration loader/doctor. It does not prove any model or cloud provider is available. All deployment choices must be configurable, validated and recorded with their effective values. Stable safety/protocol constants are not interchangeable with user settings.
 
 ## Configuration precedence
 

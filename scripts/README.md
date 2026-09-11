@@ -1,6 +1,11 @@
 # Required Script Deliverables for the Coding Agent
 
-This directory currently specifies scripts to implement. It contains no application scripts, fake pass-through implementations or claimed live results.
+The installed `image-correction` console entrypoint and `python -m image_correction` currently provide two read-only Sprint 1 commands:
+
+- `doctor --project-root . --config configs/dev.yaml` validates the project environment/configured paths without reading credentials or loading models.
+- `service-info` returns the truthful unconfigured orchestrator contract with no claimed model, capability or quality evidence.
+
+The remaining commands below are future deliverables; no fake pass-through implementations or claimed live results are included.
 
 ## CPU default smoke command
 
@@ -14,7 +19,7 @@ Independent samples use a dynamic work queue. Report actual devices and complete
 
 ## Optional cloud live smoke command
 
-Require explicit Gemini authorization, bounded requests and a budget-conscious fixture. Use only environment-based credentials and preserve the raw response. Do not auto-retry an ambiguous timeout. This does not certify the local editor.
+Require explicit Gemini authorization, bounded requests and a budget-conscious fixture. Load the ignored project-local Gemini credential only through the authorized Python adapter and preserve the raw response. Do not auto-retry an ambiguous timeout. This does not certify the local editor.
 
 ## Model setup command
 

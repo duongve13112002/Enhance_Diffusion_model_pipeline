@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools==84.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "image-correction-pipeline"
+version = "0.1.0"
+description = "Production-oriented foundation for a generated-image correction pipeline"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+authors = [{ name = "Project contributors" }]
+dynamic = ["dependencies"]
+
+[project.scripts]
+image-correction = "image_correction.cli:main"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-config --strict-markers --basetemp=.tmp/pytest"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["image_correction"]
+
+[tool.coverage.report]
+fail_under = 85
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "C4", "SIM", "RUF"]
+
+[tool.ruff.format]
+line-ending = "lf"
+quote-style = "double"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src/image_correction"]
+exclude = ['^build/', '^\.tmp/', '^\.venv/']
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = ["defusedxml.*", "yaml"]
+ignore_missing_imports = true

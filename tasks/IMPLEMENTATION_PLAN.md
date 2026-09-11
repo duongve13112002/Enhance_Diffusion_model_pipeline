@@ -14,7 +14,7 @@ This is a detailed starting roadmap for the coding agent, not completed implemen
 
 ## Approved Sprint 1: Foundation and Contracts
 
-Approval status: approved by the user on 2026-09-11. Execution status: not started. Planned state transition after an implementation command: `PLANNING` to `IMPLEMENTING`.
+Approval status: approved by the user on 2026-09-11. Execution status: reviewed and ready for Git delivery. State path: `PLANNING` to `IMPLEMENTING` to `TESTING` to `REVIEWING` to `READY TO RELEASE`; successful delivery returns the project to `PLANNING` for the next sprint.
 
 ### Sprint objective
 
@@ -84,10 +84,10 @@ The secret directory and files are Git-ignored. Configuration stores only valida
 
 ### Sprint handoff
 
-- **Current status:** Sprint 1 is approved and planned but not started.
-- **What was already done:** Discovery, reference/service research, pipeline flow and Sprint 1 boundaries are documented.
-- **What the next agent must do:** Wait for the implementation command, then begin S1-01/S1-02 with project-local environment evidence and contract tests.
-- **What must not be repeated:** Do not redo baseline research, read real secret files, install globally, write outside the project, download models, leave owned processes/models idle or use success-shaped production mocks.
+- **Current status:** Sprint 1 Foundation and Contracts is implemented and CPU-tested; Git delivery is pending.
+- **What was already done:** Environment/bootstrap, contracts, prompt/reference models, path/secret/resource controls, service/API/state foundation, dependency evidence and CPU QA are complete.
+- **What the next agent must do:** Use the project snapshot and Sprint 1 test report to plan the next user-authorized sprint without assuming AI runtime readiness.
+- **What must not be repeated:** Do not redo foundation contracts, read real secret files, install globally, write outside the project, download models without policy, leave owned processes/models idle or replace missing AI adapters with success-shaped mocks.
 
 ## M0: Understand, inspect and prepare
 

@@ -1,12 +1,12 @@
 # Project Context Snapshot
 
-Updated: 2026-09-11. Owner: project PM. Project state: `PLANNING`.
+Updated: 2026-09-11. Owner: project PM. Project state: `READY TO RELEASE` after Sprint 1 review; Git delivery is pending.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
 ## Current objective
 
-Design a production correction stage after an existing prompt-enhancement and image-generation service. The correction stage audits the generated image against the original request, resolves applicable references, plans minimal changes, edits through Gemini or a validated local backend and verifies correctness, naturalness and preservation.
+Build a production correction stage after an existing prompt-enhancement and image-generation service. The correction stage audits the generated image against the original request, resolves applicable references, plans minimal changes, edits through Gemini or a validated local backend and verifies correctness, naturalness and preservation.
 
 ## Confirmed context
 
@@ -20,9 +20,10 @@ Design a production correction stage after an existing prompt-enhancement and im
 - VLM, SAM, embedding and local editor run as separate services/processes inside this project-managed monorepo boundary.
 - Every service environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root.
 - The local editor is not selected; it must be evaluated before a decision.
-- Implementation starts only after an explicit user command.
-- Sprint 1, Foundation and Contracts, is approved as a plan but has not started.
+- Further sprint implementation starts only after an explicit user command.
+- Sprint 1, Foundation and Contracts, is implemented and CPU-tested.
 - Hugging Face and Gemini credentials use separate ignored files under `.secrets/`; agents never inspect their contents. Only the authorized Python bootstrap loads the Hugging Face token while acquiring a gated snapshot, and only the Gemini adapter loads the Gemini key for an approved cloud call.
+- The current Gemini credential is user-described as free-tier. Cloud use remains disabled by default; do not infer paid quota, retry budget or permission from the file's presence. The user will provide a billed credential only when needed.
 - Project-owned models, workers, servers and CPU/RAM/VRAM allocations must unload or stop when no task is runnable or in flight. Warm residency is disabled unless the user explicitly approves a bounded profile.
 
 ## Completed work
@@ -31,11 +32,13 @@ Design a production correction stage after an existing prompt-enhancement and im
 - Project-local environment/artifact rules were synchronized in AGENTS.md and CLAUDE.md and delivered in commit `2d800b3601c4e44045b6d3ed63b5514689417225` on `main`.
 - Reference knowledge, retrieval/QA and service-runtime research completed; see N003 and N004 in `docs/note/`.
 - Sprint 1 scope, acceptance criteria, secret policy and stop-on-idle lifecycle are recorded in the implementation plan.
+- Python package 0.1.0 implements wire/config/prompt/reference/service contracts, project paths, opaque secrets, resource ownership, job state/queue, ASGI validation/discovery and CLI diagnostics.
+- Isolated dependency environment/lock/wheelhouse and the 145-pass CPU suite are documented in N005 and the Sprint 1 test report.
 
 ## Current work state
 
-- Release 0.7 discovery research is complete and Sprint 1 planning is approved.
-- No runtime implementation, model installation, live inference or quality benchmark is running.
+- Sprint 1 foundation implementation and CPU review are complete. Commit/push is the remaining delivery step.
+- No model service, GPU allocation, live inference or quality benchmark is running.
 
 ## Confirmed decisions and research direction
 
@@ -59,6 +62,9 @@ Design a production correction stage after an existing prompt-enhancement and im
 
 - `docs/note/N003-reference-knowledge-architecture.md`
 - `docs/note/N004-service-runtime-and-quality-gates.md`
+- `docs/note/N005-sprint1-dependency-verification.md`
+- `src/image_correction/`
+- `tests/SPRINT1_TEST_REPORT.md`
 - `docs/architecture.md`
 - `docs/retrieval.md`
 - `contracts/DATA_MODEL.md`
@@ -68,11 +74,11 @@ Design a production correction stage after an existing prompt-enhancement and im
 
 ## Next authorized task
 
-Wait for the user's implementation command. Then execute the approved Sprint 1 beginning with project-local environment/bootstrap and contracts. Do not read real secret files, download models or call paid services by default.
+Wait for the user's next sprint command. Preserve Sprint 1 interfaces and evidence; do not read real secret files, download models or call even the free Gemini key without an explicitly authorized live task and bounded budget.
 
 ## Handoff note
 
-- **Current status:** `PLANNING`; Sprint 1 is approved, implementation has not begun.
-- **What was already done:** Inputs, deployment boundary, hardware, preservation, reference/service proposal, Sprint 1, opaque secret handling and stop-on-idle lifecycle are recorded.
-- **What the next agent must do:** On the user's implementation command, execute S1-01/S1-02 first and preserve the sprint acceptance evidence.
-- **What must not be repeated:** Do not rediscover the same baseline, read secret contents, choose a universal runtime, flatten the reference graph, install globally, write outside the root, leave owned resources idle or claim live model quality without a test.
+- **Current status:** `READY TO RELEASE`; Sprint 1 is reviewed and awaiting Git delivery, while later AI integration is not started.
+- **What was already done:** Foundation code, isolated dependencies, CPU tests, prompt/reference/security/service contracts and stop-on-idle resources are complete.
+- **What the next agent must do:** Read this snapshot and N005/test report, then plan only the next user-authorized AI integration scope.
+- **What must not be repeated:** Do not reimplement Sprint 1, read secret contents, choose a universal runtime, flatten the reference graph, install globally, write outside the root, leave owned resources idle or claim AI quality from foundation tests.

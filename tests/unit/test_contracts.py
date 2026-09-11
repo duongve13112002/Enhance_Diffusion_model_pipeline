@@ -1,0 +1,167 @@
+"""CPU-only tests for correction request contracts."""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
+
+
+SHA = "a" * 64
+
+
+def valid_request(**overrides: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "request_id": "req-1",
+        "original_prompt": "  A lantern beside the lake.  \n",
+        "source_image_id": "image-42",
+        "source_sha256": SHA,
+        "source_size": {"width": 1024, "height": 768},
+        "user_selections": {},
+        "explicit_reference_ids": ["ref-1"],
+        "policy": {},
+        "provider_profile_id": "local-default",
+        "output_dir": "runs/req-1",
+        "upstream_metadata": {"generator_run_id": "generation-7"},
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_wire_request_preserves_original_prompt_exactly() -> None:
+    request = CorrectionRequest.model_validate(valid_request())
+
+    assert request.schema_version == "0.5"
+    assert request.original_prompt == "  A lantern beside the lake.  \n"
+    assert request.enhanced_prompt is None
+    assert request.enhanced_prompt_is_authoritative is False
+    assert request.generated_image.source_size == ImageSize(width=1024, height=768)
+    assert request.original_prompt not in repr(request)
+
+
+def test_enhanced_prompt_is_optional_and_never_authoritative() -> None:
+    request = CorrectionRequest.model_validate(
+        valid_request(enhanced_prompt="  richer but non-binding caption  ")
+    )
+
+    assert request.enhanced_prompt == "  richer but non-binding caption  "
+    assert request.enhanced_prompt_is_authoritative is False
+
+
+@pytest.mark.parametrize(
+    "missing_field",
+    [
+        "original_prompt",
+        "source_image_id",
+        "source_sha256",
+        "source_size",
+        "upstream_metadata",
+    ],
+)
+def test_mandatory_prompt_and_image_registry_fields_are_required(missing_field: str) -> None:
+    payload = valid_request()
+    del payload[missing_field]
+
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(payload)
+
+
+def test_empty_registry_metadata_and_blank_prompt_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(upstream_metadata={}))
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(original_prompt=" \n\t"))
+
+
+def test_unknown_wire_fields_and_duplicate_reference_ids_are_rejected() -> None:
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(untrusted_path="outside"))
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(
+            valid_request(explicit_reference_ids=["ref-1", "ref-1"])
+        )
+
+
+@pytest.mark.parametrize(
+    "output_dir",
+    [
+        "C:/outside",
+        "../runs/job",
+        "outputs/job",
+        "runs",
+        "runs/job:bad",
+        "runs/job.",
+        "runs/CON",
+        "runs/CON.txt",
+    ],
+)
+def test_output_directory_must_be_run_specific_and_project_relative(output_dir: str) -> None:
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(output_dir=output_dir))
+
+
+def test_policy_defaults_do_not_grant_cloud_or_edit_expansion() -> None:
+    policy = CorrectionPolicy()
+
+    assert policy.allow_cloud is False
+    assert policy.allow_pose_change is False
+    assert policy.allow_layout_change is False
+    assert policy.allow_global_edit is False
+    assert policy.reference_asset_paste is False
+    assert policy.generated_region_reinsert is False
+
+
+def test_wire_version_and_sha_are_strict() -> None:
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(schema_version="0.6"))
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(source_sha256="A" * 64))
+
+
+def test_prompt_and_explicit_reference_bounds_are_enforced_at_wire_boundary() -> None:
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(valid_request(original_prompt="x" * 65_537))
+    with pytest.raises(ValidationError, match="max_reference_images"):
+        CorrectionRequest.model_validate(
+            valid_request(
+                explicit_reference_ids=["ref-1", "ref-2"],
+                policy={"max_reference_images": 1},
+            )
+        )
+
+
+def test_contract_collections_are_deeply_immutable() -> None:
+    payload = valid_request(
+        user_selections={"region": {"points": [1, 2]}},
+        upstream_metadata={"generator": {"revision": "one"}},
+    )
+    request = CorrectionRequest.model_validate(payload)
+
+    with pytest.raises(AttributeError):
+        request.explicit_reference_ids.append("ref-2")  # type: ignore[attr-defined]
+    with pytest.raises(TypeError):
+        request.user_selections["new"] = True  # type: ignore[index]
+    with pytest.raises(TypeError):
+        request.user_selections["region"]["new"] = True  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("allow_cloud", "yes"),
+        ("allow_global_edit", 1),
+        ("require_same_size", 1),
+        ("reference_asset_paste", 0),
+        ("generated_region_reinsert", 0),
+        ("max_reference_images", True),
+    ],
+)
+def test_policy_rejects_type_coercion(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        CorrectionPolicy.model_validate({field: value})
+
+
+def test_image_size_rejects_boolean_dimensions() -> None:
+    with pytest.raises(ValidationError):
+        ImageSize(width=True, height=512)

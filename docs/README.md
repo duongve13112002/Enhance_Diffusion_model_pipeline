@@ -1,6 +1,6 @@
 # System Design Index
 
-Release 0.7 specifies a Python image-correction system and records discovery proposals. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
+Release 0.8 specifies the image-correction system and includes the Sprint 1 Python foundation. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before further implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
 
 | Document | Responsibility |
 |---|---|

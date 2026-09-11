@@ -1,6 +1,6 @@
 # Data Model and Ownership
 
-Wire schema: 0.5. Documentation release: 0.7. See [AuditPlan](AUDIT_PLAN.md) for the controller response.
+Wire schema: 0.5. Documentation release: 0.8. See [AuditPlan](AUDIT_PLAN.md) for the controller response.
 
 ## CorrectionRequest
 

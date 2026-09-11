@@ -1,11 +1,11 @@
 # Implementation Status
 
-At handoff: this repository contains English specifications, research proposals and prompts only. No correction application has been implemented in release 0.7. No earlier starter test count is inherited.
+At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundation. AI model/editor adapters and live correction remain unimplemented. No earlier documentation-only test count is inherited.
 
 | Milestone | Current status | Evidence required from implementation |
 |---|---|---|
-| M0: Clarification, inspection and environment | in_progress | Repository inspection and N003/N004 research are complete; environment bootstrap, runtime pins and implementation-ready file plan await an explicit implementation command. |
-| M1: Contracts/configuration/scheduler | not_started | CPU tests for real implemented logic and failure handling. |
+| M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
+| M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
 | M2: Qwen local | not_started | Complete adapter; actual model/projector image smoke evidence when available. |
 | M3: SAM 3 Transformers | not_started | Complete adapter; actual masks, coordinates, memory and cache parity. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
@@ -29,3 +29,11 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Added opaque project-local Hugging Face/Gemini secret-file requirements. Only Python runtime code may read them; agents, shell tools, logs, tests and Git may not.
 - Added mandatory stop-on-idle lifecycle for project-owned models, CPU workers, RAM/VRAM allocations, local services and agent-started subprocesses. Warm pools require explicit user approval and bounded resource configuration.
 - No implementation, environment creation, secret access, dependency installation, model download or provider call occurred.
+
+## 2026-09-11 Sprint 1 implementation update
+
+- Implemented package version 0.1.0 under `src/image_correction/` with strict request/config/prompt/reference/service models, ASGI endpoints, CLI diagnostics, bounded state/queue logic and project resource controls.
+- Created the isolated Python 3.12.10 `.venv`; installed pinned foundation/dev dependencies only there with project-local temp/cache; generated a matching 38-package lock and 38-file ignored Windows wheelhouse.
+- CPU evidence: 145 passed, 2 platform skips, 87.83% coverage, Flake8/compileall/pip-check/doctor/offline-resolution passed. See [the Sprint 1 test report](../tests/SPRINT1_TEST_REPORT.md).
+- Ruff and mypy are installed but blocked by Windows Application Control (`WinError 4551`); Flake8 passed as the environment-compatible lint gate. No static-type pass is claimed.
+- Real Hugging Face/Gemini secrets were not read. No model download, server process, GPU use, provider call or image inference occurred.

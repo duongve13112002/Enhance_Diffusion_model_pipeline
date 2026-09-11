@@ -1,0 +1,248 @@
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from image_correction.resources import AsyncResourceManager, ResourceManager, ResourceState
+
+
+def test_sync_resource_starts_on_demand_and_stops_at_zero_leases() -> None:
+    events: list[str] = []
+    manager = ResourceManager()
+    manager.register(
+        "model",
+        start=lambda: events.append("start"),
+        stop=lambda: events.append("stop"),
+    )
+
+    first = manager.acquire("model")
+    second = manager.acquire("model")
+    first.release()
+    assert manager.snapshot()["model"] == (ResourceState.RUNNING, 1)
+    second.release()
+
+    assert events == ["start", "stop"]
+    assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
+
+
+def test_sync_context_cleans_up_after_error_and_release_is_idempotent() -> None:
+    events: list[str] = []
+    manager = ResourceManager()
+    manager.register(
+        "worker",
+        start=lambda: events.append("start"),
+        stop=lambda: events.append("stop"),
+    )
+
+    with pytest.raises(RuntimeError):
+        with manager.use("worker") as lease:
+            lease.release()
+            lease.release()
+            raise RuntimeError("work failed")
+
+    assert events == ["start", "stop"]
+    assert manager.snapshot()["worker"] == (ResourceState.STOPPED, 0)
+
+
+def test_close_stops_an_abandoned_sync_lease() -> None:
+    events: list[str] = []
+    manager = ResourceManager()
+    manager.register(
+        "server",
+        start=lambda: events.append("start"),
+        stop=lambda: events.append("stop"),
+    )
+    manager.acquire("server")
+
+    manager.close()
+    manager.close()
+
+    assert events == ["start", "stop"]
+
+
+def test_failed_stop_remains_visible_and_close_retries_cleanup() -> None:
+    attempts = 0
+
+    def stop() -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("stop failed")
+
+    manager = ResourceManager()
+    manager.register("server", start=lambda: None, stop=stop)
+    lease = manager.acquire("server")
+
+    with pytest.raises(RuntimeError, match="stop failed"):
+        lease.release()
+    assert manager.snapshot()["server"] == (ResourceState.STOP_FAILED, 0)
+
+    manager.close()
+    assert attempts == 2
+    assert manager.snapshot()["server"] == (ResourceState.STOPPED, 0)
+
+
+def test_failed_start_runs_cleanup_and_remains_stopped() -> None:
+    events: list[str] = []
+
+    def start() -> None:
+        events.append("start")
+        raise RuntimeError("start failed")
+
+    manager = ResourceManager()
+    manager.register("model", start=start, stop=lambda: events.append("stop"))
+
+    with pytest.raises(RuntimeError, match="start failed"):
+        manager.acquire("model")
+
+    assert events == ["start", "stop"]
+    assert manager.snapshot()["model"] == (ResourceState.STOPPED, 0)
+
+
+def test_warm_residency_is_rejected_without_an_approved_profile() -> None:
+    with pytest.raises(ValueError):
+        ResourceManager(allow_warm_pool=True)
+    with pytest.raises(ValueError):
+        ResourceManager(idle_grace_seconds=1)
+
+
+def test_async_resource_cleans_up_after_cancellation() -> None:
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        manager = AsyncResourceManager()
+
+        async def start() -> None:
+            events.append("start")
+
+        async def stop() -> None:
+            events.append("stop")
+
+        await manager.register("model", start=start, stop=stop)
+
+        async def work() -> None:
+            async with manager.use("model"):
+                await asyncio.sleep(60)
+
+        task = asyncio.create_task(work())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await manager.snapshot() == {"model": (ResourceState.STOPPED, 0)}
+        return events
+
+    assert asyncio.run(scenario()) == ["start", "stop"]
+
+
+def test_async_cancellation_waits_for_stop_to_finish() -> None:
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        manager = AsyncResourceManager()
+
+        async def stop() -> None:
+            await asyncio.sleep(0)
+            events.append("stop-finished")
+
+        await manager.register("model", start=lambda: None, stop=stop)
+
+        async def work() -> None:
+            async with manager.use("model"):
+                await asyncio.sleep(60)
+
+        task = asyncio.create_task(work())
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert await manager.snapshot() == {"model": (ResourceState.STOPPED, 0)}
+        return events
+
+    assert asyncio.run(scenario()) == ["stop-finished"]
+
+
+def test_async_timeout_releases_resource_before_propagating() -> None:
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        manager = AsyncResourceManager()
+        await manager.register(
+            "model",
+            start=lambda: events.append("start"),
+            stop=lambda: events.append("stop"),
+        )
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.01):
+                async with manager.use("model"):
+                    await asyncio.sleep(60)
+        assert await manager.snapshot() == {"model": (ResourceState.STOPPED, 0)}
+        return events
+
+    assert asyncio.run(scenario()) == ["start", "stop"]
+
+
+def test_async_release_cancellation_while_contended_cannot_leak_a_lease() -> None:
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        manager = AsyncResourceManager()
+        await manager.register(
+            "model",
+            start=lambda: events.append("start"),
+            stop=lambda: events.append("stop"),
+        )
+        lease = await manager.acquire("model")
+
+        await manager._lock.acquire()
+        release = asyncio.create_task(lease.release())
+        await asyncio.sleep(0)
+        release.cancel()
+        manager._lock.release()
+
+        with pytest.raises(asyncio.CancelledError):
+            await release
+        await lease.release()
+        assert await manager.snapshot() == {"model": (ResourceState.STOPPED, 0)}
+        return events
+
+    assert asyncio.run(scenario()) == ["start", "stop"]
+
+
+def test_async_close_stops_abandoned_lease() -> None:
+    async def scenario() -> list[str]:
+        events: list[str] = []
+        manager = AsyncResourceManager()
+        await manager.register(
+            "worker",
+            start=lambda: events.append("start"),
+            stop=lambda: events.append("stop"),
+        )
+        await manager.acquire("worker")
+        await manager.aclose()
+        await manager.aclose()
+        return events
+
+    assert asyncio.run(scenario()) == ["start", "stop"]
+
+
+def test_async_failed_stop_remains_visible_and_aclose_retries() -> None:
+    async def scenario() -> tuple[int, dict[str, tuple[ResourceState, int]]]:
+        attempts = 0
+        manager = AsyncResourceManager()
+
+        async def stop() -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("stop failed")
+
+        await manager.register("model", start=lambda: None, stop=stop)
+        lease = await manager.acquire("model")
+        with pytest.raises(RuntimeError, match="stop failed"):
+            await lease.release()
+        assert await manager.snapshot() == {"model": (ResourceState.STOP_FAILED, 0)}
+
+        await manager.aclose()
+        return attempts, await manager.snapshot()
+
+    attempts, snapshot = asyncio.run(scenario())
+    assert attempts == 2
+    assert snapshot == {"model": (ResourceState.STOPPED, 0)}

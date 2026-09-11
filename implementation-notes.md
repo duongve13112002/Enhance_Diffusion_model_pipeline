@@ -2,7 +2,7 @@
 
 This file must be updated continuously during implementation. It records decisions beyond the specification, necessary deviations, tradeoffs, rejected alternatives, risks and anything the user needs to know. Do not wait until final delivery to reconstruct the history.
 
-At release 0.7 handoff, no application code has been implemented. Entries below describe documentation decisions, confirmed constraints and research proposals only.
+Release 0.8 includes the implemented Sprint 1 foundation. Earlier entries remain historical decision records; later AI adapters and live inference are still pending.
 
 ## 2026-09-11: English documentation and synchronized agent rules
 
@@ -59,6 +59,22 @@ At release 0.7 handoff, no application code has been implemented. Entries below 
 **Tradeoff:** Direct file loading honors the user's opacity requirement but Python strings cannot be guaranteed to be zeroized; the design minimizes lifetime and prevents persistence/exposure instead. Stop-on-idle reduces resource waste and 8 GB contention but adds cold-start latency.
 
 **Evidence:** User approval; official [Hugging Face token guidance](https://huggingface.co/docs/hub/en/security-tokens), [Hugging Face authentication API](https://huggingface.co/docs/huggingface_hub/main/package_reference/authentication) and [Gemini API-key documentation](https://ai.google.dev/gemini-api/docs/api-key). No credential was received or read and no SDK call was made.
+
+## 2026-09-11: Sprint 1 foundation implemented and reviewed
+
+**Task:** Implement the user-approved Foundation and Contracts sprint without accessing real secrets or running AI models/providers.
+
+**Decision:** Retain public wire schema 0.5 and implement richer prompts/references as internal models. Use Pydantic strict models, defused XML, bounded YAML/JSON inputs, project-root path resolution, opaque service-scoped secret loading, deterministic reference gates, FastAPI/HTTPX ASGI contracts, an application-owned state/queue, and canonical sync/async stop-on-idle resource managers. Return HTTP 503 for unconfigured readiness and a prompt-redacted request-validation receipt.
+
+**Dependency evidence:** Python 3.12.10; pinned direct manifests and a generated 38-package lock in `.venv`; project-local cache/temp/wheelhouse. Exact installed APIs/signatures and limitations are in [N005](docs/note/N005-sprint1-dependency-verification.md).
+
+**QA evidence:** 145 passed, 2 platform skips, 87.83% coverage, Flake8/compileall/pip check/CLI doctor/offline wheel resolution passed. Ruff and mypy are blocked by Windows Application Control and are not reported as passed. See [the test report](tests/SPRINT1_TEST_REPORT.md).
+
+**Security/resource evidence:** No real credential content was read. No model, GPU, network provider or long-lived server was used. Secret handling fails closed on unsafe POSIX modes and Windows DACL metadata; Windows decisions use an explicit owner/trustee allowlist and redacted subprocess failures. Resource tests cover success, error, timeout, cancellation, delayed cleanup and cleanup-failure retry; warm residency remains rejected.
+
+**Gemini budget:** The user identified the current ignored Gemini credential as free-tier and will provide a billed credential only when needed. Its presence does not authorize a call or imply available quota; `allow_cloud` remains false in the development profile.
+
+**Remaining:** Windows junction and POSIX permission validation on capable hosts; Ruff/mypy on an allowed host; all Qwen/SAM/embedding/editor/live-quality work belongs to later authorized sprints.
 
 ## Entry format for future work
 

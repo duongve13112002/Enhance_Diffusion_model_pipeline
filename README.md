@@ -1,8 +1,8 @@
 # Generative Image Correction: Agent Handoff Repository
 
-Documentation release **0.7 (English)**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-11**.
+Documentation release **0.8 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-11**.
 
-This repository contains the task specification, system design, runtime prompts, contracts, and acceptance requirements for a coding agent. It is not an implemented Python package and contains no model weights, credentials, application source, or successful inference benchmark.
+This repository contains the task specification, system design, runtime prompts and the reviewed Sprint 1 Python foundation. The foundation covers validated contracts/configuration, safe prompt parsing, reference applicability/rights, evidence-based capability gating, artifact ownership, job state, project-local paths, opaque secret loading and stop-on-idle resource ownership. Git delivery is the remaining Sprint 1 step. It does not yet contain Qwen, SAM 3, embedding, Gemini or local-editor adapters, model weights, credentials or a successful AI inference benchmark.
 
 ## Start here
 
@@ -19,7 +19,7 @@ Required components:
 - Qwen3.5-2B GGUF with its local multimodal projector, accessed through the OpenAI Python client and a configured self-hosted endpoint.
 - SAM 3 image concept segmentation through Hugging Face Transformers, using Sam3Model and Sam3Processor.
 - Gemini editing through the Google GenAI SDK and a separate real local editor backend.
-- Semantic retrieval when useful. Wire schema 0.5 retains binding, identity and illustration roles; release 0.7 proposes explicit component, context-only, negative, verification-only and placement-guide roles for a future reviewed schema.
+- Semantic retrieval when useful. Wire schema 0.5 retains its public fields; release 0.8 implements internal binding, identity, component, context-only, illustration, negative, verification-only and placement-guide roles without silently changing that wire schema.
 
 The scope includes clothing details, general objects, buildings, landscapes, actions, interactions, missing objects, and whole-scene conditions. It is not a clothing-slot engine, an exact-keyword database lookup, or an asset-pasting tool.
 
@@ -31,6 +31,12 @@ image-correction-agent-repo/
   AGENTS.md
   CLAUDE.md
   implementation-notes.md
+  pyproject.toml
+  requirements.txt
+  requirements-dev.txt
+  requirements.lock
+  src/image_correction/
+  .secrets/README.md
   docs/
     README.md
     architecture.md
@@ -47,12 +53,16 @@ image-correction-agent-repo/
       NOTE_TEMPLATE.md
       N001-baseline-source-register.md
       N002-v06-working-decisions.md
+      N003-reference-knowledge-architecture.md
+      N004-service-runtime-and-quality-gates.md
+      N005-sprint1-dependency-verification.md
   contracts/
   prompts/
     vlm/
     sam3/
     editor/
   configs/
+    dev.yaml
   examples/
   tasks/
   tests/
@@ -75,7 +85,7 @@ image-correction-agent-repo/
 |---|---|---|
 | Coding-agent environment | Implementation and lightweight tests | CPU-only, isolated virtual environment, small fixtures, no automatic paid calls or large downloads. |
 | User's development machine | Real integration and quality checks | User-reported RTX 5070 with an 8GB VRAM limit; sequential ownership of heavy GPU stages. |
-| Later server | Deployment validation and performance | H200 configuration and concurrency to be confirmed; Single-GPU/Multi-GPU entrypoints use configuration rather than source edits. |
+| Later server | Deployment validation and performance | One H200 is the current target; concurrency still requires measurement and future topology changes remain configuration-driven. |
 
 Do not treat these as interchangeable. A CPU mock is not a SAM inference test; Gemini success does not validate the local editor; an H200 does not repair an unsupported mask interface.
 
@@ -94,19 +104,19 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | Acceptance and reporting | [Acceptance](tests/ACCEPTANCE.md), [CPU/GPU tests](tests/CPU_GPU_TEST_PLAN.md) |
 | Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
 
-## What changed in release 0.7
+## What changed in release 0.8
 
-Release 0.7 records the confirmed upstream input contract, strict project-local microservice boundary, persistent PM snapshot/handoff process and deep-research proposals for reference knowledge, retrieval evaluation and runtime capability gates. AGENTS.md and CLAUDE.md remain synchronized.
+Sprint 1 Foundation and Contracts is implemented and reviewed. It adds the Python package, deeply immutable wire/config/reference/service models, safe multi-format prompt envelopes, project path and opaque-secret controls, deterministic capability gates, run-bound artifact ownership, a concurrency-safe bounded one-worker queue, truthful ASGI discovery/validation endpoints, and synchronous/asynchronous resource managers that stop at zero leases.
 
-Sprint 1 Foundation and Contracts is user-approved but not started. Its plan includes opaque Python-loaded Hugging Face/Gemini credential files and mandatory stop/unload-on-idle lifecycle behavior for project-owned CPU/RAM/VRAM consumers.
+The isolated Python 3.12 environment, exact dependency manifests, generated lock, project wheelhouse evidence, CPU suite and coverage report are recorded. The real Hugging Face/Gemini secrets were not accessed, and no model, GPU or cloud provider was called.
 
-The application wire schema remains 0.5 and runtime prompt IDs remain V06. Expanded reference-role and prompt-envelope fields are proposals that require an explicit future schema migration and tests. No earlier test count is inherited. See [CHANGELOG.md](CHANGELOG.md).
+The public application wire schema remains 0.5 and runtime prompt IDs remain V06. Rich prompt/reference structures are internal foundation models rather than undocumented wire fields. See [CHANGELOG.md](CHANGELOG.md) and the [Sprint 1 test report](tests/SPRINT1_TEST_REPORT.md).
 
 ## Using this repository
 
-For an existing project, integrate these documents without blindly replacing its root instructions. Resolve applicable parent rules and map modules to the real source tree. For a new project, the coding agent may create source only after an implementation task is assigned. Git delivery status is recorded with evidence in [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
+Use Python 3.12 and the project `.venv`. Before creating/installing, set process `TEMP`, `TMP` and `PIP_CACHE_DIR` to `.tmp` and `.cache/pip` below the project root. Install `requirements-dev.txt`, then install the package with `.venv\Scripts\python.exe -m pip install --no-build-isolation -e .`; always invoke pip through the project interpreter. `requirements.lock` records the tested complete environment and the ignored `wheelhouse/` contains this machine's staged wheels.
 
-No runtime requirements file is fabricated in this documentation-only handoff. The implementation task must create and maintain the actual dependency manifest after API/environment checks. See [dependency policy](docs/dependencies-and-environments.md).
+Run the read-only foundation checks with `.venv\Scripts\python.exe -m image_correction doctor --project-root . --config configs/dev.yaml`, then run `.venv\Scripts\python.exe -m pytest`. Neither command reads the configured secret values or loads a model. See the [dependency policy](docs/dependencies-and-environments.md).
 
 ## Remaining decisions
 
@@ -114,4 +124,4 @@ Actual generator response details and output resolution, local editor checkpoint
 
 ## Evidence boundaries
 
-Release 0.7 adds a researched reference-knowledge proposal, project-local microservice proposal and persistent PM context. Research evidence is documented in [N003](docs/note/N003-reference-knowledge-architecture.md) and [N004](docs/note/N004-service-runtime-and-quality-gates.md); it does not replace exact-version implementation checks. [HANDOFF_STATUS.md](HANDOFF_STATUS.md) reports documentation checks only; inference and quality tests have not been run.
+Release 0.8 validates only the implemented CPU foundation. Research evidence is documented in [N003](docs/note/N003-reference-knowledge-architecture.md), [N004](docs/note/N004-service-runtime-and-quality-gates.md) and [N005](docs/note/N005-sprint1-dependency-verification.md). No Qwen, SAM 3, embedding, editor, GPU, cloud-live, image-quality or performance result is implied. See [HANDOFF_STATUS.md](HANDOFF_STATUS.md).

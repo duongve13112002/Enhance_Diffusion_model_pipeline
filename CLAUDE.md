@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.7. Updated: 2026-09-11.
+Documentation release: 0.8. Updated: 2026-09-11.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -20,7 +20,7 @@ Research further when needed. Prefer official documentation, model cards, librar
 
 ## 3. Inspect the codebase, then produce a detailed plan
 
-Once the requirements are sufficiently clear, read the relevant code, callers, tests, configuration, dependency manifests, and existing documentation carefully. For this documentation-only starting repository, identify the missing implementation honestly; do not invent upstream modules or claim to have read files that do not exist.
+Once the requirements are sufficiently clear, read the relevant code, callers, tests, configuration, dependency manifests, and existing documentation carefully. When a repository or milestone begins as documentation-only, identify the missing implementation honestly; do not invent upstream modules or claim to have read files that do not exist.
 
 Map proposed changes to the actual codebase. Inspect unfamiliar code before using or modifying it. Research unclear library behavior; ask the user if product or architectural ambiguity remains after inspection. Keep useful findings in research notes.
 
@@ -84,7 +84,7 @@ Do not leave project-owned models, GPU allocations, CPU workers, local servers o
 
 ## 9. Update documentation and record decisions continuously
 
-Update README.md, AGENTS.md, CLAUDE.md, relevant design/setup documents, prompt contracts, examples, and dependency manifests whenever implementation changes affect them. Maintain `requirements.txt` for the implemented project; if the actual codebase intentionally uses `requirement.txt`, preserve or explicitly migrate that convention and document it. Never maintain conflicting duplicate dependency lists. This documentation-only handoff does not pretend that a runtime dependency lock has already been tested.
+Update README.md, AGENTS.md, CLAUDE.md, relevant design/setup documents, prompt contracts, examples, and dependency manifests whenever implementation changes affect them. Maintain `requirements.txt` for the implemented project; if the actual codebase intentionally uses `requirement.txt`, preserve or explicitly migrate that convention and document it. Never maintain conflicting duplicate dependency lists. Treat the tested Sprint 1 foundation lock separately from future AI runtime profiles; do not claim Qwen/SAM/editor compatibility from the foundation environment.
 
 Continuously update [implementation-notes.md](implementation-notes.md), not only at the end. Record decisions not specified by the task, required deviations, discovered assumptions, tradeoffs, rejected alternatives, risks, evidence, consequences, and anything the user needs to know. Link relevant research notes, changed files, and tests. Do not describe a proposal as an approved requirement or an unrun test as evidence.
 

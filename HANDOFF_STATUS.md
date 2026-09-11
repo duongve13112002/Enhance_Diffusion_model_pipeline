@@ -1,36 +1,47 @@
 # Handoff Status
 
-Documentation release: 0.7 English. Application wire schema: 0.5. Runtime prompts: V06.
+Documentation release: 0.8 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-This is an English documentation, research and agent-instruction handoff, not an implemented application. No correction source, model weights, credentials, live inference or benchmark is included. The supplied v0.5 source archive remains unchanged.
+Sprint 1 Foundation and Contracts is implemented and CPU-tested. The repository now contains application foundation source, configuration, dependencies and tests. It contains no model weights or credentials and does not yet implement or certify Qwen, SAM 3, embeddings, Gemini or a local editor.
 
-## Packaging validation
+## Implemented scope
 
-Release 0.7 validation covers Markdown links/fences, synchronized AGENTS/CLAUDE, JSON/YAML syntax and Git diff hygiene without installing dependencies. These are documentation checks, not unit/integration tests for a correction application.
+- Strict, deeply immutable wire-schema 0.5 correction request and redacted validation receipt.
+- Lossless bounded prompt envelopes for natural language, tags, JSON, XML and opaque formats.
+- Typed reference concepts/edges/assertions/rights/bindings, hard applicability gates and default-deny transfer.
+- Project-root path/config validation, opaque Python-only secret loading, Windows/POSIX permission checks and ignored secret files.
+- Provider-neutral liveness/readiness/capability/quality contracts, deterministic request capability gates and truthful unconfigured ASGI endpoints.
+- Application-owned job states, canonical run-bound artifact ownership, a concurrency-safe bounded one-worker queue and synchronous/asynchronous stop-on-idle resource managers.
+- Read-only doctor/service-info CLI.
 
-No project environment was created and no dependency was installed for this research-only update. This does not establish the eventual application's dependency compatibility.
+## Environment and test evidence
 
-## Evidence not produced
+- Python 3.12.10 in `<project_root>/.venv`; user/system site-packages disabled.
+- Cache/temp/build/wheel artifacts remained below the project root.
+- Exact runtime/development requirements plus a generated 38-package environment lock.
+- Ignored Windows wheelhouse: 38 files; offline resolution dry-run passed.
+- Unit/integration: 145 passed, 2 platform skips.
+- Coverage: 87.83%, exceeding the configured 85% gate.
+- Flake8, compileall, `pip check`, CLI doctor and service-info checks: passed.
+- Ruff and mypy: blocked by Windows Application Control (`WinError 4551`), not reported as passed.
+- Full evidence: [Sprint 1 test report](tests/SPRINT1_TEST_REPORT.md) and [dependency note N005](docs/note/N005-sprint1-dependency-verification.md).
 
-No Qwen, SAM 3, Gemini or local-editor inference was run. No model was downloaded. No GPU, training or H200 test was run. No application dependency lock was certified. N003/N004 are documentation/source research, not live runtime evidence.
+## Skipped or not produced
 
-M0 discovery is `in_progress`; the project is in `PLANNING`, Sprint 1 is approved but not started, and all implementation milestones remain `not_started`. GPU smoke scripts are specified as future implementation deliverables, not bundled as fake scripts.
+- Skipped: Windows symlink creation test and POSIX permission-mode test.
+- Windows DACL decisions were exercised with synthetic ACL metadata; the real credential files were not inspected.
+- Not run: Windows junction validation, Linux/H200 wheel rebuild, Ruff/mypy on an allowed host.
+- Not run by Sprint design: model download, Qwen/SAM/embedding/editor inference, GPU, Gemini, cloud-live, image-quality, latency or throughput tests.
+- Real `.secrets` file contents were not opened, displayed, searched, hashed, copied or staged.
+- No long-lived project service or model process remains running.
 
-## Completed structural checks
+## Project state
 
-- Markdown files: 56.
-- Local links checked: 194.
-- JSON files parsed: 2.
-- JSON fenced examples parsed: 6.
-- YAML fenced examples found: 1; not parsed in release 0.7 because no project-local YAML parser was installed for this research-only update.
-- mapped prior files: 40.
-- mapped prior sections: 53.
-- AGENTS.md and CLAUDE.md: byte-identical in the release 0.7 validation.
-- Release manifest hashes: regenerated after the final documentation edits.
-- Included source implementation or model binaries: none.
-
-Mapping counts establish traceability destinations, not byte-identical translation or proof of model behavior.
+- M0 environment/discovery: done.
+- M1 contracts/configuration/scheduler foundation: done.
+- M2-M6 AI integration, end-to-end acceptance and release: not started.
+- Current state: `READY TO RELEASE`; reviewed Sprint 1 changes await normal Git commit and push.
 
 ## Git delivery
 
-The project-local environment/artifact-rule update was pushed to `origin/main` as commit `2d800b3601c4e44045b6d3ed63b5514689417225`. Record the separate release 0.7 documentation commit and push result here or in the final task report after delivery.
+Report the release 0.8 commit identifier and verified `origin/main` push outcome in the final task response. A commit cannot contain its own identifier without creating a new identifier.

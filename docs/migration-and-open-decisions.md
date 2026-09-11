@@ -20,6 +20,12 @@ Confirmed upstream inputs are the original prompt and generated image, with an o
 
 Added the persistent PM [project snapshot](../tasks/PROJECT_CONTEXT.md), reference-knowledge/retrieval proposal [N003](note/N003-reference-knowledge-architecture.md) and service/capability proposal [N004](note/N004-service-runtime-and-quality-gates.md). The application wire schema remains 0.5 and prompt revision remains V06. Proposed new reference roles and prompt-envelope fields are not silently added to the existing schema.
 
+## Changes in release 0.8
+
+Sprint 1 implements the Python foundation while retaining public wire schema 0.5. Internal prompt/reference models carry the richer safe-parsing and applicability semantics. Project-local environment/path/secret/resource controls, service contracts, ASGI endpoints, CLI diagnostics, pinned dependencies and CPU tests are now real code rather than documentation-only proposals.
+
+No AI adapter is implemented. Qwen, SAM 3, embeddings, Gemini and the local editor remain later milestones with separate live evidence requirements.
+
 ## Information to clarify when it blocks work
 
 Actual generator response details and output size; local editor checkpoint/runtime; embedding model; approved standards/reference usage rights; cloud budget; pose/layout/global edit permissions; per-request preservation selection; measured service residency/concurrency and SLA.

@@ -1,5 +1,13 @@
 # Changelog
 
+## Documentation release 0.8: Sprint 1 foundation
+
+Implemented Python package 0.1.0 with wire-schema 0.5 request validation, lossless bounded prompt envelopes for natural language/tags/JSON/XML/opaque content, typed reference/provenance/rights/binding models, deterministic applicability gates and default-deny transfers.
+
+Added strict project-root path/config validation, opaque Python-only secret loading, synchronous/asynchronous stop-on-idle resource management, bounded job state/queue primitives, provider-neutral service evidence, real FastAPI liveness/readiness/service-info/contract-validation endpoints and read-only CLI doctor/service-info commands.
+
+Created the project Python 3.12 virtual environment, pinned runtime/development requirements, generated the actual 38-package environment lock and staged 38 Windows wheels under the ignored project wheelhouse. The CPU suite passes with coverage above the configured threshold. No AI model, GPU or cloud inference was run, and real credentials were not read.
+
 ## Documentation release 0.7: discovery, reference proposal and PM continuity
 
 Recorded the mandatory upstream original prompt and generated image, optional non-authoritative enhanced prompt, arbitrary caption representations, Windows 11/32 GB/RTX 5070 8 GB development profile, single-H200 target and strict project-local microservice boundary.
