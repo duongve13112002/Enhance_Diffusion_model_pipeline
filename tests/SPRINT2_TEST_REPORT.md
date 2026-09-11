@@ -86,7 +86,7 @@ The final selected profile uses full GPU model/projector placement and enforces 
 - Shared code, contracts, path rules, endpoint format, process lifecycle and tests support Windows and Linux.
 - Windows uses a platform/hash-pinned official release archive.
 - Linux uses a pinned, network-gated project-local source build with system Git/CMake/CUDA treated as prerequisites.
-- The GitHub CPU workflow defines a Windows/Ubuntu matrix with commit-pinned actions. Its actual run result is pending the push.
+- The GitHub CPU workflow defines a Windows/Ubuntu matrix with commit-pinned actions and was pushed in implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805`. Its run result is `not_observed`: GitHub CLI 2.100.0 is installed but has no authenticated host, the in-app browser is signed out, and the private repository is unavailable to anonymous API/browser access. No CI success is inferred from the push.
 - Linux source compilation and H200 live inference are `not_run`; no Windows result is extrapolated to them.
 
 ## Extended semantic quality findings

@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` for approved Sprint 2.
+Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` after Sprint 2 delivery.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -37,10 +37,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Isolated dependency environment/lock/wheelhouse and the 145-pass CPU suite are documented in N005 and the Sprint 1 test report.
 - Sprint 2 implements strict AuditPlan validation, V06 runtime rendering, local/external OpenAI-compatible Qwen transport, immutable artifact bootstrap, Windows release runtime, Linux source build, owned server lifecycle and live-smoke commands.
 - Windows/RTX 5070 live gates passed for two-image dependence and a minimal validated no-op AuditPlan. Both runs stopped the service and returned observed board use to zero; see N006 and the Sprint 2 report.
+- Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. GitHub Actions is `not_observed` because this host has no authenticated Actions reader; no CI result is inferred.
 
 ## Current work state
 
-- Sprint 1 foundation implementation, CPU review and Git delivery are complete. Sprint 2 implementation, independent review, Windows live gates and final local validation are complete; Git delivery and Windows/Linux CI observation are active.
+- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. The production requirement-planner decision is open; Windows/Ubuntu CI observation and Linux/H200 live validation remain external evidence gaps.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -82,11 +83,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Commit the reviewed Sprint 2 files, push normally to `origin/main`, then observe the cross-platform CPU CI result. Do not read either existing Hugging Face/Gemini credential or call Gemini.
+Obtain the user's decision between a frozen trusted requirement ledger with Qwen as visual observer and a higher-quantization comparison experiment. Do not silently substitute either path. Continue to avoid reading existing Hugging Face/Gemini credentials or calling Gemini without an authorized need.
 
 ## Handoff note
 
-- **Current status:** `READY TO RELEASE`; Sprint 2 implementation, independent QA and Windows live gates are complete, Git/CI delivery pending.
-- **What was already done:** Foundation plus Qwen audit code, artifacts, Windows/Linux runtime paths, CPU tests, live smoke and documentation are implemented.
-- **What the next agent must do:** Verify no secret/model/run artifact is staged, deliver normally to `origin/main` and observe Windows/Ubuntu CPU CI.
+- **Current status:** `PLANNING`; Sprint 2 is implemented, independently reviewed and pushed; planner-quality and Linux/H200 evidence remain open.
+- **What was already done:** Foundation plus Qwen audit code, artifacts, Windows/Linux runtime paths, CPU/static tests, Windows live smoke, documentation and normal Git delivery are complete.
+- **What the next agent must do:** Carry forward the user's planner decision, and observe Windows/Ubuntu CI or Linux/H200 live results only from authenticated/actual target environments.
 - **What must not be repeated:** Do not redownload verified artifacts, rerun risky automatic-reasoning CUDA cases, read secrets, call Gemini, rebuild Sprint 1 or claim Linux/H200 and broad Qwen quality evidence.

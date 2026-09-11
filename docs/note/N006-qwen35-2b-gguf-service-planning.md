@@ -45,7 +45,7 @@ Use the non-MTP `unsloth/Qwen3.5-2B-GGUF` `UD-Q2_K_XL` candidate with `mmproj-F1
 
 ## Remaining validation
 
-- Run the CPU CI workflow on both Windows and Ubuntu after push; local Windows success is not Linux CI evidence.
+- Observe the pushed CPU CI workflow on both Windows and Ubuntu from an authenticated GitHub session. The workflow is present in implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805`, but its result is `not_observed` from this host; local Windows success is not Linux CI evidence.
 - Build and smoke the pinned Linux CUDA runtime on the actual H200 host. Do not extrapolate the Windows measurements.
 - Add a trusted frozen requirement ledger from an upstream or separately evaluated text-understanding stage so audit coverage can be checked deterministically. Alternatively, evaluate a higher 2B quantization against the fixed matrix before changing architecture. Do not silently substitute either approach.
 - Continue human-reviewed coverage for multilingual and ambiguous prompts after the omission problem is addressed.

@@ -6,7 +6,7 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 |---|---|---|
 | M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
-| M2: Qwen local | ready_to_release | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA and Windows/RTX 5070 live gates are complete; Git/CI delivery is active. |
+| M2: Qwen local | done | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA, Windows/RTX 5070 live gates and Git delivery are complete. Extended planner quality failed and CI/Linux live evidence remain explicit external gaps. |
 | M3: SAM 3 Transformers | not_started | Complete adapter; actual masks, coordinates, memory and cache parity. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
 | M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
@@ -61,3 +61,9 @@ Each update must include status, date, changed files, actual evidence and blocke
 - State moved through `REVIEWING` to `READY TO RELEASE` after independent diff/QA review and final local validation; normal commit and push are next.
 - Extended Qwen quality did not meet the production planner gate: negation/missing-object coverage was omitted, multi-obligation prompts were collapsed and one missing-object response looped to truncation. The implementation fails closed and cleans up; the next architecture/model-quality decision remains open.
 - Independent final QA passed the CPU/static gates and identified prompt-hash freshness as the last live-evidence blocker. The final tracked V06 template was rerun successfully on the RTX 5070 with both template hashes recorded; teardown returned observed board GPU use to 0 MiB and left no server process. Git delivery remains the active step.
+
+## 2026-09-12 Sprint 2 delivery
+
+- Implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`; forbidden secret/model/run/cache/environment artifacts were absent from the 78-file commit.
+- Project state returned to `PLANNING` for the open requirement-planner decision. The delivered small model remains usable as a bounded visual observer but is not accepted as the sole production requirement planner.
+- GitHub Actions result is `not_observed`: the private repository is unavailable to anonymous API/browser access and this host has no authenticated Actions reader. Windows/Ubuntu workflow presence is verified in Git; no CI pass is claimed.

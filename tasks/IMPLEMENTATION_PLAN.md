@@ -91,7 +91,7 @@ The secret directory and files are Git-ignored. Configuration stores only valida
 
 ## Approved Sprint 2: Local Qwen Vision Audit Service
 
-Approval status: baseline and implementation authorized by the user on 2026-09-11, including controlled project-local downloads and bounded RTX 5070 live smoke. Current state: `READY TO RELEASE`. Immutable revisions/hashes, the Windows runtime, image-bearing transport, a minimal validated AuditPlan, stop-on-idle behavior and independent local QA passed; Linux/H200 live and broad human-reviewed quality remain separate gates. See [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md).
+Approval status: baseline and implementation authorized by the user on 2026-09-11, including controlled project-local downloads and bounded RTX 5070 live smoke. Execution status: delivered in implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805`; project state returned to `PLANNING`. Immutable revisions/hashes, the Windows runtime, image-bearing transport, a minimal validated AuditPlan, stop-on-idle behavior and independent local QA passed; Linux/H200 live and broad human-reviewed quality remain separate gates. See [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md).
 
 ### Sprint objective
 

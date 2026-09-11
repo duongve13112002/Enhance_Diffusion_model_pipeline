@@ -2,7 +2,7 @@
 
 Documentation release: 0.9 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation and Contracts is delivered. Sprint 2 Qwen Vision Audit is implemented, independently reviewed and ready to release: Windows artifact/runtime and bounded RTX 5070 live gates passed; Git delivery, cross-platform CI observation and Linux/H200 live validation remain.
+Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed; cross-platform CI observation and Linux/H200 live validation remain explicit evidence gaps.
 
 ## Implemented scope
 
@@ -40,12 +40,12 @@ Full evidence: [Sprint 2 test report](tests/SPRINT2_TEST_REPORT.md) and [N006](d
 
 ## Current state and handoff
 
-- State: `READY TO RELEASE`.
-- **Current status:** Sprint 2 code/docs/tests, independent review and Windows live evidence are complete; Git/CI delivery is active.
+- State: `PLANNING` after Sprint 2 delivery.
+- **Current status:** Sprint 2 code/docs/tests, independent review, Windows live evidence and normal Git delivery are complete; the production planner decision is open.
 - **What was already done:** Pinned artifacts, cross-platform runtime paths, audit/client/service/bootstrap code, CPU tests and final full-GPU Windows smokes.
-- **What the next agent must do:** Verify no secret/model/run artifact is staged, then deliver normally to `origin/main` and observe CI.
+- **What the next agent must do:** Carry forward the user's planner decision and obtain CI/Linux/H200 evidence only from authenticated or actual target environments.
 - **What must not be repeated:** Do not redownload verified artifacts, read secrets, call Gemini, rerun the automatic-reasoning CUDA crash case, or claim Linux/H200/full-pipeline quality.
 
 ## Git delivery
 
-Latest delivered planning commit before Sprint 2 implementation: `0b6ac94fa5e5289ace7cd2b450ae5fca4b35d454` on `origin/main`. The Sprint 2 implementation commit and push are pending final review.
+Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. GitHub Actions is `not_observed`: GitHub CLI 2.100.0 is installed but has no authenticated host, the in-app browser is signed out, and the private repository returns 404 to anonymous API/browser access.

@@ -80,8 +80,8 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 4202,
-      "sha256": "f7741054a56a4b1e7f5c01dfaa5664be0537f262f02484ac68f61c6599bea26e"
+      "bytes": 4354,
+      "sha256": "d72fa22355b909c34ed4ed5635e498cd5df0a0a802079388e5b6481b5fdc2b59"
     },
     {
       "path": "README.md",
@@ -210,8 +210,8 @@
     },
     {
       "path": "docs/note/N006-qwen35-2b-gguf-service-planning.md",
-      "bytes": 9829,
-      "sha256": "70df152ebe50538a75301958af8dab0a39726f50f640e309f60dd4052645f6f0"
+      "bytes": 10008,
+      "sha256": "09cbb7020f2275ce920d6db0cf2c9404e5f402ebdfa581ac547af1ba3536d783"
     },
     {
       "path": "docs/note/NOTE_TEMPLATE.md",
@@ -265,8 +265,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 16672,
-      "sha256": "6e33bd8d2c6eb91a1833f21d911788726995a65de570787ccb6f36fbc1652d5e"
+      "bytes": 17125,
+      "sha256": "61f7e2f336934c3c8f88dc32d854e3e8a32a2a31541b818b801d18987679173d"
     },
     {
       "path": "models/README.md",
@@ -465,18 +465,18 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 27302,
-      "sha256": "d5414ef331a2fa130e4d52ecd4cf109c3ea6c6974c7c5668aad99b55f447ca09"
+      "bytes": 27402,
+      "sha256": "9303d493150ed34431a9cee9e507dbd6eeb71dbb5889f783ecbec6090173d565"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 7979,
-      "sha256": "1addda258d654d05f79905aad588df561268b051d09c0087a8770645cdf32fc5"
+      "bytes": 8415,
+      "sha256": "e93d423724a0f41ae7b48f1cb470ce73cc087b3e2f395c96ee87d07f9b98ba6c"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 7739,
-      "sha256": "03e906256a4037e5c7972cbb456d6edf09bbee40d60d3a420afd9d88f0aaecf5"
+      "bytes": 8491,
+      "sha256": "ca7aa24effaf95c8aad0ed7fd715a32451b8f9e0a608b20444fa9531111c6a55"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -500,8 +500,8 @@
     },
     {
       "path": "tests/SPRINT2_TEST_REPORT.md",
-      "bytes": 8212,
-      "sha256": "f175f625098d8cae0ab0f8dd7011e93b07abb1d14fdff8350f7b5e244f6d595b"
+      "bytes": 8499,
+      "sha256": "174dd1f9562d6f1414eda8fe9e9690f5974ee9a1692479f9da17b61b95a01b1a"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",

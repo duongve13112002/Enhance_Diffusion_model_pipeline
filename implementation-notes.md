@@ -116,6 +116,8 @@ Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit impl
 
 **Remaining:** Production requirement-planner decision, broader human-reviewed Qwen accuracy, Linux/H200 source build/live smoke, SAM 3, embeddings, Gemini, local editor and end-to-end quality. Do not infer those results from the basic Sprint 2 smoke.
 
+**Delivery:** Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. GitHub CLI 2.100.0 is installed but has no authenticated host, the repository is private to anonymous access and the in-app browser is signed out, so the Actions result is recorded as `not_observed`, not passed. The project state returned to `PLANNING` for the open planner-quality decision and later user-authorized sprints.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.
