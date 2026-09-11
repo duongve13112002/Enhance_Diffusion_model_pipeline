@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-11. Owner: project PM. Project state: `DISCOVERY`.
+Updated: 2026-09-11. Owner: project PM. Project state: `PLANNING`.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -21,16 +21,20 @@ Design a production correction stage after an existing prompt-enhancement and im
 - Every service environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root.
 - The local editor is not selected; it must be evaluated before a decision.
 - Implementation starts only after an explicit user command.
+- Sprint 1, Foundation and Contracts, is approved as a plan but has not started.
+- Hugging Face and Gemini credentials use separate ignored files under `.secrets/`; agents never inspect their contents. Only the authorized Python bootstrap loads the Hugging Face token while acquiring a gated snapshot, and only the Gemini adapter loads the Gemini key for an approved cloud call.
+- Project-owned models, workers, servers and CPU/RAM/VRAM allocations must unload or stop when no task is runnable or in flight. Warm residency is disabled unless the user explicitly approves a bounded profile.
 
 ## Completed work
 
 - Repository inspection confirmed a documentation-only starting point with no application package, runtime dependencies or model artifacts.
 - Project-local environment/artifact rules were synchronized in AGENTS.md and CLAUDE.md and delivered in commit `2d800b3601c4e44045b6d3ed63b5514689417225` on `main`.
 - Reference knowledge, retrieval/QA and service-runtime research completed; see N003 and N004 in `docs/note/`.
+- Sprint 1 scope, acceptance criteria, secret policy and stop-on-idle lifecycle are recorded in the implementation plan.
 
 ## Current work state
 
-- Release 0.7 discovery research and synchronized project documentation are complete.
+- Release 0.7 discovery research is complete and Sprint 1 planning is approved.
 - No runtime implementation, model installation, live inference or quality benchmark is running.
 
 ## Confirmed decisions and research direction
@@ -49,6 +53,7 @@ Design a production correction stage after an existing prompt-enhancement and im
 - Authoritative reference corpus, rights policy, curator workflow and labelled evaluation set do not exist yet.
 - Strict `pixel_exact` may be unsupported by generative editor candidates.
 - Service lifecycle on 8 GB VRAM and production concurrency on one H200 require measurements.
+- Python cannot reliably zeroize immutable secret strings; minimize lifetime and prevent persistence/logging rather than claiming guaranteed memory erasure.
 
 ## Relevant files
 
@@ -63,11 +68,11 @@ Design a production correction stage after an existing prompt-enhancement and im
 
 ## Next authorized task
 
-Wait for the user's implementation command. Then update the detailed plan before code and begin with contracts, project-root containment, environment bootstrap and CPU-bounded tests. Do not download models or call paid services by default.
+Wait for the user's implementation command. Then execute the approved Sprint 1 beginning with project-local environment/bootstrap and contracts. Do not read real secret files, download models or call paid services by default.
 
 ## Handoff note
 
-- **Current status:** `DISCOVERY`; research and proposal are complete, implementation has not begun.
-- **What was already done:** Inputs, deployment boundary, hardware, preservation term and reference/service proposal are recorded.
-- **What the next agent must do:** Read this snapshot plus only the task-relevant N003/N004 sections, then execute the next user-authorized task with explicit acceptance evidence.
-- **What must not be repeated:** Do not rediscover the same baseline, choose a universal runtime, flatten the reference graph, install globally, write outside the root or claim live model quality without a test.
+- **Current status:** `PLANNING`; Sprint 1 is approved, implementation has not begun.
+- **What was already done:** Inputs, deployment boundary, hardware, preservation, reference/service proposal, Sprint 1, opaque secret handling and stop-on-idle lifecycle are recorded.
+- **What the next agent must do:** On the user's implementation command, execute S1-01/S1-02 first and preserve the sprint acceptance evidence.
+- **What must not be repeated:** Do not rediscover the same baseline, read secret contents, choose a universal runtime, flatten the reference graph, install globally, write outside the root, leave owned resources idle or claim live model quality without a test.

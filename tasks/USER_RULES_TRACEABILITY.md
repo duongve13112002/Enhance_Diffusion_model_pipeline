@@ -29,6 +29,8 @@ This checklist maps the latest user requirements to active English documents. It
 | PM preserves state and concise cross-agent context | Agent rules section 13 and tasks/PROJECT_CONTEXT.md; task assignment and mandatory four-part handoff. |
 | Preferred agent model allocation | Agent rules section 13; Terra/Luna for easy-medium, Sol for hard and Astra only when genuinely necessary. |
 | Wait for an explicit implementation command | Agent rules section 13, implementation plan and project snapshot; requested research/documentation remains in scope. |
+| Hugging Face and Gemini keys are opaque Python-loaded files | Agent rules section 6, `.secrets/README.md`, security/configuration docs and Sprint 1; agents never inspect values and Git ignores all credential files. |
+| Release CPU/RAM/VRAM resources when unused | Agent rules section 8, Sprint 1, development/GPU docs and configuration; stop/unload on queue drain and all exit paths, with no implicit warm pool. |
 | Ongoing decisions, deviations and tradeoffs | implementation-notes.md with initial documentation decisions and a future-entry format. |
 | Push code after completion | Agent rules section 11; confirmed authorized remote/branch, commit and actual push reporting. |
 | No Co-Authored-By commit trailers | Agent rules section 11; delivery checklist, without false identity or legal-notice removal. |

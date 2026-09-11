@@ -9,8 +9,8 @@
   "application_implementation_included": false,
   "model_inference_tested": false,
   "validation": {
-    "markdown_files": 55,
-    "local_links_checked": 189,
+    "markdown_files": 56,
+    "local_links_checked": 194,
     "json_files_parsed": 2,
     "json_examples_parsed": 6,
     "yaml_examples_found": 1,
@@ -27,28 +27,33 @@
     },
     {
       "path": ".gitignore",
-      "bytes": 328,
-      "sha256": "be2fe31b6d0e17c940510d6c5efa6b003069b92a79812f239996d4f92a1b308d"
+      "bytes": 359,
+      "sha256": "159e1c8c41467e569972462de8b624c354177efb8c9259d3ff5a73f8c7587899"
+    },
+    {
+      "path": ".secrets/README.md",
+      "bytes": 2127,
+      "sha256": "64a5430777f9d1c69dcfcfea8a113591215b61f285de3478b544c99d96159e39"
     },
     {
       "path": "AGENTS.md",
-      "bytes": 19867,
-      "sha256": "6bfd24be5e44e423af9a42a4e761b41b5297d296fbf0a25c512148ad3d5cdd76"
+      "bytes": 21217,
+      "sha256": "263d63c51fcc4baeb77f968107732a4414af758a0e2bd903acc1467bb899eff6"
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 2707,
-      "sha256": "839b113f2f650ddc966785d33e9dfe34bf52b2d9aba7e520aef133102e9a6075"
+      "bytes": 2975,
+      "sha256": "47fdbbf5161d0d8fd18d3f79a386202f027e2d7600bed90b851e4d3bd4ca5f06"
     },
     {
       "path": "CLAUDE.md",
-      "bytes": 19867,
-      "sha256": "6bfd24be5e44e423af9a42a4e761b41b5297d296fbf0a25c512148ad3d5cdd76"
+      "bytes": 21217,
+      "sha256": "263d63c51fcc4baeb77f968107732a4414af758a0e2bd903acc1467bb899eff6"
     },
     {
       "path": "configs/README.md",
-      "bytes": 4783,
-      "sha256": "5ce9300231a93bd427a72d95d316e33080e87306cb23b5969a76299511decf18"
+      "bytes": 5475,
+      "sha256": "56f5f2108742d94e4461050bafb6ee0ebf11e4828fd9d9b6d32dd5cbfd4e1226"
     },
     {
       "path": "contracts/AUDIT_PLAN.md",
@@ -77,8 +82,8 @@
     },
     {
       "path": "docs/dev-8gb.md",
-      "bytes": 3419,
-      "sha256": "161c412bc5396199af71d61e0e4b144b6b374e26fd457c9bda91cac68d207175"
+      "bytes": 3967,
+      "sha256": "d9ef548dbe3a9b3cd5fd7ef959c37d88282a5bb2e62137e68e605c51b22cf076"
     },
     {
       "path": "docs/editors.md",
@@ -87,13 +92,13 @@
     },
     {
       "path": "docs/errors-and-security.md",
-      "bytes": 2556,
-      "sha256": "689252c30e1d7cec7408c20cc89593ca01deaa24493b133ef12d3af40b367118"
+      "bytes": 3006,
+      "sha256": "a0840272785ab476a6059476bf9a270bbb020d167c6f693ac04e1bcf6312eb19"
     },
     {
       "path": "docs/gpu-execution.md",
-      "bytes": 4673,
-      "sha256": "c5fcf7eb1b459cb5ef9c5f0fdbe1f032840ea8d71b8dae8e9bb61d41c5a10afc"
+      "bytes": 5087,
+      "sha256": "ef0e6cc5eb9728c8e27caf38b8a634b76bde29523e50e4bc1a7fc0e8045eca3f"
     },
     {
       "path": "docs/masking.md",
@@ -127,8 +132,8 @@
     },
     {
       "path": "docs/note/N004-service-runtime-and-quality-gates.md",
-      "bytes": 13940,
-      "sha256": "7104e2030f711971e34e4e47d97ff9d15453cfcaeacd5d2d4942492dff4db293"
+      "bytes": 16169,
+      "sha256": "2739d5d927068129535c5bc09e85a7d2093685e87c081575b7d27ca06c139e3f"
     },
     {
       "path": "docs/note/NOTE_TEMPLATE.md",
@@ -187,13 +192,13 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 2175,
-      "sha256": "512d51a1707dd5e608abd6fd1ad944f9a57581c7e72133184ee4b7d52b1d6a7e"
+      "bytes": 2247,
+      "sha256": "0063c227bd4e29eb56921f17d382fb8320cb0d98455e4bc1a43b7eb1880f7ae5"
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 5867,
-      "sha256": "d65b2e506933e6b93c7bd9f28d47c8a09103fa1187c7af9b099c90eaa0cfb028"
+      "bytes": 7434,
+      "sha256": "1acebfadd024e0e7d3db17dcd4da23c99895247ddf261bcc0fa9748b2ab55491"
     },
     {
       "path": "models/README.md",
@@ -252,8 +257,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 8075,
-      "sha256": "87b0da90ddcd326ae81dd2cec4f367d989ac77589ff1ccc1f4c5699765040c50"
+      "bytes": 8315,
+      "sha256": "2d6f43dab428a42d20fc1bfd47524bca5f9186d33777f608a820ad4a49ef277f"
     },
     {
       "path": "scripts/README.md",
@@ -272,23 +277,23 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 7235,
-      "sha256": "c2f4a24109f0e8c2d75ae0bec3db88a4e088c251a51a961fd3d93a08ac70aaba"
+      "bytes": 14348,
+      "sha256": "ee0dd6ba3bcc5bb0675f4491b605a619b2eac7aa225ee6475e4a01e20669d595"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 4885,
-      "sha256": "ff7455477eff196a9a2af5d1a69fc1bc3062768d7c64ec8cfe15f9165bff8e07"
+      "bytes": 5784,
+      "sha256": "3c3ff4860e57ac0f8d59741cf15ec8f14051a2a17e5a57389eb5fce73e9c1ac1"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 2616,
-      "sha256": "625be4465f3648c29168291aec81b234062b6024140550d033cc37baa81f3f51"
+      "bytes": 3296,
+      "sha256": "9877c742600285dd730774818359315579e268bc0b1032c396ceda8f306dbc3d"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
-      "bytes": 4709,
-      "sha256": "e35fda0ef61126604de7afef8e6d3f2e94bb5bc0d0e92d8307b3d9ec597ca206"
+      "bytes": 5125,
+      "sha256": "d178ec6bff89592e183dfcbdca7fd0e099d5616abf3106bf2ce90a0281846615"
     },
     {
       "path": "tests/ACCEPTANCE.md",

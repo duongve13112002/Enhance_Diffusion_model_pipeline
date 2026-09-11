@@ -58,6 +58,8 @@ Paths remain configurable only within the project root. Resolve and validate con
 
 A hosted Gemini model has no local checkpoint to download; this exception does not permit any local request artifact, cache, temporary file, or downloaded component to escape project storage. System drivers and externally managed runtimes are prerequisites to inspect, not project artifacts to install or modify. Exclude weights, caches, temporary/build artifacts, credentials, and private image data from Git. See [docs/model-storage.md](docs/model-storage.md).
 
+Runtime credentials supplied by the user belong only in ignored files under `<project_root>/.secrets/`. Treat their contents as opaque: agents and shell/review tools must never open, display, search, copy, hash, stage or place them in tool output. The user should create them locally and provide only the path. Only project Python code may load the required credential at runtime and pass it directly to the appropriate SDK without logging, persistence or global export. Tests use dummy test-owned values and never access real secret files. See [.secrets/README.md](.secrets/README.md).
+
 ## 7. Test within the available environment
 
 Treat the coding agent's current execution environment as CPU-only unless hardware is actually detected and authorized for use. This is separate from the user's 8GB development GPU and the later H200 server.
@@ -77,6 +79,8 @@ For independent workloads such as preprocessing, embedding, caching, segmentatio
 For training, when training is in scope, support DDP and/or FSDP as appropriate. If the model or training state cannot fit on one GPU, use DeepSpeed or an equivalent supported sharding approach. Do not present DDP replication as model sharding. Validate compatibility rather than blindly combining strategies. Large-model inference must likewise use a supported sharding/offload strategy or report a clear capability limit; an independent worker pool does not shard one oversized model.
 
 Use the same scheduler design with one worker for the 8GB profile. CPU-only smoke tests must exercise scheduling logic without pretending that real multi-GPU execution occurred. See [docs/gpu-execution.md](docs/gpu-execution.md).
+
+Do not leave project-owned models, GPU allocations, CPU workers, local servers or memory-heavy processes resident when they have no runnable or in-flight task. Default to load/start on demand and unload/stop immediately when the owned queue drains, including after success, failure, timeout, cancellation and tests. Release file handles, shared/pinned memory, worker pools and device allocations through the backend's supported lifecycle; cache-clearing alone is not proof that another process released VRAM. Agents must terminate every development server, worker and subprocess they start before handoff. A warm pool is permitted only through an explicit user-approved profile with bounded RAM/VRAM/CPU budgets and an idle timeout; never enable it implicitly.
 
 ## 9. Update documentation and record decisions continuously
 

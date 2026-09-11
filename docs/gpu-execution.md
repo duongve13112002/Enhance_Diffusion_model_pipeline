@@ -14,6 +14,8 @@ Use a shared dynamic queue for independent preprocessing, cache/embedding creati
 
 Track task ID, run/source/reference hashes, stage dependencies, required capabilities, estimated memory, retry budget, output ownership and status. Bound queue size and apply backpressure. Restrict each worker to its configured devices. Track model residency and unload policy; device idleness alone does not imply enough free memory.
 
+When a project-owned queue has no runnable or in-flight work, release its device lease and unload or stop the owning model worker/service. The same cleanup is mandatory on success, failure, timeout, cancellation and test teardown. Do not keep a warm model implicitly for latency. A warm pool is an explicit user-approved deployment profile with bounded per-service RAM/VRAM/CPU, maximum workers and idle timeout.
+
 Use per-model/project caches with locking for downloads and atomic artifact writes. A worker failure must not produce a duplicate successful output. Retry only safe operations with explicit limits. A cloud timeout with unknown completion is not automatically safe to retry or bill again.
 
 Load balance compatible tasks while keeping required data/model affinity when beneficial. Tasks blocked on parent stages are not runnable. Keep one scene's interacting people, object-reflection relationship or coordinated edit in the same logical request; a mask count is not a request-sharding rule.

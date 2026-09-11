@@ -23,6 +23,8 @@ The following official documentation and project sources were inspected on 2026-
 - [Gemini image generation and editing](https://ai.google.dev/gemini-api/docs/image-generation): hosted semantic image editing; no evidence of a project-controlled hard pixel mask.
 - [W3C Trace Context](https://www.w3.org/TR/trace-context/): interoperable trace propagation between services.
 - [OWASP XML External Entity Prevention](https://cheatsheetseries.owasp.org/cheatsheets/XML_External_Entity_Prevention_Cheat_Sheet.html): safe XML parser configuration for upstream prompt envelopes.
+- [Hugging Face user access tokens](https://huggingface.co/docs/hub/en/security-tokens) and [authentication API](https://huggingface.co/docs/huggingface_hub/main/package_reference/authentication): fine-grained/read tokens and supported direct `token=` interfaces; global login persists credentials and is not selected here.
+- [Gemini API key documentation](https://ai.google.dev/gemini-api/docs/api-key): supported explicit Python `genai.Client(api_key=...)` authentication. The project selects a Python-loaded secret file instead of a global environment variable.
 
 Documentation and source inspection are not live inference, memory, quality or latency evidence.
 
@@ -170,6 +172,16 @@ The target is one H200 GPU, not a multi-GPU node. Service isolation remains usef
 - Do not enable filesystem/tool execution on a model server. Model outputs cannot choose endpoints or paths.
 - Preserve trace IDs without logging full prompts, image bytes, credentials or sensitive reference data.
 - Parse JSON/XML/tag prompt envelopes as untrusted content; XML external entities and network resolution remain disabled.
+
+### Opaque project-local credential files
+
+Store only credential-file paths in configuration. The actual ignored files are `.secrets/huggingface.token` and `.secrets/gemini.api-key`. Agents, shell commands, manifests and review tooling do not read, display, search, copy or hash their contents. A Python loader inside the relevant component reads only its credential at runtime, avoids logging/representation/global export and passes it directly to the supported SDK argument. The authorized bootstrap component uses the Hugging Face token only to acquire the gated project-local snapshot; normal SAM inference is local-only and receives no token. The Gemini adapter receives only the Gemini key, never the Hugging Face token.
+
+Avoid `huggingface_hub.login()` for this workflow because its documented purpose includes persisting authentication for other Hub components and optionally Git credentials. Use the loaded value directly through the pinned Hugging Face/Transformers `token=` path and keep every resulting download/cache artifact inside the project. For Gemini, initialize `google.genai.Client(api_key=loaded_value)` only after cloud permission passes.
+
+### Stop-on-idle resource ownership
+
+Every project service must expose or participate in a lifecycle that starts/loads on demand and unloads/stops when its owned queue has no runnable or in-flight task. Cleanup covers CPU workers, RAM-heavy objects, shared/pinned memory, GPU allocations, file handles and subprocesses after success, failure, timeout, cancellation and tests. A warm pool is disabled by default and requires a user-approved profile with explicit resource budgets and an idle timeout.
 
 ## Local editor evaluation plan
 

@@ -20,6 +20,8 @@ The upstream generator releases its GPU allocation. Qwen uses CPU or releases/of
 
 A semaphore serializes work but does not unload resident weights. Clearing a Python CUDA cache cannot free a different service process's allocations. All model services in the current design are project-managed and require explicit lifecycle/placement controls. Stop only application-owned processes and never kill unrelated system processes.
 
+The default residency policy is load/start on demand and unload/stop when the owned queue has no runnable or in-flight task. Apply cleanup after successful completion, failure, timeout, cancellation and development tests. Release model references, CPU workers, pinned/shared memory, file handles and GPU leases using supported backend lifecycles. Agents must stop every development service or subprocess they start before handoff. Keeping a model warm requires a separately approved profile with explicit RAM/VRAM/CPU budgets and an idle timeout.
+
 ## Memory and scheduling
 
 Account for weights, activations, vision caches, text encoders, VAE, runtime buffers, display use and other processes. Autocast does not prove all stored parameters have changed dtype. `device_map="auto"` is not evidence that a task fits 8GB.

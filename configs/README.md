@@ -19,10 +19,12 @@ paths:
   wheelhouse_root: ./wheelhouse
   build_root: ./build
   output_root: ./runs
+  secret_root: ./.secrets
 model_setup:
   download_missing: false
   allow_network: false
   inference_local_only: true
+  hf_token_file: ./.secrets/huggingface.token
 vision:
   provider: openai_compatible
   base_url: http://127.0.0.1:8080/v1
@@ -52,7 +54,7 @@ editor:
   model: gemini-3.1-flash-image
   mask_mode: visual_hint
   visual_mask_guide: true
-  api_key_env: GEMINI_API_KEY
+  api_key_file: ./.secrets/gemini.api-key
 retrieval:
   backend: local_semantic_index
   device: cpu
@@ -76,10 +78,13 @@ execution:
   max_concurrent_requests: 1
   max_edit_rounds: 1
   max_extra_vlm_calls: 1
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false
   save_artifacts: true
 ```
 
-Null model paths mean resolve the documented per-component location under the model root, not search global caches. Every configured environment/model/cache/temp/wheel/build/output path must resolve inside the project root; an invalid or escaping path must fail. The example disables downloads and cloud until authorized; enabling permitted bootstrap downloads must store artifacts under the project root. Gemini model IDs and capabilities must be verified at implementation time, not assumed current because they appear here.
+Null model paths mean resolve the documented per-component location under the model root, not search global caches. Every configured environment/model/cache/temp/wheel/build/secret/output path must resolve inside the project root; an invalid or escaping path must fail. The example disables downloads and cloud until authorized; enabling permitted bootstrap downloads must store artifacts under the project root. Gemini model IDs and capabilities must be verified at implementation time, not assumed current because they appear here.
 
 The Qwen configuration deliberately marks the exact 2-bit quantization profile and artifact manifest as unpinned. Implementation must replace these with a validated exact variant, GGUF/projector revisions and hashes before readiness; it must not resolve the generic alias to another quantization silently.
 
@@ -87,10 +92,12 @@ The example uses the user's preferred `pixel_exact` mode. The user may select `s
 
 Thresholds of 0.5 are starting examples, not optimized measured values. Log effective non-thinking, dtype, cache and JSON modes. Do not silently ignore an unsupported setting.
 
+`unload_when_idle` means no model, GPU lease, CPU worker or project-owned server remains resident after the queue has no runnable or in-flight task. Cleanup applies after success, failure, timeout, cancellation and tests. A future warm-pool profile requires explicit user approval plus bounded resource budgets and an idle timeout; it is never inferred from a performance target.
+
 ## Other profiles to implement
 
 The CPU-agent profile disables GPU-heavy/live model work and uses bounded test fixtures; it does not silently mock a requested live run. The local profile selects its own endpoint, alias, model path, mask mode and evidence file, and forbids cloud fallback. A multi-GPU server profile changes device discovery/IDs, count, capacity and workers without source edits.
 
-Document the semantics of automatic device selection, invalid/duplicate GPU IDs, count/ID mismatches, per-worker residency and backend-specific sharding. A worker pool is not model parallelism. Secret values remain in the user's environment or approved secret storage.
+Document the semantics of automatic device selection, invalid/duplicate GPU IDs, count/ID mismatches, per-worker residency and backend-specific sharding. A worker pool is not model parallelism. Configuration contains only project-local secret-file paths, never secret values. Python loads the value only inside the service that needs it according to [the opaque secret policy](../.secrets/README.md).
 
 Provide all relevant size, precision, timeout, seed, reference, token, download, queue and storage settings; do not hide additional operational constants in source. Changes to the configuration schema require documentation and regression tests. See [model storage](../docs/model-storage.md) and [GPU execution](../docs/gpu-execution.md).

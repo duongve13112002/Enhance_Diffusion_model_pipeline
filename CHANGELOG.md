@@ -6,6 +6,8 @@ Recorded the mandatory upstream original prompt and generated image, optional no
 
 Added a persistent project-context snapshot and synchronized PM task/state/handoff rules. Added researched proposals for typed reference graphs, faceted applicability, provenance, rights, default-deny transfer, retrieval evaluation, provider-neutral service contracts and backend capability gates. The local editor and embedding model remain evaluation decisions.
 
+Recorded the user-approved Sprint 1 Foundation and Contracts plan, opaque project-local Hugging Face/Gemini credential files, Python-only runtime loading and mandatory stop/unload-on-idle behavior for project-owned CPU/RAM/VRAM consumers and agent-started processes.
+
 Application wire schema stays at 0.5 and runtime prompts stay at V06. No source implementation, dependency installation, model download, live inference, GPU test or quality benchmark is claimed.
 
 ## Documentation release 0.6: English repository and working rules

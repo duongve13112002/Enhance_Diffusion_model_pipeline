@@ -98,6 +98,8 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 
 Release 0.7 records the confirmed upstream input contract, strict project-local microservice boundary, persistent PM snapshot/handoff process and deep-research proposals for reference knowledge, retrieval evaluation and runtime capability gates. AGENTS.md and CLAUDE.md remain synchronized.
 
+Sprint 1 Foundation and Contracts is user-approved but not started. Its plan includes opaque Python-loaded Hugging Face/Gemini credential files and mandatory stop/unload-on-idle lifecycle behavior for project-owned CPU/RAM/VRAM consumers.
+
 The application wire schema remains 0.5 and runtime prompt IDs remain V06. Expanded reference-role and prompt-envelope fields are proposals that require an explicit future schema migration and tests. No earlier test count is inherited. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Using this repository

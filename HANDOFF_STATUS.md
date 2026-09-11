@@ -14,12 +14,12 @@ No project environment was created and no dependency was installed for this rese
 
 No Qwen, SAM 3, Gemini or local-editor inference was run. No model was downloaded. No GPU, training or H200 test was run. No application dependency lock was certified. N003/N004 are documentation/source research, not live runtime evidence.
 
-M0 discovery is `in_progress`; all implementation milestones remain `not_started`. GPU smoke scripts are specified as future implementation deliverables, not bundled as fake scripts.
+M0 discovery is `in_progress`; the project is in `PLANNING`, Sprint 1 is approved but not started, and all implementation milestones remain `not_started`. GPU smoke scripts are specified as future implementation deliverables, not bundled as fake scripts.
 
 ## Completed structural checks
 
-- Markdown files: 55.
-- Local links checked: 189.
+- Markdown files: 56.
+- Local links checked: 194.
 - JSON files parsed: 2.
 - JSON fenced examples parsed: 6.
 - YAML fenced examples found: 1; not parsed in release 0.7 because no project-local YAML parser was installed for this research-only update.

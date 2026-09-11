@@ -50,6 +50,16 @@ At release 0.7 handoff, no application code has been implemented. Entries below 
 
 **Evidence:** [N003](docs/note/N003-reference-knowledge-architecture.md) and [N004](docs/note/N004-service-runtime-and-quality-gates.md). No index, editor or quality benchmark was run.
 
+## 2026-09-11: Approved Sprint 1, opaque credentials and stop-on-idle resources
+
+**Context:** The user approved the Foundation and Contracts sprint plan, required Hugging Face and Gemini keys to be loaded only by Python without agent inspection, and required CPU/RAM/VRAM consumers to stop when unused.
+
+**Decision:** Record Sprint 1 as approved but not started. Use separate ignored `.secrets/huggingface.token` and `.secrets/gemini.api-key` files, component-scoped Python loading and direct SDK arguments without global login/export or logging. The bootstrap process uses the Hugging Face token only to acquire a gated project-local snapshot; normal SAM inference is local-only. Default every project-owned model service/worker to load on demand and unload/stop when its queue drains, including every error and teardown path. A warm pool requires explicit later approval and bounded resources.
+
+**Tradeoff:** Direct file loading honors the user's opacity requirement but Python strings cannot be guaranteed to be zeroized; the design minimizes lifetime and prevents persistence/exposure instead. Stop-on-idle reduces resource waste and 8 GB contention but adds cold-start latency.
+
+**Evidence:** User approval; official [Hugging Face token guidance](https://huggingface.co/docs/hub/en/security-tokens), [Hugging Face authentication API](https://huggingface.co/docs/huggingface_hub/main/package_reference/authentication) and [Gemini API-key documentation](https://ai.google.dev/gemini-api/docs/api-key). No credential was received or read and no SDK call was made.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

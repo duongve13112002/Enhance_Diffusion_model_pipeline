@@ -22,3 +22,10 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Evidence: repository inspection plus linked official specifications, model/runtime documentation and research papers. No application code, dependency installation, model download, live inference, GPU test or cloud call occurred.
 - Confirmed context: mandatory original prompt and generated image; optional enhanced prompt; arbitrary caption representations; project-local microservices; Windows 11/32 GB/RTX 5070 8 GB development target; one-H200 deployment target; user-selectable `pixel_exact`; local editor still requires evaluation.
 - Open gates: exact Qwen GGUF/projector/runtime pin, isolated implementation environment, reference corpus/rights policy, embedding/editor selection and measured quality/performance.
+
+## 2026-09-11 Sprint 1 planning update
+
+- Project state moved from `DISCOVERY` to `PLANNING`; Sprint 1 Foundation and Contracts is user-approved but not started.
+- Added opaque project-local Hugging Face/Gemini secret-file requirements. Only Python runtime code may read them; agents, shell tools, logs, tests and Git may not.
+- Added mandatory stop-on-idle lifecycle for project-owned models, CPU workers, RAM/VRAM allocations, local services and agent-started subprocesses. Warm pools require explicit user approval and bounded resource configuration.
+- No implementation, environment creation, secret access, dependency installation, model download or provider call occurred.
