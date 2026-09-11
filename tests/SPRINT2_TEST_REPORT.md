@@ -87,7 +87,7 @@ The final selected profile uses full GPU model/projector placement and enforces 
 - Windows uses a platform/hash-pinned official release archive.
 - Linux uses a pinned, network-gated project-local source build with system Git/CMake/CUDA treated as prerequisites.
 - Authenticated inspection of GitHub Actions run `34629159276` superseded the earlier `not_observed` status. Windows passed every install, static, test, compile and synchronization step. Ubuntu passed installation, Flake8 and Ruff, then failed strict mypy because Linux ctypes stubs do not expose direct `ctypes.windll` access; later steps were skipped.
-- The portability hotfix now performs a capability-checked Windows loader lookup and has a regression test for the unavailable-loader path. All local Windows gates pass; the post-fix Windows/Ubuntu workflow result remains pending until the hotfix is pushed and observed.
+- The portability hotfix now performs a capability-checked Windows loader lookup and has a regression test for the unavailable-loader path. It was delivered in commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79`. Post-fix Actions run `34629947969` passed: Ubuntu completed every step in 48 seconds and Windows completed every step in 1 minute 9 seconds. The remaining Node 20 deprecation annotation comes from the commit-pinned checkout/setup actions and did not affect the result.
 - Linux source compilation and H200 live inference are `not_run`; no Windows result is extrapolated to them.
 
 ## Extended semantic quality findings

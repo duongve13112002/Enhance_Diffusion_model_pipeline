@@ -199,7 +199,7 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 
 Purpose: repair the Ubuntu static-analysis failure observed in GitHub Actions run `34629159276` without changing runtime behavior. The Linux mypy environment correctly rejects direct `ctypes.windll` attribute access even though the function has an `os.name == "nt"` runtime guard.
 
-Affected scope: replace direct Windows-loader access in `qwen_smoke.py` with a capability-checked lookup, add a unit failure-path case for an unavailable Windows loader, run all local CPU/static gates, update status/evidence, push normally and observe both matrix jobs. Acceptance requires Windows and Ubuntu CI success; no model, GPU, credential file or cloud provider is needed.
+Affected scope: replace direct Windows-loader access in `qwen_smoke.py` with a capability-checked lookup, add a unit failure-path case for an unavailable Windows loader, run all local CPU/static gates, update status/evidence, push normally and observe both matrix jobs. Acceptance passed in hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79` and Actions run `34629947969`; no model, GPU, credential file or cloud provider was needed.
 
 ## M0: Understand, inspect and prepare
 

@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` for the Sprint 2 Linux CI hotfix.
+Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` after the Sprint 2 Linux CI hotfix.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -41,7 +41,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current work state
 
-- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Authenticated CI inspection found an Ubuntu-only mypy error at direct `ctypes.windll` access; the capability-checked hotfix and regression test pass every local gate and await push/rerun. The production requirement-planner decision and Linux/H200 live validation remain open.
+- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. The Ubuntu-only mypy error at direct `ctypes.windll` access was repaired in hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79`; Actions run `34629947969` passed every Windows and Ubuntu step. The production requirement-planner decision and Linux/H200 live validation remain open.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -83,11 +83,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Push the reviewed Linux CI portability hotfix and observe both Windows/Ubuntu jobs to completion. Then return to the user's open decision between a frozen trusted requirement ledger with Qwen as visual observer and a higher-quantization comparison experiment.
+Obtain the user's decision between a frozen trusted requirement ledger with Qwen as visual observer and a higher-quantization comparison experiment. Do not silently substitute either path.
 
 ## Handoff note
 
-- **Current status:** `READY TO RELEASE`; the Ubuntu mypy cause is fixed and all local gates pass; push and observed cross-platform CI remain.
-- **What was already done:** Foundation plus Qwen audit code, Windows live smoke and normal Git delivery are complete; Actions run `34629159276` supplied the exact Linux static-analysis failure and its bounded fix is locally verified.
-- **What the next agent must do:** Push the hotfix, wait for both matrix jobs, record their real conclusions, then restore `PLANNING` for the model-quality decision.
+- **Current status:** `PLANNING`; Sprint 2 and its Linux CI portability hotfix are delivered with green Windows/Ubuntu CPU CI.
+- **What was already done:** Foundation plus Qwen audit code, Windows live smoke, the platform-safe RSS probe, normal Git delivery and observed dual-platform CI are complete.
+- **What the next agent must do:** Carry forward the user's planner-quality decision and obtain Linux/H200 live evidence only on the actual target.
 - **What must not be repeated:** Do not redownload verified artifacts, rerun risky automatic-reasoning CUDA cases, read secrets, call Gemini, rebuild Sprint 1 or claim Linux/H200 and broad Qwen quality evidence.

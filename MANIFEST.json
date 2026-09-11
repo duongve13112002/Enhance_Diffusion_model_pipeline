@@ -70,8 +70,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 6085,
-      "sha256": "ecbea382f66b4e368948c57ae5fe95f85ce1b8692681e070887989f9914fae6f"
+      "bytes": 6151,
+      "sha256": "a1e152b226c8f59542d58f309bc197fc2f637fbeaac56e490c147ff5d8c7aa85"
     },
     {
       "path": "CLAUDE.md",
@@ -80,8 +80,8 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 4461,
-      "sha256": "42d75b192f13331484a02229c2d1020b08ff2556cda899a20d6738e738d7d1ef"
+      "bytes": 4404,
+      "sha256": "c670c6da2d91da2e55bc16c03d640d92cee579af4301134137b9c6fe8882473e"
     },
     {
       "path": "README.md",
@@ -210,8 +210,8 @@
     },
     {
       "path": "docs/note/N006-qwen35-2b-gguf-service-planning.md",
-      "bytes": 10080,
-      "sha256": "b952b82001a1bb98b387b57b1c8d81ac31e473bf9c2c9ddc9a2377186ed0bf53"
+      "bytes": 10114,
+      "sha256": "0a5ac3fda803148a8bcfc11562e26bf60b33ec720f8fd49ce756f27415b4ed44"
     },
     {
       "path": "docs/note/NOTE_TEMPLATE.md",
@@ -265,8 +265,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 17946,
-      "sha256": "54b1301b72646c1aa885eb2b0dfcb00e4024e65b58028cd234a7b8f2a729a7a4"
+      "bytes": 18076,
+      "sha256": "29f7776270f09112f3da875a1d388c2d65a9d16cac5c2d99e45ae832b1cbbe2e"
     },
     {
       "path": "models/README.md",
@@ -465,18 +465,18 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 28079,
-      "sha256": "6050277a2610cd10bf3f21260c1d91dbffbf53cefb453f6015165dea71f81d03"
+      "bytes": 28138,
+      "sha256": "eaf1189d4fdf0bc9490d0f7d1049e224e311bd0da2c4cef892013cd0b46b99fc"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 8648,
-      "sha256": "966a00e96c5e2ec40abc9b51ca80dec1a809368caab308884c15a844e13f7eef"
+      "bytes": 8487,
+      "sha256": "6161f9ff073acb302257f66023e7426c36dcdb9abd8f5fad7216bc46752934ff"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 9459,
-      "sha256": "da246d7c33c6bf13cdb503e87137e4ca447e2abc631c0b930a34bf82a02cbc2f"
+      "bytes": 9746,
+      "sha256": "9bcecc0a9b9c2a0173b261883b5c5023f9bf45695199f6da562a5b0d5b6ba00c"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -500,8 +500,8 @@
     },
     {
       "path": "tests/SPRINT2_TEST_REPORT.md",
-      "bytes": 8756,
-      "sha256": "a7862cba99ae2c03cfeea230db5b0d41bd4ac7f273c358ca0fab5eb0a5ba9eb7"
+      "bytes": 8965,
+      "sha256": "85645aa79e06b343064a9aee17e720030cc4739daf7122d5292512057e898e86"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",

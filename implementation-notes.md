@@ -122,7 +122,7 @@ Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit impl
 
 **Observed failure:** After GitHub CLI authentication became available, Actions run `34629159276` showed the Windows job passing every step and Ubuntu failing only strict mypy. Linux ctypes stubs correctly rejected two direct `ctypes.windll` references in the Windows RSS sampler; runtime `os.name` branching did not narrow the platform-specific module surface for static analysis.
 
-**Fix and evidence:** Resolve the optional Windows loader with `getattr(ctypes, "windll", None)` and fail closed when unavailable. Added a regression test for this capability boundary. Local evidence after the change is 306 passed, 2 platform skips, 85.03% coverage; Ruff check/format, strict mypy across 22 modules, Flake8, compileall and `pip check` pass. No model, GPU, secret or cloud service was used for this hotfix. A pushed cross-platform rerun remains the release gate.
+**Fix and evidence:** Resolve the optional Windows loader with `getattr(ctypes, "windll", None)` and fail closed when unavailable. Added a regression test for this capability boundary. Local evidence after the change is 306 passed, 2 platform skips, 85.03% coverage; Ruff check/format, strict mypy across 22 modules, Flake8, compileall and `pip check` pass. Hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79` was pushed normally. Actions run `34629947969` then passed every step on Ubuntu in 48 seconds and Windows in 1 minute 9 seconds. No model, GPU, secret or cloud service was used for this hotfix.
 
 ## Entry format for future work
 

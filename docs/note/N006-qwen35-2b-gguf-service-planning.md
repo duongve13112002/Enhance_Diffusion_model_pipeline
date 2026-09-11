@@ -45,7 +45,7 @@ Use the non-MTP `unsloth/Qwen3.5-2B-GGUF` `UD-Q2_K_XL` candidate with `mmproj-F1
 
 ## Remaining validation
 
-- Authenticated Actions run `34629159276` established that Windows passes every workflow step and Ubuntu reaches strict mypy, where direct Windows-only `ctypes.windll` access failed static analysis. The capability-checked hotfix passes all local gates; observe both matrix jobs after its push. Local Windows success remains separate from Linux/H200 live evidence.
+- Authenticated Actions run `34629159276` established that Windows passed every workflow step while Ubuntu failed strict mypy at direct Windows-only `ctypes.windll` access. The capability-checked fix shipped in `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79`; follow-up run `34629947969` passed every Windows and Ubuntu step. This CPU CI result remains separate from Linux/H200 live inference evidence.
 - Build and smoke the pinned Linux CUDA runtime on the actual H200 host. Do not extrapolate the Windows measurements.
 - Add a trusted frozen requirement ledger from an upstream or separately evaluated text-understanding stage so audit coverage can be checked deterministically. Alternatively, evaluate a higher 2B quantization against the fixed matrix before changing architecture. Do not silently substitute either approach.
 - Continue human-reviewed coverage for multilingual and ambiguous prompts after the omission problem is addressed.

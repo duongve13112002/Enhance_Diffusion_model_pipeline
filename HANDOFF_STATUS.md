@@ -2,7 +2,7 @@
 
 Documentation release: 0.9 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed. An Ubuntu-only mypy portability failure is fixed locally and awaits a pushed matrix rerun; Linux/H200 live validation remains a separate evidence gap.
+Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed. The Ubuntu mypy portability hotfix is delivered and Windows/Ubuntu CPU CI is green; Linux/H200 live validation remains a separate evidence gap.
 
 ## Implemented scope
 
@@ -40,12 +40,12 @@ Full evidence: [Sprint 2 test report](tests/SPRINT2_TEST_REPORT.md) and [N006](d
 
 ## Current state and handoff
 
-- State: `READY TO RELEASE` for the Linux CI hotfix.
-- **Current status:** Sprint 2 remains delivered; the direct `ctypes.windll` Ubuntu mypy failure from Actions run `34629159276` is fixed and locally verified, with push/rerun active.
+- State: `PLANNING` after the Linux CI hotfix.
+- **Current status:** Sprint 2 and the direct `ctypes.windll` Ubuntu mypy hotfix are delivered; Actions run `34629947969` passed both matrix jobs.
 - **What was already done:** Pinned artifacts, cross-platform runtime paths, audit/client/service/bootstrap code, CPU tests and final full-GPU Windows smokes.
-- **What the next agent must do:** Push the hotfix, observe both Windows/Ubuntu jobs, update the delivery evidence, then carry forward the user's planner decision.
+- **What the next agent must do:** Carry forward the user's planner decision and obtain Linux/H200 live evidence on the actual target environment.
 - **What must not be repeated:** Do not redownload verified artifacts, read secrets, call Gemini, rerun the automatic-reasoning CUDA crash case, or claim Linux/H200/full-pipeline quality.
 
 ## Git delivery
 
-Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` and delivery-status commit `9516c4dda9cdfd823aae242b179361fc631977b4` were pushed normally to `origin/main`. Authenticated Actions inspection found Windows passed and Ubuntu failed mypy in run `34629159276`; the hotfix commit and rerun are pending.
+Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805`, delivery-status commit `9516c4dda9cdfd823aae242b179361fc631977b4` and Linux CI hotfix `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79` were pushed normally to `origin/main`. Actions run `34629947969` passed Ubuntu in 48 seconds and Windows in 1 minute 9 seconds.

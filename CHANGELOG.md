@@ -12,7 +12,7 @@ Closed independent security, containment, lifecycle and policy review findings. 
 
 Linux/H200 live execution, broad human-reviewed Qwen accuracy, SAM 3, embeddings, Gemini/local editors and end-to-end correction remain pending and are not implied by this release.
 
-Post-delivery CI hotfix: replace direct Windows-only `ctypes.windll` access in the RSS evidence sampler with an optional capability lookup. This closes the Ubuntu mypy failure observed in Actions run `34629159276` without changing the Windows measurement path.
+Post-delivery CI hotfix: replace direct Windows-only `ctypes.windll` access in the RSS evidence sampler with an optional capability lookup. This closes the Ubuntu mypy failure observed in Actions run `34629159276` without changing the Windows measurement path. Follow-up run `34629947969` passed every Windows and Ubuntu step.
 
 ## Documentation release 0.8: Sprint 1 foundation
 
