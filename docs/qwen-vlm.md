@@ -2,6 +2,8 @@
 
 The selected base model is Qwen3.5-2B, served from GGUF with the matching multimodal projector. Verify the GGUF publisher, exact filenames and revisions before setup; do not invent a `-VL` or `-Instruct` suffix. File size and parameter count do not equal total runtime memory. [S07][S08] See [sources](sources.md).
 
+The current Sprint 2 artifact/runtime proposal and its unresolved supply-chain decisions are recorded in [N006](note/N006-qwen35-2b-gguf-service-planning.md). It is planning evidence, not download or inference evidence.
+
 ## Transport
 
 Use the official `openai` Python client with an explicitly configured local/self-hosted `base_url`, model alias, timeout and supported structured-output settings. The SDK is transport, not a cloud requirement. A missing base_url must not fall back to the public OpenAI service. [S09][S10][S11]

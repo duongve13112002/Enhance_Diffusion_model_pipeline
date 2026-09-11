@@ -6,7 +6,7 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 |---|---|---|
 | M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
-| M2: Qwen local | not_started | Complete adapter; actual model/projector image smoke evidence when available. |
+| M2: Qwen local | planning | Sprint 2 plan and N006 research exist; artifact/runtime/live-scope decisions and implementation authorization are pending. |
 | M3: SAM 3 Transformers | not_started | Complete adapter; actual masks, coordinates, memory and cache parity. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
 | M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
@@ -38,3 +38,10 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Ruff and mypy are installed but blocked by Windows Application Control (`WinError 4551`); Flake8 passed as the environment-compatible lint gate. No static-type pass is claimed.
 - Real Hugging Face/Gemini secrets were not read. No model download, server process, GPU use, provider call or image inference occurred.
 - Git delivery: Sprint 1 implementation commit `25f6f602d55ad6cbdef3b38a9fe198702bfc8257` was pushed normally to `origin/main`; project state returned to `PLANNING`.
+
+## 2026-09-11 Sprint 2 planning update
+
+- Proposed Sprint 2 as a local Qwen3.5-2B GGUF vision audit service. Implementation remains `not_started` and requires the user's decision/authorization.
+- Planned typed AuditPlan validation, V06 rendering, OpenAI-compatible local client, project-owned llama.cpp supervisor, atomic artifact bootstrap, bounded repair, CPU adversarial tests and optional authorized RTX 5070 live smoke.
+- Decision gates: third-party Unsloth GGUF/projector versus project-local conversion, prebuilt versus source-built llama.cpp, and whether controlled downloads/live GPU testing are included.
+- Research evidence: [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md). No dependency installation, model/runtime download, secret access, server launch, GPU use or inference occurred.

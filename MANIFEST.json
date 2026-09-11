@@ -11,8 +11,8 @@
   "ai_adapters_included": false,
   "model_inference_tested": false,
   "validation": {
-    "markdown_files": 58,
-    "local_links_checked": 202,
+    "markdown_files": 59,
+    "local_links_checked": 208,
     "json_files_parsed": 2,
     "json_examples_parsed": 6,
     "yaml_files_parsed": 1,
@@ -71,13 +71,13 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 3196,
-      "sha256": "007eb063cf8bf979038374962db2bbd118888af3e56173ebe960c82c110efea6"
+      "bytes": 3299,
+      "sha256": "9554ca8b871123c8bd8b13d1dd37e335cedbc06dd2960bb1ef79c226b2392b26"
     },
     {
       "path": "README.md",
-      "bytes": 9230,
-      "sha256": "7814f6184546dc8529948cf22020f892f4fba85b57129d426e17e0ddea915957"
+      "bytes": 9379,
+      "sha256": "07b55dfc60408152d96fdb04396ed943e29f8edc051c384915759457417688c2"
     },
     {
       "path": "SOURCE_MAP.json",
@@ -185,19 +185,24 @@
       "sha256": "b3d279407fad4857d0554a9c8aa4d262123430036df02e7a3bb121c5ca98e519"
     },
     {
+      "path": "docs/note/N006-qwen35-2b-gguf-service-planning.md",
+      "bytes": 6344,
+      "sha256": "b1885a8ecc98cb7e4eb188aa60233ccc5a1ec01fc44d5a2e0949d3f9294aef24"
+    },
+    {
       "path": "docs/note/NOTE_TEMPLATE.md",
       "bytes": 1646,
       "sha256": "45deb6e678f96401ad0d5c4d49fbf2efa12b55090686b7f86259aeaa42d79973"
     },
     {
       "path": "docs/note/README.md",
-      "bytes": 3837,
-      "sha256": "a73f09ff82fd4949e04bd6301e92157f4c8845061785d224812a4faeaa69ce3f"
+      "bytes": 4258,
+      "sha256": "2d2a2eef54e8f4b44a02afe391f9cf135b1012167d01a12fbe1f225f608f9d43"
     },
     {
       "path": "docs/qwen-vlm.md",
-      "bytes": 2862,
-      "sha256": "09cf35c0b7c21c5b2b479083c4a328da97741a9053095f42adc98a294c77bfe9"
+      "bytes": 3083,
+      "sha256": "b0e01ac4473ec226a7993272f05bc751dd6a05b41c4b03ec123c4a9e4fd6f4bf"
     },
     {
       "path": "docs/retrieval.md",
@@ -236,8 +241,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 9802,
-      "sha256": "fefd92f2a2bcb6126c1ced7ec4df66a95162afcc8465326c288db89577ee9e1c"
+      "bytes": 11671,
+      "sha256": "3ce8cee2fe387a3cb04cda041fe431c1fb9126ffb8a10adc544a43243347162f"
     },
     {
       "path": "models/README.md",
@@ -396,18 +401,18 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 14540,
-      "sha256": "506ae8b88586f36285e6bc29553031a9de27f66eb2959a14c10b270613a1dbb2"
+      "bytes": 26264,
+      "sha256": "5220f4d04f66395e965db3912f1f5023a3ba47c39da58516cbc1c67ba30eead2"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 6522,
-      "sha256": "cc079927fe5b54db359226a30a62c9f99064acee8bd86236c6b3767d2987a56d"
+      "bytes": 6777,
+      "sha256": "40d3ac08c728c4d43b3480f5f4000ec9f34c86ff45a45b68e1677b641e891428"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 4518,
-      "sha256": "ae9320de8da472a826f178bb1d68e9d2bf7c24945f06b9b4690405e8b02f3900"
+      "bytes": 5372,
+      "sha256": "4aa48f3539174a9a52a8cb2846c73de1f9597062127cfe4b9f29cc227f7fc295"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",

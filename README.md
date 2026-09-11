@@ -120,7 +120,7 @@ Run the read-only foundation checks with `.venv\Scripts\python.exe -m image_corr
 
 ## Remaining decisions
 
-Actual generator response details and output resolution, local editor checkpoint/runtime, embedding model, approved reference data and rights, edit permissions, Gemini budget and measured service concurrency still need confirmation when they block an operation. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, selected Qwen/SAM directions, project-local microservices or the requirement for both editor backends.
+The Qwen GGUF publisher/variant, matching projector revision, llama.cpp packaging and live-download scope are the immediate Sprint 2 decision gates. Actual generator response details and output resolution, local editor checkpoint/runtime, embedding model, approved reference data and rights, edit permissions, Gemini budget and measured service concurrency still need confirmation when they block an operation. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, selected Qwen/SAM directions, project-local microservices or the requirement for both editor backends.
 
 ## Evidence boundaries
 

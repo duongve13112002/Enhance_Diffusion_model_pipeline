@@ -39,8 +39,9 @@ Sprint 1 Foundation and Contracts is implemented and CPU-tested. The repository 
 
 - M0 environment/discovery: done.
 - M1 contracts/configuration/scheduler foundation: done.
-- M2-M6 AI integration, end-to-end acceptance and release: not started.
-- Current state: `PLANNING`; Sprint 1 is delivered and the next AI-integration sprint requires user authorization.
+- M2 Qwen integration: planning proposal recorded; user decisions and implementation authorization pending.
+- M3-M6 SAM/editor/end-to-end acceptance and release: not started.
+- Current state: `PLANNING`; Sprint 1 is delivered and Sprint 2 is proposed but not authorized for implementation.
 
 ## Git delivery
 

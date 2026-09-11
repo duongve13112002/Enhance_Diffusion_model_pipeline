@@ -37,7 +37,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current work state
 
-- Sprint 1 foundation implementation, CPU review and Git delivery are complete. The next sprint is not yet authorized.
+- Sprint 1 foundation implementation, CPU review and Git delivery are complete. A detailed Sprint 2 Qwen vision-audit proposal now awaits user decisions and implementation authorization.
 - No model service, GPU allocation, live inference or quality benchmark is running.
 
 ## Confirmed decisions and research direction
@@ -74,11 +74,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Next authorized task
 
-Wait for the user's next sprint command. Preserve Sprint 1 interfaces and evidence; do not read real secret files, download models or call even the free Gemini key without an explicitly authorized live task and bounded budget.
+Obtain the user's Sprint 2 decisions recorded in [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md). Preserve Sprint 1 interfaces and evidence; do not install Qwen dependencies, read real secret files, download models or start live inference until the user explicitly authorizes implementation and the applicable live scope.
 
 ## Handoff note
 
-- **Current status:** `PLANNING`; Sprint 1 is delivered, while later AI integration is not started or authorized.
+- **Current status:** `PLANNING`; Sprint 1 is delivered and the proposed Sprint 2 awaits user decisions/authorization.
 - **What was already done:** Foundation code, isolated dependencies, CPU tests, prompt/reference/security/service contracts and stop-on-idle resources are complete.
-- **What the next agent must do:** Read this snapshot and N005/test report, then plan only the next user-authorized AI integration scope.
+- **What the next agent must do:** Read this snapshot, N005, N006 and the Sprint 2 section of the implementation plan, then apply the user's decisions without assuming artifact trust or live-download permission.
 - **What must not be repeated:** Do not reimplement Sprint 1, read secret contents, choose a universal runtime, flatten the reference graph, install globally, write outside the root, leave owned resources idle or claim AI quality from foundation tests.

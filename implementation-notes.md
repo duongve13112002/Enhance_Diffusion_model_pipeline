@@ -78,6 +78,20 @@ Release 0.8 includes the implemented Sprint 1 foundation. Earlier entries remain
 
 **Delivery:** Sprint 1 implementation commit `25f6f602d55ad6cbdef3b38a9fe198702bfc8257` was pushed normally to `origin/main`. The project state returned to `PLANNING`; no later AI-integration sprint is implied or authorized by this delivery.
 
+## 2026-09-11: Proposed Sprint 2 Qwen vision audit service
+
+**Task:** Produce a clear Sprint 2 plan and identify user decisions before coding.
+
+**Proposal:** Scope Sprint 2 to the local Qwen audit path: full AuditPlan contracts/validators, V06 rendering, an explicit-local OpenAI-compatible client, a project-owned llama.cpp supervisor, artifact bootstrap/manifest controls, bounded schema repair, CPU adversarial tests and optional authorized RTX 5070 live smoke. Defer SAM, retrieval embeddings, editors and edited-image verification.
+
+**Artifact/runtime direction:** Prefer the non-MTP third-party Unsloth `UD-Q2_K_XL` 2-bit GGUF with its same-revision F16 projector, served by a pinned official project-local llama.cpp CUDA build. This is not approved or live-tested. Exact revisions/hashes and API versions must be reverified immediately before implementation.
+
+**Why:** llama.cpp directly matches the required GGUF/projector topology and exposes an OpenAI-compatible multimodal endpoint. The larger inspected 2-bit candidate is a reasonable first quality test within the user's quantization constraint, while F16 avoids the F32 projector's larger footprint. Quality and 8 GB fit remain experiments, not conclusions.
+
+**Security/lifecycle:** Do not use global installation or implicit `-hf` caching. Normal inference is local-only from a verified artifact set. Do not read the Hugging Face token for a public anonymous download. Bind to loopback, disallow redirects/remote image URLs and stop the owned server when idle.
+
+**Evidence and unresolved decisions:** See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md). User approval is needed for the third-party artifacts, prebuilt versus source-built llama.cpp and controlled download/live GPU scope. No dependency installation, model/runtime download, secret access or inference occurred during planning.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

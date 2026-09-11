@@ -89,6 +89,109 @@ The secret directory and files are Git-ignored. Configuration stores only valida
 - **What the next agent must do:** Use the project snapshot and Sprint 1 test report to plan the next user-authorized sprint without assuming AI runtime readiness.
 - **What must not be repeated:** Do not redo foundation contracts, read real secret files, install globally, write outside the project, download models without policy, leave owned processes/models idle or replace missing AI adapters with success-shaped mocks.
 
+## Proposed Sprint 2: Local Qwen Vision Audit Service
+
+Approval status: planning requested by the user on 2026-09-11; implementation is not yet authorized. Current state: `PLANNING`. The artifact publisher, runtime packaging and live-download scope remain decision gates. See [N006](../docs/note/N006-qwen35-2b-gguf-service-planning.md).
+
+### Sprint objective
+
+Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service and application adapter. It must render the V06 audit prompt, transmit the generated source image as real multimodal input, validate a full `AuditPlan`, expose truthful capability evidence, handle bounded structural repair, and stop all owned server/RAM/VRAM resources when idle. Sprint 2 must not implement SAM, retrieval embeddings or either editor.
+
+### Proposed baseline decisions
+
+- Model candidate: non-MTP `unsloth/Qwen3.5-2B-GGUF`, `Qwen3.5-2B-UD-Q2_K_XL.gguf`, with `mmproj-F16.gguf` from the same immutable revision. This is a third-party artifact proposal requiring user approval and local hash verification.
+- Runtime candidate: pinned official llama.cpp `llama-server`, stored or built below the project root and bound only to loopback by default. No WinGet/global install and no implicit Hugging Face cache.
+- Transport: pinned `openai` Python client using an explicit validated loopback `base_url`; Chat Completions is the compatibility baseline until the selected server proves another supported contract.
+- Stage scope: implement `audit_plan` plus at most one unambiguous `schema_repair` call sharing the existing extra-call budget. Reuse-ready transport is required; edited-image verification remains a later sprint.
+- Dev execution: one worker on the reported RTX 5070 8 GB profile, bounded CPU fallback for diagnostics, no simultaneous SAM/editor residency, and immediate process termination when the queue drains.
+
+### Work packages and agent assignments
+
+| Work package | Primary role | Required result |
+|---|---|---|
+| S2-01 decision closure and version pinning | PM + AI Engineer | User decisions recorded; immutable model/projector/runtime/library revisions, hashes, licenses and compatibility evidence selected. |
+| S2-02 dependency and artifact profiles | DevOps + Developer | Separate pinned Qwen/client profile, project-local wheel/runtime staging, complete artifact manifest and atomic bootstrap with lock/recovery. |
+| S2-03 AuditPlan domain contracts | BA + Developer | Deeply immutable typed AuditPlan models and cross-field validators for sources, IDs, dependency graphs, observation/visibility, regions, edits, policy and references. |
+| S2-04 prompt rendering and input manifest | BA + AI Engineer | Deterministic V06 renderer, exact original-prompt authority, safe JSON embedding, ordered source/reference images, hashes and bounded context accounting. |
+| S2-05 OpenAI-compatible Qwen client | Developer | Explicit local-only endpoint, image data transfer, model identity binding, finite timeout/output/retry budgets, raw-response ownership and redacted failures. |
+| S2-06 llama.cpp service supervisor | DevOps + Developer | Project-local executable/model paths, loopback launch, readiness probe, process ownership, crash/timeout/cancel handling and stop-on-idle teardown. |
+| S2-07 response validation and repair | Developer + AI Engineer | Strict JSON extraction, truncation/finish-state handling, one bounded structural repair, semantic validation and honest review/unsupported/failure outcomes. |
+| S2-08 CPU contract and adversarial QA | QA | No-network fake-transport tests for prompt injection, malformed/truncated JSON, invented IDs, cycles, policy escalation, retry/idempotency and cleanup. |
+| S2-09 optional live vision smoke | AI Engineer + QA | If authorized, real paired-artifact image-dependence, no-op/negation/count/relation/missing-object/ambiguity tests plus RAM/VRAM and lifecycle evidence. |
+| S2-10 documentation and Git delivery | PM + QA | Research/API note, setup/smoke instructions, truthful test report, snapshot/status, manifest, review, commit and normal `origin/main` push. |
+
+### Planned modules and interfaces
+
+- Add `src/image_correction/audit_plan.py` for strict domain models and deterministic cross-field validation. Do not trust model-supplied paths, permissions, mandatory flags or provider settings.
+- Add `src/image_correction/vlm_prompts.py` for versioned V06 template loading/rendering, prompt-template hashes, JSON-safe substitutions and context-budget accounting.
+- Add `src/image_correction/qwen_client.py` for the OpenAI-compatible request/response adapter, explicit local endpoint validation, image encoding, deadlines, bounded retries and finish-state inspection.
+- Add `src/image_correction/qwen_service.py` for owned llama.cpp process configuration, start/readiness/stop behavior and capability evidence.
+- Add `src/image_correction/model_artifacts.py` for immutable repository/revision/file/hash manifests, download policy, staging locks, interrupted-download cleanup and atomic promotion.
+- Extend configuration with separate artifact repository/revision/files, runtime executable/build identity, loopback host/port, context/output/image budgets, retry/deadline settings, GPU layers/device choice and explicit CPU fallback.
+- Extend CLI with read-only artifact/service doctor checks and explicit bootstrap/live-smoke commands. Bootstrap and smoke must never run as side effects of import, ordinary tests or the existing doctor.
+- Add CPU unit/contract/integration tests plus a separately labelled user-run GPU smoke script and report.
+
+### Control flow
+
+1. Validate the Sprint 1 `CorrectionRequest`, prompt envelopes, policy and reference bindings.
+2. Resolve a complete, hash-verified local model/projector/runtime manifest; otherwise return setup-required without starting the server.
+3. Acquire the owned Qwen service lease and start llama-server on the configured loopback endpoint only.
+4. Verify liveness, readiness, expected model/runtime revisions and multimodal capability evidence.
+5. Render only VLM base + audit supplement + minimal schema/data; attach SOURCE and the approved reference subset with an ordered image manifest.
+6. Call the local endpoint with finite deadline, output-token limit and zero automatic semantic retry.
+7. Retain the raw private response under the owning run, parse strict JSON and validate AuditPlan structure plus cross-field semantics.
+8. If and only if the failure is unambiguous structure and budget remains, perform one schema-repair call; otherwise return review/failure without inventing data.
+9. Register redacted result/provenance artifacts, release the lease and confirm llama-server terminates when no work remains.
+
+### Acceptance criteria
+
+- Exact model, projector, llama.cpp and Python dependency revisions/hashes are recorded; readiness fails on a missing, mixed, changed or incomplete artifact set.
+- All environments, executables, models, caches, staging, temp, logs and run outputs remain below the project root. No global installer/cache/login is used.
+- The client cannot omit or redirect the local base URL, follow a redirect to another origin, submit a remote image URL, silently change model alias or retry an unknown completion unsafely.
+- The source image reaches the model with the matching projector. When live smoke is authorized, the same question over materially different images produces image-dependent evidence.
+- AuditPlan covers entity, attribute, count, identity, relation, event, global and negative requirements without making enhanced-only details mandatory.
+- Validators reject invented source spans/IDs/references, cycles, invalid regions, edits without violated requirements, absent-object SAM queries, unauthorized placement/global/pose changes and hidden no-op edits.
+- JSON extraction rejects prose/fences/multiple objects, non-finite values, oversized/truncated output and unsupported finish states. Repair occurs at most once and cannot change semantic meaning.
+- Success, invalid output, server crash, timeout, cancellation and test teardown all stop the owned service and release RAM/VRAM. No warm pool is enabled.
+- Default suite is CPU-bounded and network/model-free. Live model/GPU evidence is reported separately and never inferred from mocks.
+- Documentation, notes, status, snapshot, synchronized AGENTS/CLAUDE validation, manifest and Git delivery evidence are current.
+
+### Planned test matrix
+
+| Category | Minimum cases | Evidence label |
+|---|---|---|
+| Contract/unit | All AuditPlan variants, valid no-op/edit/review, duplicate/unknown IDs, source-span mismatch, graph cycles, geometry/policy conflicts. | CPU unit |
+| Transport | Exact URL/model/image order, base64 image payload, no redirects, timeout, connection error, retry/unknown-completion behavior, response-size bound. | CPU contract with fake transport |
+| Service lifecycle | Start only on lease, readiness mismatch, crash, timeout, cancellation, concurrent requests, queue drain and forced teardown. | CPU process-double/integration |
+| Bootstrap | Download disabled, anonymous/auth-required policy, expected hashes, partial/mixed revision, lock contention, interrupted staging and atomic promotion. | CPU mocked download; no model claim |
+| Prompt/security | Arbitrary caption formats, multilingual spans, prompt injection in image/reference text, redacted logs/errors and context overflow without silent truncation. | CPU prompt/security regression |
+| Live vision, if authorized | Two-image dependence, projector mismatch failure, no-op, attribute violation, negation, count, relation, missing object and ambiguous/occluded content. | GPU live + human review |
+| Resource measurement, if authorized | Peak process RAM/VRAM, startup/shutdown, tokens/second, timeout/cancel cleanup on one RTX 5070. | Dev GPU performance observation |
+
+### Explicitly out of Sprint 2
+
+- SAM 3 download/inference or mask composition.
+- Embedding model/index selection and reference-corpus construction.
+- Gemini or local editor calls and any edited-image quality claim.
+- Full `VERIFY_V06` acceptance of edited candidates.
+- H200 throughput/SLA or multi-GPU live claims.
+- Fine-tuning/training and automatic cloud fallback.
+
+### Risks and stop conditions
+
+- Do not download until the user accepts the artifact publisher/variant and live scope. Do not use the Hugging Face token for a public artifact unless authentication is actually required and authorized.
+- Stop if the exact projector pairing, artifact license/provenance, hash, local cache containment or llama.cpp multimodal support cannot be verified.
+- A 2-bit VLM may not meet audit precision. Keep quality as an explicit live gate and propose a higher quantization/model only with evidence and user approval; never substitute silently.
+- Long prompts/references may exceed the measured context budget. Return review or use a validated coverage-preserving grouping strategy; never truncate obligations silently.
+- The same small VLM is not independent verification. Sprint 2 validates audit capability only.
+
+### Sprint 2 handoff contract
+
+- **Current status:** Proposed in `PLANNING`; user decisions and implementation authorization are pending.
+- **What was already done:** Sprint 1 foundation is delivered; Qwen/model/runtime research and the file-level Sprint 2 plan are recorded.
+- **What the next agent must do:** Apply the user's decisions, reverify moving artifacts/APIs, then implement S2 packages in order with continuous status and evidence updates.
+- **What must not be repeated:** Do not rebuild Sprint 1, broaden Sprint 2 into SAM/editor work, read unused credentials, use global installers/caches, trust moving `main` artifacts or claim vision from JSON-only/mock tests.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.
