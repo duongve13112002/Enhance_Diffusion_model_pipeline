@@ -14,6 +14,9 @@ All local model artifacts default to the project, not the user's home-directory 
   models/
   downloads/
   runtime/
+<project_root>/.tmp/
+<project_root>/wheelhouse/
+<project_root>/build/
 ```
 
 These are documented defaults, not machine-specific absolute paths. Allow a configurable project model root and explicit per-model path overrides. Distinguish the logical project root from the current working directory; launching from another directory must not relocate model files accidentally.
@@ -23,7 +26,7 @@ The root `models/README.md` documents this policy. No model files are bundled in
 ## Resolution algorithm
 
 1. Resolve the project root using validated configuration or a documented project-root discovery rule.
-2. If the user configured a path for a particular model, use it as authoritative. Resolve relative paths against the documented configuration/project base and log the resolved location. Validate required files, version and compatibility. If invalid, fail clearly; do not silently fall back to a different model.
+2. If the user configured a path for a particular model, resolve it against the documented project base, normalize it and verify that its real target remains under the project root after symlink/junction resolution. Validate required files, version and compatibility. If it escapes the root or is otherwise invalid, fail clearly; do not silently fall back to a different model.
 3. Without a per-model override, use that model's documented directory under the configured project model root.
 4. If a complete compatible artifact set is already present, use it locally.
 5. If it is missing, check whether the adapter implements downloading for that model and whether the configured download policy permits it. Check network permission, license/gating, authentication and available storage. If all conditions hold, download into the resolved project model directory and project-local temporary/cache paths.
@@ -33,17 +36,17 @@ A default missing-model download is a setup/bootstrap operation with explicit po
 
 ## Artifact sets
 
-Qwen GGUF requires its correct multimodal projector and relevant metadata. SAM 3 Transformers requires its compatible snapshot configuration, processor/tokenizer and weights; a lone native checkpoint is not automatically valid. The embedding model and local editor may each require additional tokenizers, encoders or VAEs. Store every downloaded component under the project defaults unless an explicit user path says otherwise.
+Qwen GGUF requires its correct multimodal projector and relevant metadata. SAM 3 Transformers requires its compatible snapshot configuration, processor/tokenizer and weights; a lone native checkpoint is not automatically valid. The embedding model and local editor may each require additional tokenizers, encoders or VAEs. Store every downloaded component under the project defaults unless an explicit user path selects another validated location that still resolves inside the same project root.
 
 A Gemini-hosted model is accessed by configured remote model ID and has no local checkpoint download. Do not invent a local Gemini model folder or confuse it with the local editor requirement.
 
 ## Caches and implementation safeguards
 
-Configure download/cache locations explicitly for the libraries actually used, including subprocesses. Verify supported environment variables and cache arguments in the selected versions. No hidden fallback to a home-directory model cache is acceptable under the default policy.
+Configure download, cache, temporary, wheel and build locations explicitly for the libraries actually used, including subprocesses and build-isolation environments. Verify supported environment variables and cache arguments in the selected versions. No hidden fallback to a home-directory cache or operating-system temporary directory is acceptable.
 
 Use atomic/staged downloads and integrity/completeness checks. Never expose partially downloaded files as a ready model. Protect concurrent bootstrap operations with a per-artifact lock; independent workers must not race to overwrite the same model. Capture repository/revision, artifact hashes when feasible, acquisition status and actual paths.
 
-Explicit external read paths are allowed when supplied by the user. They do not authorize overwriting files there or deleting that user's cache. Do not resolve arbitrary model-output paths or follow untrusted model-generated URLs. Protect credentials and respect gated access.
+External model/cache/build/temp/output paths are invalid even when explicitly supplied. A separately running project service is not an exception: its managed artifacts remain inside this project root. Do not resolve arbitrary model-output paths or follow untrusted model-generated URLs. Protect credentials and respect gated access.
 
 ## Git and tests
 

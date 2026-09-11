@@ -11,6 +11,12 @@ __pycache__/
 .coverage
 htmlcov/
 .cache/
+.tmp/
+wheelhouse/
+build/
+dist/
+*.whl
+*.egg-info/
 models/*
 !models/README.md
 runs/

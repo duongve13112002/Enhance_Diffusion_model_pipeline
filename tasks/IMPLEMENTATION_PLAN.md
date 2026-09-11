@@ -2,6 +2,16 @@
 
 This is a detailed starting roadmap for the coding agent, not completed implementation. Before code changes, adapt it to the actual repository after requirements analysis, clarification, code inspection and necessary research. Keep [status](STATUS.md), [research index](../docs/note/README.md), and [implementation notes](../implementation-notes.md) current.
 
+## Confirmed discovery context for the next implementation command
+
+- Upstream is a separate generation service. The correction request requires the original prompt and generated image; the enhanced prompt is optional and non-authoritative.
+- Prompt representations may be natural language, tags, JSON, XML or another caption format. Preserve raw data and add safe parsing diagnostics/source locators.
+- Qwen VLM, SAM 3, embedding and local editor run as separate project-managed services/processes. Their code, environments, models, caches, temporary trees, wheels, builds and outputs remain under this project root.
+- Development target: Windows 11, 32 GB RAM and one RTX 5070 with 8 GB VRAM. Deployment target currently described: one H200 GPU.
+- Preservation is user-selectable and includes strict `pixel_exact`; unsupported backends must fail or request review honestly.
+- The local editor and embedding model are evaluation decisions, not approved selections. See [N003](../docs/note/N003-reference-knowledge-architecture.md), [N004](../docs/note/N004-service-runtime-and-quality-gates.md) and the [project snapshot](PROJECT_CONTEXT.md).
+- Do not start code, install dependencies or download models until the user gives the implementation command.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.

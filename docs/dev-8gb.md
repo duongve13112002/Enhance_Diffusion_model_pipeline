@@ -2,7 +2,7 @@
 
 ## Distinct environments
 
-The latest user rule describes the coding agent's test environment as CPU-only. The earlier user-described RTX 5070 with an 8GB VRAM limit remains the separate development/integration machine. H200 is a later deployment test. Do not replace one constraint with another or claim access to hardware that is not present.
+The coding agent's default test environment is CPU-only unless hardware is actually detected and authorized. The confirmed development/integration machine is Windows 11 with 32 GB RAM and one RTX 5070 with 8 GB VRAM. The current deployment target is one H200 GPU. Do not replace one constraint with another or claim access to hardware that is not present.
 
 The agent can implement complete adapters and run lightweight tests on CPU. Live SAM/editor/quality checks may require a user-run GPU smoke script. Missing hardware must be reported, not hidden by labeling mocks as live success. A CPU-only workspace does not authorize abandoning required local/GPU implementations.
 
@@ -18,7 +18,7 @@ If system RAM permits, keep Qwen GGUF/projector and embeddings on CPU, use the G
 
 The upstream generator releases its GPU allocation. Qwen uses CPU or releases/offloads its GPU allocation. SAM runs in an owned worker, then releases memory. Only then start/use the local editor under a compatible residency policy. Release its allocations before GPU verification when necessary.
 
-A semaphore serializes work but does not unload resident weights. Clearing a Python CUDA cache cannot free a different inference server's allocations. Stop only application-owned processes; externally managed servers require an agreed lifecycle or placement configuration.
+A semaphore serializes work but does not unload resident weights. Clearing a Python CUDA cache cannot free a different service process's allocations. All model services in the current design are project-managed and require explicit lifecycle/placement controls. Stop only application-owned processes and never kill unrelated system processes.
 
 ## Memory and scheduling
 
@@ -26,7 +26,7 @@ Account for weights, activations, vision caches, text encoders, VAE, runtime buf
 
 Choose explicit configurable placement and precision; record effective settings and real memory measurements. Do not silently lower resolution or switch models after OOM. Custom resolution is an experimental profile with quality regression tests. CPU fallback must be explicit and bounded.
 
-The general scheduler supports a configurable one-worker profile on the 8GB machine and dynamic multi-GPU workers on a server. One shared GPU still needs stage-level residency management. See [GPU execution](gpu-execution.md) and [CPU/GPU test plan](../tests/CPU_GPU_TEST_PLAN.md).
+The general scheduler supports a configurable one-worker profile on the 8GB machine and remains configurable for multiple devices in a future deployment. The currently described H200 target is one GPU, so its service concurrency must be measured rather than inferred from general multi-GPU support. One shared GPU still needs stage-level residency management. See [GPU execution](gpu-execution.md) and [CPU/GPU test plan](../tests/CPU_GPU_TEST_PLAN.md).
 
 ## Migration to H200
 

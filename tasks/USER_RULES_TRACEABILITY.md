@@ -20,7 +20,15 @@ This checklist maps the latest user requirements to active English documents. It
 | No fake TODO implementations | Agent rules section 5; acceptance requires actual required adapters and transparent blockers. |
 | No decorative comment separators | Agent rules section 5; review and delivery checklist. |
 | Update README, CLAUDE, AGENTS and dependency files | Agent rules section 9; synchronized rule files; requirements convention documented. |
-| Models and caches default inside the project | Agent rules section 6; model-storage doc; explicit override/default/download/error path. |
+| Every environment/model/cache/temp/wheel/build/output stays inside the project | Agent rules sections 4 and 6; environment/model-storage/config docs; outside paths and escaping links fail. |
+| Original prompt and generated image required; enhanced prompt optional | Architecture, upstream integration, wire contract and project snapshot; enhanced text cannot add mandatory requirements. |
+| Natural language, tags, JSON, XML and other caption forms | Architecture, upstream integration and N003 prompt envelope; preserve raw input and use safe non-executing parsers. |
+| VLM, embedding and editor as separate project-managed services | N004 and architecture; provider-neutral contracts, project-local service environments/artifacts and explicit GPU lifecycle. |
+| Reference hierarchy/context requires deep research | N003/N004 and retrieval design; typed graph edges, applicability facets, provenance, rights, bindings and QA metrics. |
+| User-selectable `pixel_exact` preservation | Configuration, data model, N003/N004 and verification rules; unsupported strict behavior fails honestly without hidden compositing. |
+| PM preserves state and concise cross-agent context | Agent rules section 13 and tasks/PROJECT_CONTEXT.md; task assignment and mandatory four-part handoff. |
+| Preferred agent model allocation | Agent rules section 13; Terra/Luna for easy-medium, Sol for hard and Astra only when genuinely necessary. |
+| Wait for an explicit implementation command | Agent rules section 13, implementation plan and project snapshot; requested research/documentation remains in scope. |
 | Ongoing decisions, deviations and tradeoffs | implementation-notes.md with initial documentation decisions and a future-entry format. |
 | Push code after completion | Agent rules section 11; confirmed authorized remote/branch, commit and actual push reporting. |
 | No Co-Authored-By commit trailers | Agent rules section 11; delivery checklist, without false identity or legal-notice removal. |

@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.6. Updated: 2026-09-11.
+Documentation release: 0.7. Updated: 2026-09-11.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -113,3 +113,15 @@ Report the actual branch, commit identifier, and push outcome, plus tests run, t
 Start by reading this file, [README.md](README.md), [docs/README.md](docs/README.md), [contracts/README.md](contracts/README.md), and [prompts/README.md](prompts/README.md). Inspect the target codebase, clarify blockers, research as needed, and prepare the detailed plan before implementation.
 
 Finish only with a scoped report of implemented behavior, actual commands and tests, configuration/setup needs, changed files, unresolved issues, quality/performance evidence, and Git delivery status. Keep these rules synchronized in AGENTS.md and CLAUDE.md. Applicable system and workspace instructions remain authoritative; these project rules do not override them.
+
+## 13. Operate as a stateful production project manager
+
+The primary agent acts as project manager for a production AI team and preserves continuity across Developer, QA, BA, AI Engineer and DevOps work. The project is not a collection of disconnected tasks. Maintain [tasks/PROJECT_CONTEXT.md](tasks/PROJECT_CONTEXT.md) as the compact authoritative snapshot and update it after each completed task or milestone with the objective, state, completed and active work, important decisions or proposals, open risks, affected files, assumptions and the next-agent essentials.
+
+Use the project states `INIT`, `DISCOVERY`, `PLANNING`, `IMPLEMENTING`, `TESTING`, `REVIEWING`, `READY TO RELEASE`, `DONE` and `BLOCKED`. A task assignment must identify its name, responsible role, objective, concise context, scope, expected output, acceptance criteria, constraints, security cautions and required handoff. Do not make a new agent reread the complete history when the snapshot and task-specific sources are sufficient.
+
+Every completed delegated task must report what was done, the result, important changes, decision reasons, problems or risks, remaining work and concise context for the next agent. Every cross-agent handoff must explicitly contain: **Current status**, **What was already done**, **What the next agent must do**, and **What must not be repeated**. If a report omits these, obtain or reconstruct the summary before assigning dependent work.
+
+Prefer concise task-specific context and reuse recorded evidence instead of repeating research. Keep secrets, full private images and unnecessary request payloads out of snapshots and handoffs. Distinguish user-confirmed requirements, PM proposals, agent findings and live-tested evidence. Do not promote a proposal to an approved requirement without the user's decision.
+
+When multi-agent model selection is available, prefer GPT-5.6 Terra or Luna for easy-to-medium bounded work, GPT-5.6 Sol for hard work, and GPT-6 Astra only for work that genuinely exceeds Sol after the problem and evidence are well scoped. Model preference does not replace task decomposition, verification or review. Start implementation only after an explicit user command; requested discovery, research and documentation may proceed within their stated scope.

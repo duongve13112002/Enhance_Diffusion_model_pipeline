@@ -1,5 +1,13 @@
 # Changelog
 
+## Documentation release 0.7: discovery, reference proposal and PM continuity
+
+Recorded the mandatory upstream original prompt and generated image, optional non-authoritative enhanced prompt, arbitrary caption representations, Windows 11/32 GB/RTX 5070 8 GB development profile, single-H200 target and strict project-local microservice boundary.
+
+Added a persistent project-context snapshot and synchronized PM task/state/handoff rules. Added researched proposals for typed reference graphs, faceted applicability, provenance, rights, default-deny transfer, retrieval evaluation, provider-neutral service contracts and backend capability gates. The local editor and embedding model remain evaluation decisions.
+
+Application wire schema stays at 0.5 and runtime prompts stay at V06. No source implementation, dependency installation, model download, live inference, GPU test or quality benchmark is claimed.
+
 ## Documentation release 0.6: English repository and working rules
 
 The entire active documentation set, prompt instructions, example explanations and metadata are now English. Original-language application data remains an explicit permitted exception. The previous Vietnamese archive is left unchanged outside this release.

@@ -15,6 +15,9 @@ paths:
   project_root: .
   model_root: ./models
   cache_root: ./.cache
+  temp_root: ./.tmp
+  wheelhouse_root: ./wheelhouse
+  build_root: ./build
   output_root: ./runs
 model_setup:
   download_missing: false
@@ -24,6 +27,10 @@ vision:
   provider: openai_compatible
   base_url: http://127.0.0.1:8080/v1
   model_alias: qwen35-2b
+  required_weight_format: gguf
+  required_quantization_bits: 2
+  quantization_variant: null
+  artifact_manifest_path: null
   gguf_model_path: null
   mmproj_path: null
   placement: cpu
@@ -57,7 +64,7 @@ policy:
   allow_layout_change: false
   allow_global_edit: false
   placement_approval: review_required
-  preservation_mode: semantic
+  preservation_mode: pixel_exact
   require_same_size: true
   reference_asset_paste: false
   generated_region_reinsert: false
@@ -72,7 +79,11 @@ execution:
   save_artifacts: true
 ```
 
-Null model paths mean resolve the documented per-component location under the model root, not search global caches. An explicit invalid path must fail. The example disables downloads and cloud until authorized; enabling permitted bootstrap downloads must store artifacts under the project root. Gemini model IDs and capabilities must be verified at implementation time, not assumed current because they appear here.
+Null model paths mean resolve the documented per-component location under the model root, not search global caches. Every configured environment/model/cache/temp/wheel/build/output path must resolve inside the project root; an invalid or escaping path must fail. The example disables downloads and cloud until authorized; enabling permitted bootstrap downloads must store artifacts under the project root. Gemini model IDs and capabilities must be verified at implementation time, not assumed current because they appear here.
+
+The Qwen configuration deliberately marks the exact 2-bit quantization profile and artifact manifest as unpinned. Implementation must replace these with a validated exact variant, GGUF/projector revisions and hashes before readiness; it must not resolve the generic alias to another quantization silently.
+
+The example uses the user's preferred `pixel_exact` mode. The user may select `semantic`; the effective mode is recorded per run. `pixel_exact` requires tested backend evidence and returns `unsupported` or `needs_review` when unavailable. It never authorizes hidden source-pixel compositing.
 
 Thresholds of 0.5 are starting examples, not optimized measured values. Log effective non-thinking, dtype, cache and JSON modes. Do not silently ignore an unsupported setting.
 

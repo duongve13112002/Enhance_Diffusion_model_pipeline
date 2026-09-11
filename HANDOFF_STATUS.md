@@ -1,31 +1,36 @@
 # Handoff Status
 
-Documentation release: 0.6 English. Application wire schema: 0.5. Runtime prompts: V06.
+Documentation release: 0.7 English. Application wire schema: 0.5. Runtime prompts: V06.
 
-This is an English documentation and agent-instruction handoff, not an implemented application. No correction source, model weights, credentials, Git history, live inference or benchmark is included. The supplied v0.5 ZIP remains unchanged.
+This is an English documentation, research and agent-instruction handoff, not an implemented application. No correction source, model weights, credentials, live inference or benchmark is included. The supplied v0.5 source archive remains unchanged.
 
 ## Packaging validation
 
-Validation is performed in a dedicated isolated Python virtual environment. It covers Markdown links/fences, English-only authored text review, synchronized AGENTS/CLAUDE, JSON/YAML example parsing, traceability destinations and archive integrity. These are documentation checks, not unit/integration tests for a correction application.
+Release 0.7 validation covers Markdown links/fences, synchronized AGENTS/CLAUDE, JSON/YAML syntax and Git diff hygiene without installing dependencies. These are documentation checks, not unit/integration tests for a correction application.
 
-The optional network installation of the YAML validator was unavailable. Validation instead used an already-available local PyYAML copy placed inside the isolated packaging virtualenv. No package was installed into the base/system environment. This does not establish the eventual application's dependency compatibility.
+No project environment was created and no dependency was installed for this research-only update. This does not establish the eventual application's dependency compatibility.
 
 ## Evidence not produced
 
-No Qwen, SAM 3, Gemini or local-editor inference was run. No model was downloaded. No GPU, training or H200 test was run. No application dependency lock was certified. No Git commit or GitHub push was performed. External API references were inherited rather than newly researched for this language/rules update.
+No Qwen, SAM 3, Gemini or local-editor inference was run. No model was downloaded. No GPU, training or H200 test was run. No application dependency lock was certified. N003/N004 are documentation/source research, not live runtime evidence.
 
-All implementation milestones remain not_started until the coding agent performs and records the corresponding work. GPU smoke scripts are specified as future implementation deliverables, not bundled as fake scripts.
+M0 discovery is `in_progress`; all implementation milestones remain `not_started`. GPU smoke scripts are specified as future implementation deliverables, not bundled as fake scripts.
 
 ## Completed structural checks
 
-- markdown files: 52.
-- local links checked: 168.
-- json examples parsed: 5.
-- yaml examples parsed: 1.
+- Markdown files: 55.
+- Local links checked: 189.
+- JSON files parsed: 2.
+- JSON fenced examples parsed: 6.
+- YAML fenced examples found: 1; not parsed in release 0.7 because no project-local YAML parser was installed for this research-only update.
 - mapped prior files: 40.
 - mapped prior sections: 53.
-- AGENTS.md and CLAUDE.md: byte-identical.
-- Archive CRC and extracted file hashes: validated during packaging.
+- AGENTS.md and CLAUDE.md: byte-identical in the release 0.7 validation.
+- Release manifest hashes: regenerated after the final documentation edits.
 - Included source implementation or model binaries: none.
 
 Mapping counts establish traceability destinations, not byte-identical translation or proof of model behavior.
+
+## Git delivery
+
+The project-local environment/artifact-rule update was pushed to `origin/main` as commit `2d800b3601c4e44045b6d3ed63b5514689417225`. Record the separate release 0.7 documentation commit and push result here or in the final task report after delivery.

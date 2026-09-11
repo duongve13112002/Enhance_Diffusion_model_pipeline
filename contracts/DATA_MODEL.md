@@ -1,12 +1,12 @@
 # Data Model and Ownership
 
-Wire schema: 0.5. Documentation release: 0.6. See [AuditPlan](AUDIT_PLAN.md) for the controller response.
+Wire schema: 0.5. Documentation release: 0.7. See [AuditPlan](AUDIT_PLAN.md) for the controller response.
 
 ## CorrectionRequest
 
 Minimum fields: `request_id`, `original_prompt`, `source_image_id`, `source_sha256`, `source_size`, `user_selections`, `explicit_reference_ids`, `policy`, `provider_profile_id`, `output_dir`, and `upstream_metadata`.
 
-`enhanced_prompt` is optional and separately sourced; it does not automatically create mandatory requirements. Application-controlled registries resolve source/reference IDs. The VLM cannot invent a new file path or URL.
+`enhanced_prompt` is optional and separately sourced; it does not automatically create mandatory requirements. Prompt content may represent natural language, tags, JSON, XML or another caption form. Wire schema 0.5 keeps the current string fields; the raw-format envelope, parser revision, media type and source locators in [N003](../docs/note/N003-reference-knowledge-architecture.md) require a reviewed future schema migration rather than undocumented extra fields. Application-controlled registries resolve source/reference IDs. The VLM cannot invent a new file path or URL.
 
 Normalize EXIF orientation into the canonical image space, retain the original upload separately, and record both original-byte and canonical-pixel/preprocessing hashes. A filename alone is not a stable cache key.
 

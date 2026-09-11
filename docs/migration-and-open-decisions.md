@@ -14,8 +14,14 @@ Model defaults, auxiliary files and caches are project-local, with explicit per-
 
 Earlier v0.4 native SAM workers must be replaced with the real Transformers adapter and compatible snapshot, not relabeled. Never copy earlier test counts into a report for new code.
 
+## Changes in release 0.7
+
+Confirmed upstream inputs are the original prompt and generated image, with an optional non-authoritative enhanced prompt in arbitrary caption representation. VLM, SAM, embedding and editor workloads are separate services/processes within one strict project-root artifact boundary. The development target is Windows 11 with 32 GB RAM and one RTX 5070 8 GB; the current deployment target is one H200 GPU.
+
+Added the persistent PM [project snapshot](../tasks/PROJECT_CONTEXT.md), reference-knowledge/retrieval proposal [N003](note/N003-reference-knowledge-architecture.md) and service/capability proposal [N004](note/N004-service-runtime-and-quality-gates.md). The application wire schema remains 0.5 and prompt revision remains V06. Proposed new reference roles and prompt-envelope fields are not silently added to the existing schema.
+
 ## Information to clarify when it blocks work
 
-System RAM and OS; actual generator and output size; local editor checkpoint/runtime; approved standards/reference usage rights; cloud budget; pose/layout/global edit permissions; exact versus semantic preservation; H200 topology/concurrency and SLA; authorized GitHub remote/branch and authentication.
+Actual generator response details and output size; local editor checkpoint/runtime; embedding model; approved standards/reference usage rights; cloud budget; pose/layout/global edit permissions; per-request preservation selection; measured service residency/concurrency and SLA.
 
 Use explicit configuration and open-decision tracking rather than hidden assumptions. Continue independent clear work, but ask before implementing an ambiguous dependent behavior. Record all decisions or necessary deviations in [implementation-notes.md](../implementation-notes.md).

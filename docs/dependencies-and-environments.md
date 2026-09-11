@@ -2,7 +2,7 @@
 
 ## Mandatory isolation
 
-All project implementation and test commands must use a project virtual environment. Check interpreter identity before installing anything or running tests. Do not install packages into system/base Python, global user site-packages, or another project's environment. Do not use sudo or a package-manager flag to bypass isolation.
+All project implementation and test commands must use a project virtual environment under the project root. A monorepo may use one compatible root environment or explicitly isolated service environments such as `services/<service>/.venv/`. Check interpreter identity before installing anything or running tests. Do not inherit system/user site-packages or install packages into system/base Python, global user site-packages, or another project's environment. Do not use sudo or a package-manager flag to bypass isolation.
 
 Environment setup examples below are generic Python environment commands, not commands proving the correction package already exists:
 
@@ -13,6 +13,8 @@ python -m venv .venv
 ```
 
 On Windows, use `.venv\Scripts\python.exe` instead of `.venv/bin/python`. For installation, call the environment interpreter with `-m pip` and the actual dependency manifest. Stop if the check indicates base/system Python.
+
+Before any install or build, configure the selected package/build tools and subprocesses to use project-local cache, temporary, build-isolation, wheel and compiled-output locations such as `.cache/`, `.tmp/`, `wheelhouse/` and `build/`. Verify effective paths. If a required tool cannot prevent writes to a system temporary directory, user-home cache, shared cache or outside build tree, stop and report the blocker.
 
 ## Dependency ownership
 
@@ -30,4 +32,4 @@ Treat system drivers and externally installed runtimes as inspected prerequisite
 
 ## Reporting
 
-Record the environment path, interpreter identity, dependency command, effective versions, test categories and limitations. Do not expose credentials. Keep virtualenvs and caches out of Git. Update README and agent rules if the supported setup changes.
+Record the environment path, interpreter identity, dependency command, effective versions, test categories and limitations. Do not expose credentials. Keep virtualenvs, caches, temporary trees, wheels and build outputs out of Git. Update README and agent rules if the supported setup changes.

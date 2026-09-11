@@ -1,6 +1,6 @@
 # Single-GPU and Multi-GPU Execution Design
 
-This is an implementation requirement, not a benchmark or a claim that distributed execution already exists.
+This is an implementation requirement, not a benchmark or a claim that distributed execution already exists. The current deployment target is one H200 GPU; multi-GPU configurability is retained for future deployments and must not be presented as current topology.
 
 ## Configuration, not source edits
 

@@ -4,18 +4,18 @@ Read [the design index](README.md) and [working rules](../AGENTS.md). This is a 
 
 ## Scope and authority
 
-The user already has prompt enhancement and diffusion generation. Add correction without replacing that upstream system. The input is an original natural-language prompt, its generated image, user selections, optional knowledge/reference data, and an explicit policy.
+The user already has prompt enhancement and diffusion generation in an upstream service. Add correction without replacing that upstream system. The mandatory inputs are the original prompt and its generated image. The enhanced prompt is optional and non-authoritative. User selections, optional knowledge/reference data and an explicit policy may also be supplied. Prompt content may use natural language, tags, JSON, XML or another caption representation. Wire schema 0.5 preserves the exact prompt string; the richer raw bytes/media type/hash/parser-diagnostics envelope in N003 is a proposal for the next reviewed schema rather than an undocumented current field set.
 
 Support entities, attributes, counts, identity, spatial/visual relations, actions, multi-entity events, whole-scene conditions, and negation. Generality comes from requirement representation and operation selection, not from pretending every concept has a canonical reference image.
 
-The original prompt and confirmed selections define intent. Approved standards add requirements only when their applicability is established. The generated image is observational evidence, not ground truth. Illustrative references do not override the user's request. The VLM proposes; application validators enforce identifiers, geometry, capabilities, and permissions.
+The original prompt and confirmed selections define intent. An enhanced prompt may help retrieval but cannot create mandatory requirements. Approved standards add requirements only when their applicability is established. Context evidence explains meaning but does not impose a visual target. The generated image is observational evidence, not ground truth. Illustrative references do not override the user's request. The VLM proposes; application validators enforce identifiers, geometry, capabilities, and permissions.
 
 The coding-agent test environment is CPU-only by default. The user's 8GB GPU is a separate integration environment; H200 validation happens later. Production-oriented engineering does not mean quality or latency have already been certified.
 
 ## Logical flow
 
 ```text
-Original prompt + generated image + selections + policy
+Original prompt + generated image + optional enhanced prompt + selections + policy
     -> normalize source and calculate hashes
     -> optional semantic retrieval / explicit references
     -> local Qwen audit and proposed plan
@@ -33,6 +33,8 @@ Original prompt + generated image + selections + policy
 ```
 
 Boxes in this flow are responsibilities, not necessarily separate models or calls. No segmentation is required for a justified no-op or an authorized global edit. Optional query refinement, instance resolution, placement refinement, and schema repair share a bounded extra-call budget.
+
+The deployment direction is a project-managed monorepo with separate orchestrator, Qwen VLM, SAM 3, embedding and local-editor services. Runtime separation does not permit any service environment, model, cache, temporary tree, wheel, build or output to escape the project root. See [N004](note/N004-service-runtime-and-quality-gates.md).
 
 ## Invariants
 

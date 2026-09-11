@@ -1,6 +1,6 @@
 # Generative Image Correction: Agent Handoff Repository
 
-Documentation release **0.6 (English)**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-11**.
+Documentation release **0.7 (English)**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-11**.
 
 This repository contains the task specification, system design, runtime prompts, contracts, and acceptance requirements for a coding agent. It is not an implemented Python package and contains no model weights, credentials, application source, or successful inference benchmark.
 
@@ -12,14 +12,14 @@ All repository-authored content is English. The agent's conversational replies f
 
 ## Project goal
 
-Add a correction phase after an existing prompt-enhancement and diffusion-generation pipeline. Given the original prompt, generated image, applicable references, and user policy, detect unmet visual requirements, plan only the necessary changes, perform generative editing, and verify both requirement completion and preservation.
+Add a correction phase after an existing prompt-enhancement and diffusion-generation service. Given the mandatory original prompt and generated image, plus an optional non-authoritative enhanced prompt, applicable references and user policy, detect unmet visual requirements, plan only the necessary changes, perform generative editing, and verify both requirement completion and preservation. Prompt content may arrive as natural language, tags, JSON, XML or another caption representation and must retain its raw evidence.
 
 Required components:
 
 - Qwen3.5-2B GGUF with its local multimodal projector, accessed through the OpenAI Python client and a configured self-hosted endpoint.
 - SAM 3 image concept segmentation through Hugging Face Transformers, using Sam3Model and Sam3Processor.
 - Gemini editing through the Google GenAI SDK and a separate real local editor backend.
-- Semantic retrieval when useful, with a distinction between binding standards, identity references, and illustrative examples.
+- Semantic retrieval when useful. Wire schema 0.5 retains binding, identity and illustration roles; release 0.7 proposes explicit component, context-only, negative, verification-only and placement-guide roles for a future reviewed schema.
 
 The scope includes clothing details, general objects, buildings, landscapes, actions, interactions, missing objects, and whole-scene conditions. It is not a clothing-slot engine, an exact-keyword database lookup, or an asset-pasting tool.
 
@@ -92,24 +92,24 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | CPU/GPU execution | [Development resources](docs/dev-8gb.md), [GPU execution](docs/gpu-execution.md) |
 | Research and decisions | [Note index](docs/note/README.md), [implementation notes](implementation-notes.md) |
 | Acceptance and reporting | [Acceptance](tests/ACCEPTANCE.md), [CPU/GPU tests](tests/CPU_GPU_TEST_PLAN.md) |
-| Progress and delivery | [Plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
+| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
 
-## What changed in release 0.6
+## What changed in release 0.7
 
-All active documentation and runtime prompt instructions are English. AGENTS.md and CLAUDE.md now carry synchronized operational rules. Research-note management, continuous decision logging, environment isolation, project-local models/caches, CPU-bounded testing, and configurable multi-GPU execution are explicit requirements.
+Release 0.7 records the confirmed upstream input contract, strict project-local microservice boundary, persistent PM snapshot/handoff process and deep-research proposals for reference knowledge, retrieval evaluation and runtime capability gates. AGENTS.md and CLAUDE.md remain synchronized.
 
-The existing correction architecture and wire field names are retained. Runtime prompt wording has changed, so prompt IDs are V06 and require new regression tests. No v0.4 or v0.5 test count is inherited. See [CHANGELOG.md](CHANGELOG.md).
+The application wire schema remains 0.5 and runtime prompt IDs remain V06. Expanded reference-role and prompt-envelope fields are proposals that require an explicit future schema migration and tests. No earlier test count is inherited. See [CHANGELOG.md](CHANGELOG.md).
 
 ## Using this repository
 
-For an existing project, integrate these documents without blindly replacing its root instructions. Resolve applicable parent rules and map modules to the real source tree. For a new project, the coding agent may create source only after an implementation task is assigned. This ZIP has no .git directory and makes no claim of a GitHub push.
+For an existing project, integrate these documents without blindly replacing its root instructions. Resolve applicable parent rules and map modules to the real source tree. For a new project, the coding agent may create source only after an implementation task is assigned. Git delivery status is recorded with evidence in [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
 
 No runtime requirements file is fabricated in this documentation-only handoff. The implementation task must create and maintain the actual dependency manifest after API/environment checks. See [dependency policy](docs/dependencies-and-environments.md).
 
 ## Remaining decisions
 
-System RAM and OS, actual generator and output resolution, local editor checkpoint/runtime, approved reference data, edit permissions, Gemini budget, GitHub destination/branch, and H200/concurrency details still need confirmation when they block an operation. Do not ask again about already selected Qwen, SAM 3 Transformers, or the requirement for both editor backends.
+Actual generator response details and output resolution, local editor checkpoint/runtime, embedding model, approved reference data and rights, edit permissions, Gemini budget and measured service concurrency still need confirmation when they block an operation. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, selected Qwen/SAM directions, project-local microservices or the requirement for both editor backends.
 
 ## Evidence boundaries
 
-This release translates and revises the supplied documentation. External API references are carried forward from the earlier specification, not newly validated by this packaging task. Agents must recheck the exact versions they implement. [HANDOFF_STATUS.md](HANDOFF_STATUS.md) reports packaging checks only; inference and quality tests have not been run for this release.
+Release 0.7 adds a researched reference-knowledge proposal, project-local microservice proposal and persistent PM context. Research evidence is documented in [N003](docs/note/N003-reference-knowledge-architecture.md) and [N004](docs/note/N004-service-runtime-and-quality-gates.md); it does not replace exact-version implementation checks. [HANDOFF_STATUS.md](HANDOFF_STATUS.md) reports documentation checks only; inference and quality tests have not been run.
