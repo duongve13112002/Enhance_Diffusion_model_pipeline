@@ -324,3 +324,12 @@ def test_resource_and_png_helpers_fail_closed(
         smoke_module._png_dimensions(b"not-png")
     with pytest.raises(QwenLiveSmokeError, match="dimensions"):
         smoke_module._png_dimensions(_png(0, 1))
+
+
+def test_process_rss_returns_none_when_windows_loader_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(smoke_module.os, "name", "nt")
+    monkeypatch.delattr(smoke_module.ctypes, "windll", raising=False)
+
+    assert smoke_module._process_rss_bytes(os.getpid()) is None

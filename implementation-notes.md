@@ -106,7 +106,7 @@ Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit impl
 
 **Live evidence:** The final generated fox/car test returned the correct distinct subjects with 2.094-second startup and 3.281/0.703-second calls. A separate `A fox.` V06 audit was rerun after the last prompt change, recorded both current template hashes, and produced one validated satisfied requirement with `unchanged`. Both stopped the owned server and returned observed project GPU use to zero. See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md) and the [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md).
 
-**CPU evidence:** 305 passed, 2 platform skips and 85.01% branch-aware coverage after independent QA repairs and final static-type cleanup. Ruff check/format, strict mypy across 22 source modules, Flake8, compileall, `pip check`, offline artifact verification and offline wheel resolution passed. Windows/Ubuntu CI is defined with pinned actions and independent failure steps; actual CI and Linux/H200 live results remain pending until GitHub execution and target-host validation.
+**CPU evidence before the CI hotfix:** 305 passed, 2 platform skips and 85.01% branch-aware coverage after independent QA repairs and final static-type cleanup. Ruff check/format, strict mypy across 22 source modules, Flake8, compileall, `pip check`, offline artifact verification and offline wheel resolution passed. The later Linux-stub issue and current 306-test evidence are recorded below.
 
 **Extended quality finding:** Count output improved after explicit prompt constraints, but the 2-bit model still emitted an unjustified full-frame box. It omitted the negative clause in `A fox with no car.`, collapsed `A red fox standing in a green meadow.` into one entity requirement, and looped to truncation while claiming the absent car in `A fox beside a blue car.` required no edit. Transport, raw retention and cleanup failed closed, but no structural validator can detect requirements the model never emits.
 
@@ -117,6 +117,12 @@ Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit impl
 **Remaining:** Production requirement-planner decision, broader human-reviewed Qwen accuracy, Linux/H200 source build/live smoke, SAM 3, embeddings, Gemini, local editor and end-to-end quality. Do not infer those results from the basic Sprint 2 smoke.
 
 **Delivery:** Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. GitHub CLI 2.100.0 is installed but has no authenticated host, the repository is private to anonymous access and the in-app browser is signed out, so the Actions result is recorded as `not_observed`, not passed. The project state returned to `PLANNING` for the open planner-quality decision and later user-authorized sprints.
+
+## 2026-09-12: Linux CI portability hotfix
+
+**Observed failure:** After GitHub CLI authentication became available, Actions run `34629159276` showed the Windows job passing every step and Ubuntu failing only strict mypy. Linux ctypes stubs correctly rejected two direct `ctypes.windll` references in the Windows RSS sampler; runtime `os.name` branching did not narrow the platform-specific module surface for static analysis.
+
+**Fix and evidence:** Resolve the optional Windows loader with `getattr(ctypes, "windll", None)` and fail closed when unavailable. Added a regression test for this capability boundary. Local evidence after the change is 306 passed, 2 platform skips, 85.03% coverage; Ruff check/format, strict mypy across 22 modules, Flake8, compileall and `pip check` pass. No model, GPU, secret or cloud service was used for this hotfix. A pushed cross-platform rerun remains the release gate.
 
 ## Entry format for future work
 

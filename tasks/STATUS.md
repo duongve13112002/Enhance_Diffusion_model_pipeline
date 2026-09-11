@@ -67,3 +67,10 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`; forbidden secret/model/run/cache/environment artifacts were absent from the 78-file commit.
 - Project state returned to `PLANNING` for the open requirement-planner decision. The delivered small model remains usable as a bounded visual observer but is not accepted as the sole production requirement planner.
 - GitHub Actions result is `not_observed`: the private repository is unavailable to anonymous API/browser access and this host has no authenticated Actions reader. Windows/Ubuntu workflow presence is verified in Git; no CI pass is claimed.
+
+## 2026-09-12 Linux CI portability hotfix start
+
+- Authenticated GitHub Actions inspection superseded the earlier `not_observed` status: run `34629159276` passed every Windows step, while Ubuntu failed only strict mypy before tests at two direct `ctypes.windll` references in `qwen_smoke.py`.
+- Root cause: the Linux ctypes type surface intentionally has no `windll` attribute; an `os.name` runtime guard does not narrow platform-specific module stubs for mypy.
+- State moved to `IMPLEMENTING` for a bounded capability-lookup fix, unit regression, full local gates, normal push and observed Windows/Ubuntu rerun. No model download, GPU inference, secret access or cloud call is required.
+- The capability-checked loader fix and regression test are complete. Local gate: 306 passed, 2 platform skips, 85.03% coverage; Ruff check/format, strict mypy, Flake8, compileall and `pip check` pass. State moved to `READY TO RELEASE` for normal push and observed matrix rerun.

@@ -8,9 +8,11 @@ Pinned the approved Qwen3.5-2B `UD-Q2_K_XL` GGUF and matching F16 projector to a
 
 Added explicit artifact verification, two-image vision and full AuditPlan smoke commands. On the Windows/RTX 5070 host, final full-GPU tests distinguished fox/car images and validated a minimal no-op AuditPlan while sampled peak board use stayed near 2.33 GiB; both runs stopped the owned server and returned observed project GPU use to zero. No Hugging Face token or Gemini key was read, and Gemini was not called.
 
-Closed independent security, containment, lifecycle and policy review findings. The final CPU gate passes 305 tests with 2 platform skips and 85.01% branch-aware coverage; Ruff check/format, strict mypy, Flake8, compileall, dependency integrity and offline artifact/wheel verification also pass. Extended semantic tests found omitted negation and missing-object obligations, collapsed multi-obligation prompts and a truncation loop, so this 2-bit VLM is not approved as the sole production requirement planner.
+Closed independent security, containment, lifecycle and policy review findings. The current CPU gate passes 306 tests with 2 platform skips and 85.03% branch-aware coverage; Ruff check/format, strict mypy, Flake8, compileall, dependency integrity and offline artifact/wheel verification also pass. Extended semantic tests found omitted negation and missing-object obligations, collapsed multi-obligation prompts and a truncation loop, so this 2-bit VLM is not approved as the sole production requirement planner.
 
 Linux/H200 live execution, broad human-reviewed Qwen accuracy, SAM 3, embeddings, Gemini/local editors and end-to-end correction remain pending and are not implied by this release.
+
+Post-delivery CI hotfix: replace direct Windows-only `ctypes.windll` access in the RSS evidence sampler with an optional capability lookup. This closes the Ubuntu mypy failure observed in Actions run `34629159276` without changing the Windows measurement path.
 
 ## Documentation release 0.8: Sprint 1 foundation
 

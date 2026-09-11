@@ -33,7 +33,7 @@ Command:
 .venv/Scripts/python.exe -m pytest -q --cov=image_correction --cov-report=term-missing
 ```
 
-Result: 305 passed, 2 platform skips, 85.01% branch-aware coverage after independent QA repairs and the final static-type cleanup. The skips are Windows symlink creation and POSIX permission-mode behavior. CPU tests cover platform/path rejection, exact immutable manifests/directories, download locks/staging/integrity, scoped Hub caches with Xet disabled, source-build command construction/tree cleanup, OpenAI transport, external endpoint security, image order/hash/budgets, enhanced-prompt authority, reference scope, schema repair, AuditPlan invariants, raw-response ownership/redaction, authoritative CPU/GPU placement, readiness and retryable stop ownership.
+Result after the Linux CI portability hotfix: 306 passed, 2 platform skips, 85.03% branch-aware coverage. The skips are Windows symlink creation and POSIX permission-mode behavior. CPU tests cover platform/path rejection, exact immutable manifests/directories, download locks/staging/integrity, scoped Hub caches with Xet disabled, source-build command construction/tree cleanup, OpenAI transport, external endpoint security, image order/hash/budgets, enhanced-prompt authority, reference scope, schema repair, AuditPlan invariants, raw-response ownership/redaction, authoritative CPU/GPU placement, readiness, retryable stop ownership and fail-closed Windows RSS probing when the platform loader is unavailable.
 
 Additional passed checks: Ruff check/format, strict mypy across all 22 source modules, Flake8, compileall, `pip check`, AGENTS.md/CLAUDE.md byte equality, offline artifact verification and offline wheel-resolution dry run. The Windows wheelhouse contains 49 files for the 49-package environment snapshot.
 
@@ -86,7 +86,8 @@ The final selected profile uses full GPU model/projector placement and enforces 
 - Shared code, contracts, path rules, endpoint format, process lifecycle and tests support Windows and Linux.
 - Windows uses a platform/hash-pinned official release archive.
 - Linux uses a pinned, network-gated project-local source build with system Git/CMake/CUDA treated as prerequisites.
-- The GitHub CPU workflow defines a Windows/Ubuntu matrix with commit-pinned actions and was pushed in implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805`. Its run result is `not_observed`: GitHub CLI 2.100.0 is installed but has no authenticated host, the in-app browser is signed out, and the private repository is unavailable to anonymous API/browser access. No CI success is inferred from the push.
+- Authenticated inspection of GitHub Actions run `34629159276` superseded the earlier `not_observed` status. Windows passed every install, static, test, compile and synchronization step. Ubuntu passed installation, Flake8 and Ruff, then failed strict mypy because Linux ctypes stubs do not expose direct `ctypes.windll` access; later steps were skipped.
+- The portability hotfix now performs a capability-checked Windows loader lookup and has a regression test for the unavailable-loader path. All local Windows gates pass; the post-fix Windows/Ubuntu workflow result remains pending until the hotfix is pushed and observed.
 - Linux source compilation and H200 live inference are `not_run`; no Windows result is extrapolated to them.
 
 ## Extended semantic quality findings

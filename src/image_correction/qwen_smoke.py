@@ -454,8 +454,11 @@ def _process_rss_bytes(pid: int | None) -> int | None:
             ("PeakPagefileUsage", ctypes.c_size_t),
         ]
 
-    kernel32 = ctypes.windll.kernel32
-    psapi = ctypes.windll.psapi
+    windows_loader = getattr(ctypes, "windll", None)
+    if windows_loader is None:
+        return None
+    kernel32 = windows_loader.kernel32
+    psapi = windows_loader.psapi
     handle = kernel32.OpenProcess(0x0400 | 0x0010, False, pid)
     if not handle:
         return None

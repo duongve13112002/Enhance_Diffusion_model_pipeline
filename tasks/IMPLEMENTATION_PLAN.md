@@ -190,10 +190,16 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 
 ### Sprint 2 handoff contract
 
-- **Current status:** `REVIEWING`; implementation, Windows artifact verification, CPU suite and bounded Windows live gates are complete; Git/CI delivery is pending.
-- **What was already done:** Every planned code package and command is implemented. Image-dependence and one minimal no-op AuditPlan passed on the RTX 5070 with measured teardown.
-- **What the next agent must do:** Review the scoped diff/security/lifecycle/cross-platform behavior, verify reports and stage only intended source/docs/config/test files.
+- **Current status:** Sprint 2 implementation was delivered; a bounded post-delivery Ubuntu mypy hotfix is `READY TO RELEASE`.
+- **What was already done:** Every planned code package and command is implemented. Image-dependence and one minimal no-op AuditPlan passed on the RTX 5070 with measured teardown; Windows CI also passed every step.
+- **What the next agent must do:** Push the capability-checked `ctypes.windll` fix and observe both Windows/Ubuntu jobs before closing the hotfix.
 - **What must not be repeated:** Do not redownload artifacts, rerun the known automatic-reasoning CUDA failure, read credentials, call Gemini, rebuild Sprint 1 or infer Linux/H200/broad semantic quality from Windows smoke evidence.
+
+### Post-delivery CI portability hotfix
+
+Purpose: repair the Ubuntu static-analysis failure observed in GitHub Actions run `34629159276` without changing runtime behavior. The Linux mypy environment correctly rejects direct `ctypes.windll` attribute access even though the function has an `os.name == "nt"` runtime guard.
+
+Affected scope: replace direct Windows-loader access in `qwen_smoke.py` with a capability-checked lookup, add a unit failure-path case for an unavailable Windows loader, run all local CPU/static gates, update status/evidence, push normally and observe both matrix jobs. Acceptance requires Windows and Ubuntu CI success; no model, GPU, credential file or cloud provider is needed.
 
 ## M0: Understand, inspect and prepare
 

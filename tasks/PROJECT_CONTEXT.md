@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` after Sprint 2 delivery.
+Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` for the Sprint 2 Linux CI hotfix.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -37,11 +37,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Isolated dependency environment/lock/wheelhouse and the 145-pass CPU suite are documented in N005 and the Sprint 1 test report.
 - Sprint 2 implements strict AuditPlan validation, V06 runtime rendering, local/external OpenAI-compatible Qwen transport, immutable artifact bootstrap, Windows release runtime, Linux source build, owned server lifecycle and live-smoke commands.
 - Windows/RTX 5070 live gates passed for two-image dependence and a minimal validated no-op AuditPlan. Both runs stopped the service and returned observed board use to zero; see N006 and the Sprint 2 report.
-- Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. GitHub Actions is `not_observed` because this host has no authenticated Actions reader; no CI result is inferred.
+- Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. CI was initially `not_observed`; authenticated inspection now shows its Windows matrix job passed and Ubuntu failed strict mypy at the Windows RSS probe. The bounded fix is locally complete and awaiting its own push/rerun.
 
 ## Current work state
 
-- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. The production requirement-planner decision is open; Windows/Ubuntu CI observation and Linux/H200 live validation remain external evidence gaps.
+- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Authenticated CI inspection found an Ubuntu-only mypy error at direct `ctypes.windll` access; the capability-checked hotfix and regression test pass every local gate and await push/rerun. The production requirement-planner decision and Linux/H200 live validation remain open.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -83,11 +83,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Obtain the user's decision between a frozen trusted requirement ledger with Qwen as visual observer and a higher-quantization comparison experiment. Do not silently substitute either path. Continue to avoid reading existing Hugging Face/Gemini credentials or calling Gemini without an authorized need.
+Push the reviewed Linux CI portability hotfix and observe both Windows/Ubuntu jobs to completion. Then return to the user's open decision between a frozen trusted requirement ledger with Qwen as visual observer and a higher-quantization comparison experiment.
 
 ## Handoff note
 
-- **Current status:** `PLANNING`; Sprint 2 is implemented, independently reviewed and pushed; planner-quality and Linux/H200 evidence remain open.
-- **What was already done:** Foundation plus Qwen audit code, artifacts, Windows/Linux runtime paths, CPU/static tests, Windows live smoke, documentation and normal Git delivery are complete.
-- **What the next agent must do:** Carry forward the user's planner decision, and observe Windows/Ubuntu CI or Linux/H200 live results only from authenticated/actual target environments.
+- **Current status:** `READY TO RELEASE`; the Ubuntu mypy cause is fixed and all local gates pass; push and observed cross-platform CI remain.
+- **What was already done:** Foundation plus Qwen audit code, Windows live smoke and normal Git delivery are complete; Actions run `34629159276` supplied the exact Linux static-analysis failure and its bounded fix is locally verified.
+- **What the next agent must do:** Push the hotfix, wait for both matrix jobs, record their real conclusions, then restore `PLANNING` for the model-quality decision.
 - **What must not be repeated:** Do not redownload verified artifacts, rerun risky automatic-reasoning CUDA cases, read secrets, call Gemini, rebuild Sprint 1 or claim Linux/H200 and broad Qwen quality evidence.

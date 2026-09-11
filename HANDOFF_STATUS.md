@@ -2,7 +2,7 @@
 
 Documentation release: 0.9 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed; cross-platform CI observation and Linux/H200 live validation remain explicit evidence gaps.
+Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed. An Ubuntu-only mypy portability failure is fixed locally and awaits a pushed matrix rerun; Linux/H200 live validation remains a separate evidence gap.
 
 ## Implemented scope
 
@@ -19,7 +19,7 @@ Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. 
 
 - Python 3.12.10 in `<project_root>/.venv`; user/system site-packages disabled.
 - Runtime dependencies: `openai==3.13.0`, `huggingface-hub==1.31.0`, `httpx==0.28.1`; `pip check` passed.
-- CPU suite: 305 passed, 2 platform skips, 85.01% branch-aware coverage.
+- CPU suite after the CI hotfix: 306 passed, 2 platform skips, 85.03% branch-aware coverage.
 - Ruff check/format, strict mypy across 22 source modules, Flake8 and compileall: passed.
 - Artifact verification: Qwen/model/projector and official b10883 Windows runtime passed without network or credential access.
 - Windows/RTX 5070 live image dependence: correct `fox`/`car`, 2.094-second startup, 3.281/0.703-second inference, sampled peak 2,328 MiB board VRAM and 1,813,696,512-byte process working set.
@@ -40,12 +40,12 @@ Full evidence: [Sprint 2 test report](tests/SPRINT2_TEST_REPORT.md) and [N006](d
 
 ## Current state and handoff
 
-- State: `PLANNING` after Sprint 2 delivery.
-- **Current status:** Sprint 2 code/docs/tests, independent review, Windows live evidence and normal Git delivery are complete; the production planner decision is open.
+- State: `READY TO RELEASE` for the Linux CI hotfix.
+- **Current status:** Sprint 2 remains delivered; the direct `ctypes.windll` Ubuntu mypy failure from Actions run `34629159276` is fixed and locally verified, with push/rerun active.
 - **What was already done:** Pinned artifacts, cross-platform runtime paths, audit/client/service/bootstrap code, CPU tests and final full-GPU Windows smokes.
-- **What the next agent must do:** Carry forward the user's planner decision and obtain CI/Linux/H200 evidence only from authenticated or actual target environments.
+- **What the next agent must do:** Push the hotfix, observe both Windows/Ubuntu jobs, update the delivery evidence, then carry forward the user's planner decision.
 - **What must not be repeated:** Do not redownload verified artifacts, read secrets, call Gemini, rerun the automatic-reasoning CUDA crash case, or claim Linux/H200/full-pipeline quality.
 
 ## Git delivery
 
-Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. GitHub Actions is `not_observed`: GitHub CLI 2.100.0 is installed but has no authenticated host, the in-app browser is signed out, and the private repository returns 404 to anonymous API/browser access.
+Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` and delivery-status commit `9516c4dda9cdfd823aae242b179361fc631977b4` were pushed normally to `origin/main`. Authenticated Actions inspection found Windows passed and Ubuntu failed mypy in run `34629159276`; the hotfix commit and rerun are pending.
