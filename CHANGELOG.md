@@ -1,0 +1,17 @@
+# Changelog
+
+## Documentation release 0.6: English repository and working rules
+
+The entire active documentation set, prompt instructions, example explanations and metadata are now English. Original-language application data remains an explicit permitted exception. The previous Vietnamese archive is left unchanged outside this release.
+
+AGENTS.md and CLAUDE.md contain synchronized full rules for requirements analysis and clarification, research and indexed notes, codebase inspection, verified APIs, detailed planning, isolated virtualenv use, complete configurable implementation, bounded tests, documentation upkeep and authorized GitHub delivery without Co-Authored-By trailers in new commits.
+
+Added an indexed research-note folder, continuous implementation-notes.md, model-storage and dependency/environment policies, CPU/GPU test plans, Single-GPU/Multi-GPU dynamic scheduling design, script deliverable documentation, Git delivery checks and a user-rule traceability matrix.
+
+Distinguished the CPU-only coding-agent environment from the user's 8GB development GPU and later H200 server. Training-related distributed rules remain conditional; no trainer or application source was added.
+
+Application wire schema remains 0.5. Runtime prompts become V06 because translation changes instructions and requires regression tests. Provider/API references are carried forward, not newly certified. No dependency lock, model run, editing quality or server benchmark is claimed.
+
+## Prior release 0.5
+
+The supplied documentation repository split the architecture, contracts, stage prompts, examples and acceptance criteria into a navigable handoff. It selected Qwen3.5-2B GGUF, SAM 3 through Transformers and Gemini/local editing. Those component choices and correction invariants remain in force.

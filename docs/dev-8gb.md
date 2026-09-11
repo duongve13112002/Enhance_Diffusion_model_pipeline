@@ -1,0 +1,33 @@
+# CPU Agent, 8GB Development Machine, and H200
+
+## Distinct environments
+
+The latest user rule describes the coding agent's test environment as CPU-only. The earlier user-described RTX 5070 with an 8GB VRAM limit remains the separate development/integration machine. H200 is a later deployment test. Do not replace one constraint with another or claim access to hardware that is not present.
+
+The agent can implement complete adapters and run lightweight tests on CPU. Live SAM/editor/quality checks may require a user-run GPU smoke script. Missing hardware must be reported, not hidden by labeling mocks as live success. A CPU-only workspace does not authorize abandoning required local/GPU implementations.
+
+## Isolated environment and test limits
+
+Use the project virtualenv for every test. Default test commands use tiny fixtures, bounded steps/threads/timeouts and no paid API calls or large model downloads. Heavy CPU model inference is not automatically acceptable just because CUDA is unavailable. Provide opt-in live commands and document their resource needs.
+
+## Gemini development profile
+
+If system RAM permits, keep Qwen GGUF/projector and embeddings on CPU, use the GPU for SAM 3 image-only inference, and send editing to Google only after cloud authorization. CPU Qwen may be slow; that is a development tradeoff, not evidence of H200 latency.
+
+## Fully local development profile
+
+The upstream generator releases its GPU allocation. Qwen uses CPU or releases/offloads its GPU allocation. SAM runs in an owned worker, then releases memory. Only then start/use the local editor under a compatible residency policy. Release its allocations before GPU verification when necessary.
+
+A semaphore serializes work but does not unload resident weights. Clearing a Python CUDA cache cannot free a different inference server's allocations. Stop only application-owned processes; externally managed servers require an agreed lifecycle or placement configuration.
+
+## Memory and scheduling
+
+Account for weights, activations, vision caches, text encoders, VAE, runtime buffers, display use and other processes. Autocast does not prove all stored parameters have changed dtype. `device_map="auto"` is not evidence that a task fits 8GB.
+
+Choose explicit configurable placement and precision; record effective settings and real memory measurements. Do not silently lower resolution or switch models after OOM. Custom resolution is an experimental profile with quality regression tests. CPU fallback must be explicit and bounded.
+
+The general scheduler supports a configurable one-worker profile on the 8GB machine and dynamic multi-GPU workers on a server. One shared GPU still needs stage-level residency management. See [GPU execution](gpu-execution.md) and [CPU/GPU test plan](../tests/CPU_GPU_TEST_PLAN.md).
+
+## Migration to H200
+
+First rerun the pinned development preset and fixed test set, then change placement, precision, runtime or checkpoint one at a time with regression tests. Measure actual quality, memory, cold/warm latency and concurrency. The provisional 40-second total/20-second correction budget is not a measured SLA.

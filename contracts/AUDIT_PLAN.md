@@ -1,0 +1,96 @@
+# AuditPlan Wire Contract
+
+Schema version: `0.5`. Runtime prompt revision: `V06`. All explanatory text and ordinary generated evidence should be English; `source.span` and exact user/image text retain their original language when necessary.
+
+## Root object
+
+| Field | Type | Meaning |
+|---|---|---|
+| `schema_version` | literal `"0.5"` | Wire version. |
+| `stage` | literal `"audit_plan"` | Stage discriminator. |
+| `requirements` | list of Requirement | Grounded coverage of relevant user requirements. |
+| `entities` | list of Entity | Observed entities and intended absent entities. |
+| `knowledge_decisions` | list of KnowledgeDecision | Apply/exclude/unresolved decisions for candidates. |
+| `regions` | list of RegionProposal | Existing support or proposed future support. |
+| `edits` | list of EditOperation | Changes intended to repair violations. |
+| `retrieval_requests` | list of QueryRequest | Bounded requests for additional internal evidence. |
+| `recommendation` | `edit`, `unchanged`, `review` | Advisory; the application decides. |
+| `open_questions` | list of string | Missing evidence, choices, or permissions. |
+| `coverage_notes` | string | Brief coverage statement, not a long reasoning narrative. |
+
+All root fields are required, although lists can be empty where valid. Use `additionalProperties=false` in the implemented schema. Reject invented fields such as credentials, commands, endpoints or self-approval flags. Validate cross-field semantics after parsing.
+
+## Requirement
+
+Fields: `id`, `kind`, `text`, `source`, `depends_on`, `status`, `evidence`, `observation_type`.
+
+- `kind`: `entity|attribute|count|identity|relation|event|global|negative`.
+- `source`: `{kind, ref, span}`. Its kind is `user_prompt|user_selection|approved_standard|system_default`.
+- `source.ref`: `original_prompt` or an actual supplied registry ID. `span` must be an exact supporting source passage, not an invented translation.
+- `depends_on`: other requirement IDs; dependencies must be acyclic.
+- `status`: `satisfied|violated|unverifiable|not_applicable`.
+- `observation_type`: `visible|not_observed|occluded|out_of_frame|too_small|inferred_relation|not_applicable`.
+- `evidence`: one or two concise, checkable sentences.
+
+`system_default` is valid only if the application supplied an approved default. `approved_standard` requires approved metadata and confirmed applicability. Illustrations cannot create binding standards. Mandatory flags are assigned by the application, not downgraded by the VLM.
+
+## Entity
+
+Fields: `id`, `description`, `visibility`, `box_xyxy_norm`.
+
+`visibility`: `visible|partial|out_of_frame|not_observed`. The observed box is null or `[x0,y0,x1,y1]` normalized to the canonical source. An intended but absent entity has `visibility=not_observed` and a null observed box. A proposed placement is not an observed box. State whether left/right refers to the image or anatomy when relevant.
+
+## KnowledgeDecision
+
+Fields: `record_id`, `applicability` (`applied|excluded|unresolved`), `reason`. IDs must come from supplied candidates. `applied` establishes applicability, not that the rendered image already matches the reference. Do not use source-image similarity as the sole justification for selecting a standard.
+
+## RegionProposal
+
+Required fields: `id`, `kind`, `target_entity_ids`, `sam_text`, `selection`, `selector_box_xyxy_norm`, `parent_region_id`, `box_xyxy_norm`, `purpose`.
+
+| Kind | Field requirements |
+|---|---|
+| `existing` | Nonempty sam_text; selection is `one|all|roi`; parent and box are null. Selector box may guide instance selection. |
+| `host_subregion` | Parent is a grounded existing region; box proposes a subregion in canonical source coordinates. sam_text, selection and selector box are null. |
+| `placement` | A future box is required. sam_text and selection are null. Parent may identify host/context; do not clip to it automatically. |
+| `global` | sam_text, selection, parent and both boxes are null; the application creates full-frame support only with permission. |
+
+Region kind is `existing|host_subregion|placement|global`. Coordinates lie in `[0,1]` with ordered, nonzero bounds. If location cannot be supported, omit that proposal and request review instead of fabricating plausible coordinates. All target and parent IDs must exist and be acyclic.
+
+## EditOperation
+
+Fields: `id`, `requirement_ids`, `operation`, `target_entity_ids`, `region_ids`, `reference_ids`, `change_instruction`, `preserve_content`.
+
+`operation`: `attribute|add|remove|replace|reshape_pose|interaction|relation|global`.
+
+Every edit must address a violated requirement or a justified dependency. Adding absent people may address a violated entity requirement and its currently unverifiable dependent event, but cannot claim to have observed their current pose. Reference IDs identify real supplied images with validated roles; no paths or URLs may be invented.
+
+## QueryRequest
+
+Fields: `query`, `reason`. Query text requests internal knowledge only; it cannot choose a network provider, credentials, URL, or policy. The application enforces the shared extra-call budget.
+
+## Complete hypothetical example
+
+Fixture source: a single person in a blue shirt in a park. Fixture prompt: `a person wearing a red shirt in a park`. Coordinates belong only to this hypothetical fixture, never to other images. This is not an inference result.
+
+```json
+{
+  "schema_version": "0.5",
+  "stage": "audit_plan",
+  "requirements": [
+    {"id": "q1", "kind": "entity", "text": "A person is present", "source": {"kind": "user_prompt", "ref": "original_prompt", "span": "a person"}, "depends_on": [], "status": "satisfied", "evidence": "The fixture contains one person near the center.", "observation_type": "visible"},
+    {"id": "q2", "kind": "attribute", "text": "The person wears a red shirt", "source": {"kind": "user_prompt", "ref": "original_prompt", "span": "wearing a red shirt"}, "depends_on": ["q1"], "status": "violated", "evidence": "The shirt in the fixture is blue rather than red.", "observation_type": "visible"},
+    {"id": "q3", "kind": "global", "text": "The setting is a park", "source": {"kind": "user_prompt", "ref": "original_prompt", "span": "in a park"}, "depends_on": [], "status": "satisfied", "evidence": "The fixture already depicts the required park setting.", "observation_type": "visible"}
+  ],
+  "entities": [{"id": "e1", "description": "The person at the center", "visibility": "visible", "box_xyxy_norm": [0.2, 0.08, 0.8, 0.96]}],
+  "knowledge_decisions": [],
+  "regions": [{"id": "r1", "kind": "existing", "target_entity_ids": ["e1"], "sam_text": "shirt", "selection": "roi", "selector_box_xyxy_norm": [0.27, 0.28, 0.73, 0.7], "parent_region_id": null, "box_xyxy_norm": null, "purpose": "Select the target person's existing shirt; SAM must still produce its actual mask."}],
+  "edits": [{"id": "ed1", "requirement_ids": ["q2"], "operation": "attribute", "target_entity_ids": ["e1"], "region_ids": ["r1"], "reference_ids": [], "change_instruction": "Change the existing blue shirt to red while preserving its design, folds and lighting.", "preserve_content": ["The person and face", "The pose", "The park background", "The camera view"]}],
+  "retrieval_requests": [],
+  "recommendation": "edit",
+  "open_questions": [],
+  "coverage_notes": "Person, shirt color and setting are covered; no identity-specific standard is required."
+}
+```
+
+The validator must check spans against the actual prompt, not the translated example text when processing a different-language input. JSON syntax, valid coordinates and correct IDs do not establish visual correctness. See [validation tests](../tests/VALIDATION_AND_PROMPT_EVAL.md).

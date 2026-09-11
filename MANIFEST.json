@@ -1,0 +1,292 @@
+{
+  "kind": "documentation_archive_manifest",
+  "documentation_release": "0.6",
+  "wire_schema_version": "0.5",
+  "runtime_prompt_revision": "V06",
+  "date": "2026-09-11",
+  "content_language": "English",
+  "root_folder": "image-correction-agent-repo",
+  "application_implementation_included": false,
+  "model_inference_tested": false,
+  "validation": {
+    "markdown_files": 52,
+    "local_links_checked": 168,
+    "json_examples_parsed": 5,
+    "yaml_examples_parsed": 1,
+    "mapped_prior_files": 40,
+    "mapped_prior_sections": 53
+  },
+  "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
+  "files": [
+    {
+      "path": ".gitignore",
+      "bytes": 279,
+      "sha256": "18a3c450308ae0f10a9c8ab40dcec420015fa32f525bf9bda774215905929957"
+    },
+    {
+      "path": "AGENTS.md",
+      "bytes": 15794,
+      "sha256": "e358833d95bd2e1c6d13d8a6a17cf7d43ef8727b501dd17fda24b5feb45dd8df"
+    },
+    {
+      "path": "CHANGELOG.md",
+      "bytes": 1799,
+      "sha256": "623c65feefb874d6a3edc7f572731de19354230642f2f779ec357d1647612cab"
+    },
+    {
+      "path": "CLAUDE.md",
+      "bytes": 15794,
+      "sha256": "e358833d95bd2e1c6d13d8a6a17cf7d43ef8727b501dd17fda24b5feb45dd8df"
+    },
+    {
+      "path": "HANDOFF_STATUS.md",
+      "bytes": 2064,
+      "sha256": "7761a9eea67e4389fd105724653232546d02354da34d2061d97d17ea0c964070"
+    },
+    {
+      "path": "README.md",
+      "bytes": 7529,
+      "sha256": "b439aecfcbc89e6f9c3822fec4c03da70445cb385c59a85fc4165b5053f705dc"
+    },
+    {
+      "path": "SOURCE_MAP.json",
+      "bytes": 29812,
+      "sha256": "0e0c7fbde57118f813770266e49e5f827e9cb09aace89bdd7090aadf957677cf"
+    },
+    {
+      "path": "configs/README.md",
+      "bytes": 3872,
+      "sha256": "f057a0d0bc92533395e9374bee8b0f468f39c12f87b18b27402c8b01758114e1"
+    },
+    {
+      "path": "contracts/AUDIT_PLAN.md",
+      "bytes": 7686,
+      "sha256": "328da7fc05178abc61aa34ef5e40e300f0c3c9e075d8a6a332e173a589e7f72f"
+    },
+    {
+      "path": "contracts/DATA_MODEL.md",
+      "bytes": 5646,
+      "sha256": "7faf33feb8b3885bb890722ace0de0b6d57e7e8912a2ccecf85fe28fcaecc453"
+    },
+    {
+      "path": "contracts/README.md",
+      "bytes": 959,
+      "sha256": "7551ebe80f3ed1c0eb3fbfed54818adcab855962d69993cc6c0dd4e6b5bab310"
+    },
+    {
+      "path": "docs/README.md",
+      "bytes": 2711,
+      "sha256": "36297b2e39b7c4ad7a7e95835fca907933c3f3fb5e18f8fe3b80f769c210c128"
+    },
+    {
+      "path": "docs/architecture.md",
+      "bytes": 6107,
+      "sha256": "93a2eeb4417e339a816e7933749146c8a460be7679be0ffb2e056d631c4eaa51"
+    },
+    {
+      "path": "docs/dependencies-and-environments.md",
+      "bytes": 2891,
+      "sha256": "b257c2699e6418f2b60bc2dd05f07253fe681a9be92b68ef08a0ccc28142b36a"
+    },
+    {
+      "path": "docs/dev-8gb.md",
+      "bytes": 3139,
+      "sha256": "50085c3987f35b2e082c18a7afccd0df48ce397066954e56c2922102075aa32b"
+    },
+    {
+      "path": "docs/editors.md",
+      "bytes": 4493,
+      "sha256": "bf4476f4037508ffe45bcd7035efaf6bd9fd97dfbf04d0f9f6cfb79707daabf3"
+    },
+    {
+      "path": "docs/errors-and-security.md",
+      "bytes": 2556,
+      "sha256": "689252c30e1d7cec7408c20cc89593ca01deaa24493b133ef12d3af40b367118"
+    },
+    {
+      "path": "docs/gpu-execution.md",
+      "bytes": 4518,
+      "sha256": "e5b73364b53af86b341eca4973749da94d827b799fd0e431671c2da77497f59f"
+    },
+    {
+      "path": "docs/masking.md",
+      "bytes": 4631,
+      "sha256": "544c99a162a6d725055b2f20dae50f0451a1e84f7c4d2009ce7944e95d83e251"
+    },
+    {
+      "path": "docs/migration-and-open-decisions.md",
+      "bytes": 2014,
+      "sha256": "234a7013ceecb5ad38070671906f8a988eebc01750b0b4fee3f6b55c70a25a78"
+    },
+    {
+      "path": "docs/model-storage.md",
+      "bytes": 4353,
+      "sha256": "63dfbf593528d8beaf592e89ae6956e3031d61d6bb759e3345b3a274ebec92f0"
+    },
+    {
+      "path": "docs/note/N001-baseline-source-register.md",
+      "bytes": 1924,
+      "sha256": "1036f71e3cc6afed7dca5c3cfbd9e5e2e3ca14c3ce695f6f16c64cc6da6052b0"
+    },
+    {
+      "path": "docs/note/N002-v06-working-decisions.md",
+      "bytes": 2900,
+      "sha256": "f96c227547fcaf96ff4eb8b47269254f6b9c583cc6ecf439ca53ddf2676b19dc"
+    },
+    {
+      "path": "docs/note/NOTE_TEMPLATE.md",
+      "bytes": 1646,
+      "sha256": "45deb6e678f96401ad0d5c4d49fbf2efa12b55090686b7f86259aeaa42d79973"
+    },
+    {
+      "path": "docs/note/README.md",
+      "bytes": 2579,
+      "sha256": "33f97fb4af106fba86740f5b417b9687eb4be177aecddae7ce10a07ace383cfd"
+    },
+    {
+      "path": "docs/qwen-vlm.md",
+      "bytes": 2862,
+      "sha256": "09cf35c0b7c21c5b2b479083c4a328da97741a9053095f42adc98a294c77bfe9"
+    },
+    {
+      "path": "docs/retrieval.md",
+      "bytes": 3085,
+      "sha256": "edd5c418987934f70f0e7995771a1daca434ff94611267030b177dab91b992f8"
+    },
+    {
+      "path": "docs/sam3-transformers.md",
+      "bytes": 5028,
+      "sha256": "94082a25bbaaddd9d58c430fd3266d731f0d1a93319508bd2f776e2c596f4172"
+    },
+    {
+      "path": "docs/sources.md",
+      "bytes": 4222,
+      "sha256": "86ae2fdfd13a6099f2dcabdccd72c8acf26b6a2c6c9565dd9360afec4c768293"
+    },
+    {
+      "path": "docs/state-and-artifacts.md",
+      "bytes": 2600,
+      "sha256": "82066ffecd11446dd2338dc89eec7c1a4fe3d1a25ba7c1e4bbc03fecc521483e"
+    },
+    {
+      "path": "docs/upstream-integration.md",
+      "bytes": 1402,
+      "sha256": "58618b8cbc5c4a4313a0ad7232c10b56c38c5b2bfb227e54887ac6f2637f9290"
+    },
+    {
+      "path": "docs/verification.md",
+      "bytes": 2741,
+      "sha256": "6033f1286dcf2b02fe42220ec3185005df063498c7942977578d9dbeab0827e6"
+    },
+    {
+      "path": "examples/EDIT_CASES.md",
+      "bytes": 7351,
+      "sha256": "ed6412e1bc8799c815e08e449eaa4a66ef0a6514d953150fcd68818fbfdf23b8"
+    },
+    {
+      "path": "implementation-notes.md",
+      "bytes": 3378,
+      "sha256": "3fc11444776bbdfbf1a8298959c8a9442b47d40a29187258450e5f0bee97625a"
+    },
+    {
+      "path": "models/README.md",
+      "bytes": 714,
+      "sha256": "87a0310b944546aa70c30df64a6bcd4947a0c50e0f4d955ce2fdca397fd4fe11"
+    },
+    {
+      "path": "prompts/README.md",
+      "bytes": 3569,
+      "sha256": "6191d310e7f786397605e8df77769f77311b2b9d15ba310e626855b0503ea6e3"
+    },
+    {
+      "path": "prompts/editor/edit-instruction.md",
+      "bytes": 4242,
+      "sha256": "cc4058ea8acb6dcfba302fdcec8870abbaa831717f41aa3d6388ad572a7707e4"
+    },
+    {
+      "path": "prompts/sam3/query-rules.md",
+      "bytes": 1801,
+      "sha256": "f2125d95f34812d23a058f183cd92329e0e5ca827382aad43b755e9e6cb0049b"
+    },
+    {
+      "path": "prompts/vlm/audit-plan.md",
+      "bytes": 4532,
+      "sha256": "f9577889958d55a738309531fc289d93f34276f33baa78aca61f801a3931e7f8"
+    },
+    {
+      "path": "prompts/vlm/base.md",
+      "bytes": 2059,
+      "sha256": "b2370e4ce40b2b713eb6862cb0a620d3b4d862ef3a3524e340a99b82c72d984e"
+    },
+    {
+      "path": "prompts/vlm/instance-resolve.md",
+      "bytes": 1766,
+      "sha256": "1bf39a85f704ca40972875611757388191b71b29d8f125b3c28f8c5c8dc6a317"
+    },
+    {
+      "path": "prompts/vlm/placement-refine.md",
+      "bytes": 1538,
+      "sha256": "517fa356ccde88369b1337cce176eb23a5b38500cbca52951cef8d5cca72ff30"
+    },
+    {
+      "path": "prompts/vlm/retrieval-query.md",
+      "bytes": 1742,
+      "sha256": "3095d2504dab06c81d1210a741a3b77152107fe4f60dfa2b2f3ad4a5bc9e81e1"
+    },
+    {
+      "path": "prompts/vlm/schema-repair.md",
+      "bytes": 1412,
+      "sha256": "97110cc4c231d8011bd39be42ea2a4714000968201965aec86306c203db41d65"
+    },
+    {
+      "path": "prompts/vlm/verify.md",
+      "bytes": 3980,
+      "sha256": "7ddb0d705ee42c0f6bb7ecb3978c477decd5bd21ac5a7e9a5dcde0232d082eca"
+    },
+    {
+      "path": "scripts/README.md",
+      "bytes": 2460,
+      "sha256": "121cd86a8bc1871a975d74cf8bc49689db24a71e1cb3632a7e518aa334febccf"
+    },
+    {
+      "path": "tasks/DELIVERY_CHECKLIST.md",
+      "bytes": 2588,
+      "sha256": "84aba79759aa20ef57ee0c85fc53cb57fd30c288ae87d5afd7c9249fbb28c6e4"
+    },
+    {
+      "path": "tasks/IMPLEMENTATION_PLAN.md",
+      "bytes": 5980,
+      "sha256": "64a9e507bc2165f27b12da8e9ca6c29121902147fbd4a151df1d3f361a26de54"
+    },
+    {
+      "path": "tasks/STATUS.md",
+      "bytes": 1592,
+      "sha256": "9f17256ef55c9998e8ed04f44ab8e1e5132d8c7630261e21b7a246da20b77979"
+    },
+    {
+      "path": "tasks/USER_RULES_TRACEABILITY.md",
+      "bytes": 3258,
+      "sha256": "322f199af95300ce95ed20247a444ee0402d04b3e7883d93269872e04a85989b"
+    },
+    {
+      "path": "tests/ACCEPTANCE.md",
+      "bytes": 6353,
+      "sha256": "f8ce763585f1b446eafb08ccd9ea8c222e20413c97552637140e8a4d0a17db02"
+    },
+    {
+      "path": "tests/CPU_GPU_TEST_PLAN.md",
+      "bytes": 3633,
+      "sha256": "eab16ac052d01221ec0f5ce3a6f855982ec76547920e7883d05fdc34d2516da1"
+    },
+    {
+      "path": "tests/TEST_REPORT_TEMPLATE.md",
+      "bytes": 2764,
+      "sha256": "96709b25b051899cb1dbe121a683e8ca4e6fe5dcfe036aff29d78a9c0fc0e3ca"
+    },
+    {
+      "path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
+      "bytes": 3048,
+      "sha256": "6574409706bd7eef2dae017042a59b4d162bf9da7349e1f1675302dcc56ff326"
+    }
+  ]
+}

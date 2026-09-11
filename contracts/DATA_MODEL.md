@@ -1,0 +1,72 @@
+# Data Model and Ownership
+
+Wire schema: 0.5. Documentation release: 0.6. See [AuditPlan](AUDIT_PLAN.md) for the controller response.
+
+## CorrectionRequest
+
+Minimum fields: `request_id`, `original_prompt`, `source_image_id`, `source_sha256`, `source_size`, `user_selections`, `explicit_reference_ids`, `policy`, `provider_profile_id`, `output_dir`, and `upstream_metadata`.
+
+`enhanced_prompt` is optional and separately sourced; it does not automatically create mandatory requirements. Application-controlled registries resolve source/reference IDs. The VLM cannot invent a new file path or URL.
+
+Normalize EXIF orientation into the canonical image space, retain the original upload separately, and record both original-byte and canonical-pixel/preprocessing hashes. A filename alone is not a stable cache key.
+
+## Policy
+
+| Field | Meaning and proposed default |
+|---|---|
+| `allow_cloud` | false; explicit permission is required for Gemini. |
+| `allow_pose_change` | false until approved. |
+| `allow_layout_change` | false; approved placement in free space is distinct from rearranging the scene. |
+| `allow_global_edit` | false; a full-frame proposal cannot grant permission. |
+| `placement_approval` | `review_required`; automatic approval needs a user-configured scope. |
+| `preservation_mode` | `semantic` or `pixel_exact`; these are different requirements. |
+| `require_same_size` | true in the baseline profile. |
+| `reference_asset_paste` | false. |
+| `generated_region_reinsert` | false in the baseline. |
+| `max_edit_rounds` | 1; additional rounds need explicit budget/configuration. |
+| `allow_partial_result` | false; failed candidates may be saved but not labeled fully accepted. |
+| `max_reference_images` | Configurable application budget, not a vendor limit. |
+| `max_extra_vlm_calls` | 1 initially for optional query/resolve/placement/schema repair combined; excludes ordinary audit and verify calls. |
+
+The application derives required permissions from the operation and support, and checks them against trusted policy. Model-proposed permissions are requests, not approvals. Environment, download and GPU-execution policy are application configuration, not VLM output.
+
+## Requirement ledger
+
+Each requirement has an ID, kind, text, origin, source span or record field, dependencies, observation status and concise evidence. The application sets whether a requirement is mandatory from approved user/policy data.
+
+Freeze the ledger after audit and applicability validation, before editing. A user-approved change produces a new revision and invalidates downstream state. Verification must cover all applicable required IDs, including those already satisfied before editing. No-op also requires appropriate coverage. Formal schema checks cannot prove that an LLM understood every natural-language requirement.
+
+## RegionProposal and GroundedRegion
+
+RegionProposal is a proposal from a model or person, not measured segmentation. Supported kinds:
+
+| Kind | Meaning |
+|---|---|
+| `existing` | Find visible content using a concept and an instance-selection rule. |
+| `host_subregion` | Propose a subregion on an already-selected host. |
+| `placement` | Propose space for absent content or a changed shape/pose. |
+| `global` | Intentionally request the full image, subject to policy. |
+
+GroundedRegion is the application's resolved output. Include `region_id`, source hash, canonical size, mask path/hash, selected instance IDs, producer, query, ROI, scores, selection evidence, preprocessing revision, proposal approval and quality flags.
+
+Producer values distinguish `sam3_transformers`, `sam3_host_intersection`, `layout_rasterizer`, `full_frame_policy`, and `human_annotation`. A rasterized box is not a SAM detection. Approval must be invalidated when the source, plan, region or mask changes.
+
+## EditRequest
+
+Include the source image, requirements needing repair, already-satisfied requirements to protect, validated operations, per-region assignment, reference roles, preservation policy, backend capabilities, prompt revision and output settings.
+
+Bind each reference to the relevant edit/requirement instead of sending anonymous images. A union mask carries spatial support only; it does not assign different content to different regions. Preserve this assignment in metadata and editor instructions.
+
+## EditorCapabilities
+
+Record provider/model/revision, source-image and reference support, `mask_transport` (`none`, `visual_hint`, `native_mask`), tested mask semantics, pixel-preservation evidence, supported output geometry, image parsing, actual timeout/cancel/idempotency behavior, server-side postprocessing, and the capability-evidence report.
+
+A configured `mask_execution_tested=true` requires evidence for the same checkpoint/runtime/preset. Native transport is not proof of pixel-exact preservation. Strict requirements need their own capability check and may be rejected.
+
+## Result and status
+
+Preserve source, candidate, mask, checks, versions and timings independently of final status. The application decides the final result; the VLM only recommends. Status definitions are in [verification](../docs/verification.md). Return explicit unresolved/unsupported states rather than silently choosing defaults that change meaning.
+
+## Configuration ownership
+
+Model root, per-model paths, cache directories, endpoints, device IDs, worker counts, precision, thresholds and budgets come from validated application settings. The schema examples do not authorize filesystem access, downloads, cloud use, process termination or Git operations. Model outputs never become shell commands or executable configuration.

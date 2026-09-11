@@ -1,0 +1,49 @@
+# SAM 3 Through Hugging Face Transformers
+
+This document carries forward the API guidance from v0.5. Verify every symbol against the selected library release and write the outcome in [research notes](note/README.md) before implementation. Source IDs refer to [the source register](sources.md).
+
+## Required integration path
+
+Use the image concept-segmentation path with `transformers.Sam3Model` and `transformers.Sam3Processor`. This is not a renamed wrapper around the native repository API. [S01]
+
+| Work | Symbol or interface to verify |
+|---|---|
+| Load model | `Sam3Model.from_pretrained` |
+| Load processor | `Sam3Processor.from_pretrained` |
+| Text prompt | `processor(images=..., text=..., return_tensors=...)` |
+| Box prompt | `input_boxes`, `input_boxes_labels` |
+| Forward | `model(**inputs)` or its supported cached equivalent |
+| Output conversion | `processor.post_process_instance_segmentation` |
+| Feature reuse | `model.get_vision_features`, `vision_embeds` in forward |
+
+Keep metadata such as original sizes out of model inputs if the selected signature does not accept it. Do not cast integer token IDs to floating point when placing a batch on a device. Verify outputs rather than assuming every object is one tensor. [S02][S04]
+
+## Do not mix different SAM interfaces
+
+The image concept path is distinct from `Sam3TrackerModel`/`Sam3TrackerProcessor` and video tracking. A generic `pipeline("mask-generation")` must not be assumed to provide the same text-to-instance behavior. Point support in another branch does not authorize `input_points` in the selected image processor. [S05]
+
+Native imports such as `sam3.model_builder` and methods such as `set_image`, `set_text_prompt` or `reset_all_prompts` do not belong to this default backend. Migrating earlier code requires replacing the adapter and model artifacts, not just its configuration label.
+
+## Artifacts and dependencies
+
+Resolve the configured local Hugging Face snapshot, normally under `<project_root>/models/sam3/`. The candidate repository is `facebook/sam3`; the snapshot must contain compatible configuration, processor/tokenizer files and weights, not merely a native `sam3.pt` file. Respect gated access and license conditions. [S05][S06]
+
+Downloads, when supported and authorized, belong to the project setup/bootstrap stage and project model root. Normal inference resolves a completed local snapshot and does not silently download missing pieces. See [model storage](model-storage.md).
+
+Use an isolated virtual environment. Verify the Transformers release, PyTorch build and actual GPU driver/runtime together. Do not copy the native repository's Python/CUDA prerequisites as if they were automatically the minimum for Transformers. Missing compatibility must be resolved or reported, not hidden by falling back to SAM 2 or the native API.
+
+## Coordinates and postprocessing
+
+Application boxes are canonical-source normalized `[x0,y0,x1,y1]`. The processor interface described in the inherited sources expects pixel XYXY boxes; the adapter converts once and records the mapping. Processor-prepared tensors may use a different normalized representation for the raw forward pass. Do not bypass preprocessing with an incompatible box format. [S02][S04]
+
+Postprocess with the source `(height,width)` to obtain actual instance masks on the original canonical canvas and pixel boxes. Raw query outputs or mask logits are not application masks. Do not apply sigmoid/threshold or box scaling twice. Use the tested official postprocessor. [S02][S03]
+
+The inherited configuration describes a default image resolution of 1008, with caveats for custom resolutions. Resizing a file smaller before a processor upsizes it does not necessarily reduce encoder work. Custom resolution is an explicit experimental preset requiring quality regression tests, not a silent OOM workaround. [S01][S17]
+
+## Reuse and resources
+
+For multiple concepts on one unchanged source, reuse vision features when the selected API supports it. Keep the actual returned structure and verify cached/uncached parity within documented tolerances. Cache keys include pixel hash, crop transform, processor/checkpoint revision, resolution, dtype and relevant settings. A modified source invalidates the cache. Text/decoder work still exists per query. [S04]
+
+If the pinned version has no valid cache path, use correct uncached inference and record the performance limitation. Micro-batching queries is optional and memory-limited. Independent images can be distributed through the dynamic GPU worker pool; masks participating in one coupled edit are not separate scene-edit jobs.
+
+For CPU-only agent testing, test adapter contracts and coordinate logic without pretending live inference occurred. Provide a real GPU smoke entrypoint and, when explicitly feasible, a bounded CPU live test. Do not automatically run a large checkpoint in the default suite. The 8GB profile should isolate the SAM worker and measure peak memory rather than promise it fits by parameter count alone.

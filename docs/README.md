@@ -1,0 +1,28 @@
+# System Design Index
+
+Release 0.6 specifies a Python image-correction system. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) before implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
+
+| Document | Responsibility |
+|---|---|
+| [architecture.md](architecture.md) | Scope, authority, flow, invariants, module boundaries. |
+| [DATA_MODEL.md](../contracts/DATA_MODEL.md) | Request, policy, requirements, regions, results, capabilities. |
+| [AUDIT_PLAN.md](../contracts/AUDIT_PLAN.md) | AuditPlan wire fields and complete example. |
+| [retrieval.md](retrieval.md) | Semantic candidates, applicability, reference roles and budgets. |
+| [sam3-transformers.md](sam3-transformers.md) | Transformers-only SAM 3 integration, coordinate and feature paths. |
+| [masking.md](masking.md) | Existing masks, host regions, placements, selection, edit support. |
+| [qwen-vlm.md](qwen-vlm.md) | Local GGUF vision serving, prompts, context and reliability. |
+| [editors.md](editors.md) | Gemini/local adapters, transport and actual capability differences. |
+| [verification.md](verification.md) | Technical checks, visual checks, preservation and result gates. |
+| [dev-8gb.md](dev-8gb.md) | CPU agent, 8GB development profile, process memory ownership. |
+| [gpu-execution.md](gpu-execution.md) | Single/multi-GPU, queues, worker placement, training/sharding policy. |
+| [model-storage.md](model-storage.md) | Local default paths, overrides, download and cache policy. |
+| [dependencies-and-environments.md](dependencies-and-environments.md) | Mandatory virtualenv, dependency manifests, CPU/GPU profiles. |
+| [configuration](../configs/README.md) | Validated settings and documented configuration examples. |
+| [state-and-artifacts.md](state-and-artifacts.md) | Provenance, run artifacts, replay, cache invalidation. |
+| [errors-and-security.md](errors-and-security.md) | Failure handling, secrets, permissions and untrusted inputs. |
+| [upstream-integration.md](upstream-integration.md) | Existing generator boundary and callable/CLI interface. |
+| [migration-and-open-decisions.md](migration-and-open-decisions.md) | Changes from earlier handoffs and unresolved choices. |
+| [sources.md](sources.md) | Inherited primary-source register; not a new API certification. |
+| [note/README.md](note/README.md) | Research-note manager: purpose, usage, evidence and status. |
+
+Use [the implementation plan](../tasks/IMPLEMENTATION_PLAN.md) to order the work and [acceptance requirements](../tests/ACCEPTANCE.md) to judge it. Update [implementation-notes.md](../implementation-notes.md) continuously. Missing runtime evidence must remain visibly missing.

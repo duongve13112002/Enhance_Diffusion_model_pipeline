@@ -1,0 +1,85 @@
+# Configuration Specification
+
+These examples describe intended application configuration; they are not proof of an implemented CLI or tested settings. All deployment choices must be configurable, validated and recorded with their effective values. Stable safety/protocol constants are not interchangeable with user settings.
+
+## Configuration precedence
+
+Define and document one precedence order, for example defaults, file configuration, permitted environment overrides and explicit CLI overrides. Resolve relative model paths against a documented project/config base, not a varying working directory. Reject unknown settings, contradictory permissions and invalid ranges. Never let VLM output choose providers, credentials, device counts, paths or verified-capability flags.
+
+## Illustrative 8GB development profile
+
+```yaml
+schema_version: "0.5"
+profile: dev_gemini_8gb
+paths:
+  project_root: .
+  model_root: ./models
+  cache_root: ./.cache
+  output_root: ./runs
+model_setup:
+  download_missing: false
+  allow_network: false
+  inference_local_only: true
+vision:
+  provider: openai_compatible
+  base_url: http://127.0.0.1:8080/v1
+  model_alias: qwen35-2b
+  gguf_model_path: null
+  mmproj_path: null
+  placement: cpu
+  thinking: false
+  structured_output: capability_checked
+segmentation:
+  backend: transformers_sam3
+  model_path: null
+  local_files_only: true
+  device: cuda
+  dtype: bfloat16
+  image_profile: pretrained_default
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  worker_lifecycle: per_request
+editor:
+  provider: gemini
+  model: gemini-3.1-flash-image
+  mask_mode: visual_hint
+  visual_mask_guide: true
+  api_key_env: GEMINI_API_KEY
+retrieval:
+  backend: local_semantic_index
+  device: cpu
+  knowledge_path: ./data/knowledge.jsonl
+  embedding_model_path: null
+policy:
+  allow_cloud: false
+  allow_pose_change: false
+  allow_layout_change: false
+  allow_global_edit: false
+  placement_approval: review_required
+  preservation_mode: semantic
+  require_same_size: true
+  reference_asset_paste: false
+  generated_region_reinsert: false
+execution:
+  strategy: dynamic_queue
+  gpu_ids: [0]
+  gpu_count: 1
+  max_gpu_workers: 1
+  max_concurrent_requests: 1
+  max_edit_rounds: 1
+  max_extra_vlm_calls: 1
+  save_artifacts: true
+```
+
+Null model paths mean resolve the documented per-component location under the model root, not search global caches. An explicit invalid path must fail. The example disables downloads and cloud until authorized; enabling permitted bootstrap downloads must store artifacts under the project root. Gemini model IDs and capabilities must be verified at implementation time, not assumed current because they appear here.
+
+Thresholds of 0.5 are starting examples, not optimized measured values. Log effective non-thinking, dtype, cache and JSON modes. Do not silently ignore an unsupported setting.
+
+## Other profiles to implement
+
+The CPU-agent profile disables GPU-heavy/live model work and uses bounded test fixtures; it does not silently mock a requested live run. The local profile selects its own endpoint, alias, model path, mask mode and evidence file, and forbids cloud fallback. A multi-GPU server profile changes device discovery/IDs, count, capacity and workers without source edits.
+
+Document the semantics of automatic device selection, invalid/duplicate GPU IDs, count/ID mismatches, per-worker residency and backend-specific sharding. A worker pool is not model parallelism. Secret values remain in the user's environment or approved secret storage.
+
+Provide all relevant size, precision, timeout, seed, reference, token, download, queue and storage settings; do not hide additional operational constants in source. Changes to the configuration schema require documentation and regression tests. See [model storage](../docs/model-storage.md) and [GPU execution](../docs/gpu-execution.md).

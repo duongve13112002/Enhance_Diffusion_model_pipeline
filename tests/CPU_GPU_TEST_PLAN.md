@@ -1,0 +1,35 @@
+# CPU-Bounded Testing and GPU Smoke Plan
+
+## Default test environment
+
+The coding agent runs implementation/tests in an isolated project virtualenv and assumes CPU-only hardware unless explicitly detected and authorized otherwise. Default tests must be small, deterministic where appropriate, timeout-bounded and independent of paid services or large downloads.
+
+Tests must exercise implemented behavior, not just imports. A test double may simulate transport, masks or device availability for logic tests, but must be named and reported as such. Never use a fixture image as a purported live editor result.
+
+## CPU suite
+
+Cover configuration precedence/validation, model-path defaults/overrides and project-local cache controls, source normalization and hashes, schemas and dependency cycles, policy gates, target IDs, normalized-to-pixel conversion, mask composition and protection conflicts, source/reference order, response parsing, no-op, missing outputs, bounded retries, timeout uncertainty, replay invalidation and artifact ownership.
+
+Exercise dynamic scheduling with one and multiple simulated workers, heterogeneous task duration, dependency blocking, failure recovery, safe retries and unique artifact promotion. These tests verify the scheduler implementation, not GPU kernels or multi-GPU model correctness.
+
+Use tiny images and in-memory fake model outputs for mask logic. Keep network off and use temporary directories within the test workspace. Verify that no test writes model data into the home-directory cache or installs packages outside the virtualenv.
+
+## GPU smoke suite to provide
+
+A simple documented script must accept model/config paths, output directory, GPU IDs/count or supported auto-discovery, worker limits, precision, sample count and time budget. It must support one GPU and multiple GPUs without code changes.
+
+Run actual SAM 3 Transformers on a small licensed fixture, check original-size masks, no-detection behavior and multi-instance selection. Run a configured local editor with a reviewed plan when available. Record actual devices, model/runtime revisions, effective configuration, source/region/result artifacts and peak process memory. Do not interpret process memory as total board memory.
+
+A multi-GPU run should dispatch independent samples through the dynamic queue and verify which devices did actual work. If only one GPU exists, record the multi-GPU live test as not_run; do not silently pass a one-device run under a multi-GPU label.
+
+## Cloud smoke suite
+
+Gemini live tests require explicit permission, credentials and a bounded call budget. Save raw candidates and compare requirements/preservation without hidden paste-back. A network timeout is not a reason for an unconditional retry. Cloud tests do not prove local editor correctness.
+
+## Training smoke, if training is assigned later
+
+Write a tiny bounded CPU training smoke using the actual training control flow with synthetic data and a tiny test model where feasible. State clearly that it is not a target-model quality test. GPU smoke must cover configured single-device and distributed training, synchronization, checkpointing and restart under a verified DDP/FSDP/DeepSpeed or equivalent strategy. Do not invent a trainer in the current inference scope.
+
+## Evidence categories
+
+Report unit, mock/contract, replay, CPU live, GPU live, cloud live, human-reviewed quality and server performance separately. Mark unavailable prerequisites as not_run/blocked and provide a reproducer for the user's GPU environment. Compilation is not inference. A passing mock is not an acceptable substitute for a required live gate.

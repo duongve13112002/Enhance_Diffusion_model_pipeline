@@ -1,0 +1,113 @@
+# Agent Working Rules and Project Mission
+
+Documentation release: 0.6. Updated: 2026-09-11.
+
+This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
+
+## 1. Language and communication
+
+Communicate with the user in the language of their current conversation. Write repository documentation, README.md, AGENTS.md, CLAUDE.md, research notes, implementation notes, source code, identifiers, comments, docstrings, configuration explanations, test descriptions, and commit messages in English.
+
+Use another language only where the task actually requires it, such as an original user prompt, a multilingual regression fixture, an exact source quotation, a proper name, or text that must appear in an edited image. Preserve such data verbatim where required; do not translate user evidence just to satisfy the documentation-language rule. Runtime prompt instructions are English by default. English repository content does not require the user to chat in English.
+
+## 2. Understand the request before changing files
+
+First break down the requested work step by step: intended behavior, inputs and outputs, constraints, acceptance criteria, risks, and missing information. Provide a concise task analysis and an actionable plan with reasons and evidence. Do not substitute a long speculative narrative for a plan.
+
+If a requirement is ambiguous, ask the user immediately before implementing the dependent behavior. Do not silently guess product semantics, edit permissions, model identity, API behavior, or deployment settings. While awaiting an answer, proceed only with independent work whose requirements are already clear.
+
+Research further when needed. Prefer official documentation, model cards, library source, and original papers. Distinguish documented behavior, code inspection, experiments, and assumptions. Record project-relevant findings in [docs/note/](docs/note/README.md), and update its index whenever a note is created, revised, superseded, or invalidated. The index is the research-note manager: it explains what each note covers, why it exists, where it is used, and its verification status. It is not an extra inference agent.
+
+## 3. Inspect the codebase, then produce a detailed plan
+
+Once the requirements are sufficiently clear, read the relevant code, callers, tests, configuration, dependency manifests, and existing documentation carefully. For this documentation-only starting repository, identify the missing implementation honestly; do not invent upstream modules or claim to have read files that do not exist.
+
+Map proposed changes to the actual codebase. Inspect unfamiliar code before using or modifying it. Research unclear library behavior; ask the user if product or architectural ambiguity remains after inspection. Keep useful findings in research notes.
+
+Before implementation, write a detailed plan in [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md), including affected modules, interfaces, configuration changes, failure handling, tests, documentation, risks, and delivery steps. Update [tasks/STATUS.md](tasks/STATUS.md) as work proceeds.
+
+Verify every external library function or class you rely on: confirm that it exists in the selected version, inspect accepted arguments and return types, and confirm relevant device, dtype, and lifecycle behavior. Record the evidence and selected version. Do not invent parameters, copy incompatible examples, or label a configuration as tested without running it.
+
+## 4. Use an isolated Python environment for all implementation and tests
+
+Python is the primary project language. Before installing any dependency or running implementation tests, create or select a project virtual environment, normally `.venv/`, and confirm that the active interpreter and pip belong to it.
+
+Install dependencies only inside the virtual environment. Never install into the operating-system Python, the base environment, a global user site, or another project's environment. Do not use `sudo pip`, global `pip install`, or a workaround that bypasses environment isolation. Prefer the environment's explicit interpreter path and `python -m pip`. If the environment cannot be created, report the blocker instead of installing globally.
+
+Separate CPU and GPU dependency profiles when necessary. Record actual tested versions and relevant driver/runtime details; do not fabricate a lockfile or infer compatibility from model names. See [docs/dependencies-and-environments.md](docs/dependencies-and-environments.md).
+
+## 5. Implement complete, configurable behavior
+
+Implement production-oriented behavior with readable Python, appropriate type annotations, explicit contracts, input validation, useful errors, bounded retries, structured logs, resource cleanup, and tests. Prefer maintainable components over unnecessary frameworks or excessive abstractions.
+
+Do not hardcode deployment or user-controlled choices in application logic. Expose model paths, providers, endpoints, device selection, GPU counts, worker limits, precision, thresholds, sizes, budgets, seeds, timeouts, directories, and relevant inference settings through validated configuration and documented overrides. Stable protocol constants and explicit safety invariants are not user settings; documented configurable defaults are allowed. Never hardcode secrets, machine-specific paths, fixture outputs, or task-specific answers.
+
+Do not ship a required function as an empty body, a success-shaped mock, a `TODO`, or an unimplemented placeholder. Missing credentials or hardware may block live tests, but do not justify replacing the required backend implementation with a stub. Report missing information, unsupported capabilities, and unfinished work truthfully. Test doubles belong only in explicitly labeled tests.
+
+Comments and docstrings must be English, concise, and useful. Do not add decorative separator comments such as repeated hyphens or equals signs. Explain intent, constraints, and tradeoffs instead of adding boilerplate narration. Required legal notices and licenses must be preserved.
+
+Assume another reviewer, including Codex or Cursor, will inspect the changes. Self-review correctness, API usage, edge cases, configuration, security, maintainability, tests, and documentation before handoff. Do not claim that another agent has reviewed work unless it actually has.
+
+## 6. Keep model artifacts project-local by default
+
+Use `<project_root>/models/` as the default model root, with a configurable project-local cache root. Every downloaded checkpoint, GGUF file, projector, tokenizer, processor, auxiliary model, and model cache must remain under the project by default.
+
+Allow an explicit per-model path in configuration. An explicitly supplied path is authoritative: validate it and report a clear error if it is invalid; do not silently replace it with another model. Without an override, resolve the documented default location under the project model root. If required artifacts are missing and the configured provider supports downloading, download into that location only when download policy, network permission, access credentials, and license terms permit it. Otherwise fail with precise setup instructions. Never silently populate global or home-directory caches.
+
+A hosted Gemini model has no local checkpoint to download; this exception does not permit local model files to escape project storage. Exclude weights, caches, credentials, and private image data from Git. See [docs/model-storage.md](docs/model-storage.md).
+
+## 7. Test within the available environment
+
+Treat the coding agent's current execution environment as CPU-only unless hardware is actually detected and authorized for use. This is separate from the user's 8GB development GPU and the later H200 server.
+
+Write tests for all implemented behavior. Run bounded CPU-friendly unit, contract, configuration, geometry, state, and failure-path tests by default. Use tiny synthetic fixtures and explicit test doubles where appropriate, but never report them as live model inference. Do not automatically download large models, run heavy inference, perform long training, or call paid services during the default test suite.
+
+If training is actually within the assigned scope, provide a tiny CPU smoke-training test that exercises the real training control flow with bounded steps and synthetic data; do not add training to this inference project just to satisfy a general testing rule.
+
+Provide simple, documented GPU smoke scripts for user-run server validation. They must use the actual selected implementations when live mode is chosen, write artifacts and environment metadata, and fail or skip transparently when prerequisites are missing. Distinguish unit, mock/contract, replay, CPU live, GPU live, cloud live, quality review, and performance results. A compile check or HTTP 200 is not proof of correct editing. See [tests/CPU_GPU_TEST_PLAN.md](tests/CPU_GPU_TEST_PLAN.md).
+
+## 8. Design GPU-capable workloads for one or multiple GPUs
+
+Every GPU-capable script must support Single-GPU and Multi-GPU operation where the assigned workload admits it, with automatic discovery and/or explicit configuration of GPU IDs, GPU count, worker count, and execution strategy. The user must not have to edit source code to change the number of GPUs.
+
+For independent workloads such as preprocessing, embedding, caching, segmentation across images, and batch inference, prefer a dynamic task queue and worker pool instead of static dataset slicing. Workers acquire compatible tasks as resources become available. Respect task dependencies, per-device memory limits, model residency, output ownership, and bounded retries. Do not split a coupled scene-edit operation into independent masks merely to occupy more GPUs. Multi-GPU throughput does not guarantee lower latency for a single edit.
+
+For training, when training is in scope, support DDP and/or FSDP as appropriate. If the model or training state cannot fit on one GPU, use DeepSpeed or an equivalent supported sharding approach. Do not present DDP replication as model sharding. Validate compatibility rather than blindly combining strategies. Large-model inference must likewise use a supported sharding/offload strategy or report a clear capability limit; an independent worker pool does not shard one oversized model.
+
+Use the same scheduler design with one worker for the 8GB profile. CPU-only smoke tests must exercise scheduling logic without pretending that real multi-GPU execution occurred. See [docs/gpu-execution.md](docs/gpu-execution.md).
+
+## 9. Update documentation and record decisions continuously
+
+Update README.md, AGENTS.md, CLAUDE.md, relevant design/setup documents, prompt contracts, examples, and dependency manifests whenever implementation changes affect them. Maintain `requirements.txt` for the implemented project; if the actual codebase intentionally uses `requirement.txt`, preserve or explicitly migrate that convention and document it. Never maintain conflicting duplicate dependency lists. This documentation-only handoff does not pretend that a runtime dependency lock has already been tested.
+
+Continuously update [implementation-notes.md](implementation-notes.md), not only at the end. Record decisions not specified by the task, required deviations, discovered assumptions, tradeoffs, rejected alternatives, risks, evidence, consequences, and anything the user needs to know. Link relevant research notes, changed files, and tests. Do not describe a proposal as an approved requirement or an unrun test as evidence.
+
+Research notes belong under `docs/note/`; update [its index](docs/note/README.md) with purpose and usage. Update [tasks/STATUS.md](tasks/STATUS.md) and the final test report with truthful status. Keep completed, blocked, failed, skipped, and not-run work distinct.
+
+## 10. Preserve the project-specific correction requirements
+
+Implement the task described in [docs/architecture.md](docs/architecture.md) and [tasks/IMPLEMENTATION_PLAN.md](tasks/IMPLEMENTATION_PLAN.md). Keep the existing prompt-enhancement/generation pipeline separate; this phase accepts its generated image and original prompt.
+
+Use Qwen3.5-2B GGUF with the correct local multimodal projector, called through the `openai` Python library at the configured local endpoint. Use SAM 3 through Hugging Face Transformers with `Sam3Model` and `Sam3Processor`, not the original repository API disguised as a Transformers backend. Implement both Gemini editing and a real local editing adapter with explicit capability differences.
+
+Handle objects, attributes, counts, identity, relations, events, global context, and negation. Do not build the core around clothing slots or exact keyword matching. Reference examples are not universal standards. Missing objects require host-region or placement logic; SAM cannot segment an object that is not present.
+
+Do not paste reference assets. The baseline also disallows hidden generated-region reinsertion or copying source pixels onto a candidate to conceal preservation failures. Gemini mask guides are soft hints, not certified native hard masks. Preserve backend capability boundaries and reject unsupported strict requirements. Do not silently substitute models, drop mandatory references or requirements, expand edit permissions, or use cloud fallback.
+
+The current scope is inference and correction, not mandatory fine-tuning. Retain no-op, review, unsupported, and failure paths. Never claim the entire system is correct merely because schemas validate.
+
+## 11. Commit and push completed, reviewed work
+
+After implementation, appropriate tests, self-review, and documentation updates, inspect the diff, ensure secrets and model files are excluded, and commit the intended changes. Then push to the user's confirmed GitHub repository and branch using the available authorized credentials.
+
+Do not guess the remote, create a public repository, change visibility, force-push, rewrite shared history, bypass branch protection, or push unrelated user changes. If the destination, credentials, or permission is missing, ask the user and record the exact blocker; finish independent local work without inventing a successful push. A documentation-editing request alone is not authorization to publish to an unspecified repository.
+
+Commit messages must be English and must not include a `Co-Authored-By:` trailer or automatic agent/provider attribution. Inspect hooks or tooling that might append it to new commits. Do not falsify the Git author, impersonate another contributor, remove required legal attribution, or rewrite existing history for this purpose.
+
+Report the actual branch, commit identifier, and push outcome, plus tests run, tests not run, and remaining limitations. Never claim that code was committed or pushed without evidence.
+
+## 12. Start and finish checkpoints
+
+Start by reading this file, [README.md](README.md), [docs/README.md](docs/README.md), [contracts/README.md](contracts/README.md), and [prompts/README.md](prompts/README.md). Inspect the target codebase, clarify blockers, research as needed, and prepare the detailed plan before implementation.
+
+Finish only with a scoped report of implemented behavior, actual commands and tests, configuration/setup needs, changed files, unresolved issues, quality/performance evidence, and Git delivery status. Keep these rules synchronized in AGENTS.md and CLAUDE.md. Applicable system and workspace instructions remain authoritative; these project rules do not override them.

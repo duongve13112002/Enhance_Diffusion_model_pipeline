@@ -1,0 +1,680 @@
+{
+  "kind": "english_documentation_adaptation_traceability",
+  "documentation_release": "0.6",
+  "wire_schema_version": "0.5",
+  "prompt_revision": "V06",
+  "source_archive": "IMAGE_CORRECTION_AGENT_REPO_V05.zip",
+  "source_archive_sha256": "2351d1afe812985317cb8f2b4d3867be1492dbec81f504c59a555850979a9609",
+  "translation_policy": "English repository-authored content; preserve original-language input evidence only when required.",
+  "evidence_boundary": "File/section destinations are mapped; this is not a claim of byte-identical translation or runtime testing.",
+  "file_mappings": [
+    {
+      "source_path": ".gitignore",
+      "source_sha256": "a014974760021a9d250c4fb4e1c53ddca87ae39c462ba3f5e1623900fb253a76",
+      "destination_path": ".gitignore",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "AGENTS.md",
+      "source_sha256": "82743b86323d50597c44dfb3363889fb3a53ea339f5e86773cbe897c6ffd9594",
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "HANDOFF_STATUS.md",
+      "source_sha256": "8e721b6c9c78b29ed4aede0af6101aa559f83131b6571c4ceba8dce4cf006cdc",
+      "destination_path": "HANDOFF_STATUS.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "MANIFEST.json",
+      "source_sha256": "4d1c117c935c789114e902f426447616e87db6f84b9eacb915a14c2479a75c75",
+      "destination_path": "MANIFEST.json",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "README.md",
+      "source_sha256": "018c0d60108a60077036a201219801ccd9976b7ce78cfb6760d726e376f95d88",
+      "destination_path": "README.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "SOURCE_MAP.json",
+      "source_sha256": "c3f0bd9c611b208028b20b9d1e934a2a44353f550bedf5d9537980fdcd0ac7f0",
+      "destination_path": "SOURCE_MAP.json",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "configs/README.md",
+      "source_sha256": "1081533f0d91b1a291477db09e4fde937ad2c0217011aa7986cc41934ac5c6db",
+      "destination_path": "configs/README.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "contracts/AUDIT_PLAN.md",
+      "source_sha256": "03f9d746d6d155f6ffc656e2ed77dbbefa6b088edf76b1edfaa7ab4767151943",
+      "destination_path": "contracts/AUDIT_PLAN.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "contracts/DATA_MODEL.md",
+      "source_sha256": "05b4071359d21ac088fe938695a679079a6a274c0558d9a694e5b85f630ac5bd",
+      "destination_path": "contracts/DATA_MODEL.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "contracts/README.md",
+      "source_sha256": "6637fb159da5f727c4505e4cf7b3835602a348362744f345ca0f40e0d5f23ae5",
+      "destination_path": "contracts/README.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/README.md",
+      "source_sha256": "be5c1c767d83c6ba3c5001b4724be5a23b94db2a7948e10cb97909f8e5f8aff5",
+      "destination_path": "docs/README.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/architecture.md",
+      "source_sha256": "60be8ddf72d028ab0c802738dd28fb3ac556b74a6be6467fce6efb5c54227afb",
+      "destination_path": "docs/architecture.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/dev-8gb.md",
+      "source_sha256": "b6f71c13f7f5c0844c8faf4be831fdf961c7c01daa9fb8aae45a2964eb855115",
+      "destination_path": "docs/dev-8gb.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/editors.md",
+      "source_sha256": "b1df99acc214cf6ebdbe986aeba1b87df74a5913382504737d61b587bc4062f2",
+      "destination_path": "docs/editors.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/errors-and-security.md",
+      "source_sha256": "f37f3dc53cb06c1f2050ffa223bd3a2ab145770f8a0d053f0912c3a5518944a8",
+      "destination_path": "docs/errors-and-security.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/masking.md",
+      "source_sha256": "5d14d292dfa650555d0db674a65aafe977e4b1e24f5035bce8ce23b681a09d8d",
+      "destination_path": "docs/masking.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/migration-and-open-decisions.md",
+      "source_sha256": "cbf4d96af011c07c42a14263d2166a61da6f9174909c23fc38da8da59746051c",
+      "destination_path": "docs/migration-and-open-decisions.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/qwen-vlm.md",
+      "source_sha256": "c07764b46257cde4aac84fe1b810cb3b0e2b0932a8ac640384448d4fcae1ced4",
+      "destination_path": "docs/qwen-vlm.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/retrieval.md",
+      "source_sha256": "af2e424759e307601c3355178547ca2a18630fbdb6dd34c43083ec0e9034870a",
+      "destination_path": "docs/retrieval.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/sam3-transformers.md",
+      "source_sha256": "4567e8e7916aa6d472807ebb4eaf437b1e0cd12c01edb45fac2c11dec90d0662",
+      "destination_path": "docs/sam3-transformers.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/sources.md",
+      "source_sha256": "81e2db0f8a04ef28431265c060143e9f9d49a8e537ceb44f2b7ef6d1c8ac2875",
+      "destination_path": "docs/sources.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/state-and-artifacts.md",
+      "source_sha256": "345a0a63add05496e7baee0945ae0dfc28ec41626cf786f331add6a5f5acf1a6",
+      "destination_path": "docs/state-and-artifacts.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/upstream-integration.md",
+      "source_sha256": "e513d0a63a34ed91cc09e9965e90012b9850a811241a06985f5562ba8a7666d5",
+      "destination_path": "docs/upstream-integration.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "docs/verification.md",
+      "source_sha256": "123289ecbc763401c4c091df603448031d1ce1bec094bc2fce6f76cf90d2b497",
+      "destination_path": "docs/verification.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "examples/EDIT_CASES.md",
+      "source_sha256": "59cbdf18a529fa7b2a8fe6606b6e6fe3ed56c36484e859b1577381216f952982",
+      "destination_path": "examples/EDIT_CASES.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/README.md",
+      "source_sha256": "485f98a49d25da72b38f48da485425b9ff1ce24b837ffa8777ee4827593ca16a",
+      "destination_path": "prompts/README.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/editor/edit-instruction.md",
+      "source_sha256": "2be144165e8f68f452ac38788c4d9db103220295fc6471500c728633cf029854",
+      "destination_path": "prompts/editor/edit-instruction.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/sam3/query-rules.md",
+      "source_sha256": "641246e6b5959faceaf130778276236c1e00fa5784c3aed0441f7fefd1601c8a",
+      "destination_path": "prompts/sam3/query-rules.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/audit-plan.md",
+      "source_sha256": "45e679136b7c2b85aff467fecf67162acaefbcee1c9de259e52254ec8fe91bac",
+      "destination_path": "prompts/vlm/audit-plan.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/base.md",
+      "source_sha256": "2628eab4b662d1fd1dcf35f4771a50b50f2ee51f7897897c4aed2a4932f418b0",
+      "destination_path": "prompts/vlm/base.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/instance-resolve.md",
+      "source_sha256": "94c5589ad435b6106471f01f8ae9cd882768a9e99e99d42e709a0b2935ed4401",
+      "destination_path": "prompts/vlm/instance-resolve.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/placement-refine.md",
+      "source_sha256": "b4bdb51cbe48617c320a6be94e9e44f42168b81e2f0136ad6093701d544c3c47",
+      "destination_path": "prompts/vlm/placement-refine.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/retrieval-query.md",
+      "source_sha256": "1246282e93b032625b70e06c73088f741b1fcba88aeab4fe0168aa547cbf7762",
+      "destination_path": "prompts/vlm/retrieval-query.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/schema-repair.md",
+      "source_sha256": "fbea06e0dcf410ce11e1a9304d77042d4d6e08db2c8033ad9fc2544edb939c50",
+      "destination_path": "prompts/vlm/schema-repair.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "prompts/vlm/verify.md",
+      "source_sha256": "e343bf57b41921505d77f4f25db58b8e664e4f9900afedd99bf3944429826e62",
+      "destination_path": "prompts/vlm/verify.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "tasks/IMPLEMENTATION_PLAN.md",
+      "source_sha256": "1ab2338003f6a2cb5864f797d5ec9fc17e3faacdff8d6f394035b0e365f58610",
+      "destination_path": "tasks/IMPLEMENTATION_PLAN.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "tasks/STATUS.md",
+      "source_sha256": "0e0c860d0295ab594a8f4db96ac3d96a964b33a076095115cd22d60e0a01fa3a",
+      "destination_path": "tasks/STATUS.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "tests/ACCEPTANCE.md",
+      "source_sha256": "75a67da74cf18336d973d540f3a2d7dee4e0d8dabb216be21a1547036a5c8b10",
+      "destination_path": "tests/ACCEPTANCE.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "tests/TEST_REPORT_TEMPLATE.md",
+      "source_sha256": "be24aa0d2c756132e5d1e376591e2eb894e2d10d23e1b662cf7f95351d1fd6c2",
+      "destination_path": "tests/TEST_REPORT_TEMPLATE.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    },
+    {
+      "source_path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
+      "source_sha256": "3bedcfe66c1ab8ce3393c9c885a94f209ac4ed92a8c02aed7093065dfb7407c6",
+      "destination_path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
+      "treatment": "English adaptation or regenerated packaging metadata; prior application scope retained"
+    }
+  ],
+  "inherited_section_mappings": [
+    {
+      "section_index": 1,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 1,
+      "source_end_line": 8,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 2,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 9,
+      "source_end_line": 16,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 3,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 17,
+      "source_end_line": 26,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 4,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 27,
+      "source_end_line": 65,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 5,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 66,
+      "source_end_line": 88,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 6,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 89,
+      "source_end_line": 120,
+      "destination_path": "tasks/IMPLEMENTATION_PLAN.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 7,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 121,
+      "source_end_line": 130,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 8,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 131,
+      "source_end_line": 151,
+      "destination_path": "tests/ACCEPTANCE.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 9,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 526,
+      "source_end_line": 552,
+      "destination_path": "tests/ACCEPTANCE.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 10,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 553,
+      "source_end_line": 568,
+      "destination_path": "tests/ACCEPTANCE.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 11,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 152,
+      "source_end_line": 157,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 12,
+      "source_document": "01_CODING_AGENT_MASTER_PROMPT_V05.md",
+      "source_start_line": 158,
+      "source_end_line": 166,
+      "destination_path": "AGENTS.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 13,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 8,
+      "source_end_line": 30,
+      "destination_path": "docs/architecture.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 14,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 31,
+      "source_end_line": 55,
+      "destination_path": "docs/architecture.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 15,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 56,
+      "source_end_line": 112,
+      "destination_path": "docs/architecture.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 16,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 113,
+      "source_end_line": 177,
+      "destination_path": "contracts/DATA_MODEL.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 17,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 178,
+      "source_end_line": 203,
+      "destination_path": "docs/retrieval.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 18,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 204,
+      "source_end_line": 257,
+      "destination_path": "docs/sam3-transformers.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 19,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 258,
+      "source_end_line": 308,
+      "destination_path": "docs/masking.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 20,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 309,
+      "source_end_line": 328,
+      "destination_path": "docs/qwen-vlm.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 21,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 329,
+      "source_end_line": 366,
+      "destination_path": "docs/editors.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 22,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 367,
+      "source_end_line": 392,
+      "destination_path": "docs/verification.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 23,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 393,
+      "source_end_line": 410,
+      "destination_path": "docs/dev-8gb.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 24,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 411,
+      "source_end_line": 471,
+      "destination_path": "configs/README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 25,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 472,
+      "source_end_line": 497,
+      "destination_path": "docs/state-and-artifacts.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 26,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 498,
+      "source_end_line": 517,
+      "destination_path": "docs/errors-and-security.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 27,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 518,
+      "source_end_line": 525,
+      "destination_path": "docs/upstream-integration.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 28,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 569,
+      "source_end_line": 576,
+      "destination_path": "docs/migration-and-open-decisions.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 29,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 577,
+      "source_end_line": 599,
+      "destination_path": "docs/sources.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 30,
+      "source_document": "02_SYSTEM_DESIGN_V05.md",
+      "source_start_line": 1,
+      "source_end_line": 7,
+      "destination_path": "docs/README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 31,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 35,
+      "source_end_line": 108,
+      "destination_path": "contracts/AUDIT_PLAN.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 32,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 231,
+      "source_end_line": 313,
+      "destination_path": "contracts/AUDIT_PLAN.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 33,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 109,
+      "source_end_line": 138,
+      "destination_path": "prompts/vlm/base.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 34,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 139,
+      "source_end_line": 230,
+      "destination_path": "prompts/vlm/audit-plan.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 35,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 314,
+      "source_end_line": 349,
+      "destination_path": "prompts/vlm/retrieval-query.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 36,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 350,
+      "source_end_line": 368,
+      "destination_path": "prompts/sam3/query-rules.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 37,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 369,
+      "source_end_line": 412,
+      "destination_path": "prompts/vlm/instance-resolve.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 38,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 413,
+      "source_end_line": 452,
+      "destination_path": "prompts/vlm/placement-refine.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 39,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 453,
+      "source_end_line": 547,
+      "destination_path": "prompts/editor/edit-instruction.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 40,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 548,
+      "source_end_line": 644,
+      "destination_path": "examples/EDIT_CASES.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 41,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 645,
+      "source_end_line": 736,
+      "destination_path": "prompts/vlm/verify.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 42,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 737,
+      "source_end_line": 761,
+      "destination_path": "prompts/vlm/schema-repair.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 43,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 762,
+      "source_end_line": 779,
+      "destination_path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 44,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 780,
+      "source_end_line": 788,
+      "destination_path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 45,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 1,
+      "source_end_line": 8,
+      "destination_path": "prompts/README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 46,
+      "source_document": "03_RUNTIME_PROMPTS_AND_CONTRACTS_V05.md",
+      "source_start_line": 9,
+      "source_end_line": 34,
+      "destination_path": "prompts/README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 47,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 1,
+      "source_end_line": 6,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 48,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 7,
+      "source_end_line": 18,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 49,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 19,
+      "source_end_line": 22,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 50,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 23,
+      "source_end_line": 32,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 51,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 33,
+      "source_end_line": 40,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 52,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 41,
+      "source_end_line": 46,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    },
+    {
+      "section_index": 53,
+      "source_document": "00_START_HERE_V05.md",
+      "source_start_line": 47,
+      "source_end_line": 51,
+      "destination_path": "README.md",
+      "treatment": "English adaptation at the mapped destination; section numbering and prose may differ"
+    }
+  ],
+  "new_requirement_map": "tasks/USER_RULES_TRACEABILITY.md",
+  "no_application_implementation": true
+}
