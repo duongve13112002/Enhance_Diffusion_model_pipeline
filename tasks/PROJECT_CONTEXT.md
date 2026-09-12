@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` for Sprint 3 delivery.
+Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` after Sprint 3 `DONE`.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -40,12 +40,13 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. CI was initially `not_observed`; authenticated inspection now shows its Windows matrix job passed and Ubuntu failed strict mypy at the Windows RSS probe. The bounded fix is locally complete and awaiting its own push/rerun.
 - The Linux CI hotfix and final status were delivered through `5e29a6892290acbbcf789b22245709b93e5fb8c8`; Actions run `34630223498` passed every Windows and Ubuntu step.
 - Sprint 3 SAM 3 research is recorded in N007. The shared `.venv` contains the verified Windows CUDA stack; the exact Transformers snapshot is present and hash-verified under `models/`; no credential content was exposed.
-- Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally. Actions run `34689874418` used the Node 24 actions and installed the CPU Torch profile, then both jobs stopped at strict mypy because the clean profile omits optional Transformers; Ubuntu also exposed Windows-only stub assumptions. The narrow cross-platform typing fix passes locally and awaits delivery.
-- Cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` was pushed normally. Actions run `34690562687` passed mypy on Windows and Ubuntu, then failed two test-only seams: Windows returned 422 in a recovery request using a 0.05-second fixture deadline, while Ubuntu could not monkeypatch a nonexistent Windows-only attribute without `raising=False`. The bounded test/NumPy fix passes locally and awaits delivery.
+- Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally. Actions run `34689874418` used the Node 24 actions and installed the CPU Torch profile, then both jobs stopped at strict mypy because the clean profile omits optional Transformers; Ubuntu also exposed Windows-only stub assumptions. The narrow fix was subsequently delivered in `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25`.
+- Cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` was pushed normally. Actions run `34690562687` passed mypy on Windows and Ubuntu, then failed two test-only seams: Windows returned 422 in a recovery request using a 0.05-second fixture deadline, while Ubuntu could not monkeypatch a nonexistent Windows-only attribute without `raising=False`. The bounded fix was subsequently delivered in `ce576bf9484c18397e85b8cda1055f7b6c371300`.
+- CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` was pushed normally. Actions run `34691018333` passed every Windows and Ubuntu install, lint, format, mypy, CPU/coverage, compile and synchronized-rule step. Node 24 and NumPy warning checks were clean.
 
 ## Current work state
 
-- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Sprint 3 implementation and typing fix are pushed and independently reviewed: contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency and transient compute-process isolation pass local gates. A bounded test/NumPy remediation is `READY TO RELEASE`; its Windows/Ubuntu rerun remains.
+- Sprint 1, Sprint 2 and Sprint 3 are delivered. Sprint 3 contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency, transient compute-process isolation, Windows live gates and Windows/Ubuntu CI pass. The project awaits explicit direction for the next sprint.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -95,11 +96,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Commit and push the reviewed CI-test/NumPy remediation, observe Windows/Ubuntu CI, then record the final Sprint 3 delivery state.
+Await an explicit user command and prepare the next sprint without repeating delivered Sprint 3 work.
 
 ## Handoff note
 
-- **Current status:** `READY TO RELEASE`; implementation and typing fixes are pushed, the second matrix failure is diagnosed, and its locally verified test/NumPy remediation is ready.
-- **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work, transient cleanup, cross-platform mypy and portable CI tests are verified locally.
-- **What the next agent must do:** Commit and push the test/NumPy remediation normally to `origin/main`, observe both CI jobs and record the final commit/run.
+- **Current status:** overall project `PLANNING`; Sprint 3 `DONE` and delivered through green Windows/Ubuntu CI.
+- **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work, transient cleanup, cross-platform mypy and portable CI tests are verified and delivered.
+- **What the next agent must do:** Wait for explicit user authorization, then plan the next sprint from this snapshot.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency or claim Linux/H200/editor/end-to-end evidence.

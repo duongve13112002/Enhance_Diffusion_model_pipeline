@@ -193,9 +193,9 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 
 ### Sprint 2 handoff contract
 
-- **Current status:** Sprint 2 implementation was delivered; a bounded post-delivery Ubuntu mypy hotfix is `READY TO RELEASE`.
+- **Current status:** Sprint 2 implementation and its bounded Ubuntu mypy hotfix are delivered with green Windows/Ubuntu CI.
 - **What was already done:** Every planned code package and command is implemented. Image-dependence and one minimal no-op AuditPlan passed on the RTX 5070 with measured teardown; Windows CI also passed every step.
-- **What the next agent must do:** Push the capability-checked `ctypes.windll` fix and observe both Windows/Ubuntu jobs before closing the hotfix.
+- **What the next agent must do:** Treat the delivered Sprint 2 evidence as historical context and continue only from the current project snapshot after explicit user authorization.
 - **What must not be repeated:** Do not redownload artifacts, rerun the known automatic-reasoning CUDA failure, read credentials, call Gemini, rebuild Sprint 1 or infer Linux/H200/broad semantic quality from Windows smoke evidence.
 
 ### Post-delivery CI portability hotfix
@@ -206,7 +206,7 @@ Affected scope: replace direct Windows-loader access in `qwen_smoke.py` with a c
 
 ## Proposed Sprint 3: SAM 3 Segmentation and Edit-Support Service
 
-Approval status: approved by the user on 2026-09-12, including gated-model acquisition, bounded RTX 5070 live tests, external service support, concurrent request handling and conservative instance selection. Current state: `REVIEWING`; local implementation/CPU/Windows live gates pass and Git/CI delivery remains. Research evidence: [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).
+Approval status: approved by the user on 2026-09-12, including gated-model acquisition, bounded RTX 5070 live tests, external service support, concurrent request handling and conservative instance selection. Current state: `DONE`; implementation, review, Windows live gates, Git delivery and Windows/Ubuntu CPU CI pass. Research evidence: [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).
 
 ### Sprint objective
 
@@ -324,9 +324,9 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 
 ### Sprint 3 handoff contract
 
-- **Current status:** `IMPLEMENTING`; the user closed the Sprint 3 decisions and authorized model/dependency acquisition plus bounded live testing.
-- **What was already done:** Sprint 1/2 and cross-platform CI are delivered. N007 records the SAM 3 planning evidence; shared-environment, concurrency, external-service, selection, fixture and teardown requirements are now approved.
-- **What the next agent must do:** Reverify immutable revisions/install sources, implement the approved contracts/runtime/service/scheduler, generate fixtures, run CPU/GPU/concurrency gates, update documentation and deliver normally.
+- **Current status:** `DONE`; the approved Sprint 3 scope is implemented, reviewed, delivered and green in Windows/Ubuntu CPU CI.
+- **What was already done:** Sprint 1/2 and Sprint 3 are delivered. N007 records the SAM 3 evidence; shared-environment, concurrency, external-service, selection, fixture, ingress, response-budget and teardown requirements are implemented and verified.
+- **What the next agent must do:** Await an explicit user command and plan the next sprint from the current project snapshot without repeating Sprint 3.
 - **What must not be repeated:** Do not redesign Sprint 1/2, use native SAM APIs, install globally, download before approval, inspect credential contents, assume 8 GB fit, select ambiguous instances by score alone or claim Linux/H200 live evidence.
 
 ## M0: Understand, inspect and prepare

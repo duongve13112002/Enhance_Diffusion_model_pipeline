@@ -2,7 +2,7 @@
 
 Documentation release: 0.10 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are implemented and independently reviewed. Windows Qwen/SAM live gates pass. Git delivery and Windows/Ubuntu CI observation are the remaining release steps; Linux/H200 live validation remains separate.
+Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are implemented, independently reviewed and delivered. Windows Qwen/SAM live gates and Windows/Ubuntu CPU CI pass. The overall project returns to planning for the next user-authorized sprint; Linux/H200 live validation remains separate.
 
 ## Implemented scope
 
@@ -21,7 +21,7 @@ Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation 
 ## Current evidence
 
 - Shared project Python 3.12.10 `.venv`; `pip check` passes. SAM uses Torch 2.14.0+cu130, TorchVision 0.29.0+cu130 and Transformers 5.17.0.
-- Final CPU suite: 572 passed, 2 platform skips, 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8 and compileall pass. The matrix hotfix rerun is pending.
+- Final CPU suite: 572 passed, 2 platform skips, 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8 and compileall pass. Actions run `34691018333` passed every Windows and Ubuntu step.
 - Exact `facebook/sam3` revision `3c879f39826c281e95690f02c7821c4de09afae7` and 10-file Transformers manifest verified. Native `sam3.pt` is absent.
 - Final SAM live gate: six semantic cases plus one two-request batch pass. Peak child RSS is 3,768,426,496 bytes; peak board VRAM is 2,994 MiB. Seven generations exited/reaped. After close: child count/RSS and scheduler work are zero, parent is approximately 61 MB and board memory returns to the 0 MiB baseline.
 - Cached/uncached output parity: minimum binary-mask IoU 0.999703, with exact status/count/box/score results.
@@ -41,12 +41,12 @@ Full evidence: [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md), [Sprint 3 report
 
 ## Current state and handoff
 
-- State: `READY TO RELEASE`; the implementation and cross-platform typing commits are pushed, and the final test/NumPy remediation passes local review and gates.
-- **Current status:** The second matrix passed mypy on both operating systems, then exposed two test-only portability/timing issues. Their bounded remediation is ready to commit.
+- State: overall project `PLANNING`; Sprint 3 `DONE`.
+- **Current status:** Sprint 3 implementation, remediation commits, Windows live evidence and Windows/Ubuntu CI are delivered and green.
 - **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures, Windows live gates, cross-platform mypy remediation and final CI-test stabilization.
-- **What the next agent must do:** Commit/push the test/NumPy remediation, observe both CI matrix jobs, then move the project to `DONE` or report an exact CI blocker.
+- **What the next agent must do:** Await an explicit user command, then plan the next sprint from the project snapshot without repeating Sprint 3 work.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency, weaken concurrency/teardown gates or claim Linux/H200/editor/end-to-end evidence.
 
 ## Git delivery
 
-Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally to `origin/main`. Actions run `34689874418` installed the CPU Torch profile and used the Node 24 action revisions without the prior warning, but both jobs stopped at strict mypy. Cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` was then pushed normally. Run `34690562687` passed mypy on Windows and Ubuntu, but Windows hit the timing-sensitive stalled-upload recovery fixture and Ubuntu hit a synthetic Windows-attribute monkeypatch error; the locally passing test/NumPy remediation awaits its own commit/push/rerun.
+Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f`, cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` and CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` were pushed normally to `origin/main`. Runs `34689874418` and `34690562687` exposed and preserved the exact typing/test remediation history. Final Actions run [`34691018333`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34691018333) passed every Windows step in 2 minutes 51 seconds and every Ubuntu step in 2 minutes 6 seconds. The commit-pinned Node 24 actions ran without the prior deprecation warning, and the Torch CPU tests ran without the missing-NumPy warning.

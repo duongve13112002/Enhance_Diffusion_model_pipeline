@@ -1,6 +1,6 @@
 # Sprint 3 SAM 3 Test Report
 
-Date: 2026-09-12. State at this report: `READY TO RELEASE`; local Windows gates and independent review pass, while the cross-platform typing hotfix rerun is pending.
+Date: 2026-09-12. State at this report: `DONE`; local Windows gates, independent review, Git delivery and Windows/Ubuntu CI pass.
 
 ## Implemented scope
 
@@ -43,14 +43,14 @@ Date: 2026-09-12. State at this report: `READY TO RELEASE`; local Windows gates 
 
 - The first Sprint 3 Windows/Ubuntu matrix reached strict mypy but failed before tests because the intentionally lightweight CPU profile omits optional `transformers`. Ubuntu also rejected direct references to Windows-only `ctypes.get_last_error` and `subprocess.CREATE_NO_WINDOW`, and could not infer the platform-gated `WindowsJob` fields.
 - The remediation permits only a missing top-level `transformers` import in mypy; installed Transformers types continue to be checked. Windows-only APIs now use explicit capability lookup. A missing hidden-window flag fails closed on Windows, preserving the requirement that managed children remain hidden; Linux uses zero creation flags. Missing Windows last-error support reports a generic ownership-enumeration failure rather than guessing an error code.
-- Local post-fix evidence: focused SAM adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No live model or GPU evidence was rerun. The delivery owner must observe the matrix rerun before treating this as cross-platform CI proof.
+- Local post-fix evidence: focused SAM adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No live model or GPU evidence was rerun. The later final matrix established the cross-platform CI proof.
 
 ## CI test and NumPy remediation
 
 - Actions run `34690562687` passed mypy on both platforms, then exposed two test issues: Ubuntu could not add a synthetic Windows-only `CREATE_NO_WINDOW` attribute without `raising=False`; Windows occasionally exhausted a 0.05-second fixture deadline before the stalled-upload test's recovery request completed. The latter was timing slack in the test fixture, not a production deadline change.
 - The portability fixture now explicitly creates the synthetic attribute. The isolated stalled-upload service uses a 0.5-second finite deadline and a one-second outer bound, while its recovery assertion includes response detail. Twelve consecutive local stalled-upload invocations passed.
 - `requirements-dev.txt` now pins `numpy==2.5.3`, so the CPU adapter test environment can initialize Torch without the observed missing-NumPy warning. It is installed through normal PyPI after the workflow's dedicated Torch CPU index; the Sprint 2 foundation `requirements.lock` remains unchanged by this later CI-only test dependency.
-- Final local rerun: 572 passed, 2 expected platform skips, 85.48% branch-aware coverage in 25.07 seconds. Ruff check/format, Flake8, strict mypy, compileall and `pip check` passed. A new matrix run remains required to establish cross-platform CI and warning evidence.
+- Final local rerun: 572 passed, 2 expected platform skips, 85.48% branch-aware coverage in 25.07 seconds. Ruff check/format, Flake8, strict mypy, compileall and `pip check` passed. Final Actions run `34691018333` passed the complete Windows/Ubuntu matrix without the Node 20 or missing-NumPy warnings.
 
 ## Windows/RTX 5070 live evidence
 
@@ -96,7 +96,7 @@ Command: `python -m image_correction sam3-live-smoke` with the generated project
 
 ## Remaining limits
 
-- Actions run `34689874418` confirmed the Node 24 action migration without the prior deprecation warning, but both matrix jobs stopped at the now-remediated strict-mypy gaps before tests. The Windows/Ubuntu hotfix rerun is pending.
+- Final Actions run `34691018333` passed every Windows and Ubuntu step. This is CPU/static portability evidence, not Linux/H200 live model evidence.
 - Linux/H200 artifact resolution, native ownership behavior, model inference, performance and teardown are not live-run.
 - External SAM and Qwen transports are contract-tested but no remote deployment was called.
 - SAM masks were validated structurally and against the generated cases; broad human-rated boundary quality/IoU datasets are not part of this sprint.

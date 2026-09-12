@@ -14,7 +14,9 @@ Installed and hash-verified the exact gated `facebook/sam3` Transformers snapsho
 
 The final local CPU gate passes 572 tests with 2 platform skips and 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8, compileall and dependency integrity pass. Windows/Ubuntu CI remains the delivery gate and installs a narrow Torch 2.14.0 CPU profile for real adapter tests. Updated checkout/setup-python actions to commit-pinned Node 24 releases.
 
-The first observed matrix run confirmed the Node 24 migration but exposed clean-environment mypy gaps before tests: optional Transformers was absent, and Linux stubs rejected Windows-only API assumptions. The included narrow missing-import policy, explicit Job Object fields and capability-checked/fail-closed Windows launch paths pass native and Linux-targeted mypy locally; the follow-up matrix remains the delivery gate.
+The first observed matrix run confirmed the Node 24 migration but exposed clean-environment mypy gaps before tests: optional Transformers was absent, and Linux stubs rejected Windows-only API assumptions. The included narrow missing-import policy, explicit Job Object fields and capability-checked/fail-closed Windows launch paths pass native and Linux-targeted mypy. Subsequent test stabilization and the final matrix below closed the delivery gate.
+
+Final delivery commit `ce576bf9484c18397e85b8cda1055f7b6c371300` passed Actions run `34691018333` on Windows and Ubuntu. Every install, lint, format, mypy, CPU/coverage, compile and synchronized-rule step passed, with neither the Node 20 deprecation warning nor the missing-NumPy Torch warning.
 
 Linux/H200 live behavior, external live endpoints, embeddings, Gemini/local editing and end-to-end correction remain pending and are not implied by this release.
 

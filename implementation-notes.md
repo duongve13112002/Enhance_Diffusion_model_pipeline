@@ -148,7 +148,7 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Release-review repairs:** Endpoint admission is acquired before reading an authenticated multipart body and held through response serialization; a single absolute deadline covers upload, parse, validation, the remaining scheduler wait and serialization. The lightweight parent uses lazy image headers, a configurable 16,777,216-pixel default cap and a bounded 256 KiB TIFF orientation parser; it never calls Pillow pixel load/copy/transpose, while full decode remains in the transient child. Worker output has a separately configured aggregate response budget no larger than its frame. The adapter converts only one mask at a time, retains only budgeted PNG data and returns a complete `resource_limited` query result instead of a partial candidate prefix. A defense-in-depth canonical JSON check prevents oversized result frames. Clean CPU CI installs exact Torch 2.14.0 CPU wheels from the dedicated official index so adapter tests are not skipped.
 
-**Final CPU evidence:** 572 passed, 2 platform skips and 85.48% branch-aware coverage after the cross-platform typing regressions. Ruff check/format, strict mypy across 36 source modules on the native and explicit Linux targets, Flake8, compileall and `pip check` pass. The matrix hotfix rerun remains pending.
+**Final CPU evidence:** 572 passed, 2 platform skips and 85.48% branch-aware coverage after the cross-platform typing regressions. Ruff check/format, strict mypy across 36 source modules on the native and explicit Linux targets, Flake8, compileall and `pip check` pass. Final Actions run `34691018333` passed the full Windows/Ubuntu matrix.
 
 **Implementation interpretation:** Keep separate SAM requirements/platform wheel evidence while sharing the environment. On one GPU, admit calls concurrently and form compatible bounded micro-batches; across multiple GPUs, use dynamically assigned parallel workers. Return all candidate masks and let trusted ROI/identity logic select or review. Use reviewed queries for SAM evaluation so the known Qwen planner limitation does not contaminate segmentation evidence.
 
@@ -162,7 +162,7 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Decision:** Add one narrow missing-import override for the top-level `transformers` module. It does not skip an installed package, so developer environments with Transformers retain its available type information. Declare `WindowsJob` ownership fields. Use capability lookups for Windows-only APIs. On a missing `get_last_error`, report the ordinary enumeration failure without fabricating an error code. On Windows, require a valid integer `CREATE_NO_WINDOW` flag and fail closed if unavailable; Linux still has zero creation flags.
 
-**Evidence:** Focused adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No model, GPU, credential, network or provider operation was used. The matrix rerun and final Git delivery state remain pending release-owner observation.
+**Evidence:** Focused adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No model, GPU, credential, network or provider operation was used. The subsequent delivery and final green matrix are recorded below.
 
 ## 2026-09-12: Sprint 3 CI test and NumPy remediation
 
@@ -171,6 +171,10 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 **Decision:** Use `raising=False` when the test creates a synthetic Windows-only subprocess attribute. Keep the test's endpoint timeout finite, but raise that isolated fixture's deadline to 0.5 seconds and retain an outer one-second bound; include the recovery response body in a failed assertion. Pin `numpy==2.5.3` in `requirements-dev.txt` so the Torch CPU adapter path initializes without its missing-NumPy warning. The workflow still installs Torch only from its dedicated CPU index, then installs development requirements through normal PyPI; no extra index is introduced. `requirements.lock` remains the separately documented Sprint 2 foundation snapshot.
 
 **Evidence:** The stalled-upload test passed 12 consecutive local invocations. The ASGI/process focused set passed, and the complete CPU suite passed 572 tests with 2 expected platform skips at 85.48% branch-aware coverage in 25.07 seconds. Ruff check/format, Flake8, strict mypy, compileall and `pip check` passed; local NumPy reports 2.5.3. No model, GPU, credential, network or provider operation was used. A fresh matrix remains required evidence for warning-free cross-platform CI.
+
+## 2026-09-12: Sprint 3 final delivery
+
+**Delivery:** CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` was pushed normally to `origin/main`. Actions run `34691018333` passed every Windows step in 2 minutes 51 seconds and every Ubuntu step in 2 minutes 6 seconds, including isolated dependency installation, Flake8, Ruff, strict mypy, the full CPU/coverage suite, compileall and synchronized agent rules. Log inspection found neither the Node 20 deprecation warning nor Torch's missing-NumPy warning. Sprint 3 is `DONE`; Linux/H200 live inference, external live endpoints, editors, embeddings and end-to-end correction remain future work.
 
 ## Entry format for future work
 

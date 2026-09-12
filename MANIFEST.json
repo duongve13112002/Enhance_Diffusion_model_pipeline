@@ -42,6 +42,9 @@
     "sam3_ingress_pixel_cap_enforced": true,
     "windows_sam_live_passed": true,
     "windows_qwen_concurrency_live_passed": true,
+    "windows_ubuntu_cpu_ci_status": "passed",
+    "windows_ubuntu_cpu_ci_run": 34691018333,
+    "delivered_sprint3_commit": "ce576bf9484c18397e85b8cda1055f7b6c371300",
     "linux_h200_live_status": "not_run"
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
@@ -79,8 +82,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 9886,
-      "sha256": "2a01256c600fe9c2bdb643461500e3e030906aa6c47f0396040d6981b39a5527"
+      "bytes": 10209,
+      "sha256": "ec73923bb7d5f06f1e226cd20f79f04df6a9bfce56e132637b26483d1c10ecd5"
     },
     {
       "path": "CLAUDE.md",
@@ -89,8 +92,8 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 5878,
-      "sha256": "a500405abe4ad9271f8dfdcb338d9751595afa7fd084a97b9546d09be7a6f610"
+      "bytes": 5869,
+      "sha256": "6728632b4f58ec830c43e59bd66a2aa6dddab9eda2892ae41ca2a8c93bcb9f62"
     },
     {
       "path": "README.md",
@@ -289,8 +292,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 28617,
-      "sha256": "776f95b4f4f18603c1525036178c36b3203dd83a3cceb11d728f8f83876b4903"
+      "bytes": 29288,
+      "sha256": "b3f91110963ca87bff3421d8cbc5f0908e0cf8d06558c18f15f874e340f38038"
     },
     {
       "path": "models/README.md",
@@ -579,18 +582,18 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 46691,
-      "sha256": "809ac43e733ab888690ab4fa57ec4b5f2a5b77053b308756fe0d8ed7f0f0f528"
+      "bytes": 46651,
+      "sha256": "49c97cf0bc2e987762273c57c6a2a224a8b534cbdc8cab49b48c261418edfb12"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 11579,
-      "sha256": "d25f40ab5a18c48c5953bc0d2bbf4e3a6a5505a55d49494a5f677e9c2c67c81d"
+      "bytes": 11606,
+      "sha256": "99b2d8689bd0cbcefbfff24fcf3942a2beaafa5a7d5a793b13fb96dce956543c"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 18113,
-      "sha256": "e2b824f51cb721a8e7195b764f87575535f89ce404f03de5b73f130e6241f039"
+      "bytes": 18451,
+      "sha256": "90e972dd01918a00569d14590950c042e889570415304c8b18a718b507d9febc"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -619,8 +622,8 @@
     },
     {
       "path": "tests/SPRINT3_TEST_REPORT.md",
-      "bytes": 11013,
-      "sha256": "6952ffea6911de6c4c2b3986f56aae8dfbc0688707446fbc2ae1e68d1d92f392"
+      "bytes": 10894,
+      "sha256": "f99ec7d4e8b8110408626dd08a66d690bcd137d3ae68ea91c7a05e16fb2f5e13"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
