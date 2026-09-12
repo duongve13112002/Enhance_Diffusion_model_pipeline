@@ -1,0 +1,531 @@
+"""Deadline-bounded ownership of transient local-editor compute children."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, cast
+from uuid import uuid4
+
+from .concurrency import ServiceDeadlineError
+from .editor_contracts import EditorResult, EditRequest
+from .editor_worker_protocol import (
+    MAX_BATCH_ITEMS,
+    EditorWorkerProtocolError,
+    batch_payload,
+    check_envelope,
+    encode_frame,
+    minimum_result_frame_bytes,
+    parse_results,
+    read_frame,
+    validate_limit,
+)
+from .local_editor import (
+    BackendCompatibilityKey,
+    EditorWorkItem,
+    LocalEditorError,
+    SdxlBackendConfig,
+)
+from .paths import resolve_project_path, resolve_project_root
+from .sam3_process_ownership import ProcessOwnershipError, WindowsJob, linux_process_group_ids
+
+
+@dataclass(frozen=True, slots=True)
+class EditorProcessConfig:
+    """Trusted process settings; inference callers cannot alter them."""
+
+    project_root: Path
+    backend: SdxlBackendConfig
+    max_image_bytes: int
+    max_request_body_bytes: int
+    max_frame_bytes: int
+    max_output_bytes: int
+    max_batch_size: int
+    request_timeout_seconds: float
+    shutdown_seconds: float
+    kill_seconds: float
+    cpu_threads: int
+
+    def __post_init__(self) -> None:
+        root = resolve_project_root(self.project_root)
+        object.__setattr__(self, "project_root", root)
+        if self.backend.project_root != root:
+            raise ValueError("editor backend and process roots differ")
+        validate_limit(self.max_frame_bytes)
+        for integer_value in (
+            self.max_image_bytes,
+            self.max_request_body_bytes,
+            self.max_output_bytes,
+            self.max_batch_size,
+            self.cpu_threads,
+        ):
+            if type(integer_value) is not int or integer_value < 1:
+                raise ValueError("editor process integer limits must be positive")
+        if self.max_image_bytes > self.max_request_body_bytes:
+            raise ValueError("editor image limit exceeds request-body capacity")
+        if self.max_batch_size > MAX_BATCH_ITEMS:
+            raise ValueError("editor process batch size exceeds protocol capacity")
+        if (
+            minimum_result_frame_bytes(
+                max_output_bytes=self.max_output_bytes,
+                max_batch_size=self.max_batch_size,
+            )
+            > self.max_frame_bytes
+        ):
+            raise ValueError("editor result batch exceeds frame capacity")
+        if self.backend.max_output_bytes != self.max_output_bytes:
+            raise ValueError("editor backend and process output bounds differ")
+        for time_value in (self.request_timeout_seconds, self.shutdown_seconds, self.kill_seconds):
+            if (
+                isinstance(time_value, bool)
+                or not isinstance(time_value, (int, float))
+                or not math.isfinite(time_value)
+                or not 0 < time_value <= 3_600
+            ):
+                raise ValueError("editor process time limits are invalid")
+        if self.cpu_threads > 256:
+            raise ValueError("editor process CPU thread count is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class EditorProcessSnapshot:
+    generation: int
+    generations_reaped: int
+    compute_child_alive: bool
+    compute_child_reaped: bool
+    cleanup_verified: bool
+    healthy: bool
+    ownership: str
+    exit_reason: str | None
+    exit_code: int | None
+    termination_escalated: bool
+    io_worker_alive: bool
+
+
+def project_editor_python(root: Path) -> Path:
+    """Resolve the isolated project interpreter used by editor children."""
+
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+    directory_name = "Scripts" if sys.platform == "win32" else "bin"
+    executable_name = "python.exe" if sys.platform == "win32" else "python"
+    directory = resolve_project_path(root, venv / directory_name, require_exists=True)
+    configuration = resolve_project_path(root, venv / "pyvenv.cfg", require_exists=True)
+    values = dict(
+        line.lower().strip().split("=", 1)
+        for line in configuration.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    values = {key.strip(): value.strip() for key, value in values.items()}
+    executable = directory / executable_name
+    if values.get("include-system-site-packages") != "false" or not executable.is_file():
+        raise LocalEditorError("setup_required", "Local editor requires the project .venv.")
+    return executable
+
+
+def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
+    """Build a credential-free offline environment with project-local caches."""
+
+    root = config.project_root
+    system_environment_names = ["SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL"]
+    if sys.platform == "win32":
+        # NVML initialization used by runtime/resource evidence needs the
+        # Windows NVIDIA installation root while project caches remain local.
+        system_environment_names.append("PROGRAMFILES")
+    environment = {
+        name: os.environ[name] for name in system_environment_names if name in os.environ
+    }
+    directories = {
+        "TEMP": ".tmp/editor",
+        "TMP": ".tmp/editor",
+        "TMPDIR": ".tmp/editor",
+        "HF_HOME": ".cache/editor/huggingface",
+        "HF_HUB_CACHE": ".cache/editor/huggingface/hub",
+        "HF_XET_CACHE": ".cache/editor/huggingface/xet",
+        "TORCH_HOME": ".cache/editor/torch",
+        "XDG_CACHE_HOME": ".cache/editor/xdg",
+        "CUDA_CACHE_PATH": ".cache/editor/cuda",
+        "PYTHONPYCACHEPREFIX": ".cache/editor/pycache",
+        "USERPROFILE": ".cache/editor/home",
+        "APPDATA": ".cache/editor/appdata",
+        "LOCALAPPDATA": ".cache/editor/localappdata",
+        "TRITON_CACHE_DIR": ".cache/editor/triton",
+        "TORCHINDUCTOR_CACHE_DIR": ".cache/editor/inductor",
+    }
+    for name, relative in directories.items():
+        path = resolve_project_path(root, relative)
+        path.mkdir(parents=True, exist_ok=True)
+        environment[name] = str(resolve_project_path(root, path, require_exists=True))
+    executable = project_editor_python(root)
+    search_path = [str(executable.parent)]
+    if sys.platform == "win32" and environment.get("SystemRoot"):
+        search_path.append(str(Path(environment["SystemRoot"]) / "System32"))
+    nvidia_smi = shutil.which("nvidia-smi")
+    if nvidia_smi is not None:
+        driver_directory = str(Path(nvidia_smi).resolve(strict=True).parent)
+        if driver_directory not in search_path:
+            search_path.append(driver_directory)
+    environment.update(
+        PATH=os.pathsep.join(search_path),
+        PYTHONNOUSERSITE="1",
+        PYTHONUNBUFFERED="1",
+        PYTHONUTF8="1",
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+        DIFFUSERS_OFFLINE="1",
+        HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
+        HF_HUB_DISABLE_TELEMETRY="1",
+        DO_NOT_TRACK="1",
+        OMP_NUM_THREADS=str(config.cpu_threads),
+        MKL_NUM_THREADS=str(config.cpu_threads),
+        OPENBLAS_NUM_THREADS=str(config.cpu_threads),
+    )
+    return environment
+
+
+def _creation_flags() -> int:
+    if sys.platform != "win32":
+        return 0
+    value = getattr(subprocess, "CREATE_NO_WINDOW", None)
+    if type(value) is not int:
+        raise ProcessOwnershipError("Windows hidden-child launch capability is unavailable")
+    return value
+
+
+class EditorProcessAdapter:
+    """One supervised child per compatible micro-batch and per device slot."""
+
+    backend_id = "sdxl_inpaint"
+
+    def __init__(self, config: EditorProcessConfig) -> None:
+        self.config = config
+        self._state_lock = threading.RLock()
+        self._batch_lock = threading.Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self._job: WindowsJob | None = None
+        self._log: BinaryIO | None = None
+        self._io_thread: threading.Thread | None = None
+        self._generation = 0
+        self._generations_reaped = 0
+        self._healthy = True
+        self._closed = False
+        self._reaped = False
+        self._cleanup_verified = True
+        self._exit_code: int | None = None
+        self._exit_reason: str | None = None
+        self._escalated = False
+        self._ownership = "not_started"
+
+    @property
+    def loaded(self) -> bool:
+        return self.snapshot().compute_child_alive
+
+    def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
+        size = request.source.descriptor.size
+        return BackendCompatibilityKey(
+            self.backend_id,
+            request.capabilities.capability_id,
+            size.width,
+            size.height,
+            request.selected_mask_transport,
+            request.prompt_revision,
+        )
+
+    def snapshot(self) -> EditorProcessSnapshot:
+        with self._state_lock:
+            alive = self._process is not None and self._process.poll() is None
+            return EditorProcessSnapshot(
+                generation=self._generation,
+                generations_reaped=self._generations_reaped,
+                compute_child_alive=alive,
+                compute_child_reaped=self._reaped,
+                cleanup_verified=self._cleanup_verified,
+                healthy=self._healthy,
+                ownership=self._ownership,
+                exit_reason=self._exit_reason,
+                exit_code=self._exit_code,
+                termination_escalated=self._escalated,
+                io_worker_alive=self._io_thread is not None and self._io_thread.is_alive(),
+            )
+
+    def _owned_process_ids(self) -> tuple[int, ...]:
+        with self._state_lock:
+            if self._job is not None:
+                return self._job.process_ids()
+            if self._process is not None and self._process.poll() is None:
+                return linux_process_group_ids(self._process.pid)
+            return ()
+
+    def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        items = tuple(work_items)
+        self._validate_batch(items)
+        now = time.monotonic()
+        deadlines = [
+            item.deadline_monotonic
+            if item.deadline_monotonic is not None
+            else now + self.config.request_timeout_seconds
+            for item in items
+        ]
+        deadline = max(deadlines)
+        if deadline <= now or deadline > now + self.config.request_timeout_seconds + 0.01:
+            raise ServiceDeadlineError("editor batch deadline is invalid or expired")
+        with self._batch_lock:
+            process = self._start()
+            completed = threading.Event()
+            received: list[dict[str, Any]] = []
+            failures: list[BaseException] = []
+            graceful = False
+            reason = "completed"
+
+            def exchange() -> None:
+                try:
+                    frame = encode_frame(
+                        batch_payload(tuple(item.request for item in items), self._generation),
+                        self.config.max_frame_bytes,
+                    )
+                    assert process.stdin is not None and process.stdout is not None
+                    remaining = memoryview(frame)
+                    while remaining:
+                        written = process.stdin.write(remaining)
+                        if not written:
+                            raise EditorWorkerProtocolError("editor worker input pipe closed")
+                        remaining = remaining[written:]
+                    process.stdin.close()
+                    received.append(
+                        read_frame(cast(BinaryIO, process.stdout), self.config.max_frame_bytes)
+                    )
+                    completed.set()
+                    if process.stdout.read(1):
+                        raise EditorWorkerProtocolError("editor worker emitted trailing data")
+                except BaseException as error:
+                    failures.append(error)
+                finally:
+                    completed.set()
+
+            try:
+                with self._state_lock:
+                    self._io_thread = threading.Thread(
+                        target=exchange, name="editor-worker-ipc", daemon=False
+                    )
+                    self._io_thread.start()
+                if not completed.wait(max(0.0, deadline - time.monotonic())):
+                    reason = "deadline_exceeded"
+                    raise ServiceDeadlineError("editor compute child exceeded its batch deadline")
+                if failures:
+                    raise EditorWorkerProtocolError("editor worker IPC failed") from failures[0]
+                payload = received[0]
+                if payload.get("kind") == "error":
+                    check_envelope(payload, self._generation, "error", {"code"})
+                    code = payload["code"]
+                    if code not in {
+                        "out_of_memory",
+                        "setup_required",
+                        "runtime_failed",
+                        "deadline_exceeded",
+                    }:
+                        raise EditorWorkerProtocolError("editor worker error code is invalid")
+                    reason = code
+                    raise LocalEditorError(code, "Editor compute child failed.")
+                results = parse_results(
+                    payload,
+                    self._generation,
+                    tuple(item.request for item in items),
+                    max_output_bytes=self.config.max_output_bytes,
+                )
+                graceful = True
+                return results
+            except BaseException:
+                if reason == "completed":
+                    reason = "runtime_failed"
+                raise
+            finally:
+                self._stop(reason, graceful=graceful)
+
+    def unload(self) -> None:
+        self._stop("closed", graceful=False)
+
+    def close(self) -> None:
+        with self._state_lock:
+            self._closed = True
+        self.unload()
+
+    def _command(self, generation: int) -> list[str]:
+        backend = asdict(self.config.backend)
+        backend["project_root"] = str(self.config.project_root)
+        backend["snapshot_path"] = str(self.config.backend.snapshot_path)
+        launch = {
+            "project_root": str(self.config.project_root),
+            "backend": backend,
+            "max_image_bytes": self.config.max_image_bytes,
+            "max_request_body_bytes": self.config.max_request_body_bytes,
+            "max_frame_bytes": self.config.max_frame_bytes,
+            "max_output_bytes": self.config.max_output_bytes,
+            "max_batch_size": self.config.max_batch_size,
+            "request_timeout_seconds": self.config.request_timeout_seconds,
+            "shutdown_seconds": self.config.shutdown_seconds,
+            "kill_seconds": self.config.kill_seconds,
+            "cpu_threads": self.config.cpu_threads,
+        }
+        return [
+            str(project_editor_python(self.config.project_root)),
+            "-m",
+            "image_correction.editor_worker",
+            "--parent-pid",
+            str(os.getpid()),
+            "--generation",
+            str(generation),
+            "--launch",
+            json.dumps(launch, separators=(",", ":")),
+        ]
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        with self._state_lock:
+            if self._closed or not self._healthy or self._process is not None:
+                raise LocalEditorError("cleanup_failed", "Editor worker ownership is unhealthy.")
+            if sys.platform not in {"win32", "linux"}:
+                raise ProcessOwnershipError("editor process ownership supports Windows and Linux")
+            environment = project_editor_environment(self.config)
+            log_directory = resolve_project_path(
+                self.config.project_root, "runs/editor-worker-logs"
+            )
+            log_directory.mkdir(parents=True, exist_ok=True)
+            log_path = resolve_project_path(
+                self.config.project_root, log_directory / f"worker-{uuid4().hex}.log"
+            )
+            self._generation += 1
+            self._reaped = False
+            self._cleanup_verified = False
+            self._exit_code = None
+            self._exit_reason = None
+            self._escalated = False
+            try:
+                if sys.platform == "win32":
+                    self._job = WindowsJob()
+                self._log = log_path.open("xb")
+                self._process = subprocess.Popen(
+                    self._command(self._generation),
+                    cwd=self.config.project_root,
+                    env=environment,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=self._log,
+                    shell=False,
+                    bufsize=0,
+                    close_fds=True,
+                    creationflags=_creation_flags(),
+                    start_new_session=sys.platform == "linux",
+                )
+                if self._job is not None:
+                    self._job.assign(self._process.pid)
+                    self._ownership = "windows_job_kill_on_close"
+                else:
+                    self._ownership = "linux_session_parent_death"
+                return self._process
+            except BaseException:
+                self._stop("startup_failed", graceful=False)
+                raise
+
+    def _validate_batch(self, items: tuple[EditorWorkItem, ...]) -> None:
+        if not 1 <= len(items) <= self.config.max_batch_size:
+            raise EditorWorkerProtocolError("editor worker batch size is invalid")
+        identities = [item.request.request_id for item in items]
+        if len(identities) != len(set(identities)):
+            raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+        total = 0
+        keys = {self.compatibility_key(item.request) for item in items}
+        if len(keys) != 1:
+            raise LocalEditorError("incompatible_batch", "Editor worker batch is incompatible.")
+        for item in items:
+            request = item.request
+            if request.native_mask is None:
+                raise LocalEditorError("unsupported", "Editor worker requires a native mask.")
+            total += len(request.source.data) + len(request.native_mask.image.data)
+            if (
+                len(request.source.data) > self.config.max_image_bytes
+                or len(request.native_mask.image.data) > self.config.max_image_bytes
+            ):
+                raise LocalEditorError("request_too_large", "Editor source exceeds its bound.")
+        if total > self.config.max_request_body_bytes * len(items):
+            raise LocalEditorError("request_too_large", "Editor batch exceeds its bound.")
+        try:
+            encode_frame(
+                batch_payload(tuple(item.request for item in items), 1),
+                self.config.max_frame_bytes,
+            )
+        except EditorWorkerProtocolError as error:
+            raise LocalEditorError(
+                "resource_limited", "Editor batch cannot fit the worker capacity."
+            ) from error
+
+    def _stop(self, reason: str, *, graceful: bool) -> None:
+        with self._state_lock:
+            process = self._process
+            if process is None and self._cleanup_verified:
+                return
+            self._exit_reason = reason
+            try:
+                if process is not None:
+                    if graceful:
+                        with suppress(subprocess.TimeoutExpired):
+                            process.wait(timeout=self.config.shutdown_seconds)
+                    if process.poll() is None:
+                        self._escalated = True
+                        if self._job is not None:
+                            self._job.terminate()
+                        elif sys.platform == "linux":
+                            with suppress(ProcessLookupError):
+                                os.killpg(process.pid, signal.SIGTERM)
+                        else:
+                            process.terminate()
+                        try:
+                            process.wait(timeout=self.config.kill_seconds)
+                        except subprocess.TimeoutExpired:
+                            if sys.platform == "linux":
+                                with suppress(ProcessLookupError):
+                                    os.killpg(process.pid, signal.SIGKILL)
+                            else:
+                                process.kill()
+                            process.wait(timeout=self.config.kill_seconds)
+                    self._exit_code = process.wait(timeout=self.config.kill_seconds)
+                    if not self._reaped:
+                        self._generations_reaped += 1
+                    self._reaped = True
+                    if sys.platform == "linux":
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                if self._job is not None:
+                    self._job.close()
+                    self._job = None
+                if self._io_thread is not None:
+                    self._io_thread.join(timeout=self.config.kill_seconds)
+                    if self._io_thread.is_alive():
+                        raise RuntimeError("editor IPC thread did not stop")
+                    self._io_thread = None
+                if process is not None:
+                    for pipe in (process.stdin, process.stdout):
+                        if pipe is not None:
+                            pipe.close()
+                if self._log is not None:
+                    self._log.close()
+                    self._log = None
+                self._process = None
+                self._cleanup_verified = True
+                self._healthy = True
+            except BaseException as error:
+                self._healthy = False
+                self._cleanup_verified = False
+                raise LocalEditorError(
+                    "cleanup_failed", "Editor compute cleanup is unverified."
+                ) from error
+            if reason == "completed" and self._exit_code != 0 and not self._escalated:
+                raise LocalEditorError("runtime_failed", "Editor child exited abnormally.")

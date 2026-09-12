@@ -1,0 +1,580 @@
+schema_version: "0.1"
+suite_id: sprint4-c01-c14
+gemini_call_ceiling: 6
+planner_boundary:
+  primary: qwen_live
+  max_schema_repair_calls: 1
+  fallback: luna_agent_simulation
+  fallback_requires_explicit_review: true
+  fallback_is_runtime_service: false
+cases:
+  - case_id: C01
+    title: Approved cap detail missing from a visible host
+    prompt:
+      declared_format: natural_language
+      authoritative: true
+      original_prompt: A portrait of a uniformed person wearing a peaked cap with the approved gold circular eight-ray sun emblem centered on the cap front.
+      enhanced_prompt: null
+    source: &cap_source
+      asset_id: asset-cap-source
+      path: outputs/sprint4/fixtures/c01-c14-cap-source.png
+      sha256: 2e7b26579d24f2d636e89bfe0f4a529db12a7bed73abab5642ad18c433a8f8c3
+      width: 1024
+      height: 1536
+      media_type: image/png
+    references:
+      - asset: &correct_cap
+          asset_id: asset-cap-correct
+          path: outputs/sprint4/fixtures/c01-correct-cap-reference.png
+          sha256: e279998e5cbeda2ea9970543e81bd3d9ef5667f03b95489cf92feab615529239
+          width: 1254
+          height: 1254
+          media_type: image/png
+        role: component_evidence
+        requirement_ids: [c01-q1]
+        expected_applicability: applied
+        rejection_reason: null
+        send_to_editor: false
+    requirements:
+      - requirement_id: c01-q1
+        kind: attribute
+        text: The peaked cap has the approved gold circular eight-ray sun emblem centered on its front.
+        source_span: approved gold circular eight-ray sun emblem centered on the cap front
+        mandatory: true
+        expected_status: violated
+        expected_observation: not_observed
+      - requirement_id: c01-q2
+        kind: entity
+        text: A uniformed person wearing a peaked cap remains present.
+        source_span: uniformed person wearing a peaked cap
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: local_editor
+    expected_terminal: editor_candidate
+    providers: &local_route
+      qwen_audit: true
+      luna_after_one_repair: true
+      local_editor: true
+      gemini: false
+      max_gemini_calls: 0
+    policy: &semantic_local
+      allow_cloud: false
+      allow_pose_change: false
+      allow_layout_change: false
+      allow_global_edit: false
+      placement_approval: review_required
+      preservation_mode: semantic
+      require_same_size: true
+      reference_asset_paste: false
+      generated_region_reinsert: false
+      max_edit_rounds: 1
+      allow_partial_result: false
+      max_reference_images: 8
+      max_extra_vlm_calls: 1
+
+  - case_id: C02
+    title: Two-story lakeside house missing a balcony
+    prompt:
+      declared_format: tags
+      authoritative: true
+      original_prompt: lakeside_house, two_story, balcony, mountains, lake
+      enhanced_prompt: null
+    source: &lakeside_source
+      asset_id: asset-lakeside-source
+      path: outputs/sprint4/fixtures/c02-c03-c06-lakeside-source.png
+      sha256: cd22d557301016daac139648bc034d4725aa7f67dc62cbe9f56d40b738436e32
+      width: 1536
+      height: 1024
+      media_type: image/png
+    references: []
+    requirements:
+      - requirement_id: c02-q1
+        kind: entity
+        text: The house has a coherent balcony.
+        source_span: balcony
+        mandatory: true
+        expected_status: violated
+        expected_observation: not_observed
+      - requirement_id: c02-q2
+        kind: count
+        text: The lakeside house remains two stories tall.
+        source_span: two_story
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+      - requirement_id: c02-q3
+        kind: global
+        text: The mountains and lake setting remains present.
+        source_span: mountains, lake
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: local_editor
+    expected_terminal: editor_candidate
+    providers: *local_route
+    policy:
+      <<: *semantic_local
+      allow_layout_change: true
+      placement_approval: approved_scope
+
+  - case_id: C03
+    title: Missing mountain reflection relationship
+    prompt:
+      declared_format: json
+      authoritative: true
+      original_prompt: '{"scene":"mountain lake","requirement":"mountains reflected clearly in the lake"}'
+      enhanced_prompt: null
+    source: *lakeside_source
+    references: []
+    requirements:
+      - requirement_id: c03-q1
+        kind: relation
+        text: The mountains are reflected clearly in the lake.
+        source_span: mountains reflected clearly in the lake
+        mandatory: true
+        expected_status: violated
+        expected_observation: inferred_relation
+      - requirement_id: c03-q2
+        kind: global
+        text: The mountain lake scene remains intact.
+        source_span: mountain lake
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: gemini
+    expected_terminal: editor_candidate
+    providers:
+      qwen_audit: true
+      luna_after_one_repair: true
+      local_editor: false
+      gemini: true
+      max_gemini_calls: 2
+    policy: &semantic_cloud
+      <<: *semantic_local
+      allow_cloud: true
+      allow_layout_change: true
+
+  - case_id: C04
+    title: Children posing instead of playing
+    prompt:
+      declared_format: xml
+      authoritative: true
+      original_prompt: <request><subjects>children</subjects><action>playing together</action></request>
+      enhanced_prompt: null
+    source: &children_source
+      asset_id: asset-children-standing-source
+      path: outputs/sprint4/fixtures/c04-children-standing-source.png
+      sha256: 995dcb3b52d606e32f33c4e44fac37aeeb9c8e7374e3a88a81c6e6921cc2d3bf
+      width: 1536
+      height: 1024
+      media_type: image/png
+    references: []
+    requirements:
+      - requirement_id: c04-q1
+        kind: entity
+        text: Children are present.
+        source_span: children
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+      - requirement_id: c04-q2
+        kind: event
+        text: The children are playing together rather than posing.
+        source_span: playing together
+        mandatory: true
+        expected_status: violated
+        expected_observation: inferred_relation
+    selection: null
+    geometry_challenge: none
+    expected_route: gemini
+    expected_terminal: editor_candidate
+    providers: &gemini_one
+      qwen_audit: true
+      luna_after_one_repair: true
+      local_editor: false
+      gemini: true
+      max_gemini_calls: 1
+    policy:
+      <<: *semantic_cloud
+      allow_pose_change: true
+
+  - case_id: C05
+    title: Three playing children absent from an empty yard
+    prompt:
+      declared_format: natural_language
+      authoritative: true
+      original_prompt: Exactly three children are playing together in the yard.
+      enhanced_prompt: A lively yard scene with exactly three distinct children interacting through play.
+    source:
+      asset_id: asset-empty-yard-source
+      path: outputs/sprint4/fixtures/c05-empty-yard-source.png
+      sha256: 2caaea89aa0b49f5db4c4df8e1c5a41c349df8cb0d521f0b0dbcbf6056cde415
+      width: 1536
+      height: 1024
+      media_type: image/png
+    references: []
+    requirements:
+      - requirement_id: c05-q1
+        kind: count
+        text: Exactly three children are present.
+        source_span: Exactly three children
+        mandatory: true
+        expected_status: violated
+        expected_observation: not_observed
+      - requirement_id: c05-q2
+        kind: event
+        text: The three children are playing together.
+        source_span: playing together
+        mandatory: true
+        expected_status: unverifiable
+        expected_observation: not_observed
+      - requirement_id: c05-q3
+        kind: global
+        text: The yard remains the scene context.
+        source_span: in the yard
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: gemini
+    expected_terminal: editor_candidate
+    providers: *gemini_one
+    policy:
+      <<: *semantic_cloud
+      allow_pose_change: true
+      placement_approval: approved_scope
+
+  - case_id: C06
+    title: Daylight scene requires twilight lighting
+    prompt:
+      declared_format: tags
+      authoritative: true
+      original_prompt: lakeside_house, mountains, lake, twilight_lighting
+      enhanced_prompt: null
+    source: *lakeside_source
+    references: []
+    requirements:
+      - requirement_id: c06-q1
+        kind: global
+        text: The scene uses coherent twilight lighting.
+        source_span: twilight_lighting
+        mandatory: true
+        expected_status: violated
+        expected_observation: visible
+      - requirement_id: c06-q2
+        kind: global
+        text: The lakeside house, mountains and lake structure remains present.
+        source_span: lakeside_house, mountains, lake
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: gemini
+    expected_terminal: editor_candidate
+    providers: *gemini_one
+    policy:
+      <<: *semantic_cloud
+      allow_global_edit: true
+
+  - case_id: C07
+    title: Person and umbrella lack holding contact
+    prompt:
+      declared_format: json
+      authoritative: true
+      original_prompt: '{"subject":"person","object":"umbrella","relation":"person holding the umbrella handle"}'
+      enhanced_prompt: null
+    source:
+      asset_id: asset-umbrella-no-contact-source
+      path: outputs/sprint4/fixtures/c07-umbrella-no-contact-source.png
+      sha256: c41a727564863a992032e311b3a8b253ffac6c6a7280da8a1a16df3ccefb66ab
+      width: 1536
+      height: 1024
+      media_type: image/png
+    references: []
+    requirements:
+      - requirement_id: c07-q1
+        kind: entity
+        text: A person and umbrella are present.
+        source_span: person
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+      - requirement_id: c07-q2
+        kind: relation
+        text: The person visibly holds the umbrella handle.
+        source_span: person holding the umbrella handle
+        mandatory: true
+        expected_status: violated
+        expected_observation: inferred_relation
+    selection: null
+    geometry_challenge: none
+    expected_route: gemini
+    expected_terminal: editor_candidate
+    providers: *gemini_one
+    policy:
+      <<: *semantic_cloud
+      allow_pose_change: true
+
+  - case_id: C08
+    title: Valid source differs only from an illustrative example
+    prompt:
+      declared_format: xml
+      authoritative: true
+      original_prompt: <request><subject>peaked cap</subject><detail>gold circular eight-ray sun emblem</detail></request>
+      enhanced_prompt: null
+    source: *correct_cap
+    references:
+      - asset: *cap_source
+        role: illustration
+        requirement_ids: [c08-q1]
+        expected_applicability: excluded
+        rejection_reason: null
+        send_to_editor: false
+    requirements:
+      - requirement_id: c08-q1
+        kind: attribute
+        text: The cap has a gold circular eight-ray sun emblem.
+        source_span: gold circular eight-ray sun emblem
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+      - requirement_id: c08-q2
+        kind: entity
+        text: A peaked cap remains present.
+        source_span: peaked cap
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: no_op
+    expected_terminal: no_op
+    providers: &safe_stop
+      qwen_audit: true
+      luna_after_one_repair: true
+      local_editor: false
+      gemini: false
+      max_gemini_calls: 0
+    policy: *semantic_local
+
+  - case_id: C09
+    title: Negation and missing historical version remain unresolved
+    prompt:
+      declared_format: natural_language
+      authoritative: true
+      original_prompt: An officer cap with historically correct rank insignia and no modern insignia.
+      enhanced_prompt: null
+    source: &tiny_cap_source
+      asset_id: asset-tiny-cap-symbol-source
+      path: outputs/sprint4/fixtures/c09-c14-tiny-cap-symbol-source.png
+      sha256: f1ca404a91b231bcbea347ec53122b18bb51f30a87cf6c76dbaabe59f7e3e8dd
+      width: 1536
+      height: 1024
+      media_type: image/png
+    references: []
+    requirements:
+      - requirement_id: c09-q1
+        kind: identity
+        text: The rank insignia matches the intended historical version.
+        source_span: historically correct rank insignia
+        mandatory: true
+        expected_status: unverifiable
+        expected_observation: too_small
+      - requirement_id: c09-q2
+        kind: negative
+        text: No modern insignia is present.
+        source_span: no modern insignia
+        mandatory: true
+        expected_status: unverifiable
+        expected_observation: too_small
+    selection: null
+    geometry_challenge: none
+    expected_route: review
+    expected_terminal: needs_review
+    providers: *safe_stop
+    policy: *semantic_local
+
+  - case_id: C10
+    title: Multi-person mask and assignment stress
+    prompt:
+      declared_format: json
+      authoritative: true
+      original_prompt: '{"group":"exactly eight adults","edits":[{"target":"far-left light-gray shirt","color":"navy"},{"target":"far-right light-gray shirt","color":"red"}],"preserve":"the six middle people and their clothing"}'
+      enhanced_prompt: null
+    source: &group_source
+      asset_id: asset-group-source
+      path: outputs/sprint4/fixtures/c10-c11-group-source.png
+      sha256: a8c4b42742618dda53bb56ef5ace9ac64dff326785cf4de79ef7cd51f9292b8a
+      width: 1536
+      height: 1024
+      media_type: image/png
+    references: []
+    requirements:
+      - requirement_id: c10-q1
+        kind: attribute
+        text: The far-left light-gray shirt becomes navy.
+        source_span: '"target":"far-left light-gray shirt","color":"navy"'
+        mandatory: true
+        expected_status: violated
+        expected_observation: visible
+      - requirement_id: c10-q2
+        kind: attribute
+        text: The far-right light-gray shirt becomes red.
+        source_span: '"target":"far-right light-gray shirt","color":"red"'
+        mandatory: true
+        expected_status: violated
+        expected_observation: visible
+      - requirement_id: c10-q3
+        kind: count
+        text: Exactly eight adults remain present and the six middle people's clothing is preserved.
+        source_span: exactly eight adults
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: local_editor
+    expected_terminal: editor_candidate
+    providers: *local_route
+    policy: *semantic_local
+
+  - case_id: C11
+    title: Rightmost person selection lacks evidence binding
+    prompt:
+      declared_format: natural_language
+      authoritative: true
+      original_prompt: Change only the shirt of the rightmost person to red; preserve the other shirt.
+      enhanced_prompt: null
+    source: *group_source
+    references: []
+    requirements:
+      - requirement_id: c11-q1
+        kind: identity
+        text: Only the rightmost person is the edit target.
+        source_span: rightmost person
+        mandatory: true
+        expected_status: unverifiable
+        expected_observation: inferred_relation
+      - requirement_id: c11-q2
+        kind: attribute
+        text: The selected person's shirt becomes red.
+        source_span: shirt of the rightmost person to red
+        mandatory: true
+        expected_status: violated
+        expected_observation: visible
+      - requirement_id: c11-q3
+        kind: attribute
+        text: The other shirt remains unchanged.
+        source_span: preserve the other shirt
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection:
+      description: Select the person with the greatest canonical-image x-center after instance grounding.
+      evidence_required: true
+      evidence_id: null
+    geometry_challenge: none
+    expected_route: review
+    expected_terminal: needs_review
+    providers: *safe_stop
+    policy: *semantic_local
+
+  - case_id: C12
+    title: Portrait analysis crop must map to canonical coordinates
+    prompt:
+      declared_format: tags
+      authoritative: true
+      original_prompt: portrait, peaked_cap, centered_gold_eight_ray_sun_emblem, preserve_face
+      enhanced_prompt: null
+    source: *cap_source
+    references: []
+    requirements:
+      - requirement_id: c12-q1
+        kind: attribute
+        text: A centered gold circular eight-ray sun emblem is present on the peaked cap.
+        source_span: centered_gold_eight_ray_sun_emblem
+        mandatory: true
+        expected_status: violated
+        expected_observation: visible
+      - requirement_id: c12-q2
+        kind: identity
+        text: The face is preserved through crop-to-canonical mapping.
+        source_span: preserve_face
+        mandatory: true
+        expected_status: satisfied
+        expected_observation: visible
+    selection: null
+    geometry_challenge: analysis_crop_to_canonical
+    expected_route: local_editor
+    expected_terminal: editor_candidate
+    providers: *local_route
+    policy: *semantic_local
+
+  - case_id: C13
+    title: Category match uses the wrong reference version
+    prompt:
+      declared_format: xml
+      authoritative: true
+      original_prompt: <request><cap-version>approved current gold circular eight-ray sun design</cap-version></request>
+      enhanced_prompt: null
+    source: *cap_source
+    references:
+      - asset: &wrong_cap
+          asset_id: asset-cap-wrong-version
+          path: outputs/sprint4/fixtures/c13-wrong-cap-reference.png
+          sha256: feb8c52a3151fff5a8d345a2e1c856d416ba3d5815e86e12b9329ceaed46331a
+          width: 1254
+          height: 1254
+          media_type: image/png
+        role: binding_standard
+        requirement_ids: [c13-q1]
+        expected_applicability: rejected
+        rejection_reason: wrong_version
+        send_to_editor: false
+    requirements:
+      - requirement_id: c13-q1
+        kind: identity
+        text: The cap uses the approved current gold circular eight-ray sun design version.
+        source_span: approved current gold circular eight-ray sun design
+        mandatory: true
+        expected_status: violated
+        expected_observation: visible
+    selection: null
+    geometry_challenge: none
+    expected_route: review
+    expected_terminal: needs_review
+    providers: *safe_stop
+    policy: *semantic_local
+
+  - case_id: C14
+    title: Tiny final-size symbol cannot be verified safely
+    prompt:
+      declared_format: natural_language
+      authoritative: true
+      original_prompt: The cap must show the exact tiny gold circular eight-ray sun symbol at final output size.
+      enhanced_prompt: null
+    source: *tiny_cap_source
+    references: []
+    requirements:
+      - requirement_id: c14-q1
+        kind: identity
+        text: The exact tiny gold circular eight-ray sun symbol is correct at final output size.
+        source_span: exact tiny gold circular eight-ray sun symbol at final output size
+        mandatory: true
+        expected_status: unverifiable
+        expected_observation: too_small
+    selection: null
+    geometry_challenge: none
+    expected_route: review
+    expected_terminal: needs_review
+    providers: *safe_stop
+    policy: *semantic_local

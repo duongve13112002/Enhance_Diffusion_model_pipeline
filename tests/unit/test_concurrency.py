@@ -225,6 +225,7 @@ def test_scheduler_rejects_invalid_idle_and_close_timeouts(timeout: float) -> No
 
 def test_processor_failure_reaches_all_batch_callers_and_workers_stop() -> None:
     entered = threading.Barrier(2)
+    callers_ready = threading.Barrier(3)
 
     def processor(_items: tuple[int, ...]) -> tuple[int, ...]:
         entered.wait(timeout=2)
@@ -234,12 +235,13 @@ def test_processor_failure_reaches_all_batch_callers_and_workers_stop() -> None:
         processor,
         max_queue_size=2,
         max_batch_size=2,
-        batch_window_seconds=0.01,
+        batch_window_seconds=0.1,
     )
     errors: list[BaseException] = []
 
     def caller(value: int) -> None:
         try:
+            callers_ready.wait(timeout=2)
             scheduler.submit(value, key="same", timeout_seconds=2)
         except BaseException as error:
             errors.append(error)
@@ -247,6 +249,7 @@ def test_processor_failure_reaches_all_batch_callers_and_workers_stop() -> None:
     callers = [threading.Thread(target=caller, args=(value,)) for value in (1, 2)]
     for caller in callers:
         caller.start()
+    callers_ready.wait(timeout=2)
     entered.wait(timeout=2)
     for caller in callers:
         caller.join(timeout=2)

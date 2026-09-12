@@ -22,11 +22,13 @@ Stop Qwen before loading SAM on the shared 8 GB GPU. The tested SAM profile uses
 
 ## Gemini development profile
 
-Gemini editing remains cloud-gated and does not justify keeping local GPU services resident. If a later measured profile requires it, Qwen can move the projector or model layers to CPU, but that is an explicit fallback rather than silent adaptation.
+Gemini editing remains cloud-gated and does not justify keeping local GPU services resident. The minimum two-call A/B run reached the provider concurrently but returned no image candidates and was not retried, so no Gemini capability was minted. If a later measured profile requires local Qwen at the same time, Qwen can move the projector or model layers to CPU, but that is an explicit fallback rather than silent adaptation.
 
 ## Fully local development profile
 
 The upstream generator releases its GPU allocation. Qwen uses CPU or releases/offloads its GPU allocation. SAM runs in an owned worker, then releases memory. Only then start/use the local editor under a compatible residency policy. Release its allocations before GPU verification when necessary.
+
+The tested SDXL FP16 editor reached 7,254 MiB of the reported 8,151 MiB board memory and returned to zero after each transient child. It formed one real two-request service micro-batch, but its raw candidates visibly changed the face and therefore do not establish naturalness or pixel-exact preservation. On this 8 GB profile, do not overlap SDXL residency with Qwen or SAM.
 
 A semaphore or queue alone does not prove concurrent execution or unload resident weights. Clearing a Python CUDA cache cannot free a different service process's allocations. Project-managed services require explicit lifecycle/placement controls; external services must report their own capabilities without the client claiming remote teardown. Stop only application-owned processes and never kill unrelated system processes.
 
@@ -38,7 +40,7 @@ Account for weights, activations, vision caches, text encoders, VAE, runtime buf
 
 Choose explicit configurable placement and precision; record effective settings and real memory measurements. Do not silently lower resolution or switch models after OOM. Custom resolution is an experimental profile with quality regression tests. CPU fallback must be explicit and bounded.
 
-The general scheduler supports a configurable one-worker profile on the 8GB machine and remains configurable for multiple devices in a future deployment. The currently described H200 target is one GPU, so its service concurrency must be measured rather than inferred from general multi-GPU support. One shared GPU still needs stage-level residency management. See [GPU execution](gpu-execution.md) and [CPU/GPU test plan](../tests/CPU_GPU_TEST_PLAN.md).
+The general scheduler supports a configurable one-worker profile on the 8GB machine and requires one worker per selected compatible GPU in future deployments. Qwen can instead use an explicitly validated backend sharding topology when one request/model needs multiple devices. The currently described H200 target is one GPU, so its service concurrency must be measured rather than inferred from general multi-GPU support. One shared GPU still needs stage-level residency management. See [GPU execution](gpu-execution.md) and [CPU/GPU test plan](../tests/CPU_GPU_TEST_PLAN.md).
 
 ## Migration to H200
 

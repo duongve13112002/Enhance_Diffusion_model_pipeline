@@ -44,6 +44,9 @@ class FakeSupervisor:
     def __init__(self, *_args: Any, **_kwargs: Any) -> None:
         self.running = False
         self.owned_pid: int | None = None
+        self.active_leases = 0
+        self.parallel_slots = 2
+        self.base_url = "http://127.0.0.1:8080/v1"
         self.stop_count = 0
         self.instances.append(self)
 
@@ -54,6 +57,15 @@ class FakeSupervisor:
 
     def __exit__(self, *_args: object) -> None:
         self.stop()
+
+    @contextmanager
+    def lease(self) -> Any:
+        self.active_leases += 1
+        try:
+            with self:
+                yield self
+        finally:
+            self.active_leases -= 1
 
     def stop(self) -> None:
         self.stop_count += 1
@@ -103,6 +115,8 @@ class ConcurrentFakeSupervisor:
         self.active_leases = 0
         self.running = False
         self.owned_pid: int | None = None
+        self.parallel_slots = 2
+        self.base_url = "http://127.0.0.1:8080/v1"
         self.launches = 0
         self.stops = 0
         self.instances.append(self)
@@ -178,6 +192,33 @@ class ConcurrentFakeClient:
         )
 
 
+class FakePool:
+    def __init__(self, supervisor: Any) -> None:
+        self.supervisors = (supervisor,)
+        self.closed = False
+
+    def lease(self) -> Any:
+        return self.supervisors[0].lease()
+
+    def stop(self) -> None:
+        assert all(item.active_leases == 0 for item in self.supervisors)
+        self.closed = True
+        for supervisor in self.supervisors:
+            supervisor.stop()
+
+
+class FakeManagedClientPool:
+    client_factory: ClassVar[Any] = lambda: FakeClient()
+
+    def __init__(self, _resolved: Any, *, pool: FakePool) -> None:
+        self.pool = pool
+
+    @contextmanager
+    def session(self) -> Any:
+        with self.pool.lease() as supervisor, FakeManagedClientPool.client_factory() as client:
+            yield SimpleNamespace(supervisor=supervisor, client=client)
+
+
 def _prepare(
     project_tmp: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -190,12 +231,14 @@ def _prepare(
     (image_dir / "fox.png").write_bytes(_png())
     (image_dir / "car.png").write_bytes(_png())
     FakeSupervisor.instances.clear()
-    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", FakeSupervisor)
-    monkeypatch.setattr(smoke_module, "managed_qwen_server_config", lambda _resolved: None)
+    supervisor = FakeSupervisor()
+    pool = FakePool(supervisor)
+    FakeManagedClientPool.client_factory = lambda: FakeClient(fail=fail)
+    monkeypatch.setattr(smoke_module, "managed_qwen_supervisor_pool", lambda _resolved: pool)
     monkeypatch.setattr(
         smoke_module,
-        "qwen_client_from_settings",
-        lambda _resolved: FakeClient(fail=fail),
+        "ManagedQwenClientPool",
+        FakeManagedClientPool,
     )
     monkeypatch.setattr(
         smoke_module,
@@ -262,16 +305,17 @@ def test_concurrency_smoke_proves_shared_leases_request_overlap_and_cleanup(
     (image_dir / "second.png").write_bytes(_png())
     ConcurrentFakeSupervisor.instances.clear()
     request_barrier = threading.Barrier(2)
-    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", ConcurrentFakeSupervisor)
+    pool = FakePool(ConcurrentFakeSupervisor())
+    FakeManagedClientPool.client_factory = lambda: ConcurrentFakeClient(request_barrier)
     monkeypatch.setattr(
         smoke_module,
-        "managed_qwen_server_config",
-        lambda _resolved: SimpleNamespace(parallel_slots=2),
+        "managed_qwen_supervisor_pool",
+        lambda _resolved: pool,
     )
     monkeypatch.setattr(
         smoke_module,
-        "qwen_client_from_settings",
-        lambda _resolved: ConcurrentFakeClient(request_barrier),
+        "ManagedQwenClientPool",
+        FakeManagedClientPool,
     )
     monkeypatch.setattr(
         smoke_module,
@@ -315,16 +359,19 @@ def test_concurrency_smoke_failure_aborts_waiters_and_stops_shared_server(
     (image_dir / "first.png").write_bytes(_png())
     (image_dir / "second.png").write_bytes(_png())
     ConcurrentFakeSupervisor.instances.clear()
-    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", ConcurrentFakeSupervisor)
-    monkeypatch.setattr(
-        smoke_module,
-        "managed_qwen_server_config",
-        lambda _resolved: SimpleNamespace(parallel_slots=2),
+    pool = FakePool(ConcurrentFakeSupervisor())
+    FakeManagedClientPool.client_factory = lambda: ConcurrentFakeClient(
+        threading.Barrier(2), fail=True
     )
     monkeypatch.setattr(
         smoke_module,
-        "qwen_client_from_settings",
-        lambda _resolved: ConcurrentFakeClient(threading.Barrier(2), fail=True),
+        "managed_qwen_supervisor_pool",
+        lambda _resolved: pool,
+    )
+    monkeypatch.setattr(
+        smoke_module,
+        "ManagedQwenClientPool",
+        FakeManagedClientPool,
     )
     monkeypatch.setattr(smoke_module, "_resource_sample", lambda _pid, _gpus: {})
 
@@ -382,16 +429,17 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
             self._barrier.abort()
 
     request_barrier = real_barrier(2)
-    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", DelayedStartupSupervisor)
+    pool = FakePool(DelayedStartupSupervisor())
+    FakeManagedClientPool.client_factory = lambda: ConcurrentFakeClient(request_barrier)
     monkeypatch.setattr(
         smoke_module,
-        "managed_qwen_server_config",
-        lambda _resolved: SimpleNamespace(parallel_slots=2),
+        "managed_qwen_supervisor_pool",
+        lambda _resolved: pool,
     )
     monkeypatch.setattr(
         smoke_module,
-        "qwen_client_from_settings",
-        lambda _resolved: ConcurrentFakeClient(request_barrier),
+        "ManagedQwenClientPool",
+        FakeManagedClientPool,
     )
     monkeypatch.setattr(smoke_module.threading, "Barrier", RecordingBarrier)
     monkeypatch.setattr(smoke_module, "_resource_sample", lambda _pid, _gpus: {})
@@ -564,6 +612,32 @@ def test_resource_helpers_parse_gpu_samples_and_current_process(
     )
     assert smoke_module._maximum_sample([{"rss": None}, {"rss": 10}, {"rss": 20}], "rss") == 20
     assert smoke_module._process_rss_bytes(os.getpid()) is not None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ctypes RSS concurrency regression")
+def test_process_rss_sampler_is_safe_across_concurrent_monitors() -> None:
+    barrier = threading.Barrier(9)
+    samples: list[int | None] = []
+    errors: list[BaseException] = []
+
+    def sample() -> None:
+        try:
+            barrier.wait(timeout=2)
+            samples.extend(smoke_module._process_rss_bytes(os.getpid()) for _ in range(25))
+        except BaseException as error:
+            errors.append(error)
+
+    workers = [threading.Thread(target=sample) for _ in range(8)]
+    for worker in workers:
+        worker.start()
+    barrier.wait(timeout=2)
+    for worker in workers:
+        worker.join(timeout=5)
+
+    assert not any(worker.is_alive() for worker in workers)
+    assert not errors
+    assert len(samples) == 200
+    assert all(isinstance(value, int) and value > 0 for value in samples)
 
 
 def test_resource_and_png_helpers_fail_closed(

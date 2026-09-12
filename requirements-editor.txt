@@ -1,0 +1,5 @@
+# Sprint 4 editor runtime and exact API-validation profile.
+# Install only after the platform-specific Torch profile has been selected.
+accelerate==1.15.0
+diffusers==0.40.0
+google-genai==2.23.0

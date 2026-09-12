@@ -1,6 +1,6 @@
 # Implementation Status
 
-At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are delivered. The overall project is `PLANNING`; Sprint 4 dual-editor/verification/correction-slice work is proposed but not implemented.
+At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are delivered. Sprint 4 dual-editor/verification/correction-slice implementation, authorized live checks, local acceptance and independent review are complete; the overall project is `READY TO RELEASE` before Git delivery and CI.
 
 | Milestone | Current status | Evidence required from implementation |
 |---|---|---|
@@ -8,9 +8,9 @@ At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 S
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
 | M2: Qwen local | done | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA, Windows/RTX 5070 live gates and Git delivery are complete. Extended planner quality failed and CI/Linux live evidence remain explicit external gaps. |
 | M3: SAM 3 Transformers | done | Contracts/runtime/services/concurrency/transient lifecycle, documentation, independent review, Windows live gates, Git delivery and Windows/Ubuntu CPU CI are complete. |
-| M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
-| M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
-| M6: Acceptance and delivery | not_started | Review, documents/dependencies, CPU/GPU evidence and actual Git delivery. |
+| M4: Gemini and local editing | done_with_external_limit | Both real adapters are implemented; SDXL live passes and Gemini's two-call provider run failed without candidates and was not retried. |
+| M5: End-to-end multi-domain flow | done_with_quality_limit | Production composition/API and CPU edit path pass; real C01-C14 planner flow truthfully stops at no-op/review because no edit plan passed the semantic gate. |
+| M6: Acceptance and delivery | in_progress | Local acceptance and independent review pass; manifest, Git delivery and fresh Windows/Ubuntu CI remain. |
 
 Documentation packaging status is reported separately in [HANDOFF_STATUS.md](../HANDOFF_STATUS.md). Do not change an implementation row to done because Markdown exists.
 
@@ -25,6 +25,14 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Evidence: repository/code/contract inspection and current official-documentation research recorded in N008. No dependency install, model download, secret access, provider call, image edit, GPU run or implementation code change occurred.
 - User follow-up approved SDXL Inpainting 0.1 as a concurrent service baseline, future-proof editor adapters, project-local acquisition/RTX testing and an expanded C01-C14 full-flow matrix. A GPT-5.6 Luna Codex subagent may simulate the VLM when Qwen is ineffective; its artifacts must remain labeled non-production replay evidence.
 - Current official documentation confirms Flash Lite Image supports 1K editing at a lower listed price than Flash Image, and confirms GPT-5.6 Luna accepts image input. No provider/model call occurred. Gemini model wording and the proposed six-call ceiling remain open before implementation.
+- The user confirmed Flash Lite Image as the default, disabled Flash Image without separate authorization and approved a hard six-call Gemini limit with no automatic retries. Sprint 4 moved to `IMPLEMENTING`; M4 and the scoped M5 slice are now `in_progress`.
+- Exact editor dependencies now resolve in the shared `.venv`; `pip check` passes and the Windows CUDA closure is recorded separately. The exact 18-file SDXL snapshot was anonymously acquired and hash-verified under the project root without loading a model or allocating VRAM.
+- Editor/compiler contracts, real Gemini and SDXL adapters, concurrent managed/external local service, deterministic/visual verification, result gate and reviewed one-round pipeline/replay are implemented. Focused CPU gates pass; live editor, Qwen-first C01-C14, conditional Luna, full-suite/review/CI and delivery gates remain active.
+- The exact SDXL runtime and a two-request managed-service micro-batch passed on Windows/RTX 5070 with transient child reaping and board memory return to zero. Visible face changes keep naturalness and pixel-exact preservation unqualified.
+- Qwen-first C01-C14 and two Luna passes produced no semantically complete edit plan. PM-approved C08/C09 safe flows terminated no-op/review without editor execution. The minimum two-call Gemini A/B run overlapped but returned no candidates; it used no retries and cannot mint capability evidence.
+- All offline/self-hosted GPU services must use every explicitly selected compatible GPU. Qwen supports replicated or backend-sharded topology; SAM/editor configurations require one worker per selected GPU and enough admission to use them. CPU multi-worker tests do not certify physical multi-GPU inference.
+- Full functional tests pass: 1018 passed, 3 platform skips and 85.03% branch-aware coverage. The threshold remained 85 with no coverage omit rule. Ruff check/format, Flake8, strict mypy across 61 source modules, compileall and `pip check` pass.
+- Independent release review found no P0/P1 blocker after bounded concurrency, ownership, replay/provenance and verification repairs. The final formatting-only changes retained a focused 10-test pass. A subsequent full local repeat was blocked during collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; clean CPU CI remains the final cross-platform gate.
 
 ## 2026-09-11 discovery update
 

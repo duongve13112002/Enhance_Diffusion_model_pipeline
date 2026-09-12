@@ -22,11 +22,11 @@ result.png                   only a justified no-op or accepted candidate
 manifest.json                status, timings, versions and evidence modes
 ```
 
-These are intended deliverables, not existing output from this handoff. Do not create fake result files for unexecuted stages or overwrite runs silently. Preserve run ID, stage ID and plan revisions.
+These are the production artifact classes. Sprint 4 implements raw editor candidates, technical/visual evidence, correction results and create-only live/evaluation reports; a particular run contains only stages that actually executed. Do not create fake result files for unexecuted stages or overwrite runs silently. Preserve run ID, stage ID and plan revisions.
 
 ## Replay and cache invalidation
 
-Replaying a reviewed plan may call the editor live, but the manifest must still label the planner as replayed. Manual corrections are not autonomous model success.
+Replaying a reviewed plan may call the editor live, but the manifest must still label the planner as replayed. Manual corrections are not autonomous model success. Production replay keys include the job ID, so a terminal result cannot be reused across jobs. Imported evaluation evidence must also match application-owned expectations for evidence source, planner provider/model and reviewer identity; artifact self-claims do not grant review authority.
 
 Cache keys include canonical pixels/preprocessing, original prompt, selections, reference bytes/revisions, policy, prompt templates, model/runtime/processor revisions, precision, geometry, relevant seed/settings and effective execution parameters. Source edits, reference changes and new plan/support invalidate dependent masks and approvals. Filenames are insufficient.
 

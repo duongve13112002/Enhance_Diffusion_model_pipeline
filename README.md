@@ -1,8 +1,8 @@
 # Generative Image Correction: Agent Handoff Repository
 
-Documentation release **0.10 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-12**.
+Documentation release **0.11 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-12**.
 
-This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit and Sprint 3 SAM 3 segmentation service. Sprint 3 adds strict mask/query contracts, edit-support geometry, a real Transformers adapter, provider-neutral managed/external transport, concurrent micro-batching, transient compute-process ownership and bounded live/parity commands. Ignored model/runtime files may be bootstrapped locally; credentials and private run artifacts are never committed. Embeddings, Gemini and the local editor remain future work.
+This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit and Sprint 3 SAM 3 segmentation service, plus the active Sprint 4 editor/verification/correction slice. Sprint 4 adds one provider-neutral editor contract, real Gemini Flash Lite and SDXL Inpainting adapters, managed/external editor transport, reviewed-plan support assembly, technical and visual verification, result gating, a concurrent correction API, and bounded C01-C14 evaluation. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed. Semantic embedding/retrieval remains a later milestone.
 
 ## Start here
 
@@ -58,6 +58,25 @@ image-correction-agent-repo/
     sam3_smoke.py
     sam3_worker.py
     sam3_worker_protocol.py
+    editor_contracts.py
+    edit_compiler.py
+    gemini_editor.py
+    local_editor.py
+    editor_service.py
+    editor_client.py
+    editor_process.py
+    editor_worker.py
+    editor_smoke.py
+    correction_pipeline.py
+    correction_api.py
+    correction_composition.py
+    support_assembly.py
+    technical_verifier.py
+    visual_verifier.py
+    visual_composition.py
+    result_gate.py
+    evaluation_cases.py
+    sprint4_evaluation.py
   .secrets/README.md
   docs/
     README.md
@@ -80,6 +99,7 @@ image-correction-agent-repo/
       N005-sprint1-dependency-verification.md
       N006-qwen35-2b-gguf-service-planning.md
       N007-sprint3-sam3-transformers-planning.md
+      N008-sprint4-editor-and-correction-planning.md
   contracts/
   prompts/
     vlm/
@@ -90,6 +110,7 @@ image-correction-agent-repo/
     linux-h200.yaml
     external-qwen.example.yaml
     external-sam3.example.yaml
+    external-editor.example.yaml
     artifacts/
   examples/
   tasks/
@@ -114,7 +135,7 @@ image-correction-agent-repo/
 |---|---|---|
 | Coding-agent environment | Implementation and lightweight tests | CPU-only, isolated virtual environment, small fixtures, no automatic paid calls or large downloads. |
 | User's development machine | Real integration and quality checks | RTX 5070 with an 8GB VRAM limit; incompatible heavy stages do not coexist, while each active service supports bounded concurrent work. |
-| Later server | Deployment validation and performance | One H200 is the current target; concurrency still requires measurement and future topology changes remain configuration-driven. |
+| Later server | Deployment validation and performance | One H200 is the current target; future multi-GPU deployments select all service GPUs through configuration and dynamically dispatch independent batches across them. |
 
 The supported operating-system matrix is Windows and Linux. CPU CI covers both; the current dev-GPU live target is Windows and the H200 deployment validation target is Linux unless later deployment details say otherwise.
 
@@ -135,7 +156,17 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | Acceptance and reporting | [Acceptance](tests/ACCEPTANCE.md), [CPU/GPU tests](tests/CPU_GPU_TEST_PLAN.md) |
 | Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
 
-## What changed in release 0.10
+## What changed in release 0.11
+
+Sprint 4 implements a shared editor gateway whose orchestration contract does not depend on SDXL, Gemini, or future Qwen Image Edit/FLUX.2-specific arguments. Gemini uses the exact `gemini-3.1-flash-lite-image` hosted model with a project-owned paid-call budget, zero retries and separate instruction-only versus soft-guide capabilities. The local path uses the exact SDXL Inpainting 0.1 Diffusers snapshot, native white-means-edit masks, transient process ownership, compatible micro-batching and provider-neutral HTTPS transport for externally deployed services.
+
+The correction slice now imports only context-validated, explicitly reviewed and frozen plans; assembles existing/host/placement/global support; binds references and preservation permissions; runs at most one edit; retains the raw candidate; performs deterministic technical checks and bounded Qwen/replay visual verification; and returns application-owned no-op, review, unsupported, failed, not-completed or passed-automated-check statuses. A pre-registered correction API accepts concurrent multipart requests without reconstructing trusted `SkipValidation` objects from untrusted JSON. Each execution ID is an atomic one-shot authorization: duplicate concurrent or later submissions are rejected, while distinct reviewed execution IDs may overlap.
+
+Real Windows/RTX 5070 evidence qualifies the SDXL runtime and a two-request service micro-batch while proving transient child teardown. Qwen-first C01-C14 evaluation exposed the intended quality boundary: every case received a response, but no plan covered the full trusted semantic ledger. The Luna simulation produced valid V06 shapes, but no edit route passed the hidden semantic gate after one answer-key-blind self-review; simulation remains non-production replay evidence. A minimum two-call Gemini A/B run reached the provider concurrently but returned two bounded failures without candidates and was not retried. Linux/H200 and physical multi-GPU evidence remain separate gates.
+
+All offline/self-hosted GPU services must use every explicitly selected compatible GPU. Qwen supports replica-per-GPU throughput and validated llama.cpp sharding modes; SAM and SDXL dynamically dispatch across one worker per selected GPU and micro-batch within each worker. CPU tests simulate multi-device overlap, but do not certify physical multi-GPU inference.
+
+### Previous release 0.10
 
 Sprint 3 implements SAM 3 image concept segmentation through the exact pinned `facebook/sam3` Transformers snapshot. It adds text, positive/negative box and combined prompts; original-canvas masks; conservative instance selection; host, placement, global and protected edit-support gates; shared/uncached feature parity; and a common bounded concurrency scheduler. Managed and arbitrary compatible external services use the same versioned multipart/JSON contract without shared filesystem paths or silent fallback.
 
@@ -155,12 +186,12 @@ The public application wire schema remains 0.5 and runtime prompt IDs remain V06
 
 Use Python 3.12 and the project `.venv`. Before creating/installing, set process `TEMP`, `TMP` and `PIP_CACHE_DIR` to `.tmp` and `.cache/pip` below the project root. Install `requirements-dev.txt`, then install the package with `.venv\Scripts\python.exe -m pip install --no-build-isolation -e .`; always invoke pip through the project interpreter. `requirements.lock` preserves the Sprint 2 foundation snapshot and intentionally does not absorb later CPU-CI-only pins such as NumPy. `requirements-sam3-windows-cu130.lock` records the tested extended Windows SAM runtime in the same compatible `.venv`. Ignored wheelhouses contain this machine's staged wheels and are not portable Linux evidence.
 
-Run the read-only checks with `.venv\Scripts\python.exe -m image_correction doctor --project-root . --config configs/dev.yaml`, verify already-present artifacts with the `qwen-bootstrap` and `sam3-bootstrap` commands, then run `.venv\Scripts\python.exe -m pytest`. `sam3-live-smoke`, `qwen-concurrency-smoke` and `python -m image_correction.sam3_parity` are explicit live gates whose image/output paths must remain below `runs/`. Add `--download` only for an explicitly permitted acquisition and `--use-hf-token` only when authentication is actually required. Linux uses `.venv/bin/python` with `configs/linux-h200.yaml`. See [scripts](scripts/README.md) and the [dependency policy](docs/dependencies-and-environments.md).
+Run the read-only checks with `.venv\Scripts\python.exe -m image_correction doctor --project-root . --config configs/dev.yaml`, verify already-present artifacts with the `qwen-bootstrap`, `sam3-bootstrap` and `editor-bootstrap` commands, then run `.venv\Scripts\python.exe -m pytest`. `sam3-live-smoke`, `qwen-concurrency-smoke`, `editor-live-smoke` and `python -m image_correction.sam3_parity` are explicit live gates whose image/output paths must remain below `runs/`. Gemini qualification is an application-injected reviewed request set rather than a generic CLI that could spend calls accidentally. Add `--download` only for an explicitly permitted acquisition and `--use-hf-token` only when authentication is actually required. Linux uses `.venv/bin/python` with `configs/linux-h200.yaml`. See [scripts](scripts/README.md) and the [dependency policy](docs/dependencies-and-environments.md).
 
 ## Remaining decisions
 
-Actual generator response details and output resolution, local editor checkpoint/runtime, embedding model, approved reference data and rights, edit permissions, Gemini budget and production performance targets still need confirmation when they block a later operation. Linux/H200 live validation also remains outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM directions, provider-neutral service contracts or the requirement for both editor backends.
+Actual generator response details, embedding model, approved production reference data and rights, per-deployment edit permissions and production performance targets still need confirmation when they block a later operation. Linux/H200, successful hosted Gemini output and physical multi-GPU validation also remain outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM/SDXL/Gemini directions, provider-neutral service contracts or the requirement for both editor backends.
 
 ## Evidence boundaries
 
-Release 0.10 validates the CPU foundation, bounded Windows/RTX 5070 Qwen gates and bounded Windows/RTX 5070 SAM functional/concurrency/lifecycle/parity gates described in the [Sprint 2](tests/SPRINT2_TEST_REPORT.md) and [Sprint 3](tests/SPRINT3_TEST_REPORT.md) reports. It does not validate complex-domain Qwen accuracy, Linux/H200 live behavior, embeddings, either editor, cloud editing, end-to-end correction quality or production throughput. See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md), [N007](docs/note/N007-sprint3-sam3-transformers-planning.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
+Release 0.11 validates the CPU foundation, bounded Windows/RTX 5070 Qwen and SAM gates, the SDXL runtime/micro-batch/lifecycle gates, and the current correction-contract suite. It also preserves failed Gemini and planner-quality evidence. It does not validate complex-domain Qwen accuracy, Linux/H200 live behavior, embeddings, successful hosted Gemini output, physical multi-GPU execution, autonomous end-to-end correction quality or production throughput. See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md), [N007](docs/note/N007-sprint3-sam3-transformers-planning.md), [N008](docs/note/N008-sprint4-editor-and-correction-planning.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).

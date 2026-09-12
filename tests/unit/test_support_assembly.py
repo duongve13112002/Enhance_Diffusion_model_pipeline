@@ -1,0 +1,938 @@
+"""CPU-only tests for reviewed-plan support assembly."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+from dataclasses import replace
+
+import pytest
+from PIL import Image
+
+import image_correction.support_assembly as assembly_module
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.contracts import CorrectionPolicy
+from image_correction.correction_composition import (
+    CorrectionEditorRoute,
+    ReviewedCorrectionComposer,
+    TechnicalVerificationProfile,
+    adapt_contract_editor,
+    adapt_external_sam_executor,
+)
+from image_correction.correction_pipeline import (
+    PipelineStage,
+    PipelineStatus,
+    SupportStatus,
+    _request_binding_problem,
+)
+from image_correction.editor_contracts import (
+    CancellationSupport,
+    CanvasMode,
+    CapabilityEvidenceBinding,
+    ConcurrencyMode,
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    IdempotencySupport,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskExecutionEvidence,
+    MaskTransport,
+    RawCandidateProvenance,
+    ReferenceSupport,
+    RegionSupportKind,
+)
+from image_correction.evaluation_replay import (
+    PlannerEvidenceSource,
+    ReviewedPlanProvenance,
+    ReviewedPlanReplay,
+    canonical_plan_sha256,
+)
+from image_correction.masking import encode_binary_mask, validate_mask_png
+from image_correction.references import (
+    BindingDecision,
+    BindingStrength,
+    ReferenceBinding,
+    ReferenceRole,
+)
+from image_correction.sam3_contracts import (
+    PixelBox,
+    SamCandidate,
+    SamProvenance,
+    SamQueryResult,
+    SamResponse,
+)
+from image_correction.support_assembly import (
+    CandidateApproval,
+    ReferenceImageEvidence,
+    SupportAssemblyEvidence,
+    SupportAssemblyRequest,
+    assemble_correction_pipeline_input,
+)
+from image_correction.verification_contracts import (
+    VerificationPayload,
+    VerificationProvenance,
+    VerificationReport,
+    VerificationValidationContext,
+)
+
+PROMPT = "Fix item"
+CONFIG_SHA = "c" * 64
+
+
+def _png(color: tuple[int, int, int] = (10, 20, 30)) -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(output, format="PNG")
+    return output.getvalue()
+
+
+SOURCE = _png()
+SOURCE_SHA = hashlib.sha256(SOURCE).hexdigest()
+
+
+def _mask(box: tuple[int, int, int, int]) -> bytes:
+    image = Image.new("L", (8, 8), 0)
+    image.paste(255, box)
+    return encode_binary_mask(image)
+
+
+def _policy(kind: str = "visible") -> CorrectionPolicy:
+    return CorrectionPolicy(
+        allow_global_edit=kind == "global",
+        placement_approval="approved_scope" if kind == "placement" else "review_required",
+        preservation_mode="semantic",
+    )
+
+
+def _reviewed_plan(
+    kind: str = "visible",
+    *,
+    selection: str = "one",
+    recommendation: str = "edit",
+    reference: bool = False,
+) -> ReviewedPlanReplay:
+    status = "satisfied" if recommendation == "unchanged" else "violated"
+    observation = "visible"
+    regions: list[dict[str, object]] = []
+    entities: list[dict[str, object]] = []
+    edits: list[dict[str, object]] = []
+    if recommendation == "edit":
+        if kind == "global":
+            regions = [
+                {
+                    "id": "r-global",
+                    "kind": "global",
+                    "target_entity_ids": [],
+                    "sam_text": None,
+                    "selection": None,
+                    "selector_box_xyxy_norm": None,
+                    "parent_region_id": None,
+                    "box_xyxy_norm": None,
+                    "purpose": "The approved whole canvas.",
+                }
+            ]
+            operation = "global"
+            target_ids: list[str] = []
+            region_ids = ["r-global"]
+        else:
+            visibility = "not_observed" if kind == "placement" else "visible"
+            entities = [
+                {
+                    "id": "e1",
+                    "description": "The target item.",
+                    "visibility": visibility,
+                    "box_xyxy_norm": None if kind == "placement" else [0.0, 0.0, 1.0, 1.0],
+                }
+            ]
+            operation = "add" if kind == "placement" else "attribute"
+            target_ids = ["e1"]
+            if kind == "placement":
+                regions = [
+                    {
+                        "id": "r-placement",
+                        "kind": "placement",
+                        "target_entity_ids": ["e1"],
+                        "sam_text": None,
+                        "selection": None,
+                        "selector_box_xyxy_norm": None,
+                        "parent_region_id": None,
+                        "box_xyxy_norm": [0.25, 0.25, 0.75, 0.75],
+                        "purpose": "Approved future footprint.",
+                    }
+                ]
+                region_ids = ["r-placement"]
+            else:
+                regions = [
+                    {
+                        "id": "r-host",
+                        "kind": "existing",
+                        "target_entity_ids": ["e1"],
+                        "sam_text": "target item",
+                        "selection": selection,
+                        "selector_box_xyxy_norm": None,
+                        "parent_region_id": None,
+                        "box_xyxy_norm": None,
+                        "purpose": "Ground the visible host.",
+                    }
+                ]
+                region_ids = ["r-host"]
+                if kind == "host":
+                    regions.append(
+                        {
+                            "id": "r-sub",
+                            "kind": "host_subregion",
+                            "target_entity_ids": ["e1"],
+                            "sam_text": None,
+                            "selection": None,
+                            "selector_box_xyxy_norm": None,
+                            "parent_region_id": "r-host",
+                            "box_xyxy_norm": [0.25, 0.25, 0.75, 0.75],
+                            "purpose": "Only the reviewed host subregion.",
+                        }
+                    )
+                    region_ids.append("r-sub")
+        edits = [
+            {
+                "id": "ed1",
+                "requirement_ids": ["q1"],
+                "operation": operation,
+                "target_entity_ids": target_ids,
+                "region_ids": region_ids,
+                "reference_ids": ["ref1"] if reference else [],
+                "change_instruction": "Apply only the reviewed correction.",
+                "preserve_content": ["Everything outside approved support."],
+            }
+        ]
+    payload = {
+        "schema_version": "0.5",
+        "stage": "audit_plan",
+        "requirements": [
+            {
+                "id": "q1",
+                "kind": "attribute",
+                "text": "Fix the target item.",
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": "Fix item",
+                },
+                "depends_on": [],
+                "status": status,
+                "evidence": "The trusted review recorded this state.",
+                "observation_type": observation,
+            }
+        ],
+        "entities": entities,
+        "knowledge_decisions": [],
+        "regions": regions,
+        "edits": edits,
+        "retrieval_requests": [],
+        "recommendation": recommendation,
+        "open_questions": ["Manual decision required."] if recommendation == "review" else [],
+        "coverage_notes": "The reviewed scope is complete.",
+    }
+    references = frozenset({"ref1"}) if reference else frozenset()
+    context = AuditPlanValidationContext(
+        original_prompt=PROMPT,
+        reference_ids=references,
+        reference_requirement_allowlist={"ref1": frozenset({"q1"})} if reference else {},
+        policy=_policy(kind),
+    )
+    plan = AuditPlan.validate_payload(payload, context=context)
+    plan_sha = canonical_plan_sha256(plan)
+    provenance = ReviewedPlanProvenance(
+        replay_id="replay-1",
+        plan_id="plan-1",
+        evidence_source=PlannerEvidenceSource.QWEN_LIVE,
+        planner_provider_id="qwen-local",
+        planner_model_id="qwen3.5-2b",
+        prompt_revision="V06",
+        prompt_sha256=hashlib.sha256(PROMPT.encode()).hexdigest(),
+        source_sha256=SOURCE_SHA,
+        config_sha256=CONFIG_SHA,
+        plan_sha256=plan_sha,
+        reviewed=True,
+        frozen=True,
+        reviewed_by="reviewer-1",
+    )
+    return ReviewedPlanReplay(plan=plan, provenance=provenance)
+
+
+def _capabilities(
+    mask: MaskTransport = MaskTransport.NATIVE_MASK,
+    references: ReferenceSupport = ReferenceSupport.NONE,
+) -> EditorCapabilities:
+    evidence = CapabilityEvidenceBinding(
+        evidence_id="evidence-1",
+        report_sha256="e" * 64,
+        backend_id="backend-1",
+        model_revision="model-revision-1",
+        runtime_revision="runtime-revision-1",
+    )
+    return EditorCapabilities(
+        capability_id="capability-1",
+        backend_id="backend-1",
+        provider_id="provider-1",
+        model_id="model-1",
+        model_revision="model-revision-1",
+        runtime_revision="runtime-revision-1",
+        mask_transport=mask,
+        reference_support=references,
+        max_reference_images=0 if references is ReferenceSupport.NONE else 4,
+        canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
+        cancellation=CancellationSupport.NONE,
+        idempotency=IdempotencySupport.NONE,
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        raw_candidate_output=True,
+        mask_execution_evidence=(
+            MaskExecutionEvidence(
+                binding=evidence,
+                convention="white pixels identify editable source pixels",
+                empty_full_partial_tested=True,
+                source_canvas_tested=True,
+            )
+            if mask is MaskTransport.NATIVE_MASK
+            else None
+        ),
+    )
+
+
+def _request(
+    kind: str = "visible",
+    *,
+    selection: str = "one",
+    recommendation: str = "edit",
+    reference: bool = False,
+    evidence: SupportAssemblyEvidence | None = None,
+    capabilities: EditorCapabilities | None = None,
+) -> SupportAssemblyRequest:
+    approvals = {
+        "approved_placement_region_ids": frozenset({"r-placement"})
+        if kind == "placement"
+        else frozenset(),
+        "approved_global_region_ids": frozenset({"r-global"}) if kind == "global" else frozenset(),
+    }
+    replay = _reviewed_plan(
+        kind, selection=selection, recommendation=recommendation, reference=reference
+    )
+    policy = _policy(kind)
+    active_evidence = evidence or SupportAssemblyEvidence(
+        evidence_id="support-evidence-1",
+        plan_sha256=replay.provenance.plan_sha256,
+        source_image_id="source-1",
+        source_sha256=replay.provenance.source_sha256,
+        config_sha256=replay.provenance.config_sha256,
+        policy_sha256=assembly_module._policy_sha256(policy),
+        reviewed_by=replay.provenance.reviewed_by,
+        reviewed=True,
+        frozen=True,
+        protected_evidence_complete=True,
+        **approvals,
+    )
+    return SupportAssemblyRequest(
+        job_id="job-1",
+        source_image_id="source-1",
+        source_bytes=SOURCE,
+        reviewed_plan=replay,
+        capabilities=capabilities or _capabilities(),
+        policy=policy,
+        evidence=active_evidence,
+        expected_sam_provenance=_sam_provenance(),
+        max_image_pixels=64,
+    )
+
+
+class SamExecutor:
+    def __init__(self, masks: tuple[bytes, ...], *, status: str = "detected") -> None:
+        self.masks = masks
+        self.status = status
+        self.calls = 0
+
+    def response_for(self, work_item):  # type: ignore[no-untyped-def]
+        candidates = []
+        for index, mask in enumerate(self.masks):
+            validated = validate_mask_png(mask, width=8, height=8)
+            candidates.append(
+                SamCandidate(
+                    candidate_id=f"candidate-{index + 1}",
+                    query_id=work_item.request.queries[0].query_id,
+                    score=0.9 - index * 0.1,
+                    box=PixelBox(**validated.box.model_dump()),
+                    area_pixels=validated.area_pixels,
+                    mask_png_base64=base64.b64encode(mask).decode(),
+                    mask_sha256=validated.sha256,
+                )
+            )
+        return SamResponse(
+            request_id=work_item.request.request_id,
+            image_id=work_item.request.image_id,
+            results=(
+                SamQueryResult(
+                    query_id=work_item.request.queries[0].query_id,
+                    status=self.status,
+                    candidates=tuple(candidates),
+                ),
+            ),
+            provenance=_sam_provenance(),
+        )
+
+    def segment(self, work_item, *, timeout_seconds: float):  # type: ignore[no-untyped-def]
+        assert 0 < timeout_seconds <= 120
+        self.calls += 1
+        return self.response_for(work_item)
+
+
+def _sam_provenance() -> SamProvenance:
+    return SamProvenance(
+        model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+        transformers_version="5.17.0",
+        device="cpu",
+        dtype="float32",
+    )
+
+
+def _approved(
+    request: SupportAssemblyRequest,
+    executor: SamExecutor,
+    candidate_id: str = "candidate-1",
+) -> SupportAssemblyRequest:
+    source = assembly_module._source_payload(request)
+    regions = tuple(
+        item for item in request.reviewed_plan.plan.regions if item.kind.value == "existing"
+    )
+    work_item = assembly_module._sam_work_item(request, source, regions)
+    response = executor.response_for(work_item)
+    assert request.evidence is not None
+    evidence = replace(
+        request.evidence,
+        accepted_candidates={
+            "r-host": CandidateApproval(
+                candidate_id=candidate_id,
+                sam_response_sha256=assembly_module._sam_response_sha256(response),
+            )
+        },
+    )
+    return replace(request, evidence=evidence)
+
+
+def test_visible_support_builds_exact_capability_and_plan_bound_request() -> None:
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    request = _approved(_request(), executor)
+    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+
+    assert work.support_status is SupportStatus.READY and executor.calls == 1
+    assert work.edit_request is not None and work.edit_request.native_mask is not None
+    assert work.edit_request.plan_sha256 == work.reviewed_plan.provenance.plan_sha256
+    assert work.edit_request.source.descriptor.sha256 == SOURCE_SHA
+    assert work.edit_request.capabilities == _capabilities()
+    assert work.edit_request.regions[0].support_kind is RegionSupportKind.VISIBLE
+    assert work.edit_request.native_mask.image.data == _mask((1, 1, 5, 6))
+    assert work.requirements[0].requirement_id == "q1"
+    assert work.preservation_goals[0].preservation_id.startswith("preserve-")
+    assert _request_binding_problem(work, work.edit_request) is None
+
+
+def test_host_subregion_intersects_parent_and_excludes_parent_from_union() -> None:
+    executor = SamExecutor((_mask((0, 0, 4, 8)),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request("host"), executor), sam_executor=executor
+    )
+
+    assert work.edit_request is not None and work.edit_request.native_mask is not None
+    support = validate_mask_png(work.edit_request.native_mask.image.data, width=8, height=8)
+    assert support.area_pixels == 8
+    assert work.edit_request.native_mask.region_ids == ("r-sub",)
+    assert [item.support_kind for item in work.edit_request.regions] == [
+        RegionSupportKind.VISIBLE,
+        RegionSupportKind.HOST_SUBREGION,
+    ]
+
+
+def test_disjoint_host_subregion_requires_review() -> None:
+    executor = SamExecutor((_mask((0, 0, 2, 8)),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request("host"), executor), sam_executor=executor
+    )
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.support_reason_code == "support_empty_host_intersection"
+    assert work.edit_request is None
+
+
+@pytest.mark.parametrize("kind,expected_area", [("placement", 16), ("global", 64)])
+def test_reviewed_placement_and_global_support_do_not_call_sam(
+    kind: str, expected_area: int
+) -> None:
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    work = assemble_correction_pipeline_input(_request(kind), sam_executor=executor)
+
+    assert executor.calls == 0 and work.edit_request is not None
+    assert work.edit_request.native_mask is not None
+    assert (
+        validate_mask_png(work.edit_request.native_mask.image.data, width=8, height=8).area_pixels
+        == expected_area
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,field",
+    [
+        ("placement", "approved_placement_region_ids"),
+        ("global", "approved_global_region_ids"),
+    ],
+)
+def test_placement_and_global_require_exact_support_evidence(kind: str, field: str) -> None:
+    request = _request(kind)
+    assert request.evidence is not None
+    work = assemble_correction_pipeline_input(
+        replace(request, evidence=replace(request.evidence, **{field: frozenset()}))
+    )
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.edit_request is None
+
+
+@pytest.mark.parametrize("recommendation", ["unchanged", "review"])
+def test_no_op_and_review_routes_never_call_sam_or_build_edit(recommendation: str) -> None:
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    work = assemble_correction_pipeline_input(
+        _request(recommendation=recommendation), sam_executor=executor
+    )
+
+    assert executor.calls == 0 and work.edit_request is None
+    assert work.support_status is (
+        SupportStatus.READY if recommendation == "unchanged" else SupportStatus.NEEDS_REVIEW
+    )
+
+
+def test_no_op_does_not_require_source_decode_capability_or_support_evidence() -> None:
+    malformed = b"not-an-image"
+    base = _request(recommendation="unchanged")
+    provenance = base.reviewed_plan.provenance.model_copy(
+        update={"source_sha256": hashlib.sha256(malformed).hexdigest()}
+    )
+    request = replace(
+        base,
+        source_bytes=malformed,
+        reviewed_plan=base.reviewed_plan.model_copy(update={"provenance": provenance}),
+        capabilities=None,
+        evidence=None,
+        expected_sam_provenance=None,
+    )
+    work = assemble_correction_pipeline_input(request)
+    assert work.support_status is SupportStatus.READY and work.edit_request is None
+
+
+def test_no_op_still_requires_the_reviewed_source_hash() -> None:
+    request = replace(_request(recommendation="unchanged"), source_bytes=b"different-source")
+    with pytest.raises(ValueError, match="source bytes"):
+        assemble_correction_pipeline_input(request)
+
+
+@pytest.mark.parametrize(
+    "masks,accepted,status",
+    [
+        ((), {}, SupportStatus.NEEDS_REVIEW),
+        ((_mask((0, 0, 3, 8)), _mask((5, 0, 8, 8))), {}, SupportStatus.NEEDS_REVIEW),
+        (
+            (_mask((0, 0, 3, 8)), _mask((5, 0, 8, 8))),
+            {"r-host": "candidate-2"},
+            SupportStatus.READY,
+        ),
+    ],
+)
+def test_empty_and_ambiguous_candidates_stop_until_explicit_selection(
+    masks: tuple[bytes, ...], accepted: dict[str, str], status: SupportStatus
+) -> None:
+    executor = SamExecutor(masks, status="not_detected" if not masks else "detected")
+    request = _request()
+    if accepted:
+        request = _approved(request, executor, next(iter(accepted.values())))
+    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    assert work.support_status is status
+
+
+def test_all_selection_unions_multiple_candidates() -> None:
+    executor = SamExecutor((_mask((0, 0, 2, 8)), _mask((6, 0, 8, 8))))
+    work = assemble_correction_pipeline_input(_request(selection="all"), sam_executor=executor)
+    assert work.edit_request is not None and work.edit_request.native_mask is not None
+    assert (
+        validate_mask_png(work.edit_request.native_mask.image.data, width=8, height=8).area_pixels
+        == 32
+    )
+
+
+def test_stale_evidence_stops_before_sam() -> None:
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = _request()
+    assert request.evidence is not None
+    request = replace(request, evidence=replace(request.evidence, plan_sha256="a" * 64))
+    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    assert work.support_reason_code == "support_evidence_stale"
+    assert executor.calls == 0
+
+
+@pytest.mark.parametrize("mutation", ["source_id", "policy"])
+def test_substituted_source_identity_or_policy_invalidates_evidence(mutation: str) -> None:
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = _request()
+    request = (
+        replace(request, source_image_id="different-source")
+        if mutation == "source_id"
+        else replace(request, policy=request.policy.model_copy(update={"allow_global_edit": True}))
+    )
+    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    assert work.support_reason_code == "support_evidence_stale"
+    assert executor.calls == 0
+
+
+def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> None:
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    request = _approved(_request(), executor)
+    wrong_provenance = _sam_provenance().model_copy(update={"device": "cuda"})
+    mismatch = assemble_correction_pipeline_input(
+        replace(request, expected_sam_provenance=wrong_provenance),
+        sam_executor=executor,
+    )
+    assert mismatch.support_reason_code == "sam_provenance_mismatch"
+
+    assert request.evidence is not None
+    bad_approval = CandidateApproval(candidate_id="candidate-1", sam_response_sha256="f" * 64)
+    wrong_hash = assemble_correction_pipeline_input(
+        replace(
+            request,
+            evidence=replace(
+                request.evidence,
+                accepted_candidates={"r-host": bad_approval},
+            ),
+        ),
+        sam_executor=executor,
+    )
+    assert wrong_hash.support_status is SupportStatus.NEEDS_REVIEW
+    assert wrong_hash.edit_request is None
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_deadline_and_cancellation_stop_before_sam(cancelled: bool) -> None:
+    executor = SamExecutor((_mask((1, 1, 5, 6)),))
+    request = _approved(_request(), executor)
+    request = replace(request, deadline_monotonic=5.0 if not cancelled else None)
+    work = assemble_correction_pipeline_input(
+        request,
+        sam_executor=executor,
+        cancel_requested=lambda: cancelled,
+        monotonic=lambda: 5.0,
+    )
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert executor.calls == 0
+
+
+def test_protected_overlap_stops_as_conflict() -> None:
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = _approved(_request(), executor)
+    assert request.evidence is not None
+    evidence = replace(request.evidence, protected_masks=(_mask((2, 2, 4, 4)),))
+    work = assemble_correction_pipeline_input(
+        replace(request, evidence=evidence),
+        sam_executor=executor,
+    )
+    assert work.support_status is SupportStatus.CONFLICT
+    assert work.support_reason_code == "protected_support_conflict"
+    assert work.edit_request is None
+
+
+def _reference_binding(decision: BindingDecision) -> ReferenceBinding:
+    reference = _png((80, 90, 100))
+    return ReferenceBinding(
+        binding_id="binding-1",
+        requirement_id="q1",
+        reference_asset_id="ref1",
+        reference_version_id="ref-version-1",
+        reference_sha256=hashlib.sha256(reference).hexdigest(),
+        reference_role=ReferenceRole.IDENTITY_REFERENCE,
+        binding_strength=BindingStrength.SHOULD_GUIDE,
+        decision=decision,
+        reason_codes=("accepted",),
+        matched_facts=("target identity",),
+        conflicting_facts=(),
+        unknown_facts=(),
+        allowed_transfers=frozenset({"identity geometry"})
+        if decision is BindingDecision.ACCEPTED
+        else frozenset(),
+        prohibited_transfers=frozenset({"background"}),
+        retrieval_scores={},
+    )
+
+
+@pytest.mark.parametrize(
+    "decision,expected",
+    [
+        (BindingDecision.REJECTED, SupportStatus.UNSUPPORTED),
+        (BindingDecision.NEEDS_REVIEW, SupportStatus.NEEDS_REVIEW),
+    ],
+)
+def test_reference_rights_gate_stops_before_sam(
+    decision: BindingDecision, expected: SupportStatus
+) -> None:
+    reference = _png((80, 90, 100))
+    evidence = SupportAssemblyEvidence(
+        evidence_id="placeholder",
+        plan_sha256="a" * 64,
+        source_image_id="source-1",
+        source_sha256=SOURCE_SHA,
+        config_sha256=CONFIG_SHA,
+        policy_sha256="b" * 64,
+        reviewed_by="reviewer-1",
+        reviewed=True,
+        frozen=True,
+        protected_evidence_complete=True,
+        reference_bindings=(_reference_binding(decision),),
+        reference_images={"ref1": ReferenceImageEvidence("ref1", "reference-image-1", reference)},
+    )
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = _request(
+        reference=True,
+        capabilities=_capabilities(references=ReferenceSupport.MULTIPLE),
+    )
+    assert request.evidence is not None
+    request = replace(
+        request,
+        evidence=replace(
+            request.evidence,
+            reference_bindings=evidence.reference_bindings,
+            reference_images=evidence.reference_images,
+        ),
+    )
+    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    assert work.support_status is expected and executor.calls == 0
+
+
+def test_accepted_reference_bytes_and_visual_guide_are_bound() -> None:
+    reference = _png((80, 90, 100))
+    capabilities = _capabilities(MaskTransport.VISUAL_HINT, ReferenceSupport.MULTIPLE)
+    executor = SamExecutor((_mask((1, 1, 7, 7)),))
+    request = _request(reference=True, capabilities=capabilities)
+    assert request.evidence is not None
+    request = replace(
+        request,
+        evidence=replace(
+            request.evidence,
+            reference_bindings=(_reference_binding(BindingDecision.ACCEPTED),),
+            reference_images={
+                "ref1": ReferenceImageEvidence("ref1", "reference-image-1", reference)
+            },
+        ),
+    )
+    request = _approved(request, executor)
+    work = assemble_correction_pipeline_input(
+        request,
+        sam_executor=executor,
+    )
+
+    assert work.edit_request is not None and work.edit_request.region_guide is not None
+    assert work.edit_request.native_mask is None
+    bound = work.edit_request.references[0]
+    assert bound.image.data == reference
+    assert bound.reference_id == "ref1"
+    assert bound.edit_ids == ("ed1",)
+    assert bound.allowed_transfers == ("identity geometry",)
+    assert "all properties not explicitly allowed" in bound.do_not_transfer
+
+
+def test_fixed_output_canvas_keeps_source_sized_visual_support() -> None:
+    capabilities = _capabilities(MaskTransport.VISUAL_HINT).model_copy(
+        update={"canvas_modes": frozenset({CanvasMode.FIXED_SIZE})}
+    )
+    executor = SamExecutor((_mask((1, 1, 7, 7)),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request(capabilities=capabilities), executor),
+        sam_executor=executor,
+    )
+
+    assert work.edit_request is not None and work.edit_request.region_guide is not None
+    assert work.edit_request.canvas.mode is CanvasMode.FIXED_SIZE
+    assert work.edit_request.region_guide.image.descriptor.size.width == 8
+    assert work.edit_request.region_guide.image.descriptor.size.height == 8
+
+
+def test_instruction_only_capability_keeps_reviewed_regions_without_sending_a_guide() -> None:
+    instruction_only = _capabilities(MaskTransport.NONE)
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request(capabilities=instruction_only), executor),
+        sam_executor=executor,
+    )
+    assert work.support_status is SupportStatus.READY
+    assert work.edit_request is not None
+    assert work.edit_request.selected_mask_transport is MaskTransport.NONE
+    assert work.edit_request.region_guide is None
+    assert work.edit_request.native_mask is None
+
+
+def test_source_hash_mismatch_is_rejected_before_sam() -> None:
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = replace(_approved(_request(), executor), source_bytes=_png((1, 1, 1)))
+    with pytest.raises(ValueError, match="source bytes"):
+        assemble_correction_pipeline_input(request, sam_executor=executor)
+    assert executor.calls == 0
+
+
+def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None:
+    sam = SamExecutor((_mask((1, 1, 5, 6)),))
+    assembly_request = _approved(_request(), sam)
+    calls: list[str] = []
+
+    def editor(request):  # type: ignore[no-untyped-def]
+        calls.append("editor")
+        with Image.open(io.BytesIO(request.source.data)) as opened:
+            candidate_image = opened.convert("RGB")
+        candidate_image.putpixel((2, 2), (90, 100, 110))
+        output = io.BytesIO()
+        candidate_image.save(output, format="PNG")
+        candidate_bytes = output.getvalue()
+        candidate_sha = hashlib.sha256(candidate_bytes).hexdigest()
+        candidate = ImagePayload(
+            descriptor=ImageDescriptor(
+                image_id="candidate-1",
+                role=ImageRole.CANDIDATE,
+                sha256=candidate_sha,
+                media_type=ImageMediaType.PNG,
+                size={"width": 8, "height": 8},
+                byte_count=len(candidate_bytes),
+            ),
+            data=candidate_bytes,
+        )
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=candidate,
+            provenance=RawCandidateProvenance(
+                provenance_id="candidate-provenance-1",
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                raw_candidate_image_id=candidate.descriptor.image_id,
+                raw_candidate_sha256=candidate_sha,
+                raw_candidate_byte_count=len(candidate_bytes),
+                raw_candidate_retained=True,
+            ),
+        )
+
+    def visual(request, result, technical):  # type: ignore[no-untyped-def]
+        calls.append("visual")
+        assert technical.outcome.value == "passed"
+        context = VerificationValidationContext(
+            requirements=tuple(
+                {
+                    "requirement_id": item.requirement_id,
+                    "mandatory": item.mandatory,
+                    "applicable": item.applicable,
+                }
+                for item in binding.work.requirements
+            ),
+            preservation_goals=tuple(
+                {
+                    "preservation_id": item.preservation_id,
+                    "mandatory": item.mandatory,
+                }
+                for item in binding.work.preservation_goals
+            ),
+        )
+        payload = VerificationPayload.validate_payload(
+            {
+                "schema_version": "0.5",
+                "stage": "verify",
+                "checks": [
+                    {
+                        "requirement_id": item.requirement_id,
+                        "status": "satisfied",
+                        "evidence": "The requested repair is visible.",
+                    }
+                    for item in binding.work.requirements
+                ],
+                "preservation_checks": [
+                    {
+                        "preservation_id": item.preservation_id,
+                        "status": "passed",
+                        "evidence": "The reviewed preservation goal remains satisfied.",
+                    }
+                    for item in binding.work.preservation_goals
+                ],
+                "new_issues": [],
+                "uncertainties": [],
+                "recommendation": "accept",
+            },
+            context=context,
+        )
+        assert result.candidate is not None
+        return VerificationReport(
+            payload=payload,
+            provenance=VerificationProvenance(
+                verifier_provider_id="independent-verifier",
+                verifier_model_id="verifier-model",
+                planner_provider_id="qwen-local",
+                planner_model_id="qwen3.5-2b",
+                evidence_source="live_service",
+                prompt_revision="V06",
+                prompt_sha256=assembly_request.reviewed_plan.provenance.prompt_sha256,
+                source_sha256=request.source.descriptor.sha256,
+                candidate_sha256=result.candidate.descriptor.sha256,
+            ),
+        )
+
+    capability = _capabilities()
+    route = CorrectionEditorRoute(
+        capabilities=capability,
+        editor=adapt_contract_editor(editor),
+        technical_profile=TechnicalVerificationProfile(
+            max_candidate_bytes=1024 * 1024,
+            max_image_pixels=64,
+        ),
+        visual_verifier=visual,
+        cancel_and_cleanup=lambda: calls.append("cleanup"),
+    )
+    binding = ReviewedCorrectionComposer(
+        route_resolver=lambda requested: route if requested == capability else None,
+        sam_executor=sam,
+    ).compose("execution-1", assembly_request)
+
+    result = binding.runner(binding.work)
+
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert result.terminal_stage is PipelineStage.RESULT_GATE
+    assert calls == ["editor", "visual"]
+    assert result.technical_report is not None
+    assert result.visual_report is not None
+
+
+def test_composer_missing_route_stops_before_any_editor_call() -> None:
+    sam = SamExecutor((_mask((1, 1, 5, 6)),))
+    binding = ReviewedCorrectionComposer(
+        route_resolver=lambda _capabilities: None,
+        sam_executor=sam,
+    ).compose("execution-no-route", _approved(_request(), sam))
+
+    result = binding.runner(binding.work)
+
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == ("editor_route_unavailable",)
+    assert binding.work.edit_request is None
+
+
+def test_external_sam_adapter_applies_the_assembly_remaining_timeout() -> None:
+    seen: list[float] = []
+
+    def segment(work_item):  # type: ignore[no-untyped-def]
+        seen.append(work_item.request.timeout_seconds)
+        return SamExecutor((_mask((1, 1, 5, 6)),)).response_for(work_item)
+
+    request = _request()
+    source = assembly_module._source_payload(request)
+    existing = tuple(request.reviewed_plan.plan.regions)
+    work_item = assembly_module._sam_work_item(request, source, existing)
+
+    adapt_external_sam_executor(segment).segment(work_item, timeout_seconds=2.5)
+
+    assert seen == [2.5]

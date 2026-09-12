@@ -12,6 +12,7 @@ import struct
 import subprocess
 import threading
 import time
+from contextlib import nullcontext
 from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,18 +31,35 @@ from image_correction.contracts import CorrectionPolicy, CorrectionRequest, Imag
 from image_correction.paths import resolve_project_path
 from image_correction.qwen_client import (
     LocalImageAttachment,
+    ManagedQwenClientPool,
     QwenClientError,
-    qwen_client_from_settings,
 )
 from image_correction.qwen_service import (
-    QwenServerSupervisor,
-    managed_qwen_server_config,
+    QwenSupervisorPool,
+    managed_qwen_supervisor_pool,
 )
 from image_correction.vlm_prompts import (
     ImageManifestEntry,
     RenderedVlmPrompt,
     VlmPromptRenderer,
 )
+
+
+class _WindowsProcessMemoryCounters(ctypes.Structure):
+    """Stable ctypes identity shared by concurrent Windows resource samplers."""
+
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("PageFaultCount", wintypes.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
 
 
 class QwenLiveSmokeError(RuntimeError):
@@ -159,10 +177,11 @@ def run_qwen_concurrency_smoke(
         _image_attachment(resolved, first_image, "concurrency-image-1"),
         _image_attachment(resolved, second_image, "concurrency-image-2"),
     )
-    server_config = managed_qwen_server_config(resolved)
-    if server_config.parallel_slots < 2:
+    pool = managed_qwen_supervisor_pool(resolved)
+    clients = ManagedQwenClientPool(resolved, pool=pool)
+    parallel_slots = min(item.parallel_slots for item in pool.supervisors)
+    if parallel_slots < 2:
         raise QwenLiveSmokeError("concurrency smoke requires at least two Qwen parallel slots")
-    supervisor = QwenServerSupervisor(resolved.project_paths, server_config)
     startup_wait, request_wait, join_wait = _concurrency_timeout_bounds(resolved.settings.vision)
     lease_barrier = threading.Barrier(3)
     request_gate = threading.Event()
@@ -178,20 +197,19 @@ def run_qwen_concurrency_smoke(
     def invoke(index: int, attachment: LocalImageAttachment) -> None:
         owner_run_id = f"qwen-concurrency-smoke-{index + 1}"
         try:
-            with supervisor.lease():
+            with clients.session() as session:
                 lease_barrier.wait(timeout=startup_wait)
                 if not request_gate.wait(timeout=request_wait):
                     raise QwenLiveSmokeError("Qwen concurrency request gate did not open")
                 started = time.perf_counter()
                 prompt = _concurrency_prompt(attachment.manifest)
-                with qwen_client_from_settings(resolved) as client:
-                    validated = client.request_validated(
-                        prompt=prompt,
-                        images=(attachment,),
-                        owner_run_id=owner_run_id,
-                        validator=QwenConcurrencyObservation.model_validate,
-                        expected_schema=QwenConcurrencyObservation.model_json_schema(),
-                    )
+                validated = session.client.request_validated(
+                    prompt=prompt,
+                    images=(attachment,),
+                    owner_run_id=owner_run_id,
+                    validator=QwenConcurrencyObservation.model_validate,
+                    expected_schema=QwenConcurrencyObservation.model_json_schema(),
+                )
                 ended = time.perf_counter()
                 raw = tuple(
                     {
@@ -226,10 +244,14 @@ def run_qwen_concurrency_smoke(
         lease_barrier.wait(timeout=startup_wait)
         pair_started = time.perf_counter()
         startup_to_both_leases_seconds = pair_started - startup_started
-        max_active_leases = supervisor.active_leases
-        server_pid_observed = supervisor.owned_pid is not None
+        max_active_leases = sum(item.active_leases for item in pool.supervisors)
+        selected_pids = [item.owned_pid for item in pool.supervisors if item.owned_pid is not None]
+        server_pid_observed = bool(selected_pids)
         resource_samples.append(
-            _resource_sample(supervisor.owned_pid, resolved.settings.execution.gpu_ids)
+            _resource_sample(
+                selected_pids[0] if selected_pids else None,
+                resolved.settings.execution.gpu_ids,
+            )
         )
         request_gate.set()
         for caller in callers:
@@ -247,7 +269,7 @@ def run_qwen_concurrency_smoke(
         request_gate.set()
         for caller in callers:
             caller.join(timeout=join_wait)
-        _stop_qwen_supervisor(supervisor)
+        _stop_qwen_pool(pool)
         resource_samples.append(_resource_sample(None, resolved.settings.execution.gpu_ids))
         _write_new_evidence(
             output / "qwen-concurrency-smoke-failure.json",
@@ -256,10 +278,10 @@ def run_qwen_concurrency_smoke(
                 "test": "qwen_concurrency",
                 "passed": False,
                 "error_type": type(error).__name__,
-                "parallel_slots": server_config.parallel_slots,
+                "parallel_slots": parallel_slots,
                 "max_active_leases": max_active_leases,
                 "startup_to_both_leases_seconds": startup_to_both_leases_seconds,
-                "service_stopped": not supervisor.running,
+                "service_stopped": _pool_stopped(pool),
                 "resource_samples": resource_samples,
                 "cloud_called": False,
                 "credential_loaded": False,
@@ -269,18 +291,18 @@ def run_qwen_concurrency_smoke(
             raise
         raise QwenLiveSmokeError("Qwen concurrency smoke failed") from error
     finally:
-        _stop_qwen_supervisor(supervisor)
+        _stop_qwen_pool(pool)
 
     completed = tuple(item for item in results if item is not None)
     first, second = completed
     concurrent_wall_seconds = max(first.ended, second.ended) - pair_started
     overlap_seconds = max(0.0, min(first.ended, second.ended) - max(first.started, second.started))
-    service_stopped = not supervisor.running
+    service_stopped = _pool_stopped(pool)
     resource_samples.append(_resource_sample(None, resolved.settings.execution.gpu_ids))
     duration_sum = sum(item.ended - item.started for item in completed)
     request_overlap_observed = overlap_seconds > 0
     passed = (
-        server_config.parallel_slots >= 2
+        parallel_slots >= 2
         and max_active_leases >= 2
         and request_overlap_observed
         and all(item.bound for item in completed)
@@ -291,7 +313,7 @@ def run_qwen_concurrency_smoke(
         "test": "qwen_concurrency",
         "passed": passed,
         "profile": resolved.settings.profile,
-        "parallel_slots": server_config.parallel_slots,
+        "parallel_slots": parallel_slots,
         "server_pid_observed": server_pid_observed,
         "max_active_leases": max_active_leases,
         "startup_to_both_leases_seconds": round(startup_to_both_leases_seconds or 0.0, 6),
@@ -329,7 +351,7 @@ def run_qwen_concurrency_smoke(
         passed=passed,
         overlap_seconds=overlap_seconds,
         concurrent_wall_seconds=concurrent_wall_seconds,
-        parallel_slots=server_config.parallel_slots,
+        parallel_slots=parallel_slots,
         service_stopped=service_stopped,
     )
 
@@ -355,10 +377,8 @@ def run_qwen_image_dependence_smoke(
         _image_attachment(resolved, fox_image, "smoke-fox"),
         _image_attachment(resolved, car_image, "smoke-car"),
     )
-    supervisor = QwenServerSupervisor(
-        resolved.project_paths,
-        managed_qwen_server_config(resolved),
-    )
+    pool = managed_qwen_supervisor_pool(resolved)
+    clients = ManagedQwenClientPool(resolved, pool=pool)
     observations: list[VisionSmokeObservation] = []
     raw_responses: list[dict[str, object]] = []
     inference_seconds: list[float] = []
@@ -369,41 +389,40 @@ def run_qwen_image_dependence_smoke(
     startup_seconds = 0.0
     service_pid: int | None = None
     try:
-        with supervisor:
+        with clients.session() as session:
             startup_seconds = time.monotonic() - startup_started
-            service_pid = supervisor.owned_pid
+            service_pid = session.supervisor.owned_pid
             resource_samples.append(
                 _resource_sample(service_pid, resolved.settings.execution.gpu_ids)
             )
-            with qwen_client_from_settings(resolved) as client:
-                for index, attachment in enumerate(attachments, start=1):
-                    prompt = _smoke_prompt(attachment.manifest)
-                    started = time.monotonic()
-                    result = client.request_validated(
-                        prompt=prompt,
-                        images=(attachment,),
-                        owner_run_id=f"qwen-smoke-{index}",
-                        validator=VisionSmokeObservation.model_validate,
-                        expected_schema=VisionSmokeObservation.model_json_schema(),
-                    )
-                    inference_seconds.append(time.monotonic() - started)
-                    observations.append(result.value)
-                    resource_samples.append(
-                        _resource_sample(service_pid, resolved.settings.execution.gpu_ids)
-                    )
-                    raw_responses.extend(
-                        {
-                            "stage": item.stage,
-                            "sha256": item.sha256,
-                            "utf8_bytes": item.utf8_bytes,
-                            "model": item.model,
-                            "finish_reason": item.finish_reason,
-                            "content": item.content,
-                        }
-                        for item in result.raw_responses
-                    )
+            for index, attachment in enumerate(attachments, start=1):
+                prompt = _smoke_prompt(attachment.manifest)
+                started = time.monotonic()
+                result = session.client.request_validated(
+                    prompt=prompt,
+                    images=(attachment,),
+                    owner_run_id=f"qwen-smoke-{index}",
+                    validator=VisionSmokeObservation.model_validate,
+                    expected_schema=VisionSmokeObservation.model_json_schema(),
+                )
+                inference_seconds.append(time.monotonic() - started)
+                observations.append(result.value)
+                resource_samples.append(
+                    _resource_sample(service_pid, resolved.settings.execution.gpu_ids)
+                )
+                raw_responses.extend(
+                    {
+                        "stage": item.stage,
+                        "sha256": item.sha256,
+                        "utf8_bytes": item.utf8_bytes,
+                        "model": item.model,
+                        "finish_reason": item.finish_reason,
+                        "content": item.content,
+                    }
+                    for item in result.raw_responses
+                )
     except QwenClientError as error:
-        supervisor.stop()
+        _stop_qwen_pool(pool)
         _write_new_evidence(
             output / "qwen-image-dependence-failure.json",
             {
@@ -411,7 +430,7 @@ def run_qwen_image_dependence_smoke(
                 "test": "qwen_image_dependence",
                 "passed": False,
                 "error_code": error.code,
-                "service_stopped": not supervisor.running,
+                "service_stopped": _pool_stopped(pool),
                 "responses": [
                     {
                         "stage": item.stage,
@@ -429,9 +448,9 @@ def run_qwen_image_dependence_smoke(
         )
         raise QwenLiveSmokeError(f"Qwen live inference failed: {error.code}") from error
     finally:
-        supervisor.stop()
+        _stop_qwen_pool(pool)
 
-    service_stopped = not supervisor.running
+    service_stopped = _pool_stopped(pool)
     resource_samples.append(_resource_sample(service_pid, resolved.settings.execution.gpu_ids))
     result_tuple = (observations[0], observations[1])
     timing_tuple = (inference_seconds[0], inference_seconds[1])
@@ -522,23 +541,21 @@ def run_qwen_audit_smoke(
             "fixture_id": "sprint2-fox",
         },
     )
-    supervisor = QwenServerSupervisor(
-        resolved.project_paths,
-        managed_qwen_server_config(resolved),
-    )
+    pool = managed_qwen_supervisor_pool(resolved)
+    clients = ManagedQwenClientPool(resolved, pool=pool)
     samples = [_resource_sample(None, execution.gpu_ids)]
-    audit = QwenAuditService(
-        paths=resolved.project_paths,
-        renderer=VlmPromptRenderer(resolved.project_paths.root),
-        client_context=lambda: qwen_client_from_settings(resolved),
-    )
     try:
-        with supervisor:
-            samples.append(_resource_sample(supervisor.owned_pid, execution.gpu_ids))
+        with clients.session() as session:
+            audit = QwenAuditService(
+                paths=resolved.project_paths,
+                renderer=VlmPromptRenderer(resolved.project_paths.root),
+                client_context=lambda: nullcontext(session.client),
+            )
+            samples.append(_resource_sample(session.supervisor.owned_pid, execution.gpu_ids))
             result = audit.audit(AuditInvocation(request=request, source_image=source))
-            samples.append(_resource_sample(supervisor.owned_pid, execution.gpu_ids))
+            samples.append(_resource_sample(session.supervisor.owned_pid, execution.gpu_ids))
     except AuditExecutionError as error:
-        supervisor.stop()
+        _stop_qwen_pool(pool)
         _write_new_evidence(
             output / "qwen-audit-smoke-failure.json",
             {
@@ -547,27 +564,27 @@ def run_qwen_audit_smoke(
                 "passed": False,
                 "error_code": error.code,
                 "raw_response_artifact_count": len(error.artifacts),
-                "service_stopped": not supervisor.running,
+                "service_stopped": _pool_stopped(pool),
             },
         )
         raise QwenLiveSmokeError(f"Qwen audit smoke failed: {error.code}") from error
     finally:
-        supervisor.stop()
-    samples.append(_resource_sample(supervisor.owned_pid, execution.gpu_ids))
+        _stop_qwen_pool(pool)
+    samples.append(_resource_sample(None, execution.gpu_ids))
     passed = (
         result.plan.recommendation is Recommendation.UNCHANGED
         and not result.plan.edits
         and not result.plan.regions
         and not result.plan.open_questions
         and not result.plan.retrieval_requests
-        and not supervisor.running
+        and _pool_stopped(pool)
     )
     evidence = {
         "evidence_type": "gpu_live",
         "test": "qwen_audit_plan",
         "passed": passed,
         "profile": resolved.settings.profile,
-        "service_stopped": not supervisor.running,
+        "service_stopped": _pool_stopped(pool),
         "plan": result.plan.model_dump(mode="json"),
         "prompt_templates": [
             {
@@ -601,7 +618,7 @@ def run_qwen_audit_smoke(
         passed=passed,
         recommendation=result.plan.recommendation.value,
         requirement_count=len(result.plan.requirements),
-        service_stopped=not supervisor.running,
+        service_stopped=_pool_stopped(pool),
     )
 
 
@@ -678,11 +695,15 @@ def _concurrency_prompt(image: ImageManifestEntry) -> RenderedVlmPrompt:
     )
 
 
-def _stop_qwen_supervisor(supervisor: QwenServerSupervisor) -> None:
-    """Stop only when all shared leases have released their owned server."""
+def _stop_qwen_pool(pool: QwenSupervisorPool) -> None:
+    """Close the managed pool only after every admitted lease has released."""
 
-    if supervisor.active_leases == 0:
-        supervisor.stop()
+    if all(supervisor.active_leases == 0 for supervisor in pool.supervisors):
+        pool.stop()
+
+
+def _pool_stopped(pool: QwenSupervisorPool) -> bool:
+    return all(not supervisor.running for supervisor in pool.supervisors)
 
 
 def _write_new_evidence(path: Path, payload: dict[str, object]) -> None:
@@ -722,20 +743,6 @@ def _process_rss_bytes(pid: int | None) -> int | None:
     if os.name != "nt":
         return None
 
-    class ProcessMemoryCounters(ctypes.Structure):
-        _fields_ = [
-            ("cb", wintypes.DWORD),
-            ("PageFaultCount", wintypes.DWORD),
-            ("PeakWorkingSetSize", ctypes.c_size_t),
-            ("WorkingSetSize", ctypes.c_size_t),
-            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
-            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
-            ("PagefileUsage", ctypes.c_size_t),
-            ("PeakPagefileUsage", ctypes.c_size_t),
-        ]
-
     windows_loader = getattr(ctypes, "windll", None)
     if windows_loader is None:
         return None
@@ -749,7 +756,7 @@ def _process_rss_bytes(pid: int | None) -> int | None:
         open_process.restype = wintypes.HANDLE
         get_process_memory_info.argtypes = (
             wintypes.HANDLE,
-            ctypes.POINTER(ProcessMemoryCounters),
+            ctypes.POINTER(_WindowsProcessMemoryCounters),
             wintypes.DWORD,
         )
         get_process_memory_info.restype = wintypes.BOOL
@@ -760,7 +767,7 @@ def _process_rss_bytes(pid: int | None) -> int | None:
     handle = open_process(0x0400 | 0x0010, False, pid)
     if not handle:
         return None
-    counters = ProcessMemoryCounters()
+    counters = _WindowsProcessMemoryCounters()
     counters.cb = ctypes.sizeof(counters)
     try:
         if not get_process_memory_info(

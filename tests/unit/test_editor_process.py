@@ -1,0 +1,228 @@
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from test_local_editor import backend_config, make_request
+
+from image_correction.concurrency import ServiceDeadlineError
+from image_correction.editor_process import (
+    EditorProcessAdapter,
+    EditorProcessConfig,
+    project_editor_environment,
+)
+from image_correction.editor_worker_protocol import (
+    EditorWorkerProtocolError,
+    minimum_result_frame_bytes,
+)
+from image_correction.local_editor import EditorWorkItem, LocalEditorError
+
+_FIXTURE_PROGRAM = r"""
+import sys
+import time
+from image_correction.editor_contracts import EditorResult, EditorResultStatus
+from image_correction.editor_worker_protocol import (
+    envelope,
+    parse_requests,
+    read_frame,
+    result_payload,
+    write_frame,
+)
+mode = sys.argv[1]
+generation = int(sys.argv[2])
+limit = 1048576
+if mode == 'crash':
+    raise SystemExit(3)
+if mode == 'malformed':
+    sys.stdout.buffer.write(b'\x00\x00\x00\x02[]')
+    raise SystemExit(0)
+if mode == 'hang':
+    time.sleep(10)
+    raise SystemExit(0)
+payload = read_frame(sys.stdin.buffer, limit)
+requests = parse_requests(
+    payload,
+    generation,
+    max_image_bytes=1000000,
+    max_request_body_bytes=2000000,
+)
+if mode == 'oom':
+    error = envelope(generation, 'error', code='out_of_memory')
+    write_frame(sys.stdout.buffer, error, limit)
+    raise SystemExit(1)
+results = [
+    EditorResult(
+        request_id=item.request_id,
+        capability_id=item.capabilities.capability_id,
+        status=EditorResultStatus.FAILED,
+        reason_codes=('fixture_result',),
+    )
+    for item in requests
+]
+write_frame(sys.stdout.buffer, result_payload(results, generation), limit)
+"""
+
+
+class FixtureProcess(EditorProcessAdapter):
+    def __init__(self, root: Path, mode: str = "normal") -> None:
+        super().__init__(
+            EditorProcessConfig(
+                project_root=root,
+                backend=backend_config(root, max_output_bytes=100_000),
+                max_image_bytes=1_000_000,
+                max_request_body_bytes=2_000_000,
+                max_frame_bytes=1_048_576,
+                max_output_bytes=100_000,
+                max_batch_size=2,
+                request_timeout_seconds=1.0,
+                shutdown_seconds=0.1,
+                kill_seconds=0.5,
+                cpu_threads=1,
+            )
+        )
+        self.mode = mode
+        self.children: list[subprocess.Popen[bytes]] = []
+
+    def _command(self, generation: int) -> list[str]:
+        executable = (
+            self.config.project_root
+            / ".venv"
+            / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+        )
+        return [str(executable), "-c", _FIXTURE_PROGRAM, self.mode, str(generation)]
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        process = super()._start()
+        self.children.append(process)
+        return process
+
+
+def work(index: int = 1, *, deadline: float | None = None) -> EditorWorkItem:
+    return EditorWorkItem(make_request(f"request-{index}"), deadline)
+
+
+def assert_reaped(adapter: FixtureProcess) -> None:
+    snapshot = adapter.snapshot()
+    assert not snapshot.compute_child_alive and snapshot.compute_child_reaped
+    assert snapshot.cleanup_verified and snapshot.healthy
+    assert not snapshot.io_worker_alive
+    assert snapshot.generations_reaped == snapshot.generation
+    assert all(child.poll() is not None for child in adapter.children)
+
+
+def test_transient_process_reaps_each_generation_and_recovers(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root)
+    try:
+        assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
+        assert_reaped(adapter)
+        adapter.edit_batch((work(2),))
+        assert_reaped(adapter)
+        assert adapter.snapshot().generation == 2
+        assert adapter.children[0].pid != adapter.children[1].pid
+    finally:
+        adapter.unload()
+
+
+def test_process_config_reserves_entire_base64_result_batch(project_root: Path) -> None:
+    output_bound = 100_000
+    batch_size = 2
+    required = minimum_result_frame_bytes(
+        max_output_bytes=output_bound,
+        max_batch_size=batch_size,
+    )
+    values = {
+        "project_root": project_root,
+        "backend": backend_config(project_root, max_output_bytes=output_bound),
+        "max_image_bytes": 1_000_000,
+        "max_request_body_bytes": 2_000_000,
+        "max_output_bytes": output_bound,
+        "max_batch_size": batch_size,
+        "request_timeout_seconds": 1.0,
+        "shutdown_seconds": 0.1,
+        "kill_seconds": 0.5,
+        "cpu_threads": 1,
+    }
+
+    accepted = EditorProcessConfig(max_frame_bytes=required, **values)  # type: ignore[arg-type]
+    assert accepted.max_frame_bytes == required
+    with pytest.raises(ValueError, match="result batch"):
+        EditorProcessConfig(max_frame_bytes=required - 1, **values)  # type: ignore[arg-type]
+
+
+def test_process_rejects_batch_above_trusted_capacity_without_starting_child(
+    project_root: Path,
+) -> None:
+    adapter = FixtureProcess(project_root)
+
+    with pytest.raises(EditorWorkerProtocolError, match="batch size"):
+        adapter.edit_batch((work(1), work(2), work(3)))
+
+    assert not adapter.children
+
+
+@pytest.mark.parametrize(
+    ("mode", "exception"),
+    [
+        ("crash", EditorWorkerProtocolError),
+        ("malformed", EditorWorkerProtocolError),
+        ("oom", LocalEditorError),
+        ("hang", ServiceDeadlineError),
+    ],
+)
+def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
+    project_root: Path, mode: str, exception: type[BaseException]
+) -> None:
+    adapter = FixtureProcess(project_root, mode)
+    deadline = time.monotonic() + 0.3 if mode == "hang" else None
+    try:
+        with pytest.raises(exception):
+            adapter.edit_batch((work(deadline=deadline),))
+        assert_reaped(adapter)
+        if mode == "hang":
+            assert adapter.snapshot().termination_escalated
+        adapter.mode = "normal"
+        adapter.edit_batch((work(2),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_worker_environment_is_offline_project_local_and_credential_free(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", "dummy-test-token")
+    monkeypatch.setenv("GEMINI_API_KEY", "dummy-test-key")
+    adapter = FixtureProcess(project_root)
+    environment = project_editor_environment(adapter.config)
+
+    assert "HF_TOKEN" not in environment and "GEMINI_API_KEY" not in environment
+    assert environment["HF_HUB_OFFLINE"] == "1"
+    assert environment["DIFFUSERS_OFFLINE"] == "1"
+    if sys.platform == "win32":
+        assert environment.get("PROGRAMFILES") == os.environ.get("PROGRAMFILES")
+    assert all(
+        Path(value).is_relative_to(project_root)
+        for name, value in environment.items()
+        if name
+        in {
+            "TEMP",
+            "TMP",
+            "TMPDIR",
+            "HF_HOME",
+            "TORCH_HOME",
+            "CUDA_CACHE_PATH",
+            "USERPROFILE",
+        }
+    )
+
+
+def test_expired_work_never_starts_process(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root)
+    with pytest.raises(ServiceDeadlineError):
+        adapter.edit_batch((work(deadline=time.monotonic() - 1),))
+    assert adapter.snapshot().generation == 0
+    assert not adapter.children

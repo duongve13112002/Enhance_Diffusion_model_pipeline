@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import platform
 import socket
@@ -11,7 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO
 from urllib.error import HTTPError, URLError
@@ -46,6 +47,9 @@ class QwenServerConfig:
     poll_interval_seconds: float = 0.1
     probe_timeout_seconds: float = 2.0
     mmproj_offload: bool = True
+    split_mode: str | None = None
+    tensor_split: tuple[float, ...] | None = None
+    main_gpu: int | None = None
 
     def validate(self, paths: ProjectPaths) -> QwenServerConfig:
         """Return this config after proving its types, bounds and containment."""
@@ -77,7 +81,7 @@ class QwenServerConfig:
         if self.image_min_tokens > self.image_max_tokens:
             raise ValueError("Qwen image token range is invalid")
         if self.device is not None and (
-            not self.device or len(self.device) > 64 or any(char.isspace() for char in self.device)
+            not self.device or len(self.device) > 512 or any(char.isspace() for char in self.device)
         ):
             raise ValueError("Qwen device selector is invalid")
         for value in (
@@ -95,6 +99,30 @@ class QwenServerConfig:
                 raise ValueError("Qwen service timeout is invalid")
         if type(self.mmproj_offload) is not bool:
             raise ValueError("Qwen projector placement must be a boolean")
+        if self.split_mode not in {None, "none", "layer", "row", "tensor"}:
+            raise ValueError("Qwen split mode is invalid")
+        if self.split_mode is None and (self.tensor_split is not None or self.main_gpu is not None):
+            raise ValueError("Qwen sharding flags require an explicit split mode")
+        if self.split_mode == "tensor":
+            if (
+                self.tensor_split is None
+                or len(self.tensor_split) < 2
+                or any(
+                    isinstance(value, bool)
+                    or not isinstance(value, (int, float))
+                    or not math.isfinite(value)
+                    or value <= 0
+                    for value in self.tensor_split
+                )
+            ):
+                raise ValueError("Qwen tensor split is invalid")
+        elif self.tensor_split is not None:
+            raise ValueError("Qwen tensor weights require tensor split mode")
+        if self.main_gpu is not None:
+            if type(self.main_gpu) is not int or not 0 <= self.main_gpu <= 255:
+                raise ValueError("Qwen main GPU index is invalid")
+            if self.split_mode not in {"none", "row"}:
+                raise ValueError("Qwen main GPU is supported only for none or row split mode")
         return self
 
     @property
@@ -135,6 +163,12 @@ class QwenServerConfig:
         ]
         if self.device is not None:
             command.extend(("--device", self.device))
+        if self.split_mode is not None:
+            command.extend(("--split-mode", self.split_mode))
+        if self.tensor_split is not None:
+            command.extend(("--tensor-split", ",".join(str(value) for value in self.tensor_split)))
+        if self.main_gpu is not None:
+            command.extend(("--main-gpu", str(self.main_gpu)))
         command.append("--mmproj-offload" if self.mmproj_offload else "--no-mmproj-offload")
         return tuple(command)
 
@@ -228,6 +262,16 @@ class QwenServerSupervisor:
 
         with self._lock:
             return self._leases
+
+    @property
+    def base_url(self) -> str:
+        """Return this replica's validated loopback endpoint for client construction."""
+
+        return self._config.base_url
+
+    @property
+    def parallel_slots(self) -> int:
+        return self._config.parallel_slots
 
     @contextmanager
     def lease(self) -> Iterator[QwenServerSupervisor]:
@@ -345,6 +389,148 @@ class QwenServerSupervisor:
         self.stop()
 
 
+class QwenSupervisorPool:
+    """Dynamically lease independent replicas or one explicit sharded server."""
+
+    def __init__(
+        self,
+        supervisors: tuple[QwenServerSupervisor, ...],
+        *,
+        failure_cooldown_seconds: float = 1.0,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if not supervisors:
+            raise ValueError("Qwen supervisor pool cannot be empty")
+        if (
+            not isinstance(failure_cooldown_seconds, (int, float))
+            or isinstance(failure_cooldown_seconds, bool)
+            or not math.isfinite(failure_cooldown_seconds)
+            or not 0 < failure_cooldown_seconds <= 60
+        ):
+            raise ValueError("Qwen replica failure cooldown is invalid")
+        self._supervisors = supervisors
+        self._lock = threading.RLock()
+        self._reservations = [0 for _ in supervisors]
+        self._failure_until = [0.0 for _ in supervisors]
+        self._failure_cooldown_seconds = float(failure_cooldown_seconds)
+        self._clock = clock
+        self._closed = False
+
+    @property
+    def supervisors(self) -> tuple[QwenServerSupervisor, ...]:
+        return self._supervisors
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    @contextmanager
+    def lease(self) -> Iterator[QwenServerSupervisor]:
+        """Reserve fairly, then start outside the pool lock and stop on release."""
+
+        context = None
+        selected = -1
+        with self._lock:
+            if self._closed:
+                raise QwenServiceError("Managed Qwen supervisor pool is closed")
+            now = self._clock()
+            candidates = [
+                (
+                    self._reservations[index],
+                    index,
+                    supervisor,
+                )
+                for index, supervisor in enumerate(self._supervisors)
+                if self._failure_until[index] <= now
+            ]
+            if not candidates:
+                raise QwenServiceError("No healthy managed Qwen replica is available")
+            _active, selected, supervisor = min(candidates, key=lambda item: (item[0], item[1]))
+            self._reservations[selected] += 1
+            context = supervisor.lease()
+        try:
+            context.__enter__()
+        except BaseException:
+            with self._lock:
+                self._reservations[selected] -= 1
+                self._failure_until[selected] = self._clock() + self._failure_cooldown_seconds
+            raise
+        try:
+            yield supervisor
+        finally:
+            assert context is not None
+            try:
+                context.__exit__(None, None, None)
+            except BaseException:
+                with self._lock:
+                    self._failure_until[selected] = self._clock() + self._failure_cooldown_seconds
+                raise
+            finally:
+                with self._lock:
+                    self._reservations[selected] -= 1
+
+    def stop(self) -> None:
+        with self._lock:
+            self._closed = True
+            if any(self._reservations) or any(
+                supervisor.active_leases for supervisor in self._supervisors
+            ):
+                raise QwenServiceError("Qwen supervisor pool still has active request leases")
+        errors: list[BaseException] = []
+        for supervisor in self._supervisors:
+            try:
+                supervisor.stop()
+            except BaseException as error:
+                errors.append(error)
+        if errors:
+            raise QwenServiceError("One or more Qwen replicas could not be stopped") from errors[0]
+
+
+def qwen_replica_configs(
+    base: QwenServerConfig, devices: tuple[str, ...]
+) -> tuple[QwenServerConfig, ...]:
+    """Assign one distinct loopback port and device to each model replica."""
+
+    if not devices or len(devices) != len(set(devices)):
+        raise ValueError("Qwen replica devices must be a non-empty unique tuple")
+    if base.port + len(devices) - 1 > 65_535:
+        raise ValueError("Qwen replica port range exceeds the loopback port limit")
+    return tuple(
+        replace(base, port=base.port + index, device=device) for index, device in enumerate(devices)
+    )
+
+
+def managed_qwen_supervisor_pool(
+    resolved: object,
+    *,
+    process_factory: ProcessFactory = _default_process_factory,
+    readiness_probe: ReadinessProbe = _default_readiness_probe,
+) -> QwenSupervisorPool:
+    """Build the validated managed topology without starting any process."""
+
+    paths = getattr(resolved, "project_paths", None)
+    settings = getattr(resolved, "settings", None)
+    vision = getattr(settings, "vision", None)
+    if not isinstance(paths, ProjectPaths) or vision is None:
+        raise ValueError("resolved runtime settings are invalid")
+    cooldown = getattr(vision, "server_failure_cooldown_seconds", None)
+    if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool):
+        raise ValueError("managed Qwen failure cooldown is invalid")
+    return QwenSupervisorPool(
+        tuple(
+            QwenServerSupervisor(
+                paths,
+                config,
+                process_factory=process_factory,
+                readiness_probe=readiness_probe,
+            )
+            for config in managed_qwen_server_configs(resolved)
+        ),
+        failure_cooldown_seconds=float(cooldown),
+    )
+
+
 def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
     """Build a local supervisor config from validated runtime settings."""
 
@@ -373,6 +559,79 @@ def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
     mmproj = components.get("vision_mmproj")
     if not all(isinstance(item, Path) for item in (executable, model, mmproj)):
         raise ValueError("managed Qwen artifact paths are incomplete")
+    if (
+        vision.server_parallel_slots is None
+        or vision.server_gpu_layers is None
+        or vision.mmproj_offload is None
+    ):
+        raise ValueError("managed Qwen server settings are incomplete")
+    if expected_os == "windows" and executable.suffix.casefold() != ".exe":
+        raise ValueError("Windows Qwen runtime must use an executable file")
+    if expected_os == "linux" and executable.suffix.casefold() == ".exe":
+        raise ValueError("Linux Qwen runtime cannot use a Windows executable")
+    return managed_qwen_server_configs(resolved)[0]
+
+
+def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...]:
+    """Return one config per replica, or one config spanning an explicit shard."""
+
+    settings = getattr(resolved, "settings", None)
+    components = getattr(resolved, "component_paths", None)
+    paths = getattr(resolved, "project_paths", None)
+    if settings is None or components is None or not isinstance(paths, ProjectPaths):
+        raise ValueError("resolved runtime settings are invalid")
+    vision = settings.vision
+    if vision.deployment_mode != "managed_local":
+        raise ValueError("external Qwen endpoints are not managed local processes")
+    base = _managed_qwen_base_config(resolved)
+    strategy = vision.server_strategy or "replicated"
+    devices = vision.server_gpu_devices or ((vision.server_device,) if vision.server_device else ())
+    if strategy == "replicated":
+        if not devices:
+            return (replace(base, device=None),)
+        return qwen_replica_configs(base, devices)
+    tensor_split = (
+        tuple(float(value) for value in vision.server_tensor_split)
+        if vision.server_tensor_split is not None
+        else None
+    )
+    return (
+        replace(
+            base,
+            device=",".join(devices),
+            split_mode=vision.server_split_mode,
+            tensor_split=tensor_split,
+            main_gpu=vision.server_main_gpu,
+        ).validate(paths),
+    )
+
+
+def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
+    settings = getattr(resolved, "settings", None)
+    components = getattr(resolved, "component_paths", None)
+    paths = getattr(resolved, "project_paths", None)
+    if settings is None or components is None or not isinstance(paths, ProjectPaths):
+        raise ValueError("resolved runtime settings are invalid")
+    vision = settings.vision
+    current_os = platform.system().casefold()
+    expected_os = (
+        "windows" if current_os == "windows" else "linux" if current_os == "linux" else None
+    )
+    if (
+        vision.deployment_mode != "managed_local"
+        or expected_os is None
+        or vision.runtime_os != expected_os
+    ):
+        raise ValueError("Qwen runtime profile does not match the current operating system")
+    parsed = urlsplit(vision.base_url)
+    executable = components.get("vision_runtime_executable")
+    model = components.get("vision_gguf")
+    mmproj = components.get("vision_mmproj")
+    if parsed.hostname != "127.0.0.1" or parsed.port is None:
+        raise ValueError("managed Qwen client endpoint must use loopback")
+    if not all(isinstance(item, Path) for item in (executable, model, mmproj)):
+        raise ValueError("managed Qwen artifact paths are incomplete")
+    assert isinstance(executable, Path) and isinstance(model, Path) and isinstance(mmproj, Path)
     if (
         vision.server_parallel_slots is None
         or vision.server_gpu_layers is None

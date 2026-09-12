@@ -58,6 +58,11 @@ vision:
   server_parallel_slots: 2
   server_gpu_layers: 25
   server_device: CUDA0
+  server_strategy: replicated
+  server_gpu_devices: [CUDA0]
+  server_split_mode: null
+  server_tensor_split: null
+  server_main_gpu: null
   mmproj_offload: true
 segmentation:
   backend: transformers_sam3
@@ -100,11 +105,66 @@ segmentation:
   idle_grace_seconds: 0
   allow_warm_pool: false
 editor:
-  provider: gemini
-  model: gemini-3.1-flash-image
-  mask_mode: visual_hint
-  visual_mask_guide: true
-  api_key_file: ./.secrets/gemini.api-key
+  default_provider: local
+  gemini:
+    enabled: true
+    model: gemini-3.1-flash-lite-image
+    api_key_file: ./.secrets/gemini.api-key
+    mask_mode: visual_hint
+    output_resolution: 1024
+    thinking_level: minimal
+    max_calls_per_run: 6
+    max_concurrent_requests: 2
+    max_image_bytes: 16777216
+    max_total_image_bytes: 67108864
+    max_output_bytes: 16777216
+    request_timeout_seconds: 180.0
+    transport_retries: 0
+  local:
+    backend: sdxl_inpaint
+    deployment_mode: managed_local
+    base_url: http://127.0.0.1:8100/v1
+    allow_remote_endpoint: false
+    service_api_key_file: null
+    artifact_repository: diffusers/stable-diffusion-xl-1.0-inpainting-0.1
+    artifact_revision: 115134f363124c53c7d878647567d04daf26e41e
+    artifact_manifest_path: ./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json
+    model_snapshot_path: ./models/editors/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e
+    local_files_only: true
+    offline_only_startup: true
+    mask_mode: native_mask
+    mask_white_means_edit: true
+    device: cuda
+    dtype: float16
+    source_min_side: 64
+    source_max_side: 1536
+    source_max_pixels: 1572864
+    source_size_multiple: 8
+    inference_steps: 20
+    guidance_scale: 8.0
+    strength: 0.99
+    enable_model_cpu_offload: true
+    enable_vae_tiling: true
+    enable_vae_slicing: true
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    max_request_body_bytes: 67108864
+    max_output_bytes: 16777216
+    max_queue_depth: 16
+    max_batch_size: 2
+    max_concurrent_requests: 2
+    batch_window_milliseconds: 10
+    request_deadline_seconds: 300.0
+    gpu_ids: [0]
+    gpu_count: 1
+    max_gpu_workers: 1
+    worker_shutdown_seconds: 5.0
+    worker_kill_seconds: 5.0
+    worker_max_frame_bytes: 134217728
+    worker_cpu_threads: 2
+    resource_residency: unload_when_idle
+    idle_grace_seconds: 0
+    allow_warm_pool: false
 retrieval:
   backend: local_semantic_index
   device: cpu

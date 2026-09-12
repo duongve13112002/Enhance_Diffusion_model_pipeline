@@ -1,0 +1,422 @@
+from __future__ import annotations
+
+import threading
+import time
+
+import httpx
+import pytest
+from test_local_editor import capabilities, completed_result, failed_result, make_request
+
+from image_correction.concurrency import ServiceBusyError, ServiceDeadlineError
+from image_correction.editor_client import _request_metadata
+from image_correction.editor_contracts import (
+    ConcurrencyMode,
+    EditorCapabilities,
+    EditorResult,
+    EditRequest,
+)
+from image_correction.editor_service import (
+    EditorBatchObservation,
+    EditorManagedService,
+    EditorServiceConfig,
+    create_editor_app,
+    editor_service_config_from_settings,
+)
+from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
+
+
+class TrackingBackend:
+    backend_id = "sdxl_inpaint"
+
+    def __init__(self, slot: int, tracker: dict[str, object]) -> None:
+        self.slot = slot
+        self.tracker = tracker
+        self.loaded = False
+
+    def compatibility_key(self, request: EditRequest) -> tuple[str, str]:
+        return self.backend_id, request.capabilities.capability_id
+
+    def edit_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
+        with self.tracker["lock"]:  # type: ignore[attr-defined]
+            self.tracker["active"] = int(self.tracker["active"]) + 1
+            self.tracker["max_active"] = max(
+                int(self.tracker["max_active"]), int(self.tracker["active"])
+            )
+            self.tracker["batches"].append(  # type: ignore[attr-defined]
+                (self.slot, tuple(item.request.request_id for item in work_items))
+            )
+        self.loaded = True
+        try:
+            if any("fail" in item.request.request_id for item in work_items):
+                raise LocalEditorError("runtime_failed", "simulated device failure")
+            time.sleep(
+                0.25 if any("slow" in item.request.request_id for item in work_items) else 0.02
+            )
+            return tuple(
+                completed_result(item.request)
+                if "complete" in item.request.request_id
+                else failed_result(item.request, "test_completed")
+                for item in work_items
+            )
+        finally:
+            with self.tracker["lock"]:  # type: ignore[attr-defined]
+                self.tracker["active"] = int(self.tracker["active"]) - 1
+
+    def unload(self) -> None:
+        self.loaded = False
+        with self.tracker["lock"]:  # type: ignore[attr-defined]
+            self.tracker["unloads"].append(self.slot)  # type: ignore[attr-defined]
+
+
+def tracker() -> dict[str, object]:
+    return {
+        "lock": threading.Lock(),
+        "active": 0,
+        "max_active": 0,
+        "batches": [],
+        "unloads": [],
+    }
+
+
+def service(
+    worker_count: int,
+    state: dict[str, object],
+    *,
+    batch_size: int = 2,
+    batch_window_seconds: float = 0.03,
+    max_output_bytes: int = 1_000_000,
+) -> EditorManagedService:
+    def factory(slot: int) -> EditorBackendRegistry:
+        registry = EditorBackendRegistry()
+        registry.register(TrackingBackend(slot, state))
+        return registry
+
+    return EditorManagedService(
+        EditorServiceConfig(
+            max_image_bytes=1_000_000,
+            max_image_pixels=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_output_bytes=max_output_bytes,
+            max_queue_size=16,
+            max_batch_size=batch_size,
+            max_concurrent_requests=max(2, worker_count * 2),
+            batch_window_seconds=batch_window_seconds,
+            request_deadline_seconds=2,
+            worker_count=worker_count,
+        ),
+        capabilities(max_concurrent_requests=max(2, worker_count * 2)),
+        factory,
+    )
+
+
+def _capacity_one() -> EditorCapabilities:
+    payload = capabilities().model_dump(mode="python")
+    payload.update(
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        concurrency_evidence=None,
+    )
+    return EditorCapabilities.model_validate(payload)
+
+
+def test_capacity_one_evidence_derives_a_truthful_single_request_service_config(
+    project_root,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    config = editor_service_config_from_settings(resolved, capabilities=_capacity_one())
+    assert config.max_batch_size == 1
+    assert config.max_concurrent_requests == 1
+    assert config.worker_count == 1
+
+
+def test_qualification_only_authority_is_not_asgi_exposable() -> None:
+    state = tracker()
+    observed: list[EditorBatchObservation] = []
+
+    def factory(slot: int) -> EditorBackendRegistry:
+        registry = EditorBackendRegistry()
+        registry.register(TrackingBackend(slot, state))
+        return registry
+
+    managed = EditorManagedService.for_concurrency_qualification(
+        EditorServiceConfig(
+            max_image_bytes=1_000_000,
+            max_image_pixels=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_output_bytes=1_000_000,
+            max_queue_size=2,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0.03,
+            request_deadline_seconds=2,
+            worker_count=1,
+        ),
+        _capacity_one(),
+        factory,
+        batch_observer=observed.append,
+    )
+    try:
+        results, errors = _run_concurrently(
+            managed,
+            ("qualification-request-1", "qualification-request-2"),
+        )
+        assert not errors and len(results) == 2
+        assert len(observed) == 1
+        assert set(observed[0].request_ids) == {
+            "qualification-request-1",
+            "qualification-request-2",
+        }
+        with pytest.raises(ValueError, match="qualification-only"):
+            create_editor_app(managed)
+    finally:
+        managed.close()
+
+
+def test_active_timeout_keeps_admission_until_the_batch_really_drains() -> None:
+    base = _capacity_one()
+    started = threading.Event()
+    release = threading.Event()
+
+    class BlockingBackend(TrackingBackend):
+        def edit_batch(self, work_items):
+            started.set()
+            assert release.wait(timeout=2)
+            return tuple(completed_result(item.request) for item in work_items)
+
+    def factory(slot: int) -> EditorBackendRegistry:
+        registry = EditorBackendRegistry()
+        registry.register(BlockingBackend(slot, tracker()))
+        return registry
+
+    managed = EditorManagedService.for_concurrency_qualification(
+        EditorServiceConfig(
+            max_image_bytes=1_000_000,
+            max_image_pixels=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_output_bytes=1_000_000,
+            max_queue_size=4,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0.01,
+            request_deadline_seconds=2,
+            worker_count=1,
+        ),
+        base,
+        factory,
+        batch_observer=lambda _batch: None,
+    )
+    outcomes: list[str] = []
+
+    def call(request_id: str, timeout: float) -> None:
+        try:
+            managed.edit(
+                make_request(request_id, active_capabilities=base),
+                timeout_seconds=timeout,
+            )
+            outcomes.append(request_id)
+        except ServiceDeadlineError as error:
+            assert error.work_continues
+            outcomes.append("deadline")
+
+    callers = [
+        threading.Thread(target=call, args=("active-short", 0.05)),
+        threading.Thread(target=call, args=("active-sibling", 1.0)),
+    ]
+    try:
+        for caller in callers:
+            caller.start()
+        assert started.wait(timeout=1)
+        callers[0].join(timeout=0.3)
+        assert "deadline" in outcomes
+        with pytest.raises(ServiceBusyError):
+            managed.edit(make_request("over-admission", active_capabilities=base))
+        release.set()
+        for caller in callers:
+            caller.join(timeout=2)
+        assert not any(caller.is_alive() for caller in callers)
+        assert "active-sibling" in outcomes
+        recovered = managed.edit(make_request("after-drain", active_capabilities=base))
+        assert recovered.request_id == "after-drain"
+    finally:
+        release.set()
+        managed.close()
+
+
+def _run_concurrently(
+    managed: EditorManagedService, request_ids: tuple[str, ...]
+) -> tuple[list[EditorResult], list[BaseException]]:
+    barrier = threading.Barrier(len(request_ids))
+    results: list[EditorResult] = []
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+
+    def run(request_id: str) -> None:
+        try:
+            barrier.wait(timeout=2)
+            result = managed.edit(
+                make_request(request_id, active_capabilities=managed.capabilities)
+            )
+            with lock:
+                results.append(result)
+        except BaseException as error:
+            with lock:
+                errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(request_id,)) for request_id in request_ids]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=4)
+    assert not any(thread.is_alive() for thread in threads)
+    return results, errors
+
+
+def test_one_device_forms_one_real_two_request_micro_batch() -> None:
+    state = tracker()
+    managed = service(1, state)
+
+    results, errors = _run_concurrently(managed, ("request-1", "request-2"))
+
+    assert not errors and len(results) == 2
+    assert state["batches"] == [(0, ("request-2", "request-1"))] or state["batches"] == [
+        (0, ("request-1", "request-2"))
+    ]
+    assert managed.snapshot().max_batch_size == 2
+    assert not managed.model_resident
+    managed.close()
+
+
+@pytest.mark.parametrize("worker_count", [2, 4])
+def test_multi_device_dynamic_workers_overlap_uneven_jobs(worker_count: int) -> None:
+    state = tracker()
+    managed = service(worker_count, state)
+    request_ids = tuple(
+        "request-slow" if index == 0 else f"request-{index}" for index in range(worker_count * 2)
+    )
+
+    results, errors = _run_concurrently(managed, request_ids)
+
+    assert not errors and len(results) == len(request_ids)
+    assert int(state["max_active"]) >= 2
+    used_slots = {slot for slot, _batch in state["batches"]}  # type: ignore[union-attr]
+    assert len(used_slots) == worker_count
+    assert managed.snapshot().max_active_batches >= 2
+    assert not managed.model_resident
+    assert managed.lifecycle_snapshot()["healthy"] is True
+    managed.close()
+
+
+def test_one_device_failure_isolated_and_every_worker_unloads() -> None:
+    state = tracker()
+    managed = service(2, state, batch_size=1)
+
+    _results, errors = _run_concurrently(managed, ("request-fail", "request-ok"))
+
+    assert len(errors) == 1
+    assert isinstance(errors[0], LocalEditorError)
+    assert len(state["unloads"]) >= 2  # type: ignore[arg-type]
+    recovered = managed.edit(
+        make_request("request-recovery", active_capabilities=managed.capabilities)
+    )
+    assert recovered.request_id == "request-recovery"
+    managed.close()
+    assert not managed.model_resident
+
+
+def test_short_caller_deadline_does_not_cancel_compatible_sibling() -> None:
+    state = tracker()
+    managed = service(1, state, batch_window_seconds=0.1)
+    barrier = threading.Barrier(3)
+    outcomes: list[str] = []
+
+    def run(request_id: str, timeout: float) -> None:
+        barrier.wait(timeout=2)
+        try:
+            result = managed.edit(
+                make_request(request_id, active_capabilities=managed.capabilities),
+                timeout_seconds=timeout,
+            )
+            outcomes.append(result.request_id)
+        except ServiceDeadlineError:
+            outcomes.append("expired")
+
+    callers = [
+        threading.Thread(target=run, args=("request-short", 0.15)),
+        threading.Thread(target=run, args=("request-slow", 1.0)),
+    ]
+    try:
+        for caller in callers:
+            caller.start()
+        barrier.wait(timeout=2)
+        for caller in callers:
+            caller.join(timeout=2)
+        assert sorted(outcomes) == ["expired", "request-slow"]
+        assert managed.snapshot().max_batch_size == 2
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
+async def test_asgi_and_external_client_share_bounded_multipart_contract() -> None:
+    state = tracker()
+    managed = service(1, state)
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
+    request = make_request(active_capabilities=managed.capabilities)
+    assert request.native_mask is not None
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/edit",
+                headers={"Authorization": "Bearer service-test"},
+                files=(
+                    (
+                        "metadata",
+                        ("request.json", _request_metadata(request), "application/json"),
+                    ),
+                    ("source", ("source.png", request.source.data, "image/png")),
+                    ("mask", ("mask.png", request.native_mask.image.data, "image/png")),
+                ),
+            )
+            assert response.status_code == 200
+            assert response.json()["request_id"] == request.request_id
+            denied = await client.get("/v1/service-info")
+            assert denied.status_code == 401
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
+async def test_asgi_rejects_backend_candidate_over_raw_output_bound() -> None:
+    state = tracker()
+    managed = service(1, state, max_output_bytes=1)
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
+    request = make_request("request-complete", active_capabilities=managed.capabilities)
+    assert request.native_mask is not None
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/edit",
+                headers={"Authorization": "Bearer service-test"},
+                files=(
+                    (
+                        "metadata",
+                        ("request.json", _request_metadata(request), "application/json"),
+                    ),
+                    ("source", ("source.png", request.source.data, "image/png")),
+                    ("mask", ("mask.png", request.native_mask.image.data, "image/png")),
+                ),
+            )
+            assert response.status_code == 429
+            assert response.json() == {
+                "error": {
+                    "code": "resource_limited",
+                    "message": "Editor request failed.",
+                    "retryable": False,
+                }
+            }
+    finally:
+        managed.close()

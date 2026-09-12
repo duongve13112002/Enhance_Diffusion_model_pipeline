@@ -1,53 +1,52 @@
 # Handoff Status
 
-Documentation release: 0.10 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
+Documentation release: 0.11 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are implemented, independently reviewed and delivered. Windows Qwen/SAM live gates and Windows/Ubuntu CPU CI pass. Expanded Sprint 4 now has an approved SDXL service/acquisition direction and Luna-assisted C01-C14 evaluation boundary; Gemini model/call-cap clarification remains before implementation. Linux/H200 live validation remains separate.
+Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are delivered. Sprint 4 Dual Editors and Executable Correction is locally accepted and independently reviewed; normal Git delivery and fresh Windows/Ubuntu CI are the remaining release steps. Linux/H200 and physical multi-GPU live validation remain separate evidence gates.
 
-## Implemented scope
+## Implemented Sprint 4 scope
 
-- Sprint 1 strict request/prompt/reference/service contracts, project paths, opaque secrets, application-owned state/artifacts and stop-on-idle resources.
-- Sprint 2 AuditPlan, deterministic V06 prompts, OpenAI-compatible managed/external Qwen transport, immutable artifacts and owned llama.cpp runtime.
-- Global provider-neutral managed/external service boundaries with versioned contracts, no shared-path assumption and no silent fallback.
-- Shared bounded concurrency scheduler plus Qwen 2–16 parallel slots and reference-counted process leases.
-- Strict SAM text/box/combined request/result contracts, original-canvas lossless masks and conservative edit-support geometry.
-- Real Transformers `Sam3Model`/`Sam3Processor` adapter, cached/uncached feature paths and official instance postprocessing.
-- Interoperable external HTTPS multipart client and ASGI endpoint with non-serial request dispatch, upload-phase admission and one end-to-end deadline.
-- Transient process-backed managed SAM execution using bounded JSON IPC, project-local offline runtime paths, Windows Job Objects, Linux ownership guards and verified stop/kill/reap semantics.
-- Construction-time response budgeting with one-mask-at-a-time conversion and explicit `resource_limited` query outcomes instead of partial candidates or oversized IPC frames.
-- Explicit artifact, Qwen concurrency, SAM functional/concurrency/lifecycle and SAM parity commands.
-- Commit-pinned Node 24 GitHub Actions for Windows/Ubuntu CPU/static CI.
+- One strict provider-neutral editor request/result/capability contract shared by Gemini, managed SDXL and compatible external HTTPS services. Future Qwen Image Edit and FLUX.2 adapters can use the same orchestration boundary without changing the common wire schema.
+- Deterministic edit compilation from a reviewed frozen plan, preserving requirement, reference, region, permission and preservation bindings.
+- Real Gemini Flash Lite adapter with bounded request/response handling, opaque runtime credential loading, explicit soft-guide semantics, no automatic retry and a six-call sprint ceiling.
+- Real Diffusers SDXL Inpainting adapter with immutable artifact identity, native-mask processing, managed transient process execution, external transport and raw-candidate retention.
+- Bounded concurrent admission, compatible micro-batching, failure/deadline isolation and dynamic per-device scheduling. Every offline service must use all explicitly selected compatible GPUs; simulated multi-worker tests prove scheduler behavior but do not claim physical multi-GPU inference.
+- Deterministic technical verification, bounded visual verification, mandatory-failure-dominant result gating and correct `not_applicable` handling.
+- Reviewed support-to-SAM-to-editor-to-verification composition plus one-shot correction API bindings, no-op/review/unsupported/failure routes, replay invalidation and bounded failure cleanup.
+- C01-C14 evaluation/replay with Qwen-first evidence, answer-key-blind Luna simulation boundary and conservative PM review.
 
 ## Current evidence
 
-- Shared project Python 3.12.10 `.venv`; `pip check` passes. SAM uses Torch 2.14.0+cu130, TorchVision 0.29.0+cu130 and Transformers 5.17.0.
-- Final CPU suite: 572 passed, 2 platform skips, 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8 and compileall pass. Actions run `34691018333` passed every Windows and Ubuntu step.
-- Exact `facebook/sam3` revision `3c879f39826c281e95690f02c7821c4de09afae7` and 10-file Transformers manifest verified. Native `sam3.pt` is absent.
-- Final SAM live gate: six semantic cases plus one two-request batch pass. Peak child RSS is 3,768,426,496 bytes; peak board VRAM is 2,994 MiB. Seven generations exited/reaped. After close: child count/RSS and scheduler work are zero, parent is approximately 61 MB and board memory returns to the 0 MiB baseline.
-- Cached/uncached output parity: minimum binary-mask IoU 0.999703, with exact status/count/box/score results.
-- Qwen concurrency: two parallel slots, two active leases, 4.659 seconds request overlap, 4.738 seconds concurrent wall versus 9.349 seconds summed durations, then final server stop and board memory return to zero.
-- Credential contents were never exposed. Hugging Face authentication was used only through project Python for the authorized gated acquisition; final verification/inference was offline. Gemini was not called.
+- Shared project Python 3.12.10 `.venv`; `pip check` passes. Editor runtime uses Torch 2.14.0+cu130, Transformers 5.17.0, Google GenAI 2.23.0, Diffusers 0.40.0 and Accelerate 1.15.0.
+- Local suite: 1,018 passed, 3 platform skips and 85.03% branch-aware coverage. Ruff check/format, Flake8, strict mypy across 61 source modules, compileall, offline bootstraps, rule synchronization and documentation-link validation pass.
+- Independent release review found no remaining P0/P1 blocker after atomic correction binding, cleanup, Qwen pool, provenance/replay and visual-status repairs.
+- Exact 18-file SDXL snapshot revision `115134f363124c53c7d878647567d04daf26e41e` totals 6,941,218,469 bytes under the project root.
+- Windows/RTX 5070 SDXL evidence produced five raw candidates and a real two-request service micro-batch. Peak board allocation was 7,254 MiB of 8,151 MiB; transient children were reaped and board allocation returned to zero. Visible face changes prevent naturalness or `pixel_exact` certification.
+- Qwen processed all C01-C14 cases first. Nine plans were structurally valid, five failed, and none covered the complete trusted semantic ledger. Luna v3/v4 artifacts were structurally valid, but only C08 and C09 safe-stop plans passed hidden PM review; production composition returned no-op/review without an editor call.
+- The minimum two-call Gemini A/B run overlapped by 1.797 seconds and closed both clients, but both calls failed without candidates. It was not retried and does not mint provider capability or quality evidence.
+- Every started model service, worker and GPU allocation was stopped after live work; no owned heavy process remains resident.
 
-Full evidence: [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md), [Sprint 3 report](tests/SPRINT3_TEST_REPORT.md), [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md) and [N007](docs/note/N007-sprint3-sam3-transformers-planning.md).
+Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and [N008](docs/note/N008-sprint4-editor-and-correction-planning.md). Earlier evidence remains in the Sprint 1-3 reports.
 
 ## Known limits
 
-- Linux/H200 source/runtime/model/performance/teardown live evidence: not run.
-- External HTTPS Qwen/SAM modes: contract-tested, no remote endpoint called.
-- The Qwen 2-bit model is still not accepted as the sole production requirement planner after its extended semantic failures.
-- Sprint 4 still requires clarification of Flash Lite versus Flash and the proposed six-call paid Gemini ceiling. Luna is an evaluation subagent, not a deployable service.
-- Cached/uncached timings include cold-start order and are not a performance comparison.
-- Broad human-rated SAM boundary quality, embeddings, Gemini/local editing, edited-image verification and end-to-end correction remain future work.
-- Windows junction and real POSIX secret-mode evidence remain platform-specific pending checks.
+- Fresh Windows/Ubuntu CPU CI for the Sprint 4 commit is pending.
+- A post-format local full-suite repeat was blocked at collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; the formatting-only changes retained a focused 10-test pass. This host-policy event is separate from the earlier complete pass.
+- Linux/H200 local-editor, Qwen, SAM, lifecycle and performance live evidence is not run.
+- Physical multi-GPU inference is not run; current evidence covers validated topology rules and simulated dynamic scheduling only.
+- External HTTPS modes are contract-tested without a live remote deployment.
+- Gemini image output and autonomous C01-C14 correction quality did not pass. The embedding/retrieval service is outside Sprint 4.
+- The correction API has no built-in authentication and must remain behind an authenticated internal gateway. Direct use of the immutable SDXL adapter core bypasses the service ingress pixel budget; production callers must use the guarded service boundary.
+- Generative candidates do not support a `pixel_exact` claim without separate exact evidence.
 
 ## Current state and handoff
 
-- State: overall project `PLANNING`; Sprint 3 `DONE`; expanded Sprint 4 awaits two Gemini clarifications.
-- **Current status:** Sprint 3 implementation and CI are delivered. SDXL concurrent service/acquisition and Luna-assisted C01-C14 evaluation are approved planning inputs; no Sprint 4 implementation has started.
-- **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures, Windows live gates, cross-platform mypy remediation and final CI-test stabilization.
-- **What the next agent must do:** Resolve Flash Lite versus Flash and the six-call ceiling, verify exact selected APIs/artifacts, then mark the plan approved before implementation.
-- **What must not be repeated:** Do not reacquire Qwen/SAM models, inspect secrets, regenerate Sprint 3 fixtures, represent Luna simulation as production, restore in-process heavy residency, weaken concurrency/teardown gates or claim Linux/H200/editor/end-to-end evidence.
+- State: overall project and Sprint 4 are `READY TO RELEASE`; Sprint 1-3 are `DONE`.
+- **Current status:** implementation, authorized live checks, local acceptance and independent review are complete.
+- **What was already done:** dual editors, concurrent managed/external service, multi-GPU topology contracts, support/compiler, correction composition/API, technical/visual gates, C01-C14 evaluation and truthful SDXL/Qwen/Luna/Gemini evidence.
+- **What the next agent must do:** regenerate and audit the release manifest, commit and push to `origin/main`, observe the Windows/Ubuntu Actions matrix and repair only evidence-backed failures.
+- **What must not be repeated:** do not reacquire models, inspect secrets, repeat failed Gemini calls, tune Luna to hidden answers, represent Luna as production, restore idle heavy residency or claim Linux/H200/physical multi-GPU/product-quality evidence.
 
 ## Git delivery
 
-Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f`, cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` and CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` were pushed normally to `origin/main`. Runs `34689874418` and `34690562687` exposed and preserved the exact typing/test remediation history. Final Actions run [`34691018333`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34691018333) passed every Windows step in 2 minutes 51 seconds and every Ubuntu step in 2 minutes 6 seconds. The commit-pinned Node 24 actions ran without the prior deprecation warning, and the Torch CPU tests ran without the missing-NumPy warning.
+Sprint 4 implementation is not yet committed or pushed at this checkpoint. The latest delivered planning baseline is `52129a6`; the latest green implementation baseline is Sprint 3 commit `ce576bf9484c18397e85b8cda1055f7b6c371300`. Actions run [`34691018333`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34691018333) passed the Windows and Ubuntu matrix with Node 24 actions.

@@ -20,6 +20,7 @@ Original prompt + generated image + optional enhanced prompt + selections + poli
     -> optional semantic retrieval / explicit references
     -> local Qwen audit and proposed plan
     -> source, identifier, geometry and policy validation
+    -> explicit reviewed/frozen replay boundary
     -> unchanged / needs_review / valid edit proposal
     -> SAM 3 Transformers for existing content
        + host-subregion / proposed placement / permitted global support
@@ -65,6 +66,8 @@ Windows and Linux are global supported platforms, not a Sprint-specific option. 
 | R21 | Shared project behavior supports Windows and Linux; platform-native artifacts may never be mixed. |
 | R22 | Managed services unload or stop at zero runnable/in-flight work on success, failure, timeout and cancellation. |
 | R23 | Remote microservice endpoints are explicit HTTPS deployments with credentials and no localhost-only protocol assumption. |
+| R24 | Every offline GPU service uses every explicitly selected compatible GPU through per-device workers or an actually supported sharding topology; a selected device cannot be ignored silently. |
+| R25 | A schema-valid VLM plan is not executable until semantic coverage and provenance pass application review and the plan is frozen. |
 
 ## Module boundaries
 
@@ -77,6 +80,7 @@ Windows and Linux are global supported platforms, not a Sprint-specific option. 
 | Sam3TransformersGrounder | Image and concept/box prompts to actual instances. | Invent a mask for an absent object. |
 | MaskComposer | Instances and approved proposals to support masks. | Use full-frame as fallback for failed detection. |
 | EditorAdapter | Validated EditRequest to raw generated candidate. | Hide soft-hint versus native-mask differences. |
+| CorrectionService | Pre-registered reviewed execution plus canonical binary parts to one bounded pipeline result. | Reconstruct context-bound trusted objects directly from untrusted HTTP JSON. |
 | Verifier | Frozen requirements, before/after and references to checks. | Treat the planner's conclusion as ground truth. |
 | ResultGate | Checks, diagnostics and policy to status. | Average away a mandatory failure. |
 | ResourceManager | Stage tasks and device profile to owned execution. | Kill unrelated processes or infer cancellation from timeout. |

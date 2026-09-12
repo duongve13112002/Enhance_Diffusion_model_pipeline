@@ -1,0 +1,836 @@
+"""Dependency-injected one-round correction state machine."""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import time
+from collections.abc import Callable
+from enum import StrEnum
+from typing import Annotated, Protocol, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SkipValidation,
+    StrictFloat,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.audit_plan import Recommendation, RequirementStatus
+from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
+from image_correction.editor_contracts import (
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    editor_support_issues,
+)
+from image_correction.evaluation_replay import ReviewedPlanReplay
+from image_correction.result_gate import (
+    CandidateExecutionStatus,
+    FinalResultDecision,
+    FinalResultStatus,
+    ResultGateInput,
+    apply_result_gate,
+)
+from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.verification_contracts import (
+    FrozenPreservationGoal,
+    FrozenRequirement,
+    VerificationReport,
+)
+
+_REASON_CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+MAX_PIPELINE_REASONS = 128
+
+
+class PipelineModel(BaseModel):
+    """Immutable orchestration record with no executable configuration fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class SupportStatus(StrEnum):
+    READY = "ready"
+    NEEDS_REVIEW = "needs_review"
+    CONFLICT = "conflict"
+    UNSUPPORTED = "unsupported"
+
+
+class PipelineStatus(StrEnum):
+    NO_OP = "no_op"
+    NEEDS_REVIEW = "needs_review"
+    UNSUPPORTED = "unsupported"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+    NOT_COMPLETED = "not_completed"
+    PASSED_AUTOMATED_CHECKS = "passed_automated_checks"
+
+
+class PipelineStage(StrEnum):
+    PLAN = "plan"
+    SUPPORT = "support"
+    PREFLIGHT = "preflight"
+    COMPILE = "compile"
+    EDIT = "edit"
+    TECHNICAL_VERIFY = "technical_verify"
+    VISUAL_VERIFY = "visual_verify"
+    RESULT_GATE = "result_gate"
+
+
+class ReplayDisposition(StrEnum):
+    NOT_PROVIDED = "not_provided"
+    HIT = "hit"
+    INVALIDATED = "invalidated"
+
+
+class CorrectionPipelineInput(PipelineModel):
+    """Trusted one-round input after plan review and support construction."""
+
+    job_id: RegistryId
+    reviewed_plan: SkipValidation[ReviewedPlanReplay]
+    config_sha256: Sha256Digest
+    support_status: SupportStatus
+    support_reason_code: RegistryId | None = None
+    edit_request: SkipValidation[EditRequest] | None = None
+    requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
+    preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
+    deadline_monotonic: StrictFloat | None = None
+
+    @field_validator("deadline_monotonic")
+    @classmethod
+    def deadline_is_finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("deadline must be finite")
+        return value
+
+    @model_validator(mode="after")
+    def validate_frozen_input_shape(self) -> Self:
+        if not isinstance(self.reviewed_plan, ReviewedPlanReplay):
+            raise ValueError("reviewed_plan must be an imported ReviewedPlanReplay")
+        if self.edit_request is not None and not isinstance(self.edit_request, EditRequest):
+            raise ValueError("edit_request must already be validated")
+        if self.config_sha256 != self.reviewed_plan.provenance.config_sha256:
+            raise ValueError("pipeline config does not match reviewed replay provenance")
+        if (self.support_status is SupportStatus.READY) == (self.support_reason_code is not None):
+            raise ValueError("only non-ready support requires a reason code")
+        requirement_ids = [item.requirement_id for item in self.requirements]
+        preservation_ids = [item.preservation_id for item in self.preservation_goals]
+        if len(requirement_ids) != len(set(requirement_ids)):
+            raise ValueError("pipeline frozen requirement IDs must be unique")
+        if len(preservation_ids) != len(set(preservation_ids)):
+            raise ValueError("pipeline frozen preservation IDs must be unique")
+        plan_requirement_ids = {item.id for item in self.reviewed_plan.plan.requirements}
+        if set(requirement_ids) != plan_requirement_ids:
+            raise ValueError("pipeline requirements must match the complete reviewed plan")
+        plan_requirement_by_id = {item.id: item for item in self.reviewed_plan.plan.requirements}
+        if any(
+            item.applicable
+            != (
+                plan_requirement_by_id[item.requirement_id].status
+                is not RequirementStatus.NOT_APPLICABLE
+            )
+            for item in self.requirements
+        ):
+            raise ValueError("pipeline applicability must match the reviewed plan")
+        return self
+
+
+class PipelineReplayKey(PipelineModel):
+    """Every identity whose change invalidates correction replay."""
+
+    job_id: RegistryId
+    prompt_sha256: Sha256Digest
+    source_sha256: Sha256Digest
+    plan_sha256: Sha256Digest
+    prompt_revision: str = Field(min_length=1, max_length=32)
+    config_sha256: Sha256Digest
+    capability_id: RegistryId | None
+    compiler_template_sha256: Sha256Digest | None
+
+
+class CorrectionPipelineResult(PipelineModel):
+    """One terminal outcome with retained raw evidence and no candidate rewriting."""
+
+    job_id: RegistryId
+    status: PipelineStatus
+    terminal_stage: PipelineStage
+    reason_codes: Annotated[
+        tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_PIPELINE_REASONS)
+    ]
+    replay_key: PipelineReplayKey
+    replay_disposition: ReplayDisposition
+    compiled_instruction: SkipValidation[CompiledEditorInstruction] | None = None
+    editor_result: EditorResult | None = None
+    technical_report: TechnicalVerificationReport | None = None
+    visual_report: VerificationReport | None = None
+    final_decision: FinalResultDecision | None = None
+
+    @field_validator("reason_codes")
+    @classmethod
+    def reason_codes_are_valid(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("pipeline reason codes must be unique")
+        if any(not _REASON_CODE.fullmatch(item) for item in value):
+            raise ValueError("pipeline reason code is invalid")
+        return value
+
+    @model_validator(mode="after")
+    def terminal_evidence_is_consistent(self) -> Self:
+        if self.compiled_instruction is not None and not isinstance(
+            self.compiled_instruction, CompiledEditorInstruction
+        ):
+            raise ValueError("compiled instruction has an invalid type")
+        if (
+            self.editor_result is not None
+            and self.editor_result.candidate is not None
+            and self.technical_report is not None
+            and self.technical_report.candidate_sha256
+            != self.editor_result.candidate.descriptor.sha256
+        ):
+            raise ValueError("technical evidence belongs to another candidate")
+        if self.final_decision is not None and self.technical_report is None:
+            raise ValueError("a final gate decision requires technical evidence")
+        return self
+
+
+class PipelineReplayRecord(PipelineModel):
+    key: PipelineReplayKey
+    result: SkipValidation[CorrectionPipelineResult]
+
+    @model_validator(mode="after")
+    def record_matches_result(self) -> Self:
+        if not isinstance(self.result, CorrectionPipelineResult):
+            raise ValueError("replay result must be a CorrectionPipelineResult")
+        if self.result.replay_key != self.key or self.result.job_id != self.key.job_id:
+            raise ValueError("replay record key does not match its result")
+        return self
+
+
+class EditorExecutor(Protocol):
+    def __call__(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult: ...
+
+
+class CapabilityPreflight(Protocol):
+    def __call__(self, request: EditRequest) -> tuple[str, ...]: ...
+
+
+class TechnicalVerifier(Protocol):
+    def __call__(
+        self,
+        request: EditRequest,
+        result: EditorResult,
+    ) -> TechnicalVerificationReport: ...
+
+
+class VisualVerifier(Protocol):
+    def __call__(
+        self,
+        request: EditRequest,
+        result: EditorResult,
+        technical: TechnicalVerificationReport,
+    ) -> VerificationReport | None: ...
+
+
+class ResultGate(Protocol):
+    def __call__(self, gate_input: ResultGateInput) -> FinalResultDecision: ...
+
+
+class InstructionCompiler(Protocol):
+    def __call__(self, request: EditRequest) -> CompiledEditorInstruction: ...
+
+
+class CorrectionPipeline:
+    """Execute at most one editor call and preserve every explicit stop path."""
+
+    def __init__(
+        self,
+        *,
+        editor: EditorExecutor,
+        technical_verifier: TechnicalVerifier,
+        visual_verifier: VisualVerifier,
+        capability_preflight: CapabilityPreflight | None = None,
+        compiler: InstructionCompiler = compile_edit_instruction,
+        result_gate: ResultGate = apply_result_gate,
+        monotonic: Callable[[], float] = time.monotonic,
+        cancel_requested: Callable[[], bool] = lambda: False,
+    ) -> None:
+        self._editor = editor
+        self._technical_verifier = technical_verifier
+        self._visual_verifier = visual_verifier
+        self._preflight = capability_preflight or _contract_preflight
+        self._compiler = compiler
+        self._result_gate = result_gate
+        self._monotonic = monotonic
+        self._cancel_requested = cancel_requested
+
+    def run(
+        self,
+        work: CorrectionPipelineInput,
+        *,
+        replay: PipelineReplayRecord | None = None,
+    ) -> CorrectionPipelineResult:
+        """Run a reviewed request synchronously with checks between every stage."""
+
+        if not isinstance(work, CorrectionPipelineInput):
+            raise TypeError("work must be a CorrectionPipelineInput")
+        if replay is not None and not isinstance(replay, PipelineReplayRecord):
+            raise TypeError("replay must be a PipelineReplayRecord")
+        disposition = (
+            ReplayDisposition.NOT_PROVIDED if replay is None else ReplayDisposition.INVALIDATED
+        )
+        base_key = _replay_key(work)
+        stop = self._stop_result(work, base_key, PipelineStage.PLAN, disposition)
+        if stop is not None:
+            return stop
+
+        plan = work.reviewed_plan.plan
+        if plan.recommendation is Recommendation.UNCHANGED:
+            hit = _replay_hit(replay, base_key)
+            if hit is not None:
+                return hit
+            return _result(
+                work,
+                PipelineStatus.NO_OP,
+                PipelineStage.PLAN,
+                ("reviewed_plan_no_op",),
+                base_key,
+                disposition,
+            )
+        if plan.recommendation is Recommendation.REVIEW:
+            return _result(
+                work,
+                PipelineStatus.NEEDS_REVIEW,
+                PipelineStage.PLAN,
+                ("reviewed_plan_requires_review",),
+                base_key,
+                disposition,
+            )
+        if work.support_status is not SupportStatus.READY:
+            status = (
+                PipelineStatus.UNSUPPORTED
+                if work.support_status is SupportStatus.UNSUPPORTED
+                else PipelineStatus.NEEDS_REVIEW
+            )
+            assert work.support_reason_code is not None
+            return _result(
+                work,
+                status,
+                PipelineStage.SUPPORT,
+                (work.support_reason_code,),
+                base_key,
+                disposition,
+            )
+        request = work.edit_request
+        if request is None:
+            return _result(
+                work,
+                PipelineStatus.NEEDS_REVIEW,
+                PipelineStage.SUPPORT,
+                ("edit_support_missing",),
+                base_key,
+                disposition,
+            )
+        binding_problem = _request_binding_problem(work, request)
+        if binding_problem is not None:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.PREFLIGHT,
+                (binding_problem,),
+                base_key,
+                disposition,
+            )
+        try:
+            preflight_issues = _validate_reason_codes(self._preflight(request))
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.PREFLIGHT,
+                ("capability_preflight_failed",),
+                base_key,
+                disposition,
+            )
+        if preflight_issues:
+            return _result(
+                work,
+                PipelineStatus.UNSUPPORTED,
+                PipelineStage.PREFLIGHT,
+                preflight_issues,
+                base_key,
+                disposition,
+            )
+        try:
+            compiled = self._compiler(request)
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.COMPILE,
+                ("instruction_compile_failed",),
+                base_key,
+                disposition,
+            )
+        if _compiled_instruction_problem(request, compiled) is not None:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.COMPILE,
+                ("compiled_instruction_invalid",),
+                base_key,
+                disposition,
+            )
+        key = _replay_key(work, request=request, compiled=compiled)
+        hit = _replay_hit(replay, key)
+        if hit is not None:
+            return hit
+        stop = self._stop_result(work, key, PipelineStage.EDIT, disposition, compiled=compiled)
+        if stop is not None:
+            return stop
+
+        try:
+            editor_result = self._editor(request, compiled)
+        except TimeoutError:
+            return _result(
+                work,
+                PipelineStatus.TIMED_OUT,
+                PipelineStage.EDIT,
+                ("editor_timed_out",),
+                key,
+                disposition,
+                compiled=compiled,
+            )
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.EDIT,
+                ("editor_execution_failed",),
+                key,
+                disposition,
+                compiled=compiled,
+            )
+        if not isinstance(editor_result, EditorResult):
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.EDIT,
+                ("editor_result_invalid",),
+                key,
+                disposition,
+                compiled=compiled,
+            )
+        result_problem = _editor_result_problem(request, editor_result)
+        if result_problem is not None:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.EDIT,
+                (result_problem,),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+            )
+        mapped = _map_editor_terminal(editor_result)
+        if mapped is not None:
+            status, reason = mapped
+            return _result(
+                work,
+                status,
+                PipelineStage.EDIT,
+                (reason, *editor_result.reason_codes),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+            )
+        stop = self._stop_result(
+            work,
+            key,
+            PipelineStage.TECHNICAL_VERIFY,
+            disposition,
+            compiled=compiled,
+            editor_result=editor_result,
+        )
+        if stop is not None:
+            return stop
+        try:
+            technical = self._technical_verifier(request, editor_result)
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.TECHNICAL_VERIFY,
+                ("technical_verifier_failed",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+            )
+        if not isinstance(technical, TechnicalVerificationReport) or (
+            technical.source_sha256 != request.source.descriptor.sha256
+            or editor_result.candidate is None
+            or technical.candidate_sha256 != editor_result.candidate.descriptor.sha256
+        ):
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.TECHNICAL_VERIFY,
+                ("technical_provenance_mismatch",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+            )
+
+        visual: VerificationReport | None = None
+        if technical.outcome is TechnicalOutcome.PASSED:
+            stop = self._stop_result(
+                work,
+                key,
+                PipelineStage.VISUAL_VERIFY,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                technical=technical,
+            )
+            if stop is not None:
+                return stop
+            try:
+                visual = self._visual_verifier(request, editor_result, technical)
+            except Exception:
+                return _result(
+                    work,
+                    PipelineStatus.FAILED,
+                    PipelineStage.VISUAL_VERIFY,
+                    ("visual_verifier_failed",),
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    technical=technical,
+                )
+            if visual is not None and not isinstance(visual, VerificationReport):
+                return _result(
+                    work,
+                    PipelineStatus.FAILED,
+                    PipelineStage.VISUAL_VERIFY,
+                    ("visual_report_invalid",),
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    technical=technical,
+                )
+        stop = self._stop_result(
+            work,
+            key,
+            PipelineStage.RESULT_GATE,
+            disposition,
+            compiled=compiled,
+            editor_result=editor_result,
+            technical=technical,
+            visual=visual,
+        )
+        if stop is not None:
+            return stop
+        try:
+            decision = self._result_gate(
+                ResultGateInput(
+                    execution_status=CandidateExecutionStatus.READY,
+                    requirements=work.requirements,
+                    preservation_goals=work.preservation_goals,
+                    preservation_mode=request.preservation_mode.value,
+                    exact_pixel_evidence=request.capabilities.supports_pixel_exact,
+                    technical_report=technical,
+                    visual_report=visual,
+                )
+            )
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.RESULT_GATE,
+                ("result_gate_failed",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                technical=technical,
+                visual=visual,
+            )
+        if not isinstance(decision, FinalResultDecision):
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.RESULT_GATE,
+                ("result_gate_output_invalid",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                technical=technical,
+                visual=visual,
+            )
+        return _result(
+            work,
+            _map_final_status(decision.status),
+            PipelineStage.RESULT_GATE,
+            decision.reason_codes,
+            key,
+            disposition,
+            compiled=compiled,
+            editor_result=editor_result,
+            technical=technical,
+            visual=visual,
+            decision=decision,
+        )
+
+    def _stop_result(
+        self,
+        work: CorrectionPipelineInput,
+        key: PipelineReplayKey,
+        stage: PipelineStage,
+        disposition: ReplayDisposition,
+        *,
+        compiled: CompiledEditorInstruction | None = None,
+        editor_result: EditorResult | None = None,
+        technical: TechnicalVerificationReport | None = None,
+        visual: VerificationReport | None = None,
+    ) -> CorrectionPipelineResult | None:
+        try:
+            cancelled = self._cancel_requested()
+            if type(cancelled) is not bool:
+                raise ValueError("cancellation predicate must return a boolean")
+            now = self._monotonic()
+            if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+                raise ValueError("monotonic clock must return a finite number")
+            timed_out = work.deadline_monotonic is not None and now >= work.deadline_monotonic
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                stage,
+                ("execution_control_failed",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                technical=technical,
+                visual=visual,
+            )
+        if cancelled:
+            return _result(
+                work,
+                PipelineStatus.CANCELLED,
+                stage,
+                ("cancellation_requested",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                technical=technical,
+                visual=visual,
+            )
+        if timed_out:
+            return _result(
+                work,
+                PipelineStatus.TIMED_OUT,
+                stage,
+                ("deadline_exceeded",),
+                key,
+                disposition,
+                compiled=compiled,
+                editor_result=editor_result,
+                technical=technical,
+                visual=visual,
+            )
+        return None
+
+
+def _contract_preflight(request: EditRequest) -> tuple[str, ...]:
+    return tuple(item.value for item in editor_support_issues(request))
+
+
+def _validate_reason_codes(values: object) -> tuple[RegistryId, ...]:
+    if not isinstance(values, tuple) or len(values) > MAX_PIPELINE_REASONS:
+        raise ValueError("preflight reason codes must be a bounded tuple")
+    if len(values) != len(set(values)) or any(
+        not isinstance(item, str) or not _REASON_CODE.fullmatch(item) for item in values
+    ):
+        raise ValueError("preflight reason codes are invalid")
+    return values
+
+
+def _request_binding_problem(
+    work: CorrectionPipelineInput,
+    request: EditRequest,
+) -> RegistryId | None:
+    provenance = work.reviewed_plan.provenance
+    if request.plan_id != provenance.plan_id or request.plan_sha256 != provenance.plan_sha256:
+        return "edit_request_plan_mismatch"
+    if request.source.descriptor.sha256 != provenance.source_sha256:
+        return "edit_request_source_mismatch"
+    if request.prompt_revision != provenance.prompt_revision:
+        return "edit_request_prompt_revision_mismatch"
+    if {item.requirement_id for item in request.requirements} != {
+        item.requirement_id for item in work.requirements
+    }:
+        return "edit_request_requirement_mismatch"
+    if {item.preservation_id for item in request.preservation} != {
+        item.preservation_id for item in work.preservation_goals
+    }:
+        return "edit_request_preservation_mismatch"
+    plan = work.reviewed_plan.plan
+    if {item.edit_id for item in request.edits} != {item.id for item in plan.edits}:
+        return "edit_request_edit_mismatch"
+    if {item.region_id for item in request.regions} != {item.id for item in plan.regions}:
+        return "edit_request_region_mismatch"
+    plan_requirements = {item.id: item.text for item in plan.requirements}
+    if any(plan_requirements[item.requirement_id] != item.text for item in request.requirements):
+        return "edit_request_requirement_text_mismatch"
+    plan_edits = {item.id: item for item in plan.edits}
+    for item in request.edits:
+        planned = plan_edits[item.edit_id]
+        if (
+            item.requirement_ids != planned.requirement_ids
+            or item.region_ids != planned.region_ids
+            or item.reference_ids != planned.reference_ids
+            or item.change_instruction != planned.change_instruction
+        ):
+            return "edit_request_binding_mismatch"
+    planned_preservation = {text for edit in plan.edits for text in edit.preserve_content}
+    if {item.text for item in request.preservation} != planned_preservation:
+        return "edit_request_preservation_text_mismatch"
+    return None
+
+
+def _editor_result_problem(request: EditRequest, result: EditorResult) -> RegistryId | None:
+    if result.request_id != request.request_id:
+        return "editor_result_request_mismatch"
+    if result.capability_id != request.capabilities.capability_id:
+        return "editor_result_capability_mismatch"
+    return None
+
+
+def _compiled_instruction_problem(
+    request: EditRequest,
+    compiled: object,
+) -> RegistryId | None:
+    if not isinstance(compiled, CompiledEditorInstruction):
+        return "compiled_instruction_type_invalid"
+    encoded = compiled.text.encode("utf-8")
+    if (
+        compiled.prompt_id != "EDIT_INSTRUCTION_V06"
+        or compiled.revision != request.prompt_revision
+        or compiled.utf8_bytes != len(encoded)
+        or compiled.sha256 != hashlib.sha256(encoded).hexdigest()
+        or not re.fullmatch(r"[0-9a-f]{64}", compiled.template_sha256)
+    ):
+        return "compiled_instruction_provenance_invalid"
+    if not compiled.images or compiled.images[0].descriptor != request.source.descriptor:
+        return "compiled_instruction_source_invalid"
+    return None
+
+
+def _map_editor_terminal(
+    result: EditorResult,
+) -> tuple[PipelineStatus, RegistryId] | None:
+    mapping = {
+        EditorResultStatus.UNSUPPORTED: (
+            PipelineStatus.UNSUPPORTED,
+            "editor_unsupported",
+        ),
+        EditorResultStatus.FAILED: (PipelineStatus.FAILED, "editor_failed"),
+        EditorResultStatus.PROVIDER_BLOCKED: (
+            PipelineStatus.FAILED,
+            "editor_provider_blocked",
+        ),
+        EditorResultStatus.CANCELLED: (
+            PipelineStatus.CANCELLED,
+            "editor_cancelled",
+        ),
+        EditorResultStatus.TIMED_OUT: (
+            PipelineStatus.TIMED_OUT,
+            "editor_timed_out",
+        ),
+    }
+    return mapping.get(result.status)
+
+
+def _map_final_status(status: FinalResultStatus) -> PipelineStatus:
+    return {
+        FinalResultStatus.PASSED_AUTOMATED_CHECKS: PipelineStatus.PASSED_AUTOMATED_CHECKS,
+        FinalResultStatus.NEEDS_REVIEW: PipelineStatus.NEEDS_REVIEW,
+        FinalResultStatus.NOT_COMPLETED: PipelineStatus.NOT_COMPLETED,
+        FinalResultStatus.UNSUPPORTED: PipelineStatus.UNSUPPORTED,
+        FinalResultStatus.FAILED: PipelineStatus.FAILED,
+    }[status]
+
+
+def _replay_key(
+    work: CorrectionPipelineInput,
+    *,
+    request: EditRequest | None = None,
+    compiled: CompiledEditorInstruction | None = None,
+) -> PipelineReplayKey:
+    provenance = work.reviewed_plan.provenance
+    return PipelineReplayKey(
+        job_id=work.job_id,
+        prompt_sha256=provenance.prompt_sha256,
+        source_sha256=provenance.source_sha256,
+        plan_sha256=provenance.plan_sha256,
+        prompt_revision=provenance.prompt_revision,
+        config_sha256=work.config_sha256,
+        capability_id=None if request is None else request.capabilities.capability_id,
+        compiler_template_sha256=(None if compiled is None else compiled.template_sha256),
+    )
+
+
+def _replay_hit(
+    record: PipelineReplayRecord | None,
+    key: PipelineReplayKey,
+) -> CorrectionPipelineResult | None:
+    if record is None or record.key != key:
+        return None
+    return record.result.model_copy(update={"replay_disposition": ReplayDisposition.HIT})
+
+
+def _result(
+    work: CorrectionPipelineInput,
+    status: PipelineStatus,
+    stage: PipelineStage,
+    reasons: tuple[RegistryId, ...],
+    key: PipelineReplayKey,
+    disposition: ReplayDisposition,
+    *,
+    compiled: CompiledEditorInstruction | None = None,
+    editor_result: EditorResult | None = None,
+    technical: TechnicalVerificationReport | None = None,
+    visual: VerificationReport | None = None,
+    decision: FinalResultDecision | None = None,
+) -> CorrectionPipelineResult:
+    return CorrectionPipelineResult(
+        job_id=work.job_id,
+        status=status,
+        terminal_stage=stage,
+        reason_codes=tuple(dict.fromkeys(reasons)),
+        replay_key=key,
+        replay_disposition=disposition,
+        compiled_instruction=compiled,
+        editor_result=editor_result,
+        technical_report=technical,
+        visual_report=visual,
+        final_decision=decision,
+    )

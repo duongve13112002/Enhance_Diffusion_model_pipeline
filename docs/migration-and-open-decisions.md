@@ -26,8 +26,18 @@ Sprint 1 implements the Python foundation while retaining public wire schema 0.5
 
 No AI adapter is implemented. Qwen, SAM 3, embeddings, Gemini and the local editor remain later milestones with separate live evidence requirements.
 
+That last sentence is historical to release 0.8. Releases 0.9 and 0.10 subsequently delivered Qwen and SAM 3.
+
+## Changes in release 0.11
+
+Sprint 4 adds real Gemini Flash Lite and SDXL Inpainting editor adapters behind one provider-neutral contract, evidence-gated capabilities, reviewed-plan support assembly, technical/Qwen visual verification, final result gating and a concurrent correction API. SDXL has bounded Windows/RTX 5070 runtime and two-request micro-batch evidence; hosted Gemini remains pre-live until an explicitly reviewed minimal call set is executed.
+
+Qwen-first C01-C14 evaluation confirms that the Q2 VLM is not sufficient as the sole production planner. A GPT-5.6 Luna Codex subagent is evaluation-only and cannot appear in runtime capability discovery. Context-valid output still requires hidden semantic coverage review before it can be frozen and passed to an editor.
+
+Future multi-GPU deployment is now an explicit project-wide offline-service requirement. Qwen may use replica-per-GPU throughput or a verified backend sharding mode. SAM, embedding and editor services must dynamically dispatch independent batches across one worker per selected compatible GPU while retaining per-worker micro-batching. Physical multi-GPU success remains unclaimed until measured.
+
 ## Information to clarify when it blocks work
 
-Actual generator response details and output size; local editor checkpoint/runtime; embedding model; approved standards/reference usage rights; cloud budget; pose/layout/global edit permissions; per-request preservation selection; measured service residency/concurrency and SLA.
+Actual generator response details; embedding model; approved production standards/reference usage rights; pose/layout/global edit permissions; per-request preservation selection; hosted Gemini qualification; Linux/H200 and physical multi-GPU evidence; production quality, residency, concurrency and SLA.
 
 Use explicit configuration and open-decision tracking rather than hidden assumptions. Continue independent clear work, but ask before implementing an ambiguous dependent behavior. Record all decisions or necessary deviations in [implementation-notes.md](../implementation-notes.md).

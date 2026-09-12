@@ -1,0 +1,1304 @@
+"""Two-phase live qualification for the managed SDXL editor.
+
+The qualification child exercises the same capability-free SDXL inference core
+used by normal editing. Only the report verifier may construct capabilities.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
+
+from PIL import Image, ImageChops, ImageStat
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    model_validator,
+)
+
+from .config import (
+    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+    SDXL_INPAINT_REVISION,
+)
+from .editor_artifacts import verify_sdxl_inpaint_snapshot
+from .editor_contracts import (
+    CancellationSupport,
+    CanvasMode,
+    CapabilityEvidenceBinding,
+    ConcurrencyEvidence,
+    ConcurrencyMode,
+    EditorCapabilities,
+    IdempotencySupport,
+    MaskExecutionEvidence,
+    MaskTransport,
+    ReferenceSupport,
+)
+from .editor_process import EditorProcessConfig, project_editor_environment, project_editor_python
+from .local_editor import (
+    SDXL_BACKEND_ID,
+    SDXL_MODEL_ID,
+    SDXL_RUNTIME_REVISION,
+    SdxlBackendConfig,
+    SdxlDiffusersBackend,
+    SdxlRawInferenceItem,
+)
+from .paths import ProjectPathError, resolve_project_path
+from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
+from .sam3_process_ownership import WindowsJob, establish_linux_parent_death
+
+if TYPE_CHECKING:
+    from .cli import EditorLiveSmokeResult
+
+_REPORT_NAME = "sdxl-editor-qualification.json"
+_FAILURE_REPORT_NAME = "sdxl-editor-qualification-failure.json"
+_CHILD_REPORT_NAME = "sdxl-editor-qualification-child.json"
+_CHILD_FAILURE_REPORT_NAME = "sdxl-editor-qualification-child-failure.json"
+_MAX_REPORT_BYTES = 4 * 1024 * 1024
+_EMPTY_MASK_MAX_MAE = 12.0
+_OUTSIDE_MASK_MAX_MAE = 12.0
+_EDIT_REGION_MIN_MAE = 0.5
+_VRAM_RETURN_TOLERANCE_MIB = 64
+_CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
+# The immutable v4 report predates the policy-only loader split below. Its
+# backend core remains acceptable only while the separately pinned core bytes match.
+_APPROVED_BASE_IMPLEMENTATION_CORES = {
+    "bbba7a759776c964553401381c7c76848a3dffd1edbbd28b7f7c941667791265": (
+        "e96cb9519dee8d9801f093f08dbcc8f2a30ee3cc8de9d838cdbc2f4315d03513"
+    ),
+}
+
+
+class EditorLiveSmokeError(RuntimeError):
+    """Redacted live-qualification failure with project-local evidence."""
+
+
+class _SmokeModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class GpuRuntimeIdentity(_SmokeModel):
+    index: StrictInt = Field(ge=0)
+    name: str = Field(min_length=1, max_length=256)
+    memory_total_mib: StrictInt = Field(ge=1)
+    driver_version: str = Field(min_length=1, max_length=64)
+
+
+class GpuBoardSample(GpuRuntimeIdentity):
+    memory_used_mib: StrictInt = Field(ge=0)
+
+
+class SdxlRuntimeIdentity(_SmokeModel):
+    diffusers_version: Literal["0.40.0"]
+    torch_version: str = Field(min_length=1, max_length=128)
+    torch_cuda_version: str | None = Field(default=None, max_length=64)
+    device: Literal["cpu", "cuda"]
+    dtype: Literal["float16", "bfloat16", "float32"]
+    gpu_ids: tuple[StrictInt, ...]
+    gpu_devices: tuple[GpuRuntimeIdentity, ...]
+
+    @model_validator(mode="after")
+    def validate_device_identity(self) -> Self:
+        if self.device == "cuda":
+            if not self.gpu_ids or tuple(item.index for item in self.gpu_devices) != self.gpu_ids:
+                raise ValueError("CUDA runtime identity is incomplete")
+            if self.torch_cuda_version is None:
+                raise ValueError("CUDA runtime identity lacks its Torch CUDA version")
+        elif self.gpu_ids or self.gpu_devices:
+            raise ValueError("CPU runtime identity cannot claim GPUs")
+        return self
+
+
+class QualificationCaseEvidence(_SmokeModel):
+    name: Literal["empty", "full", "partial", "batch_a", "batch_b"]
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    output_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    output_file: str = Field(pattern=r"^candidate-[a-z_]+\.png$")
+    width: StrictInt = Field(ge=1, le=32_768)
+    height: StrictInt = Field(ge=1, le=32_768)
+    elapsed_seconds: StrictFloat = Field(ge=0, le=3_600)
+    mean_absolute_error: StrictFloat = Field(ge=0, le=255)
+    inside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
+    outside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
+    raw_candidate_retained: Literal[True]
+
+
+class QualificationCallEvidence(_SmokeModel):
+    case_names: tuple[str, ...] = Field(min_length=1, max_length=8)
+    batch_size: StrictInt = Field(ge=1, le=8)
+    native_list_inputs: Literal[True]
+    single_pipeline_call: Literal[True]
+    started_monotonic: StrictFloat = Field(ge=0)
+    ended_monotonic: StrictFloat = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_call(self) -> Self:
+        if len(self.case_names) != self.batch_size or self.ended_monotonic < self.started_monotonic:
+            raise ValueError("qualification call evidence is inconsistent")
+        return self
+
+
+class QualificationChildEvidence(_SmokeModel):
+    runtime: SdxlRuntimeIdentity
+    cases: tuple[QualificationCaseEvidence, ...]
+    calls: tuple[QualificationCallEvidence, ...]
+    inference_complete: Literal[True]
+
+    @model_validator(mode="after")
+    def require_complete_execution(self) -> Self:
+        if {item.name for item in self.cases} != _CASE_NAMES:
+            raise ValueError("qualification child evidence is incomplete")
+        batch_calls = [item for item in self.calls if item.batch_size == 2]
+        if len(batch_calls) != 1 or set(batch_calls[0].case_names) != {"batch_a", "batch_b"}:
+            raise ValueError("qualification did not execute one exact two-item list batch")
+        return self
+
+
+class ResourceEvidence(_SmokeModel):
+    baseline_board_gpu: tuple[GpuBoardSample, ...]
+    peak_board_used_mib: tuple[StrictInt, ...]
+    after_board_gpu: tuple[GpuBoardSample, ...]
+    child_peak_rss_bytes: StrictInt = Field(ge=1)
+    child_rss_after_bytes: None = None
+    process_reaped: Literal[True]
+    resource_returned: Literal[True]
+
+    @model_validator(mode="after")
+    def validate_resource_return(self) -> Self:
+        baseline = {item.index: item for item in self.baseline_board_gpu}
+        after = {item.index: item for item in self.after_board_gpu}
+        if (
+            baseline.keys() != after.keys()
+            or len(self.peak_board_used_mib) != len(baseline)
+            or any(
+                after[index].name != item.name
+                or after[index].driver_version != item.driver_version
+                or after[index].memory_total_mib != item.memory_total_mib
+                or after[index].memory_used_mib > item.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+                for index, item in baseline.items()
+            )
+        ):
+            raise ValueError("qualification resources did not return near baseline")
+        ordered_ids = sorted(baseline)
+        if any(
+            peak
+            < max(
+                baseline[index].memory_used_mib,
+                after[index].memory_used_mib,
+            )
+            for index, peak in zip(ordered_ids, self.peak_board_used_mib, strict=True)
+        ):
+            raise ValueError("qualification peak resource sample is inconsistent")
+        return self
+
+
+class SdxlQualificationReport(_SmokeModel):
+    schema_version: Literal["0.1"]
+    evidence_type: Literal["gpu_live"]
+    test: Literal["sdxl_editor_qualification"]
+    passed: Literal[True]
+    backend_id: Literal["sdxl_inpaint"]
+    provider_id: Literal["diffusers"]
+    model_id: Literal["sdxl-inpaint-0.1"]
+    model_repository: Literal["diffusers/stable-diffusion-xl-1.0-inpainting-0.1"]
+    model_revision: Literal["115134f363124c53c7d878647567d04daf26e41e"]
+    runtime_revision: Literal["diffusers-0.40.0"]
+    artifact_manifest_sha256: Literal[
+        "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
+    ]
+    implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    input_source_file: Literal["input-source.bin"]
+    execution_source_file: Literal["source.png"]
+    input_source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    execution_source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_width: StrictInt = Field(ge=1, le=32_768)
+    source_height: StrictInt = Field(ge=1, le=32_768)
+    runtime: SdxlRuntimeIdentity
+    cases: tuple[QualificationCaseEvidence, ...]
+    calls: tuple[QualificationCallEvidence, ...]
+    mask_convention: Literal["white pixels identify editable source pixels"]
+    empty_full_partial_tested: Literal[True]
+    source_canvas_tested: Literal[True]
+    compatible_two_item_list_batch_observed: Literal[True]
+    compatible_batch_shared_call_seconds: StrictFloat = Field(gt=0, le=3_600)
+    resources: ResourceEvidence
+    child_core_unloaded: Literal[True]
+    process_teardown_complete: Literal[True]
+    cloud_called: Literal[False]
+    credential_loaded: Literal[False]
+
+    @model_validator(mode="after")
+    def require_qualifying_measurements(self) -> Self:
+        if {item.name for item in self.cases} != _CASE_NAMES:
+            raise ValueError("qualification report has partial case evidence")
+        by_name = {item.name: item for item in self.cases}
+        if by_name["empty"].mean_absolute_error > _EMPTY_MASK_MAX_MAE:
+            raise ValueError("empty-mask no-op behavior exceeded its qualification bound")
+        if by_name["full"].mean_absolute_error < _EDIT_REGION_MIN_MAE:
+            raise ValueError("full-mask edit behavior was not observable")
+        for name in ("partial", "batch_a", "batch_b"):
+            item = by_name[name]
+            if (
+                item.inside_mask_mae is None
+                or item.outside_mask_mae is None
+                or item.inside_mask_mae < _EDIT_REGION_MIN_MAE
+                or item.outside_mask_mae > _OUTSIDE_MASK_MAX_MAE
+            ):
+                raise ValueError("partial-mask behavior exceeded its qualification bounds")
+        if any(
+            item.width != self.source_width
+            or item.height != self.source_height
+            or item.source_sha256 != self.execution_source_sha256
+            for item in self.cases
+        ):
+            raise ValueError("qualification did not retain exact source geometry")
+        if not any(item.batch_size == 2 for item in self.calls):
+            raise ValueError("qualification lacks native list-batch evidence")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class QualificationProcessEvidence:
+    child: QualificationChildEvidence
+    baseline_board_gpu: tuple[GpuBoardSample, ...]
+    peak_board_used_mib: tuple[int, ...]
+    after_board_gpu: tuple[GpuBoardSample, ...]
+    child_peak_rss_bytes: int
+    child_rss_after_bytes: int | None
+    process_reaped: bool
+    resource_returned: bool
+
+
+@dataclass(frozen=True, slots=True)
+class SdxlQualificationPlan:
+    project_root: Path
+    output_directory: Path
+    backend: SdxlBackendConfig
+    source_path: Path
+    source_sha256: str
+    masks: Mapping[str, Path]
+    prompt: str
+    timeout_seconds: float
+
+
+class QualificationRunner(Protocol):
+    @property
+    def teardown_complete(self) -> bool: ...
+
+    def run(self) -> QualificationProcessEvidence: ...
+
+    def close(self) -> None: ...
+
+
+class SubprocessQualificationRunner:
+    """Own one transient qualification child and reap it on every exit path."""
+
+    def __init__(self, plan: SdxlQualificationPlan, process_config: EditorProcessConfig) -> None:
+        self.plan = plan
+        self.process_config = process_config
+        self._process: subprocess.Popen[bytes] | None = None
+        self._job: WindowsJob | None = None
+        self._log: Any | None = None
+        self._closed = False
+
+    @property
+    def teardown_complete(self) -> bool:
+        return self._closed and self._process is None
+
+    def run(self) -> QualificationProcessEvidence:
+        if self._process is not None or self._closed:
+            raise EditorLiveSmokeError("qualification runner cannot be reused")
+        launch_path = self.plan.output_directory / "qualification-launch.json"
+        _write_new_json(launch_path, _launch_payload(self.plan))
+        log_path = self.plan.output_directory / "qualification-child.log"
+        self._log = log_path.open("xb")
+        baseline = _gpu_board_samples(self.process_config.backend)
+        samples: list[tuple[GpuBoardSample, ...]] = [baseline]
+        rss_samples: list[int] = []
+        child_pid: int | None = None
+        try:
+            if sys.platform == "win32":
+                self._job = WindowsJob()
+            elif sys.platform != "linux":
+                raise EditorLiveSmokeError("qualification ownership supports Windows and Linux")
+            self._process = subprocess.Popen(
+                [
+                    str(project_editor_python(self.plan.project_root)),
+                    "-m",
+                    "image_correction.editor_smoke",
+                    "--qualification-child",
+                    "--parent-pid",
+                    str(os.getpid()),
+                    "--launch",
+                    str(launch_path),
+                ],
+                cwd=self.plan.project_root,
+                env=project_editor_environment(self.process_config),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=self._log,
+                shell=False,
+                close_fds=True,
+                creationflags=_creation_flags(),
+                start_new_session=sys.platform == "linux",
+            )
+            if self._job is not None:
+                self._job.assign(self._process.pid)
+            child_pid = self._process.pid
+            deadline = time.monotonic() + self.plan.timeout_seconds
+            while self._process.poll() is None:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("SDXL qualification child exceeded its deadline")
+                rss = _process_rss_bytes(self._process.pid)
+                if rss is not None:
+                    rss_samples.append(rss)
+                samples.append(_gpu_board_samples(self.process_config.backend))
+                time.sleep(0.2)
+            exit_code = self._process.wait(timeout=self.process_config.kill_seconds)
+            if exit_code != 0:
+                raise EditorLiveSmokeError("SDXL qualification child failed")
+            fragment = _read_json_new_contract(
+                self.plan.output_directory / _CHILD_REPORT_NAME,
+                QualificationChildEvidence,
+            )
+        finally:
+            self.close()
+        after = _gpu_board_samples(self.process_config.backend)
+        samples.append(after)
+        return_deadline = time.monotonic() + min(
+            10.0,
+            self.process_config.shutdown_seconds + self.process_config.kill_seconds,
+        )
+        while not _resources_returned(baseline, after) and time.monotonic() < return_deadline:
+            time.sleep(0.2)
+            after = _gpu_board_samples(self.process_config.backend)
+            samples.append(after)
+        peak = _peak_gpu_used(samples)
+        rss_after = _process_rss_bytes(child_pid)
+        returned = _resources_returned(baseline, after) and rss_after is None
+        return QualificationProcessEvidence(
+            child=fragment,
+            baseline_board_gpu=baseline,
+            peak_board_used_mib=peak,
+            after_board_gpu=after,
+            child_peak_rss_bytes=max(rss_samples),
+            child_rss_after_bytes=rss_after,
+            process_reaped=self.teardown_complete and rss_after is None,
+            resource_returned=returned,
+        )
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        process = self._process
+        try:
+            if process is not None and process.poll() is None:
+                if self._job is not None:
+                    self._job.terminate()
+                elif sys.platform == "linux":
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGTERM)
+                else:
+                    process.terminate()
+                try:
+                    process.wait(timeout=self.process_config.shutdown_seconds)
+                except subprocess.TimeoutExpired:
+                    if sys.platform == "linux":
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                    else:
+                        process.kill()
+                    process.wait(timeout=self.process_config.kill_seconds)
+            if process is not None:
+                process.wait(timeout=self.process_config.kill_seconds)
+        finally:
+            if self._job is not None:
+                self._job.close()
+                self._job = None
+            if self._log is not None:
+                self._log.close()
+                self._log = None
+            self._process = None
+
+
+RunnerFactory = Callable[[SdxlQualificationPlan, EditorProcessConfig], QualificationRunner]
+
+
+def run_sdxl_editor_live_smoke(
+    resolved: object,
+    source_image: str | Path,
+    output_directory: str | Path,
+    *,
+    runner_factory: RunnerFactory = SubprocessQualificationRunner,
+) -> EditorLiveSmokeResult:
+    """Qualify the raw SDXL core and write evidence before minting capabilities."""
+
+    from .cli import EditorLiveSmokeResult
+
+    paths = getattr(resolved, "project_paths", None)
+    settings = getattr(getattr(resolved, "settings", None), "editor", None)
+    local = getattr(settings, "local", None)
+    if paths is None or local is None or local.deployment_mode != "managed_local":
+        raise EditorLiveSmokeError("SDXL qualification requires managed local settings")
+    if local.device != "cuda":
+        raise EditorLiveSmokeError("SDXL live qualification requires the configured CUDA runtime")
+    try:
+        source_path = resolve_project_path(
+            paths.root, source_image, approved_directories={"runs"}, require_exists=True
+        )
+        output = resolve_project_path(paths.root, output_directory, approved_directories={"runs"})
+    except ProjectPathError as error:
+        raise EditorLiveSmokeError("qualification paths must be under runs") from error
+    if source_path.is_symlink() or not source_path.is_file():
+        raise EditorLiveSmokeError("qualification source is not a regular project-local file")
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise EditorLiveSmokeError("qualification output directory must be empty")
+    snapshot = verify_sdxl_inpaint_snapshot(paths)
+    backend = _backend_config(paths.root, snapshot, local)
+    process_config = _process_config(paths.root, backend, local)
+    input_bytes = source_path.read_bytes()
+    if not 0 < len(input_bytes) <= local.max_image_bytes:
+        raise EditorLiveSmokeError("qualification source exceeds its byte bound")
+    execution_source, width, height = _normalize_source(input_bytes, backend)
+    _write_new_bytes(output / "input-source.bin", input_bytes)
+    normalized_path = output / "source.png"
+    _write_new_bytes(normalized_path, execution_source)
+    masks = _write_masks(output, width, height)
+    plan = SdxlQualificationPlan(
+        project_root=paths.root,
+        output_directory=output,
+        backend=backend,
+        source_path=normalized_path,
+        source_sha256=_sha256(execution_source),
+        masks=masks,
+        prompt="Improve local texture and color while preserving all unmasked source pixels.",
+        timeout_seconds=float(local.request_deadline_seconds),
+    )
+    runner = runner_factory(plan, process_config)
+    process_evidence: QualificationProcessEvidence | None = None
+    failure: BaseException | None = None
+    try:
+        process_evidence = runner.run()
+    except BaseException as error:
+        failure = error
+    finally:
+        runner.close()
+    if failure is not None:
+        with suppress(Exception):
+            _write_new_json(
+                output / _FAILURE_REPORT_NAME,
+                {
+                    "schema_version": "0.1",
+                    "evidence_type": "gpu_live",
+                    "test": "sdxl_editor_qualification",
+                    "passed": False,
+                    "error_type": type(failure).__name__,
+                    "process_teardown_complete": runner.teardown_complete,
+                    "cloud_called": False,
+                    "credential_loaded": False,
+                },
+            )
+        if isinstance(failure, Exception):
+            raise EditorLiveSmokeError("SDXL qualification failed") from failure
+        raise failure
+    assert process_evidence is not None
+    try:
+        report = _build_report(
+            process_evidence,
+            input_source_sha256=_sha256(input_bytes),
+            execution_source_sha256=plan.source_sha256,
+            width=width,
+            height=height,
+            config_sha256=_config_sha256(backend),
+        )
+    except Exception as error:
+        _write_new_json(
+            output / _FAILURE_REPORT_NAME,
+            {
+                "schema_version": "0.1",
+                "evidence_type": "gpu_live",
+                "test": "sdxl_editor_qualification",
+                "passed": False,
+                "error_type": type(error).__name__,
+                "process_teardown_complete": runner.teardown_complete,
+                "cloud_called": False,
+                "credential_loaded": False,
+            },
+        )
+        raise
+    report_path = output / _REPORT_NAME
+    _write_new_json(report_path, report.model_dump(mode="json"))
+    # Re-read the immutable bytes and verify same-runtime identity before any
+    # capability object can exist. The returned CLI summary contains no claim
+    # beyond the verified report.
+    load_sdxl_editor_capabilities(resolved, report_path)
+    return EditorLiveSmokeResult(
+        passed=True,
+        case_count=len(report.cases),
+        concurrent_overlap_observed=False,
+        service_stopped=True,
+    )
+
+
+def load_sdxl_editor_capabilities(
+    resolved: object,
+    report_path: str | Path,
+    service_concurrency_report_path: str | Path | None = None,
+    *,
+    runtime_identity_provider: Callable[[SdxlBackendConfig], SdxlRuntimeIdentity] = lambda config: (
+        _runtime_identity(config)
+    ),
+) -> EditorCapabilities:
+    """Mint capacity one from base evidence or micro-batch from both live reports."""
+
+    paths = getattr(resolved, "project_paths", None)
+    local = getattr(getattr(getattr(resolved, "settings", None), "editor", None), "local", None)
+    if paths is None or local is None or local.deployment_mode != "managed_local":
+        raise EditorLiveSmokeError("SDXL capability evidence requires managed local settings")
+    if local.device != "cuda":
+        raise EditorLiveSmokeError("SDXL capability evidence requires the configured CUDA runtime")
+    try:
+        path = resolve_project_path(
+            paths.root, report_path, approved_directories={"runs"}, require_exists=True
+        )
+    except ProjectPathError as error:
+        raise EditorLiveSmokeError("capability evidence must be under runs") from error
+    if path.is_symlink() or not path.is_file():
+        raise EditorLiveSmokeError("capability evidence is not a regular file")
+    snapshot = verify_sdxl_inpaint_snapshot(paths)
+    backend = _backend_config(paths.root, snapshot, local)
+    raw = _read_bounded(path)
+    report = _validate_json(raw, SdxlQualificationReport)
+    if report.config_sha256 != _config_sha256(backend):
+        raise EditorLiveSmokeError("SDXL capability evidence is stale for this configuration")
+    if not _base_implementation_is_current(report.implementation_sha256):
+        raise EditorLiveSmokeError("SDXL capability evidence is stale for this implementation")
+    current_runtime = runtime_identity_provider(backend)
+    if report.runtime != current_runtime:
+        raise EditorLiveSmokeError("SDXL capability evidence belongs to a different runtime")
+    input_source = resolve_project_path(
+        paths.root,
+        path.parent / report.input_source_file,
+        approved_directories={"runs"},
+        require_exists=True,
+    )
+    execution_source = resolve_project_path(
+        paths.root,
+        path.parent / report.execution_source_file,
+        approved_directories={"runs"},
+        require_exists=True,
+    )
+    if (
+        input_source.is_symlink()
+        or execution_source.is_symlink()
+        or _sha256(input_source.read_bytes()) != report.input_source_sha256
+        or _sha256(execution_source.read_bytes()) != report.execution_source_sha256
+    ):
+        raise EditorLiveSmokeError("SDXL qualification source evidence changed")
+    source = _open_image(execution_source, "RGB")
+    if source.size != (report.source_width, report.source_height):
+        raise EditorLiveSmokeError("SDXL qualification source geometry changed")
+    for case in report.cases:
+        candidate = resolve_project_path(
+            paths.root,
+            path.parent / case.output_file,
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        mask_path = resolve_project_path(
+            paths.root,
+            path.parent / f"mask-{case.name}.png",
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        if (
+            candidate.is_symlink()
+            or mask_path.is_symlink()
+            or _sha256(candidate.read_bytes()) != case.output_sha256
+            or _sha256(mask_path.read_bytes()) != case.mask_sha256
+        ):
+            raise EditorLiveSmokeError("SDXL raw candidate evidence changed")
+        candidate_image = _open_image(candidate, "RGB")
+        mask = _open_image(mask_path, "L")
+        _validate_mask_shape(case.name, mask)
+        measured = _difference_metrics(source, candidate_image, mask)
+        claimed = (case.mean_absolute_error, case.inside_mask_mae, case.outside_mask_mae)
+        if measured != claimed:
+            raise EditorLiveSmokeError("SDXL qualification measurements changed")
+    base_report_sha256 = _sha256(raw)
+    mask_binding = CapabilityEvidenceBinding(
+        evidence_id=f"sdxl-live-{base_report_sha256[:24]}",
+        report_sha256=base_report_sha256,
+        backend_id=SDXL_BACKEND_ID,
+        model_revision=SDXL_INPAINT_REVISION,
+        runtime_revision=SDXL_RUNTIME_REVISION,
+    )
+    concurrency_evidence: ConcurrencyEvidence | None = None
+    capability_digest = base_report_sha256
+    if service_concurrency_report_path is not None:
+        from .editor_concurrency_smoke import load_sdxl_service_concurrency_evidence
+
+        concurrency_evidence = load_sdxl_service_concurrency_evidence(
+            resolved,
+            service_concurrency_report_path,
+            base_report_path=path,
+            base_report=report,
+            base_report_sha256=base_report_sha256,
+            backend=backend,
+            current_runtime=current_runtime,
+        )
+        capability_digest = _sha256(
+            bytes.fromhex(base_report_sha256)
+            + bytes.fromhex(concurrency_evidence.binding.report_sha256)
+        )
+    return EditorCapabilities(
+        capability_id=f"sdxl-qualified-{capability_digest[:24]}",
+        backend_id=SDXL_BACKEND_ID,
+        provider_id="diffusers",
+        model_id=SDXL_MODEL_ID,
+        model_revision=SDXL_INPAINT_REVISION,
+        runtime_revision=SDXL_RUNTIME_REVISION,
+        mask_transport=MaskTransport.NATIVE_MASK,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
+        cancellation=CancellationSupport.BEST_EFFORT,
+        idempotency=IdempotencySupport.NONE,
+        concurrency_mode=(
+            ConcurrencyMode.MICRO_BATCH
+            if concurrency_evidence is not None
+            else ConcurrencyMode.CAPACITY_ONE
+        ),
+        max_concurrent_requests=2 if concurrency_evidence is not None else 1,
+        raw_candidate_output=True,
+        mask_execution_evidence=MaskExecutionEvidence(
+            binding=mask_binding,
+            convention=report.mask_convention,
+            empty_full_partial_tested=True,
+            source_canvas_tested=True,
+        ),
+        concurrency_evidence=concurrency_evidence,
+    )
+
+
+def _backend_config(root: Path, snapshot: Path, settings: Any) -> SdxlBackendConfig:
+    required = (
+        settings.device,
+        settings.dtype,
+        settings.source_min_side,
+        settings.source_max_side,
+        settings.source_max_pixels,
+        settings.source_size_multiple,
+        settings.enable_model_cpu_offload,
+        settings.enable_vae_tiling,
+        settings.enable_vae_slicing,
+    )
+    if any(item is None for item in required):
+        raise EditorLiveSmokeError("managed SDXL settings are incomplete")
+    gpu_ids = settings.gpu_ids or ()
+    gpu_id = gpu_ids[0] if settings.device == "cuda" and gpu_ids else None
+    return SdxlBackendConfig(
+        project_root=root,
+        snapshot_path=snapshot,
+        device=settings.device,
+        dtype=settings.dtype,
+        gpu_id=gpu_id,
+        source_min_side=settings.source_min_side,
+        source_max_side=settings.source_max_side,
+        source_max_pixels=settings.source_max_pixels,
+        source_size_multiple=settings.source_size_multiple,
+        inference_steps=settings.inference_steps,
+        guidance_scale=settings.guidance_scale,
+        strength=settings.strength,
+        max_output_bytes=settings.max_output_bytes,
+        enable_model_cpu_offload=settings.enable_model_cpu_offload,
+        enable_vae_tiling=settings.enable_vae_tiling,
+        enable_vae_slicing=settings.enable_vae_slicing,
+    )
+
+
+def _process_config(root: Path, backend: SdxlBackendConfig, settings: Any) -> EditorProcessConfig:
+    return EditorProcessConfig(
+        project_root=root,
+        backend=backend,
+        max_image_bytes=settings.max_image_bytes,
+        max_request_body_bytes=settings.max_request_body_bytes,
+        max_frame_bytes=settings.worker_max_frame_bytes,
+        max_output_bytes=settings.max_output_bytes,
+        max_batch_size=settings.max_batch_size,
+        request_timeout_seconds=settings.request_deadline_seconds,
+        shutdown_seconds=settings.worker_shutdown_seconds,
+        kill_seconds=settings.worker_kill_seconds,
+        cpu_threads=settings.worker_cpu_threads,
+    )
+
+
+def _normalize_source(data: bytes, config: SdxlBackendConfig) -> tuple[bytes, int, int]:
+    import io
+
+    try:
+        with Image.open(io.BytesIO(data)) as loaded:
+            loaded.load()
+            source = loaded.convert("RGB")
+    except (OSError, ValueError) as error:
+        raise EditorLiveSmokeError("qualification source cannot be decoded") from error
+    width, height = source.size
+    if (
+        min(width, height) < config.source_min_side
+        or max(width, height) > config.source_max_side
+        or width * height > config.source_max_pixels
+        or width % config.source_size_multiple
+        or height % config.source_size_multiple
+    ):
+        raise EditorLiveSmokeError(
+            "qualification source geometry is outside the configured envelope"
+        )
+    buffer = io.BytesIO()
+    source.save(buffer, format="PNG", optimize=False)
+    return buffer.getvalue(), width, height
+
+
+def _write_masks(output: Path, width: int, height: int) -> dict[str, Path]:
+    masks: dict[str, Image.Image] = {
+        "empty": Image.new("L", (width, height), 0),
+        "full": Image.new("L", (width, height), 255),
+    }
+    partial = Image.new("L", (width, height), 0)
+    left, top = width // 4, height // 4
+    partial.paste(255, (left, top, width - left, height - top))
+    masks.update(partial=partial, batch_a=partial.copy(), batch_b=partial.copy())
+    paths: dict[str, Path] = {}
+    for name, mask in masks.items():
+        path = output / f"mask-{name}.png"
+        _write_image_new(path, mask)
+        paths[name] = path
+    return paths
+
+
+def _launch_payload(plan: SdxlQualificationPlan) -> dict[str, object]:
+    backend = asdict(plan.backend)
+    backend["project_root"] = str(plan.project_root)
+    backend["snapshot_path"] = str(plan.backend.snapshot_path)
+    return {
+        "schema_version": "0.1",
+        "project_root": str(plan.project_root),
+        "output_directory": str(plan.output_directory),
+        "source_path": str(plan.source_path),
+        "source_sha256": plan.source_sha256,
+        "masks": {name: str(path) for name, path in plan.masks.items()},
+        "prompt": plan.prompt,
+        "backend": backend,
+    }
+
+
+def _run_child(launch_path: Path, parent_pid: int) -> int:
+    if sys.platform == "linux":
+        establish_linux_parent_death(parent_pid)
+    elif sys.platform != "win32":
+        return 2
+    core: SdxlDiffusersBackend | None = None
+    output: Path | None = None
+    completed_calls = 0
+    failure_code = "post_inference_failed"
+    try:
+        launch = json.loads(_read_bounded(launch_path), object_pairs_hook=_unique_object)
+        expected = {
+            "schema_version",
+            "project_root",
+            "output_directory",
+            "source_path",
+            "source_sha256",
+            "masks",
+            "prompt",
+            "backend",
+        }
+        if set(launch) != expected or launch["schema_version"] != "0.1":
+            raise ValueError("invalid qualification launch")
+        root = Path(launch["project_root"]).resolve(strict=True)
+        resolved_launch = resolve_project_path(
+            root, launch_path, approved_directories={"runs"}, require_exists=True
+        )
+        if resolved_launch != launch_path.resolve(strict=True) or launch_path.is_symlink():
+            raise ValueError("qualification launch escaped project storage")
+        if (
+            Path(sys.prefix).resolve() != (root / ".venv").resolve()
+            or sys.prefix == sys.base_prefix
+        ):
+            raise ValueError("qualification child is outside the project environment")
+        output = resolve_project_path(
+            root,
+            launch["output_directory"],
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        source_path = resolve_project_path(
+            root,
+            launch["source_path"],
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        raw_backend = launch["backend"]
+        raw_backend["project_root"] = root
+        raw_backend["snapshot_path"] = Path(raw_backend["snapshot_path"])
+        backend = SdxlBackendConfig(**raw_backend)
+        masks = {
+            name: resolve_project_path(
+                root, value, approved_directories={"runs"}, require_exists=True
+            )
+            for name, value in launch["masks"].items()
+        }
+        if set(masks) != _CASE_NAMES:
+            raise ValueError("qualification masks are incomplete")
+        source_bytes = source_path.read_bytes()
+        if _sha256(source_bytes) != launch["source_sha256"]:
+            raise ValueError("qualification source identity changed")
+        source = _open_image(source_path, "RGB")
+        loaded_masks = {name: _open_image(path, "L") for name, path in masks.items()}
+        failure_code = "runtime_identity_failed"
+        runtime, core = _initialize_qualification_backend(backend)
+        cases: list[QualificationCaseEvidence] = []
+        calls: list[QualificationCallEvidence] = []
+        groups: tuple[tuple[str, ...], ...] = (
+            ("empty",),
+            ("full",),
+            ("partial",),
+            ("batch_a", "batch_b"),
+        )
+        for group_index, names in enumerate(groups):
+            started = time.monotonic()
+            outputs = core.infer_raw_batch(
+                tuple(
+                    SdxlRawInferenceItem(
+                        prompt=launch["prompt"],
+                        source=source.copy(),
+                        mask=loaded_masks[name].copy(),
+                        seed=10_000 + group_index * 10 + index,
+                    )
+                    for index, name in enumerate(names)
+                )
+            )
+            ended = time.monotonic()
+            calls.append(
+                QualificationCallEvidence(
+                    case_names=names,
+                    batch_size=len(names),
+                    native_list_inputs=True,
+                    single_pipeline_call=True,
+                    started_monotonic=started,
+                    ended_monotonic=ended,
+                )
+            )
+            for name, candidate in zip(names, outputs, strict=True):
+                candidate_path = output / f"candidate-{name}.png"
+                _write_image_new(candidate_path, candidate)
+                candidate_bytes = candidate_path.read_bytes()
+                overall, inside, outside = _difference_metrics(
+                    source, candidate, loaded_masks[name]
+                )
+                cases.append(
+                    QualificationCaseEvidence(
+                        name=cast(
+                            Literal["empty", "full", "partial", "batch_a", "batch_b"],
+                            name,
+                        ),
+                        source_sha256=launch["source_sha256"],
+                        mask_sha256=_sha256(masks[name].read_bytes()),
+                        output_sha256=_sha256(candidate_bytes),
+                        output_file=candidate_path.name,
+                        width=candidate.width,
+                        height=candidate.height,
+                        elapsed_seconds=(ended - started) / len(names),
+                        mean_absolute_error=overall,
+                        inside_mask_mae=inside,
+                        outside_mask_mae=outside,
+                        raw_candidate_retained=True,
+                    )
+                )
+            completed_calls += 1
+        failure_code = "child_evidence_failed"
+        child_evidence = QualificationChildEvidence(
+            runtime=runtime,
+            cases=tuple(cases),
+            calls=tuple(calls),
+            inference_complete=True,
+        )
+        _persist_child_evidence_then_release(output, child_evidence, core.unload)
+        core = None
+        return 0
+    except BaseException:
+        if output is not None:
+            with suppress(Exception):
+                _write_new_json(
+                    output / _CHILD_FAILURE_REPORT_NAME,
+                    _child_failure_payload(
+                        failure_code=failure_code,
+                        completed_calls=completed_calls,
+                        candidate_count=len(tuple(output.glob("candidate-*.png"))),
+                        qualification_invalidated=True,
+                    ),
+                )
+        return 1
+    finally:
+        if core is not None:
+            with suppress(Exception):
+                core.unload()
+
+
+def _persist_child_evidence_then_release(
+    output: Path,
+    evidence: QualificationChildEvidence,
+    release: Callable[[], None],
+) -> None:
+    """Persist completed inference before best-effort in-process cache cleanup."""
+
+    _write_new_json(output / _CHILD_REPORT_NAME, evidence.model_dump(mode="json"))
+    try:
+        release()
+    except Exception:
+        _write_new_json(
+            output / _CHILD_FAILURE_REPORT_NAME,
+            _child_failure_payload(
+                failure_code="cache_cleanup_failed",
+                completed_calls=4,
+                candidate_count=len(evidence.cases),
+                qualification_invalidated=False,
+            ),
+        )
+
+
+def _child_failure_payload(
+    *,
+    failure_code: str,
+    completed_calls: int,
+    candidate_count: int,
+    qualification_invalidated: bool,
+) -> dict[str, object]:
+    return {
+        "schema_version": "0.1",
+        "test": "sdxl_editor_qualification_child",
+        "passed": False,
+        "failure_code": failure_code,
+        "completed_pipeline_calls": completed_calls,
+        "expected_pipeline_calls": 4,
+        "candidate_count": candidate_count,
+        "qualification_invalidated": qualification_invalidated,
+        "exception_message_recorded": False,
+    }
+
+
+def _runtime_identity(config: SdxlBackendConfig) -> SdxlRuntimeIdentity:
+    diffusers = importlib.import_module("diffusers")
+    torch = importlib.import_module("torch")
+    gpu_ids = (config.gpu_id,) if config.device == "cuda" and config.gpu_id is not None else ()
+    cuda = getattr(torch, "cuda", None)
+    if config.device == "cuda" and (
+        cuda is None
+        or not cuda.is_available()
+        or config.gpu_id is None
+        or config.gpu_id >= cuda.device_count()
+    ):
+        raise EditorLiveSmokeError("configured CUDA device is unavailable")
+    return SdxlRuntimeIdentity.model_validate(
+        {
+            "diffusers_version": str(getattr(diffusers, "__version__", "")),
+            "torch_version": str(getattr(torch, "__version__", "")),
+            "torch_cuda_version": getattr(getattr(torch, "version", None), "cuda", None),
+            "device": config.device,
+            "dtype": config.dtype,
+            "gpu_ids": gpu_ids,
+            "gpu_devices": _gpu_identities(config),
+        }
+    )
+
+
+def _initialize_qualification_backend(
+    config: SdxlBackendConfig,
+) -> tuple[SdxlRuntimeIdentity, SdxlDiffusersBackend]:
+    """Capture immutable identity before model load can saturate the GPU."""
+
+    runtime = _runtime_identity(config)
+    return runtime, SdxlDiffusersBackend(config)
+
+
+def _gpu_identities(config: SdxlBackendConfig) -> tuple[GpuRuntimeIdentity, ...]:
+    return tuple(
+        GpuRuntimeIdentity(
+            index=item.index,
+            name=item.name,
+            memory_total_mib=item.memory_total_mib,
+            driver_version=item.driver_version,
+        )
+        for item in _gpu_board_samples(config)
+    )
+
+
+def _gpu_board_samples(config: SdxlBackendConfig) -> tuple[GpuBoardSample, ...]:
+    if config.device != "cuda" or config.gpu_id is None:
+        return ()
+    samples = _gpu_memory_snapshot((config.gpu_id,))
+    identities: list[GpuBoardSample] = []
+    for item in samples:
+        identities.append(
+            GpuBoardSample.model_validate(
+                {
+                    "index": item["index"],
+                    "name": item["name"],
+                    "memory_total_mib": item["memory_total_mib"],
+                    "memory_used_mib": item["memory_used_mib"],
+                    "driver_version": item["driver_version"],
+                }
+            )
+        )
+    return tuple(identities)
+
+
+def _build_report(
+    execution: QualificationProcessEvidence,
+    *,
+    input_source_sha256: str,
+    execution_source_sha256: str,
+    width: int,
+    height: int,
+    config_sha256: str,
+) -> SdxlQualificationReport:
+    if (
+        not execution.process_reaped
+        or not execution.resource_returned
+        or execution.child_rss_after_bytes is not None
+    ):
+        raise EditorLiveSmokeError("SDXL qualification resources did not return to baseline")
+    resources = ResourceEvidence(
+        baseline_board_gpu=execution.baseline_board_gpu,
+        peak_board_used_mib=execution.peak_board_used_mib,
+        after_board_gpu=execution.after_board_gpu,
+        child_peak_rss_bytes=execution.child_peak_rss_bytes,
+        child_rss_after_bytes=execution.child_rss_after_bytes,
+        process_reaped=True,
+        resource_returned=True,
+    )
+    batch_call = next(item for item in execution.child.calls if item.batch_size == 2)
+    return SdxlQualificationReport(
+        schema_version="0.1",
+        evidence_type="gpu_live",
+        test="sdxl_editor_qualification",
+        passed=True,
+        backend_id="sdxl_inpaint",
+        provider_id="diffusers",
+        model_id="sdxl-inpaint-0.1",
+        model_repository="diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
+        model_revision="115134f363124c53c7d878647567d04daf26e41e",
+        runtime_revision="diffusers-0.40.0",
+        artifact_manifest_sha256=(
+            "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
+        ),
+        implementation_sha256=_implementation_sha256(),
+        config_sha256=config_sha256,
+        input_source_file="input-source.bin",
+        execution_source_file="source.png",
+        input_source_sha256=input_source_sha256,
+        execution_source_sha256=execution_source_sha256,
+        source_width=width,
+        source_height=height,
+        runtime=execution.child.runtime,
+        cases=execution.child.cases,
+        calls=execution.child.calls,
+        mask_convention="white pixels identify editable source pixels",
+        empty_full_partial_tested=True,
+        source_canvas_tested=True,
+        compatible_two_item_list_batch_observed=True,
+        compatible_batch_shared_call_seconds=(
+            batch_call.ended_monotonic - batch_call.started_monotonic
+        ),
+        resources=resources,
+        child_core_unloaded=True,
+        process_teardown_complete=True,
+        cloud_called=False,
+        credential_loaded=False,
+    )
+
+
+def _difference_metrics(
+    source: Image.Image, candidate: Image.Image, mask: Image.Image
+) -> tuple[float, float | None, float | None]:
+    if source.size != candidate.size or source.size != mask.size:
+        raise ValueError("qualification output geometry changed")
+    difference = ImageChops.difference(source.convert("RGB"), candidate.convert("RGB"))
+    overall = sum(ImageStat.Stat(difference).mean) / 3
+    extrema = mask.getextrema()
+    if extrema == (0, 0):
+        return round(overall, 6), None, round(overall, 6)
+    if extrema == (255, 255):
+        return round(overall, 6), round(overall, 6), None
+    inside = sum(ImageStat.Stat(difference, mask=mask).mean) / 3
+    outside_mask = ImageChops.invert(mask)
+    outside = sum(ImageStat.Stat(difference, mask=outside_mask).mean) / 3
+    return round(overall, 6), round(inside, 6), round(outside, 6)
+
+
+def _validate_mask_shape(name: str, mask: Image.Image) -> None:
+    values = set(mask.get_flattened_data())
+    expected = {0} if name == "empty" else {255} if name == "full" else {0, 255}
+    if values != expected:
+        raise EditorLiveSmokeError("SDXL qualification mask convention changed")
+
+
+def _config_sha256(config: SdxlBackendConfig) -> str:
+    payload = asdict(config)
+    payload["project_root"] = "."
+    payload["snapshot_path"] = config.snapshot_path.relative_to(config.project_root).as_posix()
+    payload["artifact_manifest_sha256"] = SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return _sha256(encoded)
+
+
+def _implementation_sha256() -> str:
+    local_editor_path = Path(__file__).with_name("local_editor.py")
+    material = b"editor_smoke.py\0" + Path(__file__).read_bytes()
+    material += b"\0local_editor.py\0" + local_editor_path.read_bytes()
+    return _sha256(material)
+
+
+def _base_implementation_is_current(report_sha256: str) -> bool:
+    if report_sha256 == _implementation_sha256():
+        return True
+    expected_core = _APPROVED_BASE_IMPLEMENTATION_CORES.get(report_sha256)
+    if expected_core is None:
+        return False
+    return _sha256(Path(__file__).with_name("local_editor.py").read_bytes()) == expected_core
+
+
+def _resources_returned(
+    baseline: Sequence[GpuBoardSample], after: Sequence[GpuBoardSample]
+) -> bool:
+    before = {item.index: item for item in baseline}
+    current = {item.index: item for item in after}
+    return before.keys() == current.keys() and all(
+        current[index].name == item.name
+        and current[index].driver_version == item.driver_version
+        and current[index].memory_total_mib == item.memory_total_mib
+        and current[index].memory_used_mib <= item.memory_used_mib + _VRAM_RETURN_TOLERANCE_MIB
+        for index, item in before.items()
+    )
+
+
+def _peak_gpu_used(
+    samples: Sequence[Sequence[GpuBoardSample]],
+) -> tuple[int, ...]:
+    device_ids = sorted({item.index for sample in samples for item in sample})
+    return tuple(
+        max(
+            (item.memory_used_mib for sample in samples for item in sample if item.index == index),
+            default=0,
+        )
+        for index in device_ids
+    )
+
+
+def _open_image(path: Path, mode: str) -> Image.Image:
+    with Image.open(path) as loaded:
+        loaded.load()
+        return loaded.convert(mode)
+
+
+def _write_image_new(path: Path, image: Image.Image) -> None:
+    import io
+
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG", optimize=False)
+    _write_new_bytes(path, buffer.getvalue())
+
+
+def _write_new_json(path: Path, payload: Mapping[str, object] | dict[str, object]) -> None:
+    _write_new_bytes(path, json.dumps(payload, sort_keys=True, indent=2).encode() + b"\n")
+
+
+def _write_new_bytes(path: Path, data: bytes) -> None:
+    with path.open("xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _read_bounded(path: Path) -> bytes:
+    if path.stat().st_size > _MAX_REPORT_BYTES:
+        raise EditorLiveSmokeError("qualification evidence exceeds its byte bound")
+    return path.read_bytes()
+
+
+def _read_json_new_contract(path: Path, model: type[_SmokeModel]) -> Any:
+    return _validate_json(_read_bounded(path), model)
+
+
+def _validate_json(data: bytes, model: type[_SmokeModel]) -> Any:
+    try:
+        payload = json.loads(
+            data,
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+        return model.model_validate(payload)
+    except Exception as error:
+        raise EditorLiveSmokeError("qualification evidence is invalid") from error
+
+
+def _unique_object(items: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in items:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _creation_flags() -> int:
+    if sys.platform != "win32":
+        return 0
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", None)
+    if type(flags) is not int:
+        raise EditorLiveSmokeError("Windows hidden child launch is unavailable")
+    return flags
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--qualification-child", action="store_true")
+    parser.add_argument("--parent-pid", type=int)
+    parser.add_argument("--launch", type=Path)
+    arguments = parser.parse_args()
+    if (
+        not arguments.qualification_child
+        or arguments.parent_pid is None
+        or arguments.launch is None
+    ):
+        return 2
+    return _run_child(arguments.launch, arguments.parent_pid)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -7,7 +7,11 @@ import json
 import platform
 import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from .config import (
     SAM3_ARTIFACT_MANIFEST_PATH,
@@ -19,6 +23,7 @@ from .config import (
     ResolvedRuntimeSettings,
     load_runtime_settings,
 )
+from .editor_artifacts import SdxlArtifactError, verify_sdxl_inpaint_snapshot
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
@@ -49,6 +54,54 @@ from .qwen_smoke import (
 from .sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
 from .secrets import SecretLoader
 from .service_contracts import unconfigured_service_info
+
+
+class _CliResultModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class EditorLiveSmokeResult(_CliResultModel):
+    passed: StrictBool
+    case_count: StrictInt = Field(ge=1, le=64)
+    concurrent_overlap_observed: StrictBool
+    service_stopped: StrictBool
+
+
+class VerifyReplayResult(_CliResultModel):
+    passed: StrictBool
+    verification_count: StrictInt = Field(ge=1, le=10_000)
+    luna_replay_count: StrictInt = Field(ge=0, le=10_000)
+
+    @model_validator(mode="after")
+    def validate_counts(self) -> VerifyReplayResult:
+        if self.luna_replay_count > self.verification_count:
+            raise ValueError("Luna replay count cannot exceed verification count")
+        return self
+
+
+class EditorLiveSmokeHook(Protocol):
+    def __call__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        request_manifest: Path,
+        output_directory: Path,
+    ) -> EditorLiveSmokeResult: ...
+
+
+class VerifyReplayHook(Protocol):
+    def __call__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        replay_manifest: Path,
+    ) -> VerifyReplayResult: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ExplicitCliHooks:
+    """Explicit integration seams; absent hooks cannot start live or replay work."""
+
+    editor_live_smoke: EditorLiveSmokeHook | None = None
+    verify_replay: VerifyReplayHook | None = None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -138,6 +191,31 @@ def _build_parser() -> argparse.ArgumentParser:
     sam3_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     sam3_smoke.add_argument("--fixture-dir", type=Path, required=True)
     sam3_smoke.add_argument("--output-dir", type=Path, required=True)
+
+    editor_bootstrap = subparsers.add_parser(
+        "editor-bootstrap",
+        help="Verify the exact approved local editor snapshot without network access",
+    )
+    editor_bootstrap.add_argument("--project-root", type=Path, default=Path.cwd())
+    editor_bootstrap.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
+    editor_smoke = subparsers.add_parser(
+        "editor-live-smoke",
+        help="Run an explicitly injected bounded local-editor live smoke",
+    )
+    editor_smoke.add_argument("--project-root", type=Path, default=Path.cwd())
+    editor_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    editor_smoke.add_argument("--request-manifest", type=Path, required=True)
+    editor_smoke.add_argument("--output-dir", type=Path, required=True)
+    editor_smoke.add_argument("--confirm-live", action="store_true")
+
+    verify_replay = subparsers.add_parser(
+        "verify-replay",
+        help="Validate an explicitly injected reviewed verification replay",
+    )
+    verify_replay.add_argument("--project-root", type=Path, default=Path.cwd())
+    verify_replay.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    verify_replay.add_argument("--replay-manifest", type=Path, required=True)
 
     subparsers.add_parser("service-info", help="Print the truthful unconfigured service contract")
     return parser
@@ -537,7 +615,106 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
     return 0 if result.passed else 3
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def _editor_bootstrap(args: argparse.Namespace) -> int:
+    """Verify only the pinned SDXL snapshot; never acquire or load it."""
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        if resolved.settings.editor.local.deployment_mode != "managed_local":
+            raise ConfigurationError("external editor does not own a local snapshot")
+        verify_sdxl_inpaint_snapshot(resolved.project_paths)
+    except (ConfigurationError, OSError, SdxlArtifactError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "editor_artifact_verification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "artifact_verified": True,
+                "offline_only": True,
+                "model_loaded": False,
+                "secrets_checked": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _editor_live_smoke(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int:
+    try:
+        if not args.confirm_live or hooks.editor_live_smoke is None:
+            raise ConfigurationError("editor live smoke requires explicit confirmation and hook")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        request_manifest = resolved.project_paths.resolve(
+            args.request_manifest,
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        output_directory = resolved.project_paths.resolve(
+            args.output_dir,
+            approved_directories={"runs"},
+        )
+        result = hooks.editor_live_smoke(resolved, request_manifest, output_directory)
+        if not isinstance(result, EditorLiveSmokeResult):
+            raise TypeError("editor smoke hook returned invalid data")
+    except Exception:
+        print(json.dumps({"status": "failed", "reason": "editor_live_smoke"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "gpu_live",
+                "case_count": result.case_count,
+                "concurrent_overlap_observed": result.concurrent_overlap_observed,
+                "service_stopped": result.service_stopped,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
+def _verify_replay(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int:
+    try:
+        if hooks.verify_replay is None:
+            raise ConfigurationError("verify replay requires an explicit hook")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        replay_manifest = resolved.project_paths.resolve(
+            args.replay_manifest,
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        result = hooks.verify_replay(resolved, replay_manifest)
+        if not isinstance(result, VerifyReplayResult):
+            raise TypeError("verify replay hook returned invalid data")
+    except Exception:
+        print(json.dumps({"status": "failed", "reason": "verify_replay"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "reviewed_replay",
+                "verification_count": result.verification_count,
+                "luna_replay_count": result.luna_replay_count,
+                "models_loaded": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    hooks: ExplicitCliHooks | None = None,
+) -> int:
     """Run one bounded command without starting a long-lived service."""
 
     args = _build_parser().parse_args(argv)
@@ -555,6 +732,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _qwen_concurrency_smoke(args)
     if args.command == "sam3-live-smoke":
         return _sam3_live_smoke(args)
+    if args.command == "editor-bootstrap":
+        return _editor_bootstrap(args)
+    active_hooks = hooks or ExplicitCliHooks()
+    if args.command == "editor-live-smoke":
+        return _editor_live_smoke(args, active_hooks)
+    if args.command == "verify-replay":
+        return _verify_replay(args, active_hooks)
     if args.command == "service-info":
         print(unconfigured_service_info().model_dump_json())
         return 0

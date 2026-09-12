@@ -44,4 +44,10 @@ vision:
   server_parallel_slots: null
   server_gpu_layers: null
   server_device: null
+  server_strategy: null
+  server_gpu_devices: null
+  server_split_mode: null
+  server_tensor_split: null
+  server_main_gpu: null
+  server_failure_cooldown_seconds: null
   mmproj_offload: null

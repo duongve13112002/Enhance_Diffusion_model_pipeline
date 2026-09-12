@@ -10,7 +10,8 @@ All local model artifacts default to the project, not the user's home-directory 
   llama.cpp/
   sam3/
   embedding/
-  editor/
+  editors/
+    sdxl-inpaint-<revision>/
 <project_root>/.cache/
   models/
   downloads/
@@ -38,6 +39,8 @@ A default missing-model download is a setup/bootstrap operation with explicit po
 ## Artifact sets
 
 Qwen GGUF requires its correct multimodal projector and relevant metadata. The selected pair is pinned by repository revision, exact filename, size and SHA-256. Windows llama.cpp release archives additionally pin every promoted executable/library member. Linux source builds verify the release tag's commit and write a hash manifest next to the promoted executable. SAM 3 Transformers requires its compatible snapshot configuration, processor/tokenizer and weights; a lone native checkpoint is not automatically valid. The embedding model and local editor may each require additional tokenizers, encoders or VAEs.
+
+The approved first local editor is the exact 18-file SDXL Inpainting 0.1 FP16 Diffusers closure under `models/editors/sdxl-inpaint-<revision>/`. It excludes duplicate FP32 weights and example images. The manifest pins every file, a 40-character repository revision and the roughly 6.94 GB selected total. Normal inference is offline-only after verification.
 
 A Gemini-hosted model is accessed by configured remote model ID and has no local checkpoint download. Do not invent a local Gemini model folder or confuse it with the local editor requirement.
 

@@ -331,7 +331,7 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 
 ## Proposed Sprint 4: Dual Editors, Verification and Executable Correction Slice
 
-Status: `PLANNING`; expanded proposal updated on 2026-09-12. The SDXL service and controlled local acquisition/RTX run are approved. Gemini model intent and the proposed six-call cap still require clarification. No implementation, dependency installation, model acquisition, secret access, cloud call or GPU run has started.
+Status: `READY TO RELEASE`; approved on 2026-09-12. Implementation, authorized live checks, local acceptance and independent review are complete. Normal Git delivery and fresh Windows/Ubuntu CI remain. SDXL service/acquisition, the Luna-assisted C01-C14 evaluation, `gemini-3.1-flash-lite-image` as the default and a hard six-call Gemini ceiling are confirmed. Flash Image requires separate permission. No automatic Gemini edit retry is allowed.
 
 ### Sprint objective
 
@@ -345,7 +345,8 @@ Sprint 4 intentionally combines M4 with a substantial vertical slice of M5. It s
 - Local managed editor: user-approved `diffusers/stable-diffusion-xl-1.0-inpainting-0.1` through the exact verified Diffusers inpainting pipeline inside a transient service process. Native-mask polarity, geometry, leakage and actual 8 GB resource behavior must be live-tested before the capability is marked available.
 - Local external editor: any explicit compatible HTTPS endpoint implementing the same versioned binary-image/editor metadata contract. A future Qwen Image Edit, FLUX or stable-diffusion.cpp deployment can be configured only after its exact protocol and capabilities are verified; there is no provider fallback.
 - Backend extensibility: orchestration targets a common editor request/result/capability contract. SDXL, future Qwen Image Edit and FLUX.2 implementations own separate adapters, compatibility keys and lifecycle profiles; backend-specific parameters never leak into application plans.
-- Plan authority: compare Qwen with the authorized Luna subagent on the same fixtures. Editing requires a frozen plan marked with its evidence source and explicit review. When Qwen fails coverage, a Luna-produced plan may drive a development full-flow replay, but the application must not advertise an unavailable Luna runtime service.
+- Multi-GPU local execution: discover or accept explicit GPU IDs, create dynamically scheduled per-device workers and form compatible micro-batches on each GPU. Independent jobs use every eligible configured GPU without static request slicing. A coupled scene remains one logical job, and an oversized single model uses only a backend-supported sharding/offload strategy or returns a capability limit. Queue drain stops and reaps workers on every device.
+- Plan authority: Qwen remains first choice for every live audit/verification case. Evaluation permits the initial Qwen call plus at most one bounded schema-repair/re-evaluation call; it never loops until a convenient answer appears. Only after Qwen still fails to respond, validate or cover the fixture's mandatory expectation ledger may a Luna-produced plan drive a development full-flow replay. Editing requires a frozen plan marked with its evidence source and explicit review, and the application must not advertise an unavailable Luna runtime service.
 - Verification: deterministic image/policy/preservation checks plus one bounded V06 visual verification. The same Qwen instance may provide advisory visual evidence but is not treated as an independent judge.
 - Preservation: `pixel_exact` is rejected as unsupported for both proposed generative paths unless exact runtime evidence proves it without post-hoc source-pixel reinsertion. Native mask transport alone is insufficient.
 - Environment: reuse the shared root `.venv` if exact dependency/ABI resolution succeeds. All dependency caches, model files, transient artifacts and outputs remain under the project root. Split only on demonstrated incompatibility.
@@ -409,6 +410,7 @@ Role labels identify required expertise, not an instruction to spawn one agent p
 - Orchestration: no-op skips every heavy stage; reviewed-plan edit; plan/mask review; unsupported `pixel_exact`; provider failure; candidate rejection; cancellation/deadline propagation; artifact ownership; resume hit; hash/config/revision invalidation.
 - VLM evaluation boundary: identical Qwen/Luna input manifest, exact prompt/image hashes, full V06 validation, planner provenance, rejection of stale or hand-edited replay, and no Luna service capability in production discovery.
 - Concurrency: simultaneous endpoint uploads, bounded queue/backpressure, compatible local batch formation, simulated multi-GPU parallel dispatch, cloud overlap, failure isolation and a regression that fails if eligible work is always executed sequentially.
+- Multi-GPU scaling: simulated 2- and 4-GPU dynamic assignment, uneven job durations, one device failure, no starvation, per-device compatibility, correct result ownership and full multi-device teardown. Current one-GPU live evidence cannot satisfy this gate for future hardware.
 - Lifecycle/platform/security: Windows/Linux child ownership, graceful/forced reaping, zero idle workers, project-root containment, no global temp/cache, no secret/network/model access in default tests and clean recovery after failure.
 
 ### Proposed bounded live and quality gates
@@ -435,7 +437,7 @@ Role labels identify required expertise, not an instruction to spawn one agent p
 | C10 many people/references/masks | Budget, assignment and concurrency stress | Local compatible batch when supported; otherwise truthful capacity result, never internal sequential disguise. |
 | C12 EXIF/crop/canonical geometry | Geometry-preserving edit/replay | Local service plus technical verifier; exact source-canvas mapping evidence. |
 
-Qwen and the single context-preserving Luna subagent receive the same C01-C14 request manifests. The report separates schema validity, mandatory-requirement coverage, edit safety and final full-flow outcome. Luna may be followed up for candidate verification to preserve context, but using one model for both planning and verification is not independent judgment.
+Qwen receives every C01-C14 request first. Only cases still invalid, unanswered or semantically incomplete after the initial call plus one bounded repair/re-evaluation are sent to the single context-preserving Luna subagent with the same request manifest. The report preserves every failed Qwen attempt and separates schema validity, mandatory-requirement coverage, edit safety and final full-flow outcome. Luna may be followed up for candidate verification to preserve context, but using one model for both planning and verification is not independent judgment.
 
 ### Acceptance criteria
 
@@ -465,15 +467,15 @@ Qwen and the single context-preserving Luna subagent receive the same C01-C14 re
 2. Confirmed: controlled project-local model/dependency acquisition and bounded RTX 5070 testing are authorized after exact version/license/size verification and with immediate teardown.
 3. Confirmed: the user will provide a paid Gemini key; calls must remain deliberately limited and never retry automatically.
 4. Confirmed: Sprint 4 includes full C01-C14 flow evaluation. One GPT-5.6 Luna Codex subagent may simulate the VLM when Qwen is ineffective, while remaining labeled non-production replay evidence.
-5. Pending: confirm whether the intended Gemini default is `gemini-3.1-flash-lite-image` because it is cheaper than Flash Image; the earlier wording is internally contradictory.
-6. Pending: approve or adjust a hard ceiling of six Gemini image-edit calls for Sprint 4, including the instruction-only/soft-guide A/B pair.
+5. Confirmed: `gemini-3.1-flash-lite-image` is the default because it is cheaper than Flash Image. Flash Image is disabled unless the user authorizes it separately.
+6. Confirmed: Sprint 4 has a hard ceiling of six Gemini image-edit calls, including the instruction-only/soft-guide A/B pair, with zero automatic retries.
 
 ### Sprint 4 handoff contract
 
-- **Current status:** `PLANNING`; SDXL service/acquisition and expanded Luna-assisted C01-C14 evaluation are approved. Gemini model intent and six-call ceiling await clarification. No implementation or live/model/cloud action has started.
-- **What was already done:** Sprint 1-3 are delivered; existing request/AuditPlan, Qwen, SAM, concurrency, resource ownership and provider-neutral patterns are reusable. N008 now records Flash Lite/Luna/FLUX.2 evidence and the simulation boundary.
-- **What the next agent must do:** Resolve the two Gemini clarifications, verify exact selected APIs/artifacts, then mark Sprint 4 approved before implementation. Use one Luna evaluation agent with follow-ups rather than one new agent per case.
-- **What must not be repeated:** Do not rebuild Qwen/SAM, reacquire their artifacts, inspect secrets, infer `pixel_exact`, expose Luna simulation as a runtime service, call Gemini before the cap/model are confirmed or hide sequential/local capability limits.
+- **Current status:** `READY TO RELEASE`; approved implementation, bounded live checks, CPU coverage and independent review are complete.
+- **What was already done:** The dual-editor contract/adapters, managed/external service, support/compiler, correction composition/API, technical/visual verification, replay/evaluation, concurrency and transient lifecycle are implemented. SDXL live and C01-C14 Qwen/Luna/Gemini evidence are recorded conservatively.
+- **What the next agent must do:** Complete the manifest/staging audit, push normally and observe the Windows/Ubuntu CI matrix; repair only evidence-backed failures.
+- **What must not be repeated:** Do not rebuild Qwen/SAM, reacquire models, inspect secrets, repeat the failed Gemini calls, tune Luna to hidden answers, infer `pixel_exact`, expose Luna simulation as a runtime service or hide sequential/local capability limits.
 
 ## M0: Understand, inspect and prepare
 

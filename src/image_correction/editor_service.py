@@ -1,0 +1,708 @@
+"""Concurrent provider-neutral managed local-editor service."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import hmac
+import json
+import re
+import threading
+import time
+from collections.abc import Callable, Hashable
+from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass, replace
+from typing import Any
+
+from pydantic import ValidationError
+from starlette.requests import Request
+
+from .concurrency import (
+    ConcurrencySnapshot,
+    ConcurrentBatchScheduler,
+    ServiceBusyError,
+    ServiceDeadlineError,
+)
+from .editor_artifacts import verify_sdxl_inpaint_snapshot
+from .editor_contracts import EditorCapabilities, EditorResult, EditRequest, ImageRole
+from .editor_process import EditorProcessAdapter, EditorProcessConfig
+from .image_headers import validate_encoded_image_header
+from .local_editor import (
+    EditorBackendRegistry,
+    EditorWorkItem,
+    LocalEditorError,
+    SdxlBackendConfig,
+)
+
+_BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
+_MAX_METADATA_BYTES = 2 * 1024 * 1024
+
+
+@dataclass(frozen=True, slots=True)
+class EditorBatchObservation:
+    """Non-sensitive evidence for one service-dispatched backend batch."""
+
+    slot: int
+    request_ids: tuple[str, ...]
+    started_monotonic: float
+    ended_monotonic: float
+    outcome: str
+
+
+EditorBatchObserver = Callable[[EditorBatchObservation], None]
+
+
+@dataclass(frozen=True, slots=True)
+class EditorServiceConfig:
+    max_image_bytes: int
+    max_image_pixels: int
+    max_request_body_bytes: int
+    max_output_bytes: int
+    max_queue_size: int
+    max_batch_size: int
+    max_concurrent_requests: int
+    batch_window_seconds: float
+    request_deadline_seconds: float
+    worker_count: int
+
+    def __post_init__(self) -> None:
+        integers = (
+            self.max_image_bytes,
+            self.max_image_pixels,
+            self.max_request_body_bytes,
+            self.max_output_bytes,
+            self.max_queue_size,
+            self.max_batch_size,
+            self.max_concurrent_requests,
+            self.worker_count,
+        )
+        if any(type(value) is not int or value < 1 for value in integers):
+            raise ValueError("editor service integer limits must be positive")
+        if 2 * self.max_image_bytes > self.max_request_body_bytes:
+            raise ValueError("editor request-body capacity cannot hold source and mask")
+        if self.max_batch_size > min(self.max_queue_size, self.max_concurrent_requests):
+            raise ValueError("editor batch size exceeds service capacity")
+        if self.worker_count > self.max_concurrent_requests:
+            raise ValueError("editor worker count exceeds concurrent admission")
+        if not 0 <= self.batch_window_seconds <= 1:
+            raise ValueError("editor batch window is invalid")
+        if not 0 < self.request_deadline_seconds <= 3_600:
+            raise ValueError("editor request deadline is invalid")
+
+
+class EditorManagedService:
+    """Dynamically assign compatible batches to transient per-device workers."""
+
+    def __init__(
+        self,
+        config: EditorServiceConfig,
+        capabilities: EditorCapabilities,
+        registry_factory: Callable[[int], EditorBackendRegistry],
+        *,
+        batch_observer: EditorBatchObserver | None = None,
+        _concurrency_qualification: bool = False,
+    ) -> None:
+        self.config = config
+        self.capabilities = capabilities
+        self._concurrency_qualification = _concurrency_qualification
+        if _concurrency_qualification:
+            if (
+                capabilities.concurrency_mode.value != "capacity_one"
+                or capabilities.concurrency_evidence is not None
+                or capabilities.mask_execution_evidence is None
+                or config.max_concurrent_requests != 2
+                or config.max_batch_size != 2
+                or config.worker_count != 1
+            ):
+                raise ValueError("editor concurrency qualification authority is invalid")
+        elif capabilities.max_concurrent_requests < config.max_concurrent_requests:
+            raise ValueError("editor service capacity exceeds capability evidence")
+        self._registries = {slot: registry_factory(slot) for slot in range(config.worker_count)}
+        for registry in self._registries.values():
+            registry.resolve(capabilities.backend_id)
+        self._available_slots = list(self._registries)
+        self._lock = threading.RLock()
+        self._admission = threading.BoundedSemaphore(config.max_concurrent_requests)
+        self._closed = False
+        self._unhealthy = False
+        self._batch_observer = batch_observer
+        self._scheduler = ConcurrentBatchScheduler[EditorWorkItem, EditorResult, Hashable](
+            self._process_batch,
+            max_queue_size=config.max_queue_size,
+            max_batch_size=config.max_batch_size,
+            batch_window_seconds=config.batch_window_seconds,
+            worker_count=config.worker_count,
+        )
+
+    @classmethod
+    def for_concurrency_qualification(
+        cls,
+        config: EditorServiceConfig,
+        base_capabilities: EditorCapabilities,
+        registry_factory: Callable[[int], EditorBackendRegistry],
+        *,
+        batch_observer: EditorBatchObserver,
+    ) -> EditorManagedService:
+        """Create a fresh non-ASGI service used only to measure a two-item batch."""
+
+        return cls(
+            config,
+            base_capabilities,
+            registry_factory,
+            batch_observer=batch_observer,
+            _concurrency_qualification=True,
+        )
+
+    def edit(self, request: EditRequest, *, timeout_seconds: float | None = None) -> EditorResult:
+        self._validate_request(request)
+        with self._lock:
+            if self._closed or self._unhealthy:
+                raise ServiceBusyError("editor service is unavailable")
+        if not self._admission.acquire(blocking=False):
+            raise ServiceBusyError("editor concurrent request limit is exhausted")
+        deferred_release = False
+        try:
+            timeout = self.config.request_deadline_seconds
+            if timeout_seconds is not None:
+                if (
+                    isinstance(timeout_seconds, bool)
+                    or not isinstance(timeout_seconds, (int, float))
+                    or not 0 < timeout_seconds <= timeout
+                ):
+                    raise ValueError("editor remaining timeout is invalid")
+                timeout = float(timeout_seconds)
+            key = self._registries[0].compatibility_key(request)
+            return self._scheduler.submit(
+                EditorWorkItem(request, time.monotonic() + timeout),
+                key=key,
+                timeout_seconds=timeout,
+                on_late_completion=self._admission.release,
+            )
+        except ServiceDeadlineError as error:
+            deferred_release = error.work_continues
+            raise
+        finally:
+            if not deferred_release:
+                self._admission.release()
+
+    def snapshot(self) -> ConcurrencySnapshot:
+        return self._scheduler.snapshot()
+
+    @property
+    def closed(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    @property
+    def model_resident(self) -> bool:
+        with self._lock:
+            return any(
+                getattr(registry.resolve(self.capabilities.backend_id), "loaded", False)
+                for registry in self._registries.values()
+            )
+
+    def lifecycle_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            workers = []
+            for slot, registry in self._registries.items():
+                backend = registry.resolve(self.capabilities.backend_id)
+                if isinstance(backend, EditorProcessAdapter):
+                    workers.append({"slot": slot, **asdict(backend.snapshot())})
+            return {
+                "ownership": "project_managed",
+                "healthy": not self._unhealthy and all(item["healthy"] for item in workers),
+                "cleanup_verified": bool(workers)
+                and all(
+                    item["cleanup_verified"]
+                    and not item["compute_child_alive"]
+                    and not item["io_worker_alive"]
+                    and (
+                        item["generation"] == 0
+                        or (
+                            item["compute_child_reaped"]
+                            and item["generations_reaped"] == item["generation"]
+                        )
+                    )
+                    for item in workers
+                ),
+                "workers": workers,
+            }
+
+    def close(self, *, timeout_seconds: float = 5.0) -> None:
+        with self._lock:
+            self._closed = True
+        errors: list[BaseException] = []
+        try:
+            self._scheduler.close(timeout_seconds=timeout_seconds)
+        except BaseException as error:
+            errors.append(error)
+        for registry in self._registries.values():
+            try:
+                registry.unload()
+                backend = registry.resolve(self.capabilities.backend_id)
+                close = getattr(backend, "close", None)
+                if callable(close):
+                    close()
+            except BaseException as error:
+                errors.append(error)
+        snapshot = self.snapshot()
+        if snapshot.active_batches or snapshot.queue_depth or snapshot.worker_count:
+            errors.append(RuntimeError("editor scheduler cleanup is unverified"))
+        if errors:
+            with self._lock:
+                self._unhealthy = True
+            raise RuntimeError("editor service cleanup failed") from errors[0]
+
+    def _validate_request(self, request: EditRequest) -> None:
+        if request.capabilities != self.capabilities:
+            raise LocalEditorError("capability_mismatch", "Editor capability identity changed.")
+        if request.source.descriptor.byte_count > self.config.max_image_bytes:
+            raise LocalEditorError("request_too_large", "Editor source exceeds its bound.")
+        if request.native_mask is None:
+            raise LocalEditorError("unsupported", "Managed local editor requires a native mask.")
+        if request.native_mask.image.descriptor.byte_count > self.config.max_image_bytes:
+            raise LocalEditorError("request_too_large", "Editor mask exceeds its bound.")
+        if (
+            len(request.source.data) + len(request.native_mask.image.data)
+            > self.config.max_request_body_bytes
+        ):
+            raise LocalEditorError("request_too_large", "Editor request exceeds its body bound.")
+        if request.source.descriptor.size != request.native_mask.image.descriptor.size:
+            raise LocalEditorError("invalid_image", "Editor source and mask geometry differs.")
+
+    def _process_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
+        with self._lock:
+            if self._closed or self._unhealthy or not self._available_slots:
+                raise ServiceBusyError("editor service has no available device worker")
+            slot = self._available_slots.pop(0)
+            registry = self._registries[slot]
+        started = time.monotonic()
+        outcome = "completed"
+        try:
+            return registry.edit_batch(work_items)
+        except BaseException as error:
+            code = getattr(error, "code", None)
+            outcome = code if isinstance(code, str) and code else "failed"
+            raise
+        finally:
+            try:
+                registry.unload()
+            except BaseException:
+                outcome = "cleanup_failed"
+                with self._lock:
+                    self._unhealthy = True
+                raise
+            finally:
+                with self._lock:
+                    if not self._unhealthy:
+                        self._available_slots.append(slot)
+                if self._batch_observer is not None:
+                    self._batch_observer(
+                        EditorBatchObservation(
+                            slot=slot,
+                            request_ids=tuple(item.request.request_id for item in work_items),
+                            started_monotonic=started,
+                            ended_monotonic=time.monotonic(),
+                            outcome=outcome,
+                        )
+                    )
+
+
+def editor_service_config_from_settings(
+    resolved: object,
+    *,
+    capabilities: EditorCapabilities | None = None,
+) -> EditorServiceConfig:
+    settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings.deployment_mode != "managed_local":
+        raise ValueError("external editor deployment has no managed service")
+    worker_count = settings.max_gpu_workers if settings.device == "cuda" else 1
+    config = EditorServiceConfig(
+        max_image_bytes=settings.max_image_bytes,
+        max_image_pixels=settings.max_image_pixels,
+        max_request_body_bytes=settings.max_request_body_bytes,
+        max_output_bytes=settings.max_output_bytes,
+        max_queue_size=settings.max_queue_depth,
+        max_batch_size=settings.max_batch_size,
+        max_concurrent_requests=settings.max_concurrent_requests,
+        batch_window_seconds=settings.batch_window_milliseconds / 1_000,
+        request_deadline_seconds=settings.request_deadline_seconds,
+        worker_count=worker_count,
+    )
+    if capabilities is not None and capabilities.max_concurrent_requests == 1:
+        return replace(
+            config,
+            max_batch_size=1,
+            max_concurrent_requests=1,
+            worker_count=1,
+        )
+    return config
+
+
+def editor_service_from_settings(
+    resolved: object,
+    *,
+    capabilities: EditorCapabilities,
+    batch_observer: EditorBatchObserver | None = None,
+) -> EditorManagedService:
+    service_config = editor_service_config_from_settings(resolved, capabilities=capabilities)
+    return EditorManagedService(
+        service_config,
+        capabilities,
+        _registry_factory_from_settings(resolved),
+        batch_observer=batch_observer,
+    )
+
+
+def editor_service_for_concurrency_qualification_from_settings(
+    resolved: object,
+    *,
+    base_capabilities: EditorCapabilities,
+    batch_observer: EditorBatchObserver,
+) -> EditorManagedService:
+    """Build the private fresh service used by the second-stage live gate."""
+
+    settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings.deployment_mode != "managed_local":
+        raise ValueError("external editor deployment has no managed qualification")
+    service_config = editor_service_config_from_settings(resolved)
+    if settings.max_gpu_workers != 1:
+        raise ValueError("micro-batch qualification requires exactly one device worker")
+    return EditorManagedService.for_concurrency_qualification(
+        service_config,
+        base_capabilities,
+        _registry_factory_from_settings(resolved),
+        batch_observer=batch_observer,
+    )
+
+
+def _registry_factory_from_settings(
+    resolved: object,
+) -> Callable[[int], EditorBackendRegistry]:
+    paths = resolved.project_paths  # type: ignore[attr-defined]
+    settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings.deployment_mode != "managed_local":
+        raise ValueError("external editor deployment has no managed service")
+    snapshot = verify_sdxl_inpaint_snapshot(paths)
+    assert settings.source_min_side is not None
+    assert settings.source_max_side is not None
+    assert settings.source_max_pixels is not None
+    assert settings.source_size_multiple is not None
+    assert settings.worker_max_frame_bytes is not None
+    gpu_ids = settings.gpu_ids or (None,)
+
+    def registry_factory(slot: int) -> EditorBackendRegistry:
+        backend_config = SdxlBackendConfig(
+            project_root=paths.root,
+            snapshot_path=snapshot,
+            device=settings.device,
+            dtype=settings.dtype,
+            gpu_id=gpu_ids[slot],
+            source_min_side=settings.source_min_side,
+            source_max_side=settings.source_max_side,
+            source_max_pixels=settings.source_max_pixels,
+            source_size_multiple=settings.source_size_multiple,
+            inference_steps=settings.inference_steps,
+            guidance_scale=settings.guidance_scale,
+            strength=settings.strength,
+            max_output_bytes=settings.max_output_bytes,
+            enable_model_cpu_offload=settings.enable_model_cpu_offload,
+            enable_vae_tiling=settings.enable_vae_tiling,
+            enable_vae_slicing=settings.enable_vae_slicing,
+        )
+        process_config = EditorProcessConfig(
+            project_root=paths.root,
+            backend=backend_config,
+            max_image_bytes=settings.max_image_bytes,
+            max_request_body_bytes=settings.max_request_body_bytes,
+            max_frame_bytes=settings.worker_max_frame_bytes,
+            max_output_bytes=settings.max_output_bytes,
+            max_batch_size=settings.max_batch_size,
+            request_timeout_seconds=settings.request_deadline_seconds,
+            shutdown_seconds=settings.worker_shutdown_seconds,
+            kill_seconds=settings.worker_kill_seconds,
+            cpu_threads=settings.worker_cpu_threads,
+        )
+        registry = EditorBackendRegistry()
+        registry.register(EditorProcessAdapter(process_config))
+        return registry
+
+    return registry_factory
+
+
+def create_editor_app(
+    service: EditorManagedService,
+    *,
+    authorization_value: str | None = None,
+) -> Any:
+    """Expose the same versioned contract used by compatible external services."""
+
+    if service._concurrency_qualification:
+        raise ValueError("qualification-only editor service cannot be exposed over ASGI")
+
+    from fastapi import FastAPI, HTTPException
+    from fastapi.responses import JSONResponse
+    from starlette.concurrency import run_in_threadpool
+
+    if authorization_value is not None and (
+        not authorization_value
+        or len(authorization_value) > 8_192
+        or any(character in authorization_value for character in "\r\n\x00")
+    ):
+        raise ValueError("editor service authorization value is invalid")
+
+    def authorize(request: Request) -> None:
+        values = request.headers.getlist("authorization")
+        if authorization_value is not None and (
+            len(values) != 1 or not hmac.compare_digest(values[0], authorization_value)
+        ):
+            raise HTTPException(status_code=401, detail="unauthorized")
+
+    @asynccontextmanager
+    async def lifespan(_: Any) -> Any:
+        try:
+            yield
+        finally:
+            await run_in_threadpool(service.close)
+
+    app = FastAPI(lifespan=lifespan)
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "alive", "service": "local-editor", "protocol_version": "0.1"}
+
+    @app.get("/v1/service-info")
+    async def service_info(request: Request) -> dict[str, Any]:
+        authorize(request)
+        return {
+            "schema_version": "0.1",
+            "service": "local-editor",
+            "status": "closed" if service.closed else "configured",
+            "model_resident": service.model_resident,
+            "capabilities": service.capabilities.model_dump(mode="json"),
+            "capacity": asdict(service.config),
+            "concurrency": asdict(service.snapshot()),
+            "lifecycle": service.lifecycle_snapshot(),
+        }
+
+    @app.post("/v1/edit")
+    async def edit(request: Request) -> Any:
+        authorize(request)
+        try:
+            metadata, source, mask, content_types = await _read_editor_multipart(
+                request, service.config
+            )
+            edit_request = _restore_request(metadata, source, mask)
+            _validate_wire_roles(
+                edit_request,
+                content_types,
+                max_image_pixels=service.config.max_image_pixels,
+            )
+            result = await asyncio.to_thread(service.edit, edit_request)
+            return JSONResponse(
+                _result_wire(result, max_candidate_bytes=service.config.max_output_bytes),
+                status_code=200,
+            )
+        except ServiceBusyError:
+            return _error(JSONResponse, 429, "overloaded")
+        except ServiceDeadlineError:
+            return _error(JSONResponse, 504, "deadline_exceeded")
+        except LocalEditorError as error:
+            status = {
+                "out_of_memory": 507,
+                "setup_required": 503,
+                "resource_limited": 429,
+                "runtime_failed": 500,
+                "cleanup_failed": 500,
+                "deadline_exceeded": 504,
+            }.get(error.code, 422)
+            return _error(JSONResponse, status, error.code)
+        except (ValidationError, ValueError):
+            return _error(JSONResponse, 422, "invalid_request")
+        except TimeoutError:
+            return _error(JSONResponse, 504, "deadline_exceeded")
+        except RuntimeError:
+            return _error(JSONResponse, 500, "runtime_failed")
+
+    return app
+
+
+async def _read_editor_multipart(
+    request: Request, config: EditorServiceConfig
+) -> tuple[bytes, bytes, bytes, dict[str, str]]:
+    from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
+
+    values = request.headers.getlist("content-type")
+    if len(values) != 1:
+        raise ValueError("editor multipart content type is invalid")
+    content_type, options = parse_options_header(values[0])
+    boundary = options.get(b"boundary")
+    if (
+        content_type != b"multipart/form-data"
+        or set(options) != {b"boundary"}
+        or boundary is None
+        or not _BOUNDARY.fullmatch(boundary)
+    ):
+        raise ValueError("editor multipart content type is invalid")
+    payloads = {"metadata": bytearray(), "source": bytearray(), "mask": bytearray()}
+    media: dict[str, str] = {}
+    header_field: list[bytes] = []
+    header_value: list[bytes] = []
+    headers: dict[bytes, bytes] = {}
+    current: str | None = None
+    seen: set[str] = set()
+    ended = False
+
+    def on_part_begin() -> None:
+        nonlocal headers, current
+        headers = {}
+        current = None
+
+    def on_header_begin() -> None:
+        header_field.clear()
+        header_value.clear()
+
+    def on_header_field(data: bytes, start: int, end: int) -> None:
+        header_field.append(data[start:end])
+
+    def on_header_value(data: bytes, start: int, end: int) -> None:
+        header_value.append(data[start:end])
+
+    def on_header_end() -> None:
+        key = b"".join(header_field).lower()
+        if key in headers or key not in {b"content-disposition", b"content-type"}:
+            raise ValueError("editor multipart headers are invalid")
+        headers[key] = b"".join(header_value)
+
+    def on_headers_finished() -> None:
+        nonlocal current
+        if set(headers) != {b"content-disposition", b"content-type"}:
+            raise ValueError("editor multipart headers are incomplete")
+        disposition, parameters = parse_options_header(headers[b"content-disposition"])
+        name = parameters.get(b"name", b"").decode("ascii")
+        filename = parameters.get(b"filename", b"")
+        if (
+            disposition != b"form-data"
+            or set(parameters) != {b"name", b"filename"}
+            or re.fullmatch(rb"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", filename) is None
+            or name not in payloads
+            or name in seen
+        ):
+            raise ValueError("editor multipart part is invalid")
+        current = name
+        seen.add(name)
+        media[name] = headers[b"content-type"].decode("ascii").casefold()
+
+    def on_part_data(data: bytes, start: int, end: int) -> None:
+        if current is None:
+            raise ValueError("editor multipart part has no identity")
+        target = payloads[current]
+        limit = _MAX_METADATA_BYTES if current == "metadata" else config.max_image_bytes
+        if len(target) + end - start > limit:
+            raise ValueError("editor multipart part exceeds its bound")
+        target.extend(data[start:end])
+
+    def on_end() -> None:
+        nonlocal ended
+        ended = True
+
+    parser = MultipartParser(
+        boundary,
+        callbacks={
+            "on_part_begin": on_part_begin,
+            "on_header_begin": on_header_begin,
+            "on_header_field": on_header_field,
+            "on_header_value": on_header_value,
+            "on_header_end": on_header_end,
+            "on_headers_finished": on_headers_finished,
+            "on_part_data": on_part_data,
+            "on_end": on_end,
+        },
+        max_size=config.max_request_body_bytes,
+        max_header_count=2,
+        max_header_size=1_024,
+    )
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > config.max_request_body_bytes or parser.write(chunk) != len(chunk):
+            raise ValueError("editor multipart request exceeds its bound")
+    parser.finalize()
+    if not ended or parser.state != MultipartState.END or seen != set(payloads):
+        raise ValueError("editor multipart request is incomplete")
+    return bytes(payloads["metadata"]), bytes(payloads["source"]), bytes(payloads["mask"]), media
+
+
+def _restore_request(metadata: bytes, source: bytes, mask: bytes) -> EditRequest:
+    payload = json.loads(
+        metadata, object_pairs_hook=_unique_object, parse_constant=_reject_constant
+    )
+    if not isinstance(payload, dict) or not isinstance(payload.get("source"), dict):
+        raise ValueError("editor metadata is invalid")
+    payload["source"]["data"] = source
+    native = payload.get("native_mask")
+    if not isinstance(native, dict) or not isinstance(native.get("image"), dict):
+        raise ValueError("editor native mask metadata is invalid")
+    native["image"]["data"] = mask
+    return EditRequest.model_validate(payload)
+
+
+def _validate_wire_roles(
+    request: EditRequest, media: dict[str, str], *, max_image_pixels: int
+) -> None:
+    assert request.native_mask is not None
+    if (
+        media
+        != {
+            "metadata": "application/json",
+            "source": request.source.descriptor.media_type.value,
+            "mask": request.native_mask.image.descriptor.media_type.value,
+        }
+        or request.source.descriptor.role is not ImageRole.SOURCE
+        or request.native_mask.image.descriptor.role is not ImageRole.NATIVE_MASK
+        or request.native_mask.image.descriptor.media_type.value != "image/png"
+    ):
+        raise ValueError("editor multipart roles are invalid")
+    if hashlib.sha256(request.source.data).hexdigest() != request.source.descriptor.sha256:
+        raise ValueError("editor source digest changed")
+    for image in (request.source, request.native_mask.image):
+        validate_encoded_image_header(
+            image.data,
+            expected_sha256=image.descriptor.sha256,
+            expected_width=image.descriptor.size.width,
+            expected_height=image.descriptor.size.height,
+            expected_media_type=image.descriptor.media_type.value,
+            max_image_pixels=max_image_pixels,
+        )
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate editor JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_: str) -> None:
+    raise ValueError("non-finite editor JSON value")
+
+
+def _error(response_class: Any, status: int, code: str) -> Any:
+    return response_class(
+        status_code=status,
+        content={"error": {"code": code, "message": "Editor request failed.", "retryable": False}},
+    )
+
+
+def _result_wire(result: EditorResult, *, max_candidate_bytes: int) -> dict[str, Any]:
+    payload = result.model_dump(mode="python")
+    if result.candidate is not None:
+        if result.candidate.descriptor.byte_count > max_candidate_bytes:
+            raise LocalEditorError(
+                "resource_limited", "Editor candidate exceeds its raw byte bound."
+            )
+        payload["candidate"]["data"] = base64.b64encode(result.candidate.data).decode("ascii")
+    return payload

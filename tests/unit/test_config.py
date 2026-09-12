@@ -8,6 +8,8 @@ import image_correction.config as config_module
 from image_correction.config import (
     SAM3_ARTIFACT_MANIFEST_PATH,
     SAM3_ARTIFACT_MANIFEST_SHA256,
+    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+    SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
     ConfigurationError,
     ExecutionSettings,
     ModelSetupSettings,
@@ -20,6 +22,81 @@ from image_correction.config import (
 )
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
+
+
+def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> None:
+    payload = RuntimeSettings(profile="qwen-topology").model_dump(mode="python")
+    vision = payload["vision"]
+    vision.update(
+        {
+            "server_strategy": "sharded",
+            "server_gpu_devices": ("CUDA0", "CUDA1"),
+            "server_split_mode": "tensor",
+            "server_tensor_split": (1.0, 2.0),
+            "server_main_gpu": None,
+        }
+    )
+    payload["execution"].update({"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2})
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.vision.server_gpu_devices == ("CUDA0", "CUDA1")
+
+    vision["server_tensor_split"] = (1.0,)
+    with pytest.raises(ValueError, match="tensor-split weights"):
+        RuntimeSettings.model_validate(payload)
+    vision.update(
+        {
+            "server_strategy": "replicated",
+            "server_split_mode": "layer",
+            "server_tensor_split": None,
+            "server_main_gpu": None,
+        }
+    )
+    with pytest.raises(ValueError, match="replicated"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() -> None:
+    with pytest.raises(ValueError, match="main GPU"):
+        RuntimeSettings.model_validate(
+            {
+                "profile": "tensor-main-gpu",
+                "vision": {
+                    "server_strategy": "sharded",
+                    "server_gpu_devices": ("CUDA0", "CUDA1"),
+                    "server_split_mode": "tensor",
+                    "server_tensor_split": (1.0, 1.0),
+                    "server_main_gpu": 1,
+                },
+                "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
+            }
+        )
+    for devices in (("CUDA0,CUDA1", "CUDA2"), ("cuda0",), ("CUDA01",)):
+        with pytest.raises(ValueError, match="device topology"):
+            RuntimeSettings.model_validate(
+                {
+                    "profile": "invalid-device-selector",
+                    "vision": {"server_gpu_devices": devices, "server_device": devices[0]},
+                }
+            )
+    with pytest.raises(ValueError, match="execution GPU IDs"):
+        RuntimeSettings.model_validate(
+            {
+                "profile": "device-mismatch",
+                "vision": {"server_gpu_devices": ("CUDA0", "CUDA1")},
+            }
+        )
+    with pytest.raises(ValueError, match="collides"):
+        RuntimeSettings.model_validate(
+            {
+                "profile": "port-collision",
+                "vision": {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
+                "execution": {
+                    "gpu_ids": tuple(range(11)),
+                    "gpu_count": 11,
+                    "max_gpu_workers": 11,
+                },
+            }
+        )
 
 
 def test_dev_configuration_resolves_without_reading_credentials(project_root: Path) -> None:
@@ -43,6 +120,14 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.settings.segmentation.max_batch_size == 2
     assert resolved.component_paths["segmentation_snapshot"].is_relative_to(project_root)
     assert resolved.component_paths["segmentation_artifact_manifest"].is_relative_to(project_root)
+    assert resolved.settings.editor.gemini.model == "gemini-3.1-flash-lite-image"
+    assert resolved.settings.editor.gemini.max_calls_per_run == 6
+    assert resolved.settings.editor.local.max_concurrent_requests == 2
+    assert resolved.settings.editor.local.max_batch_size == 2
+    assert resolved.settings.editor.local.source_max_side == 1536
+    assert resolved.settings.editor.local.source_max_pixels == 1_572_864
+    assert resolved.component_paths["editor_snapshot"].is_relative_to(project_root)
+    assert resolved.component_paths["editor_artifact_manifest"].is_relative_to(project_root)
 
 
 def test_sam3_manifest_pin_describes_only_the_transformers_snapshot(project_root: Path) -> None:
@@ -53,6 +138,21 @@ def test_sam3_manifest_pin_describes_only_the_transformers_snapshot(project_root
     assert manifest.revision == "3c879f39826c281e95690f02c7821c4de09afae7"
     assert "model.safetensors" in {item.filename for item in manifest.files}
     assert "sam3.pt" not in {item.filename for item in manifest.files}
+
+
+def test_sdxl_manifest_pin_describes_only_the_fp16_diffusers_snapshot(
+    project_root: Path,
+) -> None:
+    manifest = load_artifact_manifest(
+        ProjectPaths(project_root), SDXL_INPAINT_ARTIFACT_MANIFEST_PATH
+    )
+
+    assert manifest.sha256 == SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256
+    assert manifest.repository == "diffusers/stable-diffusion-xl-1.0-inpainting-0.1"
+    assert manifest.revision == "115134f363124c53c7d878647567d04daf26e41e"
+    filenames = {item.filename for item in manifest.files}
+    assert "unet/diffusion_pytorch_model.fp16.safetensors" in filenames
+    assert "unet/diffusion_pytorch_model.safetensors" not in filenames
 
 
 def test_config_rejects_path_outside_project(project_root: Path) -> None:
@@ -80,6 +180,9 @@ def test_config_rejects_download_without_network_permission() -> None:
 def test_config_rejects_gpu_count_mismatch() -> None:
     with pytest.raises(ValueError):
         ExecutionSettings(gpu_ids=(0,), gpu_count=2, max_gpu_workers=1)
+
+    with pytest.raises(ValueError, match="every selected GPU"):
+        ExecutionSettings(gpu_ids=(0, 1), gpu_count=2, max_gpu_workers=1)
 
 
 def test_config_rejects_warm_pool() -> None:
@@ -262,6 +365,71 @@ def test_external_sam3_profile_requires_https_and_never_resolves_local_artifacts
     assert resolved.settings.segmentation.worker_cpu_threads is None
 
 
+def test_external_editor_profile_requires_https_and_never_claims_local_artifacts(
+    project_root: Path,
+) -> None:
+    resolved = load_runtime_settings("configs/external-editor.example.yaml", project_root)
+
+    assert resolved.settings.editor.local.deployment_mode == "external"
+    assert resolved.settings.editor.local.base_url.startswith("https://")
+    assert resolved.settings.editor.local.model_snapshot_path is None
+    assert "editor_snapshot" not in resolved.component_paths
+    assert "editor_artifact_manifest" not in resolved.component_paths
+    assert resolved.credential_paths["editor_service"].name == "editor-service.api-key"
+    assert resolved.settings.editor.local.worker_shutdown_seconds is None
+    assert resolved.settings.editor.local.source_min_side is None
+    assert resolved.settings.editor.local.source_max_side is None
+
+
+@pytest.mark.parametrize(
+    "editor",
+    [
+        {"gemini": {"model": "gemini-3.1-flash-image"}},
+        {"gemini": {"max_calls_per_run": 7}},
+        {"gemini": {"transport_retries": 1}},
+        {"local": {"max_concurrent_requests": 1}},
+        {"local": {"max_batch_size": 1}},
+        {"local": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 1}},
+        {
+            "local": {
+                "gpu_ids": (0, 1, 2),
+                "gpu_count": 3,
+                "max_gpu_workers": 3,
+                "max_concurrent_requests": 2,
+            }
+        },
+        {"local": {"allow_warm_pool": True}},
+        {"local": {"mask_white_means_edit": False}},
+        {"local": {"source_min_side": 1537}},
+        {"local": {"source_max_pixels": 20_000_000}},
+        {"local": {"source_size_multiple": 0}},
+        {"local": {"worker_max_frame_bytes": 1_000_000}},
+    ],
+)
+def test_editor_profiles_reject_unapproved_or_sequential_settings(
+    editor: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate({"profile": "invalid-editor", "editor": editor})
+
+
+def test_external_editor_rejects_local_execution_claims() -> None:
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(
+            {
+                "profile": "invalid-external-editor",
+                "editor": {
+                    "local": {
+                        "deployment_mode": "external",
+                        "base_url": "https://editor.internal.example:8443/v1",
+                        "allow_remote_endpoint": True,
+                        "service_api_key_file": ".secrets/editor-service.api-key",
+                    }
+                },
+            }
+        )
+
+
 @pytest.mark.parametrize(
     "segmentation",
     [
@@ -289,6 +457,13 @@ def test_external_sam3_profile_requires_https_and_never_resolves_local_artifacts
         {"max_concurrent_requests": 1},
         {"max_batch_size": 1},
         {"max_gpu_workers": 0},
+        {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 1},
+        {
+            "gpu_ids": (0, 1, 2),
+            "gpu_count": 3,
+            "max_gpu_workers": 3,
+            "max_concurrent_requests": 2,
+        },
         {"offline_only_startup": False},
         {"resource_residency": "warm"},
     ],

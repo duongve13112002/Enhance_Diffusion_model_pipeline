@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.10. Updated: 2026-09-12.
+Documentation release: 0.11. Updated: 2026-09-12.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -80,6 +80,8 @@ For independent workloads such as preprocessing, embedding, caching, segmentatio
 
 Every project service must accept multiple concurrent requests and demonstrate non-sequential execution through safe overlap, compatible dynamic micro-batching, and/or parallel workers. A bounded queue that always executes eligible independent requests one-by-one is not sufficient. On one constrained GPU, concurrent admission plus measured micro-batching is acceptable; on multiple GPUs, independent batches should be assigned dynamically to parallel device workers. Concurrency remains bounded by validated memory, deadlines and backpressure, and must not create simultaneous incompatible heavy-model residency. If a backend cannot safely overlap or batch a requested workload, expose the real capacity/unsupported result rather than silently serializing it. CPU tests and live service evidence must verify concurrency behavior separately from request acceptance.
 
+Every offline/self-hosted GPU service, including VLM, segmentation, embedding and image editing, must scale from the current one-GPU profile to multiple configured GPUs without source edits. Use every selected compatible GPU up to validated worker, memory and queue limits: dynamically dispatch independent batches across per-device workers, retain compatible micro-batching within each worker, and use backend-supported model sharding only when one request genuinely requires it. A configured GPU must not be silently ignored; report the effective topology and fail clearly when the requested topology is unsupported. This is a design and test requirement, not a claim that multi-GPU live inference has already been measured.
+
 For training, when training is in scope, support DDP and/or FSDP as appropriate. If the model or training state cannot fit on one GPU, use DeepSpeed or an equivalent supported sharding approach. Do not present DDP replication as model sharding. Validate compatibility rather than blindly combining strategies. Large-model inference must likewise use a supported sharding/offload strategy or report a clear capability limit; an independent worker pool does not shard one oversized model.
 
 Use the same scheduler design with one worker for the 8GB profile. CPU-only smoke tests must exercise scheduling logic without pretending that real multi-GPU execution occurred. See [docs/gpu-execution.md](docs/gpu-execution.md).
@@ -101,6 +103,8 @@ Implement the task described in [docs/architecture.md](docs/architecture.md) and
 Use Qwen3.5-2B GGUF with the correct multimodal projector, called through the `openai` Python library at the configured self-hosted endpoint. Managed-local mode owns a loopback service; an external microservice may run on another backend only through an explicit HTTPS endpoint, opaque project-local service credential and the same validated protocol. Do not assume localhost, silently fall back to a public provider or claim ownership of remote artifacts. Use SAM 3 through Hugging Face Transformers with `Sam3Model` and `Sam3Processor`, not the original repository API disguised as a Transformers backend. Implement both Gemini editing and a real local editing adapter with explicit capability differences.
 
 Keep local editing behind a versioned provider-neutral service and backend capability interface. The approved initial SDXL inpainting backend must not couple orchestration to SDXL-specific arguments; future Qwen Image Edit, FLUX.2 or other compatible backends plug in through explicit adapters and truthful mask/reference/canvas capabilities. A Codex GPT-5.6 Luna subagent may simulate a stronger VLM during user-authorized development evaluation, but its reviewed artifacts are replay evidence rather than a deployable runtime service. Label that evidence explicitly and never ship a success-shaped fake Luna endpoint.
+
+Qwen3.5-2B remains the first VLM for every Sprint 4 evaluation case. Permit only the normal call and at most one bounded schema-repair or re-evaluation before using Luna simulation, and only when Qwen still fails response, schema validation or the fixture's trusted mandatory-expectation coverage. Preserve the failed Qwen evidence; Luna is not a transparent fallback.
 
 Handle objects, attributes, counts, identity, relations, events, global context, and negation. Do not build the core around clothing slots or exact keyword matching. Reference examples are not universal standards. Missing objects require host-region or placement logic; SAM cannot segment an object that is not present.
 

@@ -1,0 +1,651 @@
+"""Bounded V06 visual verification through live Qwen or reviewed Luna replay."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Annotated, Any, Literal, Self
+
+from pydantic import (
+    Field,
+    JsonValue,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
+from image_correction.editor_contracts import ImagePayload, ImageRole
+from image_correction.image_headers import read_encoded_image_header
+from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.paths import resolve_project_root
+from image_correction.qwen_client import parse_single_json_object
+from image_correction.verification_contracts import (
+    FrozenPreservationGoal,
+    FrozenRequirement,
+    VerificationEvidenceSource,
+    VerificationModel,
+    VerificationPayload,
+    VerificationProvenance,
+    VerificationReport,
+    VerificationValidationContext,
+)
+
+_PROMPT_REVISION: Literal["V06"] = "V06"
+_FENCE_PATTERN = re.compile(r"```text\r?\n(.*?)\r?\n```", re.DOTALL)
+_VARIABLE_PATTERN = re.compile(r"{{([A-Z][A-Z0-9_]*)}}")
+
+
+class VisualVerifierError(RuntimeError):
+    """Fixed, redacted verification failure safe for application handling."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class VerificationRequirementInput(VerificationModel):
+    """Frozen requirement text and application-owned acceptance attributes."""
+
+    requirement_id: RegistryId
+    text: str = Field(min_length=1, max_length=4_096)
+    mandatory: StrictBool
+    applicable: StrictBool = True
+
+    @field_validator("text")
+    @classmethod
+    def require_nonblank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("requirement text must not be blank")
+        return value
+
+
+class VerificationPreservationInput(VerificationModel):
+    """Frozen preservation text and application-owned importance."""
+
+    preservation_id: RegistryId
+    text: str = Field(min_length=1, max_length=4_096)
+    mandatory: StrictBool
+
+    @field_validator("text")
+    @classmethod
+    def require_nonblank_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("preservation text must not be blank")
+        return value
+
+
+class VerificationReference(VerificationModel):
+    """One ordered reference explicitly assigned to verification obligations."""
+
+    reference_id: RegistryId
+    image: ImagePayload
+    role_description: str = Field(min_length=1, max_length=2_048)
+    requirement_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)] = ()
+    preservation_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)] = ()
+
+    @field_validator("role_description")
+    @classmethod
+    def require_nonblank_role(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reference role must not be blank")
+        return value
+
+    @field_validator("requirement_ids", "preservation_ids")
+    @classmethod
+    def require_unique_assignments(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("reference verification assignments must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def require_reference_role_and_assignment(self) -> Self:
+        if self.image.descriptor.role is not ImageRole.REFERENCE:
+            raise ValueError("verification reference requires reference-role image bytes")
+        if not self.requirement_ids and not self.preservation_ids:
+            raise ValueError("verification reference requires an explicit assignment")
+        return self
+
+
+class VisualVerificationRequest(VerificationModel):
+    """Trusted frozen inputs for one candidate visual verification call."""
+
+    request_id: RegistryId
+    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    requirements: Annotated[
+        tuple[VerificationRequirementInput, ...], Field(min_length=1, max_length=512)
+    ]
+    preservation_goals: Annotated[
+        tuple[VerificationPreservationInput, ...], Field(max_length=512)
+    ] = ()
+    applicable_knowledge: FrozenJsonMapping = Field(default_factory=dict)
+    region_scope_summary: FrozenJsonMapping = Field(default_factory=dict)
+    source: ImagePayload
+    candidate: ImagePayload
+    references: Annotated[tuple[VerificationReference, ...], Field(max_length=64)] = ()
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+
+    @field_validator("original_prompt")
+    @classmethod
+    def require_nonblank_prompt(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("original prompt must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def validate_frozen_bindings(self) -> Self:
+        if self.source.descriptor.role is not ImageRole.SOURCE:
+            raise ValueError("visual verification requires source-role image bytes")
+        if self.candidate.descriptor.role is not ImageRole.CANDIDATE:
+            raise ValueError("visual verification requires candidate-role image bytes")
+        if self.source.descriptor.sha256 == self.candidate.descriptor.sha256:
+            raise ValueError("visual verification requires a distinct candidate")
+        requirement_ids = [item.requirement_id for item in self.requirements]
+        preservation_ids = [item.preservation_id for item in self.preservation_goals]
+        reference_ids = [item.reference_id for item in self.references]
+        if len(requirement_ids) != len(set(requirement_ids)):
+            raise ValueError("visual requirement IDs must be unique")
+        if len(preservation_ids) != len(set(preservation_ids)):
+            raise ValueError("visual preservation IDs must be unique")
+        if len(reference_ids) != len(set(reference_ids)):
+            raise ValueError("visual reference IDs must be unique")
+        image_ids = [self.source.descriptor.image_id, self.candidate.descriptor.image_id]
+        image_ids.extend(item.image.descriptor.image_id for item in self.references)
+        if len(image_ids) != len(set(image_ids)):
+            raise ValueError("visual verification image IDs must be unique")
+        known_requirements = set(requirement_ids)
+        known_preservations = set(preservation_ids)
+        for reference in self.references:
+            if not set(reference.requirement_ids).issubset(known_requirements):
+                raise ValueError("reference names an unknown verification requirement")
+            if not set(reference.preservation_ids).issubset(known_preservations):
+                raise ValueError("reference names an unknown preservation goal")
+        return self
+
+    def validation_context(self) -> VerificationValidationContext:
+        """Return exact application-owned ID coverage for output validation."""
+
+        return VerificationValidationContext(
+            requirements=tuple(
+                FrozenRequirement(
+                    requirement_id=item.requirement_id,
+                    mandatory=item.mandatory,
+                    applicable=item.applicable,
+                )
+                for item in self.requirements
+            ),
+            preservation_goals=tuple(
+                FrozenPreservationGoal(
+                    preservation_id=item.preservation_id,
+                    mandatory=item.mandatory,
+                )
+                for item in self.preservation_goals
+            ),
+        )
+
+
+class VisualVerifierSettings(VerificationModel):
+    """Finite Qwen live-call and prompt/image budgets."""
+
+    verifier_provider_id: Literal["qwen"] = "qwen"
+    verifier_model_id: RegistryId
+    timeout_seconds: StrictFloat = Field(default=90.0, gt=0.0, le=3_600.0)
+    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
+    max_prompt_bytes: StrictInt = Field(default=294_912, ge=1, le=1_048_576)
+    max_image_bytes: StrictInt = Field(default=32 * 1024 * 1024, ge=1, le=134_217_728)
+    max_total_image_bytes: StrictInt = Field(
+        default=128 * 1024 * 1024,
+        ge=1,
+        le=536_870_912,
+    )
+    max_images: StrictInt = Field(default=66, ge=2, le=66)
+
+    @model_validator(mode="after")
+    def validate_image_budgets(self) -> Self:
+        if self.max_total_image_bytes < self.max_image_bytes:
+            raise ValueError("total image budget cannot be smaller than the per-image budget")
+        return self
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VisualImageAttachment:
+    """One immutable inline attachment in exact V06 manifest order."""
+
+    order: int
+    label: str
+    image_id: str
+    sha256: str
+    media_type: str
+    width: int
+    height: int
+    data: bytes = field(repr=False)
+    role_description: str | None = None
+    requirement_ids: tuple[str, ...] = ()
+    preservation_ids: tuple[str, ...] = ()
+
+    def __repr__(self) -> str:
+        return (
+            "VisualImageAttachment("
+            f"order={self.order}, label={self.label!r}, image_id={self.image_id!r}, "
+            f"sha256={self.sha256!r}, media_type={self.media_type!r}, "
+            f"width={self.width}, height={self.height}, data=<redacted>)"
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VisualVerifierCall:
+    """Dependency-injected live Qwen request with no service ownership assumptions."""
+
+    request_id: str
+    evidence_source: Literal["qwen_live"]
+    model_id: str
+    system_text: str
+    user_text: str
+    prompt_sha256: str
+    image_manifest_sha256: str
+    images: tuple[VisualImageAttachment, ...]
+    response_schema: Mapping[str, JsonValue]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "response_schema", deep_freeze(self.response_schema))
+
+    def __repr__(self) -> str:
+        return (
+            "VisualVerifierCall("
+            f"request_id={self.request_id!r}, model_id={self.model_id!r}, "
+            f"evidence_source={self.evidence_source!r}, prompt_sha256={self.prompt_sha256!r}, "
+            f"image_manifest_sha256={self.image_manifest_sha256!r}, "
+            f"image_count={len(self.images)}, prompt=<redacted>)"
+        )
+
+
+VisualVerifierTransport = Callable[[VisualVerifierCall], Awaitable[object]]
+
+
+class ReviewedLunaReplay(VerificationModel):
+    """Reviewed, hash-bound Luna artifact; never a callable runtime configuration."""
+
+    evidence_source: Literal["luna_agent_simulation"]
+    reviewer_id: RegistryId
+    reviewed: StrictBool
+    prompt_sha256: Sha256Digest
+    image_manifest_sha256: Sha256Digest
+    source_sha256: Sha256Digest
+    candidate_sha256: Sha256Digest
+    payload: FrozenJsonMapping
+
+    @model_validator(mode="after")
+    def require_review(self) -> Self:
+        if not self.reviewed:
+            raise ValueError("Luna simulation requires explicit review")
+        return self
+
+
+class VisualVerifier:
+    """Render exact V06 evidence and call only an injected live Qwen boundary."""
+
+    def __init__(
+        self,
+        project_root: str | Path,
+        settings: VisualVerifierSettings,
+        transport: VisualVerifierTransport,
+    ) -> None:
+        self._root = resolve_project_root(project_root)
+        self._settings = settings
+        self._transport = transport
+        self._base_text, self._base_sha256 = _load_blocks(
+            self._root / "prompts" / "vlm" / "base.md",
+            expected_header="# VLM_BASE_V06",
+            expected_blocks=1,
+        )
+        verify_blocks, self._verify_sha256 = _load_blocks(
+            self._root / "prompts" / "vlm" / "verify.md",
+            expected_header="# VERIFY_V06",
+            expected_blocks=2,
+        )
+        self._verify_system = verify_blocks[0]
+        self._verify_user = verify_blocks[1]
+
+    async def verify_live(self, request: VisualVerificationRequest) -> VerificationReport:
+        """Run one bounded Qwen verify call with no fallback or automatic retry."""
+
+        call = self.build_call(request)
+        try:
+            raw = await asyncio.wait_for(
+                self._transport(call),
+                timeout=self._settings.timeout_seconds,
+            )
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError as error:
+            raise VisualVerifierError(
+                "visual_verifier_timeout",
+                "Visual verification exceeded its deadline.",
+            ) from error
+        except Exception as error:
+            raise VisualVerifierError(
+                "visual_verifier_unavailable",
+                "Visual verification service is unavailable.",
+            ) from error
+        payload = _validate_output(
+            raw,
+            context=request.validation_context(),
+            max_response_bytes=self._settings.max_response_bytes,
+        )
+        return VerificationReport(
+            payload=payload,
+            provenance=VerificationProvenance(
+                verifier_provider_id=self._settings.verifier_provider_id,
+                verifier_model_id=self._settings.verifier_model_id,
+                planner_provider_id=request.planner_provider_id,
+                planner_model_id=request.planner_model_id,
+                evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
+                prompt_revision=_PROMPT_REVISION,
+                prompt_sha256=call.prompt_sha256,
+                source_sha256=request.source.descriptor.sha256,
+                candidate_sha256=request.candidate.descriptor.sha256,
+                replay_reviewed=False,
+            ),
+        )
+
+    def build_call(self, request: VisualVerificationRequest) -> VisualVerifierCall:
+        """Build the immutable prompt, image manifest, schema, and hash bindings."""
+
+        if not isinstance(request, VisualVerificationRequest):
+            raise TypeError("request must be a VisualVerificationRequest")
+        images = _attachments(request)
+        if len(images) > self._settings.max_images:
+            raise VisualVerifierError(
+                "visual_image_count_exceeded",
+                "Visual verification image count exceeds its budget.",
+            )
+        total_image_bytes = 0
+        for image in images:
+            if len(image.data) > self._settings.max_image_bytes:
+                raise VisualVerifierError(
+                    "visual_image_too_large",
+                    "A visual verification image exceeds its byte budget.",
+                )
+            total_image_bytes += len(image.data)
+        if total_image_bytes > self._settings.max_total_image_bytes:
+            raise VisualVerifierError(
+                "visual_image_budget_exceeded",
+                "Visual verification images exceed the total byte budget.",
+            )
+
+        manifest = [_manifest_value(item) for item in images]
+        manifest_json = _canonical_json(manifest)
+        requirements_json = _canonical_json(
+            [item.model_dump(mode="json") for item in request.requirements]
+        )
+        preservation_json = _canonical_json(
+            [item.model_dump(mode="json") for item in request.preservation_goals]
+        )
+        response_schema = VerificationPayload.model_json_schema(mode="validation")
+        user_text = _render(
+            self._verify_user,
+            {
+                "ORIGINAL_PROMPT": _canonical_json(request.original_prompt),
+                "FROZEN_REQUIREMENTS_JSON": requirements_json,
+                "PRESERVATION_GOALS_JSON": preservation_json,
+                "APPLICABLE_KNOWLEDGE_JSON": _canonical_json(request.applicable_knowledge),
+                "REGION_SCOPE_SUMMARY_JSON": _canonical_json(request.region_scope_summary),
+                "IMAGE_MANIFEST_JSON": manifest_json,
+                "VERIFICATION_SCHEMA": _canonical_json(response_schema),
+            },
+        )
+        system_text = f"{self._base_text[0]}\n\n{self._verify_system}"
+        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+        if prompt_bytes > self._settings.max_prompt_bytes:
+            raise VisualVerifierError(
+                "visual_prompt_too_large",
+                "Visual verification prompt exceeds its byte budget.",
+            )
+        prompt_sha256 = hashlib.sha256(
+            system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
+        ).hexdigest()
+        return VisualVerifierCall(
+            request_id=request.request_id,
+            evidence_source="qwen_live",
+            model_id=self._settings.verifier_model_id,
+            system_text=system_text,
+            user_text=user_text,
+            prompt_sha256=prompt_sha256,
+            image_manifest_sha256=hashlib.sha256(manifest_json.encode("utf-8")).hexdigest(),
+            images=images,
+            response_schema=deep_freeze(response_schema),
+        )
+
+
+def import_reviewed_luna_replay(
+    *,
+    verifier: VisualVerifier,
+    request: VisualVerificationRequest,
+    replay: ReviewedLunaReplay,
+) -> VerificationReport:
+    """Validate a reviewed Luna artifact without exposing a runtime Luna path."""
+
+    if not isinstance(verifier, VisualVerifier):
+        raise TypeError("verifier must be a VisualVerifier")
+    if not isinstance(request, VisualVerificationRequest):
+        raise TypeError("request must be a VisualVerificationRequest")
+    if (
+        not isinstance(replay, ReviewedLunaReplay)
+        or not replay.reviewed
+        or replay.evidence_source != "luna_agent_simulation"
+    ):
+        raise VisualVerifierError(
+            "luna_replay_unreviewed",
+            "Luna simulation must be imported through reviewed replay evidence.",
+        )
+    call = verifier.build_call(request)
+    if (
+        replay.prompt_sha256 != call.prompt_sha256
+        or replay.image_manifest_sha256 != call.image_manifest_sha256
+        or replay.source_sha256 != request.source.descriptor.sha256
+        or replay.candidate_sha256 != request.candidate.descriptor.sha256
+    ):
+        raise VisualVerifierError(
+            "luna_replay_binding_mismatch",
+            "Reviewed Luna replay does not match the current verification inputs.",
+        )
+    payload = _validate_output(
+        deep_thaw(replay.payload),
+        context=request.validation_context(),
+        max_response_bytes=verifier._settings.max_response_bytes,
+    )
+    return VerificationReport(
+        payload=payload,
+        provenance=VerificationProvenance(
+            verifier_provider_id="codex",
+            verifier_model_id="gpt-5.6-luna",
+            planner_provider_id=request.planner_provider_id,
+            planner_model_id=request.planner_model_id,
+            evidence_source=VerificationEvidenceSource.LUNA_AGENT_SIMULATION,
+            prompt_revision=_PROMPT_REVISION,
+            prompt_sha256=call.prompt_sha256,
+            source_sha256=request.source.descriptor.sha256,
+            candidate_sha256=request.candidate.descriptor.sha256,
+            replay_reviewed=True,
+        ),
+    )
+
+
+def _validate_output(
+    raw: object,
+    *,
+    context: VerificationValidationContext,
+    max_response_bytes: int,
+) -> VerificationPayload:
+    try:
+        if isinstance(raw, str):
+            value: object = parse_single_json_object(raw, max_response_bytes)
+        elif isinstance(raw, Mapping):
+            serialized = _canonical_json(raw)
+            if len(serialized.encode("utf-8")) > max_response_bytes:
+                raise ValueError("response exceeds byte budget")
+            value = dict(raw)
+        else:
+            raise TypeError("response must be a JSON object")
+        return VerificationPayload.validate_payload(value, context=context)
+    except Exception as error:
+        raise VisualVerifierError(
+            "visual_verifier_output_invalid",
+            "Visual verification output failed strict validation.",
+        ) from error
+
+
+def _attachments(request: VisualVerificationRequest) -> tuple[VisualImageAttachment, ...]:
+    values = [
+        _attachment(0, "SOURCE", request.source),
+        _attachment(1, "CANDIDATE", request.candidate),
+    ]
+    for reference in request.references:
+        values.append(
+            _attachment(
+                len(values),
+                f"REFERENCE:{reference.reference_id}",
+                reference.image,
+                role_description=reference.role_description,
+                requirement_ids=reference.requirement_ids,
+                preservation_ids=reference.preservation_ids,
+            )
+        )
+    return tuple(values)
+
+
+def _attachment(
+    order: int,
+    label: str,
+    image: ImagePayload,
+    *,
+    role_description: str | None = None,
+    requirement_ids: tuple[str, ...] = (),
+    preservation_ids: tuple[str, ...] = (),
+) -> VisualImageAttachment:
+    descriptor = image.descriptor
+    if hashlib.sha256(image.data).hexdigest() != descriptor.sha256:
+        raise VisualVerifierError(
+            "visual_image_hash_mismatch",
+            "A visual verification image does not match its manifest hash.",
+        )
+    try:
+        header = read_encoded_image_header(
+            image.data,
+            max_image_pixels=descriptor.size.width * descriptor.size.height,
+        )
+    except ValueError as error:
+        raise VisualVerifierError(
+            "visual_image_header_invalid",
+            "A visual verification image has invalid encoded metadata.",
+        ) from error
+    if header.media_type != descriptor.media_type.value or (header.width, header.height) != (
+        descriptor.size.width,
+        descriptor.size.height,
+    ):
+        raise VisualVerifierError(
+            "visual_image_manifest_mismatch",
+            "A visual verification image does not match its manifest metadata.",
+        )
+    return VisualImageAttachment(
+        order=order,
+        label=label,
+        image_id=descriptor.image_id,
+        sha256=descriptor.sha256,
+        media_type=descriptor.media_type.value,
+        width=descriptor.size.width,
+        height=descriptor.size.height,
+        data=image.data,
+        role_description=role_description,
+        requirement_ids=requirement_ids,
+        preservation_ids=preservation_ids,
+    )
+
+
+def _manifest_value(image: VisualImageAttachment) -> dict[str, JsonValue]:
+    value: dict[str, JsonValue] = {
+        "order": image.order,
+        "label": image.label,
+        "image_id": image.image_id,
+        "sha256": image.sha256,
+        "media_type": image.media_type,
+        "dimensions": {"width": image.width, "height": image.height},
+    }
+    if image.role_description is not None:
+        value["role_description"] = image.role_description
+        value["requirement_ids"] = list(image.requirement_ids)
+        value["preservation_ids"] = list(image.preservation_ids)
+    return value
+
+
+def _load_blocks(
+    path: Path,
+    *,
+    expected_header: str,
+    expected_blocks: int,
+) -> tuple[tuple[str, ...], str]:
+    resolved = path.resolve(strict=True)
+    if resolved != path.parent.resolve(strict=True) / path.name:
+        raise VisualVerifierError(
+            "visual_prompt_path_invalid",
+            "Visual verification prompt path is invalid.",
+        )
+    raw = resolved.read_bytes()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as error:
+        raise VisualVerifierError(
+            "visual_prompt_encoding_invalid",
+            "Visual verification prompt is not valid UTF-8.",
+        ) from error
+    if not text.startswith(expected_header):
+        raise VisualVerifierError(
+            "visual_prompt_identity_invalid",
+            "Visual verification prompt identity is invalid.",
+        )
+    blocks = tuple(block.replace("\r\n", "\n") for block in _FENCE_PATTERN.findall(text))
+    if len(blocks) != expected_blocks:
+        raise VisualVerifierError(
+            "visual_prompt_structure_invalid",
+            "Visual verification prompt structure is invalid.",
+        )
+    return blocks, hashlib.sha256(raw).hexdigest()
+
+
+def _render(template: str, values: Mapping[str, str]) -> str:
+    if set(_VARIABLE_PATTERN.findall(template)) != set(values):
+        raise VisualVerifierError(
+            "visual_prompt_variables_invalid",
+            "Visual verification prompt variables are invalid.",
+        )
+    rendered = _VARIABLE_PATTERN.sub(lambda match: values[match.group(1)], template)
+    if _VARIABLE_PATTERN.search(rendered):
+        raise VisualVerifierError(
+            "visual_prompt_variables_invalid",
+            "Visual verification prompt has unresolved variables.",
+        )
+    return rendered
+
+
+def _canonical_json(value: Any) -> str:
+    try:
+        return json.dumps(
+            deep_thaw(value),
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+    except (TypeError, ValueError, OverflowError) as error:
+        raise VisualVerifierError(
+            "visual_json_invalid",
+            "Visual verification data is not finite canonical JSON.",
+        ) from error

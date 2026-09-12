@@ -12,26 +12,26 @@ The installed `image-correction` console entrypoint and `python -m image_correct
 - `sam3-bootstrap --project-root . --config <profile>` verifies the exact Transformers snapshot offline. Add `--download --use-hf-token` only for an explicitly authorized gated acquisition.
 - `sam3-live-smoke --fixture-dir <runs/...> --output-dir <runs/...>` runs the generated semantic/concurrency matrix with continuous parent/child/GPU sampling and requires every compute generation to exit and be reaped.
 - `python -m image_correction.sam3_parity --project-root . --config <profile> --fixture <runs/...png> --output-dir <runs/...>` compares cached and uncached feature paths using binary-mask IoU without persisting source bytes or masks.
+- `editor-bootstrap --project-root . --config <profile>` verifies the already-acquired exact SDXL Inpainting snapshot offline. Acquisition is deliberately not a side effect of this command.
+- `editor-live-smoke --request-manifest <runs/...json> --output-dir <runs/...> --confirm-live` runs an explicitly confirmed real local-editor qualification with raw candidate and process/GPU evidence. Service-level concurrency uses the separate `editor_concurrency_smoke` harness so a direct adapter list batch cannot certify independent requests.
 
-Use `.venv\Scripts\python.exe -m image_correction` on Windows and `.venv/bin/python -m image_correction` on Linux. Every image/output argument must remain below `runs/`. External Qwen profiles are consumed by the application client and do not run local bootstrap/live-smoke commands.
-
-The remaining commands below belong to later editor/end-to-end sprints; no fake pass-through implementations or claimed live results are included.
+Use `.venv\Scripts\python.exe -m image_correction` on Windows and `.venv/bin/python -m image_correction` on Linux. Every image/output argument must remain below `runs/`. External Qwen/SAM/editor profiles are consumed by application clients and do not run managed-local bootstrap/live-smoke commands.
 
 ## CPU default smoke command
 
 Provide one documented entrypoint that validates configuration, paths, schemas, masks/coordinates, lifecycle, scheduling and adapter contracts on tiny fixtures within a CPU/time budget. Use only the active project virtualenv. No model download, paid call, long inference or training is allowed by default. Identify each test double and do not save mock images as genuine editor outputs.
 
-## Later full-pipeline editor GPU live smoke command
+## Full-pipeline editor GPU live smoke
 
-Provide a simple user-run entrypoint covering actual SAM 3 Transformers inference, original-size masks, optional real local editing, and artifacts/metadata. It must accept configured GPU IDs/count, automatic discovery where supported, one or multiple workers, model paths, batch/task limits, output directory, precision and timeout. No source edits should be needed to move from one GPU to multiple GPUs.
+The implemented composition accepts reviewed-plan support from actual SAM 3, routes to the exact selected managed/external editor and applies technical/visual/result gates. Managed Qwen, SAM and SDXL accept configured GPU IDs/count, one or multiple workers or supported backend sharding, batch/task limits, output directory, precision and timeout. No source edits are needed to move from one selected GPU to several.
 
 Independent samples use a dynamic work queue. Report actual devices and completed tasks. A requested GPU mode cannot silently become a CPU mock. Missing prerequisites produce an explicit failure/skip reason with no false pass.
 
-## Optional cloud live smoke command
+## Optional cloud live qualification
 
-Require explicit Gemini authorization, bounded requests and a budget-conscious fixture. Load the ignored project-local Gemini credential only through the authorized Python adapter and preserve the raw response. Do not auto-retry an ambiguous timeout. This does not certify the local editor.
+Gemini qualification is intentionally application-injected rather than exposed as a generic command that could spend calls accidentally. It requires an explicit reviewed 2–6 request subset, loads the ignored project-local credential only through the authorized Python adapter, executes the first two calls concurrently, preserves raw candidates and never retries. Two calls can serve as the instruction-only/soft-guide A/B pair. A failed report cannot advertise concurrency or image quality and does not certify the local editor.
 
-The Qwen setup path is implemented. Later SAM/editor setup must reuse the same offline verification, explicit network authorization, project-local staging and actionable failure semantics; no silent global-cache downloads.
+Qwen, SAM and SDXL setup paths use offline verification, explicit network authorization, project-local staging and actionable failure semantics; no silent global-cache downloads.
 
 ## Training smoke, only if later requested
 

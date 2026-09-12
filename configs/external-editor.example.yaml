@@ -1,0 +1,63 @@
+schema_version: "0.5"
+profile: external_editor_example
+editor:
+  default_provider: local
+  gemini:
+    enabled: true
+    model: gemini-3.1-flash-lite-image
+    api_key_file: ./.secrets/gemini.api-key
+    mask_mode: visual_hint
+    output_resolution: 1024
+    thinking_level: minimal
+    max_calls_per_run: 6
+    max_concurrent_requests: 2
+    max_image_bytes: 16777216
+    max_total_image_bytes: 67108864
+    max_output_bytes: 16777216
+    request_timeout_seconds: 180.0
+    transport_retries: 0
+  local:
+    backend: sdxl_inpaint
+    deployment_mode: external
+    base_url: https://editor.internal.example:8443/v1
+    allow_remote_endpoint: true
+    service_api_key_file: ./.secrets/editor-service.api-key
+    artifact_repository: null
+    artifact_revision: null
+    artifact_manifest_path: null
+    model_snapshot_path: null
+    local_files_only: true
+    offline_only_startup: true
+    mask_mode: native_mask
+    mask_white_means_edit: true
+    device: null
+    dtype: null
+    source_min_side: null
+    source_max_side: null
+    source_max_pixels: null
+    source_size_multiple: null
+    inference_steps: 20
+    guidance_scale: 8.0
+    strength: 0.99
+    enable_model_cpu_offload: null
+    enable_vae_tiling: null
+    enable_vae_slicing: null
+    max_image_bytes: 16777216
+    max_image_pixels: 16777216
+    max_request_body_bytes: 67108864
+    max_output_bytes: 16777216
+    max_queue_depth: 16
+    max_batch_size: 2
+    max_concurrent_requests: 2
+    batch_window_milliseconds: 10
+    request_deadline_seconds: 300.0
+    gpu_ids: null
+    gpu_count: null
+    max_gpu_workers: null
+    worker_shutdown_seconds: null
+    worker_kill_seconds: null
+    worker_max_frame_bytes: null
+    worker_cpu_threads: null
+    resource_residency: unload_when_idle
+    idle_grace_seconds: 0
+    allow_warm_pool: false

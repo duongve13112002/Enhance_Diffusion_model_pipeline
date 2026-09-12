@@ -1,0 +1,955 @@
+"""Deterministic support assembly between reviewed plans and editor requests."""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import json
+import math
+import re
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Literal, Protocol
+
+from .audit_plan import (
+    AuditPlan,
+    Recommendation,
+    RegionKind,
+    RegionProposal,
+    RegionSelection,
+    RequirementStatus,
+)
+from .contracts import CorrectionPolicy, ImageSize
+from .correction_pipeline import CorrectionPipelineInput, SupportStatus
+from .editor_contracts import (
+    CanvasMode,
+    CanvasRequest,
+    EditBinding,
+    EditorCapabilities,
+    EditorReferenceBinding,
+    EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    NativeMaskBinding,
+    PreservationBinding,
+    PreservationMode,
+    ReferenceSupport,
+    RegionBinding,
+    RegionGuideBinding,
+    RegionSupportKind,
+    RequirementBinding,
+    RequirementDisposition,
+)
+from .evaluation_replay import ReviewedPlanReplay
+from .image_headers import read_encoded_image_header
+from .masking import (
+    CandidateMaskSelection,
+    EditSupportResult,
+    MaskCandidate,
+    PlacementGuide,
+    ValidatedMask,
+    build_edit_support,
+    combine_masks,
+    masks_overlap,
+    select_candidate_masks,
+    validate_mask_png,
+)
+from .references import BindingDecision, ReferenceBinding, ReferenceRole
+from .sam3_contracts import (
+    NormalizedBox,
+    SamProvenance,
+    SamQuery,
+    SamRequest,
+    SamResponse,
+    SamWorkItem,
+)
+from .verification_contracts import FrozenPreservationGoal, FrozenRequirement
+
+_DEFAULT_DENY_TRANSFER = "all properties not explicitly allowed"
+_REGISTRY_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+
+
+class SamSupportExecutor(Protocol):
+    """Bounded concurrency-compatible SAM boundary used only for visible regions."""
+
+    def segment(
+        self,
+        work_item: SamWorkItem,
+        *,
+        timeout_seconds: float,
+    ) -> SamResponse: ...
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateApproval:
+    """Explicit reviewed selection bound to one exact SAM response."""
+
+    candidate_id: str
+    sam_response_sha256: str
+
+    def __post_init__(self) -> None:
+        if _REGISTRY_ID.fullmatch(self.candidate_id) is None:
+            raise ValueError("candidate approval identity is invalid")
+        if len(self.sam_response_sha256) != 64 or any(
+            character not in "0123456789abcdef" for character in self.sam_response_sha256
+        ):
+            raise ValueError("candidate approval response hash is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceImageEvidence:
+    """Opaque bytes for one already evaluated reference asset."""
+
+    reference_asset_id: str
+    image_id: str
+    data: bytes
+
+    def __post_init__(self) -> None:
+        if not self.reference_asset_id or not self.image_id:
+            raise ValueError("reference image identities must not be empty")
+        if type(self.data) is not bytes or not self.data:
+            raise ValueError("reference image evidence must contain bytes")
+
+
+@dataclass(frozen=True, slots=True)
+class SupportAssemblyEvidence:
+    """Reviewed non-model decisions needed to turn geometry into edit permission."""
+
+    evidence_id: str
+    plan_sha256: str
+    source_image_id: str
+    source_sha256: str
+    config_sha256: str
+    policy_sha256: str
+    reviewed_by: str
+    reviewed: bool
+    frozen: bool
+    accepted_candidates: Mapping[str, CandidateApproval] = MappingProxyType({})
+    approved_placement_region_ids: frozenset[str] = frozenset()
+    approved_global_region_ids: frozenset[str] = frozenset()
+    protected_masks: tuple[bytes, ...] = ()
+    protected_evidence_complete: bool = False
+    reference_bindings: tuple[ReferenceBinding, ...] = ()
+    reference_images: Mapping[str, ReferenceImageEvidence] = MappingProxyType({})
+
+    def __post_init__(self) -> None:
+        accepted = dict(self.accepted_candidates)
+        images = dict(self.reference_images)
+        if any(
+            not key or not isinstance(value, CandidateApproval) for key, value in accepted.items()
+        ):
+            raise ValueError("accepted SAM candidate evidence is invalid")
+        if any(key != value.reference_asset_id for key, value in images.items()):
+            raise ValueError("reference image evidence key does not match its asset")
+        if type(self.protected_evidence_complete) is not bool:
+            raise ValueError("protected evidence completeness must be boolean")
+        if (
+            not self.reviewed
+            or not self.frozen
+            or _REGISTRY_ID.fullmatch(self.evidence_id) is None
+            or _REGISTRY_ID.fullmatch(self.reviewed_by) is None
+            or _REGISTRY_ID.fullmatch(self.source_image_id) is None
+        ):
+            raise ValueError("support evidence must be explicitly reviewed and frozen")
+        for digest in (
+            self.plan_sha256,
+            self.source_sha256,
+            self.config_sha256,
+            self.policy_sha256,
+        ):
+            if len(digest) != 64 or any(
+                character not in "0123456789abcdef" for character in digest
+            ):
+                raise ValueError("support evidence binding digest is invalid")
+        if any(type(mask) is not bytes for mask in self.protected_masks):
+            raise ValueError("protected masks must be bytes")
+        if any(
+            not isinstance(value, frozenset)
+            for value in (
+                self.approved_placement_region_ids,
+                self.approved_global_region_ids,
+            )
+        ):
+            raise ValueError("support approval registries must be immutable sets")
+        object.__setattr__(self, "accepted_candidates", MappingProxyType(accepted))
+        object.__setattr__(self, "reference_images", MappingProxyType(images))
+
+
+@dataclass(frozen=True, slots=True)
+class SupportAssemblyRequest:
+    """Trusted application inputs whose identities are bound into the result."""
+
+    job_id: str
+    source_image_id: str
+    source_bytes: bytes
+    reviewed_plan: ReviewedPlanReplay
+    capabilities: EditorCapabilities | None
+    policy: CorrectionPolicy
+    evidence: SupportAssemblyEvidence | None
+    expected_sam_provenance: SamProvenance | None
+    max_image_pixels: int
+    sam_timeout_seconds: float = 120.0
+    deadline_monotonic: float | None = None
+
+    def __post_init__(self) -> None:
+        if not self.job_id or not self.source_image_id:
+            raise ValueError("support assembly identities must not be empty")
+        if type(self.source_bytes) is not bytes or not self.source_bytes:
+            raise ValueError("support assembly source bytes are missing")
+        if not isinstance(self.reviewed_plan, ReviewedPlanReplay):
+            raise ValueError("support assembly requires a reviewed plan replay")
+        if self.capabilities is not None and not isinstance(self.capabilities, EditorCapabilities):
+            raise ValueError("support assembly capabilities are invalid")
+        if not isinstance(self.policy, CorrectionPolicy):
+            raise ValueError("support assembly policy is invalid")
+        if self.evidence is not None and not isinstance(self.evidence, SupportAssemblyEvidence):
+            raise ValueError("support assembly evidence is invalid")
+        if type(self.max_image_pixels) is not int or self.max_image_pixels < 1:
+            raise ValueError("support assembly pixel bound is invalid")
+        if (
+            isinstance(self.sam_timeout_seconds, bool)
+            or not isinstance(self.sam_timeout_seconds, (int, float))
+            or not 0 < self.sam_timeout_seconds <= 600
+        ):
+            raise ValueError("support assembly SAM timeout is invalid")
+        if self.deadline_monotonic is not None and not math.isfinite(self.deadline_monotonic):
+            raise ValueError("support assembly deadline is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class _SupportFailure:
+    status: SupportStatus
+    reason: str
+
+
+def assemble_correction_pipeline_input(
+    request: SupportAssemblyRequest,
+    *,
+    sam_executor: SamSupportExecutor | None = None,
+    cancel_requested: Callable[[], bool] = lambda: False,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> CorrectionPipelineInput:
+    """Create one pipeline input, stopping conservatively on missing support."""
+
+    plan = request.reviewed_plan.plan
+    if hashlib.sha256(request.source_bytes).hexdigest() != (
+        request.reviewed_plan.provenance.source_sha256
+    ):
+        raise ValueError("source bytes do not match reviewed plan provenance")
+    requirements = tuple(
+        FrozenRequirement(
+            requirement_id=item.id,
+            mandatory=True,
+            applicable=item.status is not RequirementStatus.NOT_APPLICABLE,
+        )
+        for item in plan.requirements
+    )
+    preservation, frozen_preservation, preservation_by_text = _preservation_bindings(plan)
+    if plan.recommendation is Recommendation.UNCHANGED:
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            SupportStatus.READY,
+            None,
+            None,
+        )
+    if plan.recommendation is Recommendation.REVIEW:
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            SupportStatus.NEEDS_REVIEW,
+            "reviewed_plan_requires_review",
+            None,
+        )
+    if cancel_requested():
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            SupportStatus.NEEDS_REVIEW,
+            "support_cancelled",
+            None,
+        )
+    source = _source_payload(request)
+    preflight = _preflight(request)
+    if preflight is not None:
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            preflight.status,
+            preflight.reason,
+            None,
+        )
+    references = _reference_bindings(request, source.descriptor.size)
+    if isinstance(references, _SupportFailure):
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            references.status,
+            references.reason,
+            None,
+        )
+    region_masks = _resolve_regions(
+        request,
+        source,
+        sam_executor,
+        cancel_requested=cancel_requested,
+        monotonic=monotonic,
+    )
+    if isinstance(region_masks, _SupportFailure):
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            region_masks.status,
+            region_masks.reason,
+            None,
+        )
+    try:
+        edit_request = _edit_request(
+            request,
+            source,
+            preservation,
+            preservation_by_text,
+            references,
+            region_masks,
+        )
+    except ValueError:
+        return _pipeline_input(
+            request,
+            requirements,
+            frozen_preservation,
+            SupportStatus.NEEDS_REVIEW,
+            "edit_request_binding_invalid",
+            None,
+        )
+    return _pipeline_input(
+        request,
+        requirements,
+        frozen_preservation,
+        SupportStatus.READY,
+        None,
+        edit_request,
+    )
+
+
+def _preflight(request: SupportAssemblyRequest) -> _SupportFailure | None:
+    plan = request.reviewed_plan.plan
+    capabilities = request.capabilities
+    evidence = request.evidence
+    if capabilities is None:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "editor_capabilities_unavailable")
+    if evidence is None:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_evidence_missing")
+    provenance = request.reviewed_plan.provenance
+    if (
+        evidence.plan_sha256 != provenance.plan_sha256
+        or evidence.source_image_id != request.source_image_id
+        or evidence.source_sha256 != provenance.source_sha256
+        or evidence.config_sha256 != provenance.config_sha256
+        or evidence.policy_sha256 != _policy_sha256(request.policy)
+        or evidence.reviewed_by != provenance.reviewed_by
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_evidence_stale")
+    if not evidence.protected_evidence_complete:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "protected_evidence_incomplete")
+    if capabilities.mask_transport not in {
+        MaskTransport.NONE,
+        MaskTransport.NATIVE_MASK,
+        MaskTransport.VISUAL_HINT,
+    }:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
+    if request.policy.preservation_mode == "pixel_exact" and not capabilities.supports_pixel_exact:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "pixel_exact_unsupported")
+    placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
+    global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
+    if placement_ids != evidence.approved_placement_region_ids:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
+    if global_ids != evidence.approved_global_region_ids:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "global_evidence_missing")
+    if placement_ids and request.policy.placement_approval != "approved_scope":
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "placement_not_permitted")
+    if global_ids and not request.policy.allow_global_edit:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "global_edit_not_permitted")
+    if any(item.kind is RegionKind.EXISTING for item in plan.regions) and (
+        request.expected_sam_provenance is None
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_provenance_unavailable")
+    if sum(item.kind is RegionKind.EXISTING for item in plan.regions) > 64:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_query_limit_exceeded")
+    for region in plan.regions:
+        if region.kind is not RegionKind.EXISTING:
+            continue
+        has_selector = region.selector_box_xyxy_norm is not None
+        if (region.selection is RegionSelection.ROI) != has_selector:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "region_selection_undefined")
+    return None
+
+
+def _resolve_regions(
+    request: SupportAssemblyRequest,
+    source: ImagePayload,
+    sam_executor: SamSupportExecutor | None,
+    *,
+    cancel_requested: Callable[[], bool],
+    monotonic: Callable[[], float],
+) -> dict[str, ValidatedMask] | _SupportFailure:
+    plan = request.reviewed_plan.plan
+    size = source.descriptor.size
+    assert request.evidence is not None
+    try:
+        protected = _protected_mask(request.evidence.protected_masks, size)
+    except ValueError:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "protected_evidence_invalid")
+    existing = tuple(item for item in plan.regions if item.kind is RegionKind.EXISTING)
+    expected_candidate_regions = {
+        item.id for item in existing if item.selection in {RegionSelection.ONE, RegionSelection.ROI}
+    }
+    if set(request.evidence.accepted_candidates) != expected_candidate_regions:
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "candidate_approval_incomplete")
+    sam_results: dict[str, EditSupportResult] = {}
+    if existing:
+        if sam_executor is None:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_executor_unavailable")
+        work_item = _sam_work_item(request, source, existing)
+        remaining = request.sam_timeout_seconds
+        if request.deadline_monotonic is not None:
+            remaining = min(remaining, request.deadline_monotonic - monotonic())
+        if cancel_requested():
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_cancelled")
+        if remaining <= 0:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
+        try:
+            response = sam_executor.segment(work_item, timeout_seconds=float(remaining))
+        except Exception:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_execution_failed")
+        response_problem = _validate_sam_response(work_item, response)
+        if response_problem is not None:
+            return response_problem
+        if (
+            request.expected_sam_provenance is None
+            or response.provenance != request.expected_sam_provenance
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_provenance_mismatch")
+        if cancel_requested():
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_cancelled")
+        response_sha256 = _sam_response_sha256(response)
+        result_by_id = {item.query_id: item for item in response.results}
+        for region in existing:
+            result = result_by_id[region.id]
+            if result.status == "resource_limited":
+                return _SupportFailure(SupportStatus.UNSUPPORTED, "sam_resource_limited")
+            if result.status == "review_required":
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_review_required")
+            candidates: list[MaskCandidate] = []
+            for candidate in result.candidates:
+                try:
+                    mask_bytes = base64.b64decode(candidate.mask_png_base64, validate=True)
+                    validated = validate_mask_png(mask_bytes, width=size.width, height=size.height)
+                except (ValueError, binascii.Error):
+                    return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+                if (
+                    validated.sha256 != candidate.mask_sha256
+                    or validated.area_pixels != candidate.area_pixels
+                    or validated.box != candidate.box
+                ):
+                    return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+                assert request.evidence is not None
+                approval = request.evidence.accepted_candidates.get(region.id)
+                trusted = (
+                    approval is not None
+                    and approval.sam_response_sha256 == response_sha256
+                    and approval.candidate_id == candidate.candidate_id
+                )
+                candidates.append(
+                    MaskCandidate(candidate.candidate_id, mask_bytes, trusted=trusted)
+                )
+            selection: Literal["one", "all"] = (
+                "all" if region.selection is RegionSelection.ALL else "one"
+            )
+            try:
+                selected = select_candidate_masks(
+                    tuple(candidates), selection=selection, width=size.width, height=size.height
+                )
+                sam_results[region.id] = build_edit_support(
+                    selected,
+                    width=size.width,
+                    height=size.height,
+                )
+            except ValueError:
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+
+    region_by_id = {item.id: item for item in plan.regions}
+    resolved: dict[str, ValidatedMask] = {}
+
+    def resolve(region_id: str) -> EditSupportResult:
+        if region_id in resolved:
+            return EditSupportResult("ready", resolved[region_id], "visible", "ready")
+        region = region_by_id[region_id]
+        if region.kind is RegionKind.EXISTING:
+            result = sam_results[region_id]
+        elif region.kind is RegionKind.HOST_SUBREGION:
+            assert region.parent_region_id is not None and region.box_xyxy_norm is not None
+            parent = resolve(region.parent_region_id)
+            if parent.status != "ready":
+                return parent
+            box_support = build_edit_support(
+                CandidateMaskSelection("review_required", None, (), "no_candidates"),
+                width=size.width,
+                height=size.height,
+                placement=PlacementGuide(_normalized_box(region.box_xyxy_norm), True),
+            )
+            assert box_support.mask is not None and parent.mask is not None
+            selected = CandidateMaskSelection(
+                "ready", box_support.mask, (f"box-{region.id}",), "selected"
+            )
+            result = build_edit_support(
+                selected,
+                width=size.width,
+                height=size.height,
+                host_mask=parent.mask.png,
+            )
+        elif region.kind is RegionKind.PLACEMENT:
+            assert region.box_xyxy_norm is not None
+            result = build_edit_support(
+                CandidateMaskSelection("review_required", None, (), "no_candidates"),
+                width=size.width,
+                height=size.height,
+                placement=PlacementGuide(_normalized_box(region.box_xyxy_norm), True),
+            )
+        else:
+            result = build_edit_support(
+                CandidateMaskSelection("review_required", None, (), "no_candidates"),
+                width=size.width,
+                height=size.height,
+                allow_global=True,
+            )
+        if result.status == "ready":
+            assert result.mask is not None
+            resolved[region_id] = result.mask
+        return result
+
+    for region in plan.regions:
+        support_result = resolve(region.id)
+        if support_result.status == "conflict":
+            return _SupportFailure(SupportStatus.CONFLICT, "protected_support_conflict")
+        if support_result.status != "ready":
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, f"support_{support_result.reason}")
+    effective = _effective_region_ids(plan)
+    effective_union = combine_masks(
+        tuple(resolved[region_id].png for region_id in effective),
+        width=size.width,
+        height=size.height,
+    )
+    if protected is not None and masks_overlap(
+        effective_union.png,
+        protected.png,
+        width=size.width,
+        height=size.height,
+    ):
+        return _SupportFailure(SupportStatus.CONFLICT, "protected_support_conflict")
+    return resolved
+
+
+def _sam_work_item(
+    request: SupportAssemblyRequest,
+    source: ImagePayload,
+    regions: tuple[RegionProposal, ...],
+) -> SamWorkItem:
+    queries: list[SamQuery] = []
+    for region in regions:
+        boxes = (
+            (_normalized_box(region.selector_box_xyxy_norm),)
+            if region.selector_box_xyxy_norm is not None
+            else ()
+        )
+        queries.append(
+            SamQuery(
+                query_id=region.id,
+                text=region.sam_text,
+                boxes=boxes,
+                box_labels=(1,) if boxes else (),
+                selection="all" if region.selection is RegionSelection.ALL else "one",
+            )
+        )
+    metadata = SamRequest(
+        request_id=f"support-{request.reviewed_plan.provenance.plan_sha256[:24]}",
+        image_id=source.descriptor.image_id,
+        image_sha256=source.descriptor.sha256,
+        image_width=source.descriptor.size.width,
+        image_height=source.descriptor.size.height,
+        queries=tuple(queries),
+        timeout_seconds=float(request.sam_timeout_seconds),
+    )
+    return SamWorkItem(metadata, request.source_bytes, request.deadline_monotonic)
+
+
+def _validate_sam_response(work_item: SamWorkItem, response: SamResponse) -> _SupportFailure | None:
+    if not isinstance(response, SamResponse):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_response_invalid")
+    expected = tuple(item.query_id for item in work_item.request.queries)
+    actual = tuple(item.query_id for item in response.results)
+    if (
+        response.request_id != work_item.request.request_id
+        or response.image_id != work_item.request.image_id
+        or actual != expected
+        or len(actual) != len(set(actual))
+    ):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_response_invalid")
+    return None
+
+
+def _reference_bindings(
+    request: SupportAssemblyRequest,
+    _source_size: ImageSize,
+) -> tuple[EditorReferenceBinding, ...] | _SupportFailure:
+    plan = request.reviewed_plan.plan
+    ordered_assets = tuple(
+        dict.fromkeys(reference_id for edit in plan.edits for reference_id in edit.reference_ids)
+    )
+    if not ordered_assets:
+        if request.evidence is not None and (
+            request.evidence.reference_bindings or request.evidence.reference_images
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "unreferenced_reference_evidence")
+        return ()
+    assert request.capabilities is not None and request.evidence is not None
+    capabilities = request.capabilities
+    if capabilities.reference_support is ReferenceSupport.NONE:
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "references_unsupported")
+    if len(ordered_assets) > min(
+        capabilities.max_reference_images, request.policy.max_reference_images
+    ):
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_limit_exceeded")
+    bindings_by_asset: dict[str, list[ReferenceBinding]] = {}
+    for binding in request.evidence.reference_bindings:
+        bindings_by_asset.setdefault(binding.reference_asset_id, []).append(binding)
+    if set(bindings_by_asset) != set(ordered_assets) or set(
+        request.evidence.reference_images
+    ) != set(ordered_assets):
+        return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_evidence_scope_mismatch")
+    result: list[EditorReferenceBinding] = []
+    for asset_id in ordered_assets:
+        candidates = bindings_by_asset.get(asset_id, [])
+        if not candidates or len({item.requirement_id for item in candidates}) != len(candidates):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_binding_ambiguous")
+        if any(item.decision is BindingDecision.REJECTED for item in candidates):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_rights_rejected")
+        if any(item.decision is not BindingDecision.ACCEPTED for item in candidates):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_rights_review")
+        if any(item.reference_role is ReferenceRole.VERIFICATION_ONLY for item in candidates):
+            return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_role_unsupported")
+        binding = candidates[0]
+        shared_identity = {
+            (
+                item.reference_version_id,
+                item.reference_sha256,
+                item.reference_role,
+                item.binding_strength,
+                item.allowed_transfers,
+                item.prohibited_transfers,
+            )
+            for item in candidates
+        }
+        if len(shared_identity) != 1:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_binding_conflict")
+        image_evidence = request.evidence.reference_images.get(asset_id)
+        if image_evidence is None:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_bytes_missing")
+        if hashlib.sha256(image_evidence.data).hexdigest() != binding.reference_sha256:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_hash_mismatch")
+        edit_ids = tuple(edit.id for edit in plan.edits if asset_id in edit.reference_ids)
+        accepted_requirement_ids = {item.requirement_id for item in candidates}
+        if any(
+            not (accepted_requirement_ids & set(edit.requirement_ids))
+            for edit in plan.edits
+            if asset_id in edit.reference_ids
+        ):
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_assignment_mismatch")
+        region_ids = tuple(
+            dict.fromkeys(
+                region_id
+                for edit in plan.edits
+                if asset_id in edit.reference_ids
+                for region_id in edit.region_ids
+            )
+        )
+        try:
+            payload = _image_payload(
+                image_evidence.image_id,
+                ImageRole.REFERENCE,
+                image_evidence.data,
+                request.max_image_pixels,
+            )
+        except ValueError:
+            return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_image_invalid")
+        do_not_transfer = tuple(
+            dict.fromkeys((*sorted(binding.prohibited_transfers), _DEFAULT_DENY_TRANSFER))
+        )
+        result.append(
+            EditorReferenceBinding(
+                reference_id=asset_id,
+                image=payload,
+                role=binding.reference_role,
+                role_description=f"Approved {binding.reference_role.value.replace('_', ' ')}.",
+                requirement_ids=tuple(
+                    item.id for item in plan.requirements if item.id in accepted_requirement_ids
+                ),
+                edit_ids=edit_ids,
+                region_ids=region_ids,
+                allowed_transfers=tuple(sorted(binding.allowed_transfers)),
+                do_not_transfer=do_not_transfer,
+            )
+        )
+    return tuple(result)
+
+
+def _edit_request(
+    request: SupportAssemblyRequest,
+    source: ImagePayload,
+    preservation: tuple[PreservationBinding, ...],
+    preservation_by_text: Mapping[str, str],
+    references: tuple[EditorReferenceBinding, ...],
+    region_masks: Mapping[str, ValidatedMask],
+) -> EditRequest:
+    plan = request.reviewed_plan.plan
+    assert request.capabilities is not None
+    repair_ids = {requirement_id for edit in plan.edits for requirement_id in edit.requirement_ids}
+    requirements = tuple(
+        RequirementBinding(
+            requirement_id=item.id,
+            text=item.text,
+            disposition=(
+                RequirementDisposition.REPAIR
+                if item.id in repair_ids
+                else RequirementDisposition.PROTECT
+            ),
+            mandatory=True,
+        )
+        for item in plan.requirements
+    )
+    regions = tuple(
+        RegionBinding(
+            region_id=region.id,
+            support_kind={
+                RegionKind.EXISTING: RegionSupportKind.VISIBLE,
+                RegionKind.HOST_SUBREGION: RegionSupportKind.HOST_SUBREGION,
+                RegionKind.PLACEMENT: RegionSupportKind.PLACEMENT,
+                RegionKind.GLOBAL: RegionSupportKind.GLOBAL,
+            }[region.kind],
+            requirement_ids=tuple(
+                dict.fromkeys(
+                    requirement_id
+                    for edit in plan.edits
+                    if region.id in edit.region_ids
+                    for requirement_id in edit.requirement_ids
+                )
+            ),
+            edit_ids=tuple(edit.id for edit in plan.edits if region.id in edit.region_ids),
+            source_sha256=source.descriptor.sha256,
+            description=region.purpose,
+        )
+        for region in plan.regions
+    )
+    edits = tuple(
+        EditBinding(
+            edit_id=edit.id,
+            requirement_ids=edit.requirement_ids,
+            region_ids=edit.region_ids,
+            reference_ids=edit.reference_ids,
+            preservation_ids=tuple(preservation_by_text[item] for item in edit.preserve_content),
+            change_instruction=edit.change_instruction,
+        )
+        for edit in plan.edits
+    )
+    native_mask = None
+    region_guide = None
+    if request.capabilities.mask_transport is not MaskTransport.NONE:
+        effective_region_ids = _effective_region_ids(plan)
+        union = combine_masks(
+            tuple(region_masks[region_id].png for region_id in effective_region_ids),
+            width=source.descriptor.size.width,
+            height=source.descriptor.size.height,
+        )
+        image_role = (
+            ImageRole.NATIVE_MASK
+            if request.capabilities.mask_transport is MaskTransport.NATIVE_MASK
+            else ImageRole.REGION_GUIDE
+        )
+        support_payload = _image_payload(
+            f"support-{union.sha256[:24]}",
+            image_role,
+            union.png,
+            request.max_image_pixels,
+        )
+        region_ids = effective_region_ids
+        edit_ids = tuple(item.edit_id for item in edits)
+        native_mask = (
+            NativeMaskBinding(image=support_payload, region_ids=region_ids, edit_ids=edit_ids)
+            if image_role is ImageRole.NATIVE_MASK
+            else None
+        )
+        region_guide = (
+            RegionGuideBinding(image=support_payload, region_ids=region_ids, edit_ids=edit_ids)
+            if image_role is ImageRole.REGION_GUIDE
+            else None
+        )
+    return EditRequest(
+        request_id=f"edit-{request.reviewed_plan.provenance.plan_sha256[:24]}",
+        plan_id=request.reviewed_plan.provenance.plan_id,
+        plan_sha256=request.reviewed_plan.provenance.plan_sha256,
+        source=source,
+        requirements=requirements,
+        preservation=preservation,
+        regions=regions,
+        edits=edits,
+        references=references,
+        selected_mask_transport=request.capabilities.mask_transport,
+        region_guide=region_guide,
+        native_mask=native_mask,
+        preservation_mode=PreservationMode(request.policy.preservation_mode),
+        canvas=_canvas_request(request.capabilities, source.descriptor.size),
+        capabilities=request.capabilities,
+    )
+
+
+def _canvas_request(capabilities: EditorCapabilities, source_size: ImageSize) -> CanvasRequest:
+    """Choose one deterministic canvas contract without changing support geometry."""
+
+    if CanvasMode.SOURCE_SIZE in capabilities.canvas_modes:
+        return CanvasRequest(mode=CanvasMode.SOURCE_SIZE)
+    if CanvasMode.FIXED_SIZE in capabilities.canvas_modes:
+        return CanvasRequest(mode=CanvasMode.FIXED_SIZE)
+    if CanvasMode.EXPLICIT_SIZE in capabilities.canvas_modes:
+        return CanvasRequest(mode=CanvasMode.EXPLICIT_SIZE, size=source_size)
+    raise ValueError("editor has no supported canvas mode")
+
+
+def _preservation_bindings(
+    plan: AuditPlan,
+) -> tuple[
+    tuple[PreservationBinding, ...],
+    tuple[FrozenPreservationGoal, ...],
+    Mapping[str, str],
+]:
+    texts = tuple(dict.fromkeys(text for edit in plan.edits for text in edit.preserve_content))
+    by_text = {text: f"preserve-{hashlib.sha256(text.encode()).hexdigest()[:24]}" for text in texts}
+    if len(set(by_text.values())) != len(by_text):
+        raise ValueError("preservation identity collision")
+    bindings = tuple(
+        PreservationBinding(preservation_id=by_text[text], text=text, mandatory=True)
+        for text in texts
+    )
+    frozen = tuple(
+        FrozenPreservationGoal(preservation_id=item.preservation_id, mandatory=True)
+        for item in bindings
+    )
+    return bindings, frozen, MappingProxyType(by_text)
+
+
+def _effective_region_ids(plan: AuditPlan) -> tuple[str, ...]:
+    region_by_id = {region.id: region for region in plan.regions}
+    effective: list[str] = []
+    for edit in plan.edits:
+        parent_ids = {
+            region_by_id[region_id].parent_region_id
+            for region_id in edit.region_ids
+            if region_by_id[region_id].kind is RegionKind.HOST_SUBREGION
+        }
+        for region_id in edit.region_ids:
+            if region_id not in parent_ids and region_id not in effective:
+                effective.append(region_id)
+    return tuple(effective)
+
+
+def _policy_sha256(policy: CorrectionPolicy) -> str:
+    encoded = json.dumps(
+        policy.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _sam_response_sha256(response: SamResponse) -> str:
+    encoded = json.dumps(
+        response.model_dump(mode="json"),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _source_payload(request: SupportAssemblyRequest) -> ImagePayload:
+    digest = hashlib.sha256(request.source_bytes).hexdigest()
+    if digest != request.reviewed_plan.provenance.source_sha256:
+        raise ValueError("source bytes do not match reviewed plan provenance")
+    return _image_payload(
+        request.source_image_id,
+        ImageRole.SOURCE,
+        request.source_bytes,
+        request.max_image_pixels,
+    )
+
+
+def _image_payload(
+    image_id: str,
+    role: ImageRole,
+    data: bytes,
+    max_image_pixels: int,
+) -> ImagePayload:
+    header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType(header.media_type),
+            size=ImageSize(width=header.width, height=header.height),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def _protected_mask(masks: tuple[bytes, ...], size: ImageSize) -> ValidatedMask | None:
+    if not masks:
+        return None
+    return combine_masks(masks, width=size.width, height=size.height)
+
+
+def _normalized_box(value: tuple[float, float, float, float]) -> NormalizedBox:
+    return NormalizedBox(x0=value[0], y0=value[1], x1=value[2], y1=value[3])
+
+
+def _pipeline_input(
+    request: SupportAssemblyRequest,
+    requirements: tuple[FrozenRequirement, ...],
+    preservation: tuple[FrozenPreservationGoal, ...],
+    status: SupportStatus,
+    reason: str | None,
+    edit_request: EditRequest | None,
+) -> CorrectionPipelineInput:
+    return CorrectionPipelineInput(
+        job_id=request.job_id,
+        reviewed_plan=request.reviewed_plan,
+        config_sha256=request.reviewed_plan.provenance.config_sha256,
+        support_status=status,
+        support_reason_code=reason,
+        edit_request=edit_request,
+        requirements=requirements,
+        preservation_goals=preservation,
+        deadline_monotonic=request.deadline_monotonic,
+    )

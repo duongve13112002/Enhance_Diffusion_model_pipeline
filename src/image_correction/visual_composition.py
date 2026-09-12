@@ -1,0 +1,457 @@
+"""Production composition between visual verification, Qwen, and the sync pipeline."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from threading import RLock
+from typing import Literal, Self
+
+from pydantic import Field, JsonValue, StrictBool, field_validator, model_validator
+
+from image_correction.audit_plan import RequirementStatus
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
+from image_correction.editor_contracts import (
+    EditorReferenceBinding,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+)
+from image_correction.evaluation_replay import ReviewedPlanReplay
+from image_correction.qwen_client import (
+    InlineImageAttachment,
+    ManagedQwenClientPool,
+    OwnedRawResponse,
+    QwenClient,
+    QwenClientError,
+    managed_qwen_client_pool_from_settings,
+    qwen_client_from_settings,
+)
+from image_correction.technical_verifier import TechnicalOutcome, TechnicalVerificationReport
+from image_correction.verification_contracts import VerificationModel, VerificationReport
+from image_correction.visual_verifier import (
+    VerificationPreservationInput,
+    VerificationReference,
+    VerificationRequirementInput,
+    VisualVerificationRequest,
+    VisualVerifier,
+    VisualVerifierCall,
+    VisualVerifierSettings,
+)
+
+
+class VisualCompositionError(RuntimeError):
+    """A fixed composition failure that never includes provider payload data."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ReviewedVisualContext(VerificationModel):
+    """Reviewed planner facts absent from the provider-neutral EditRequest."""
+
+    plan_id: RegistryId
+    plan_sha256: Sha256Digest
+    prompt_revision: Literal["V06"] = "V06"
+    original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
+    original_prompt_sha256: Sha256Digest
+    source_sha256: Sha256Digest
+    config_sha256: Sha256Digest
+    planner_provider_id: RegistryId
+    planner_model_id: RegistryId
+    inapplicable_requirement_ids: tuple[RegistryId, ...] = ()
+    applicable_knowledge: FrozenJsonMapping = Field(default_factory=dict)
+    reviewed: StrictBool
+    frozen: StrictBool
+
+    @field_validator("original_prompt")
+    @classmethod
+    def prompt_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reviewed visual prompt must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def context_is_reviewed_and_hash_bound(self) -> Self:
+        if not self.reviewed or not self.frozen:
+            raise ValueError("visual context must be reviewed and frozen")
+        if hashlib.sha256(self.original_prompt.encode("utf-8")).hexdigest() != (
+            self.original_prompt_sha256
+        ):
+            raise ValueError("reviewed visual prompt hash changed")
+        if len(self.inapplicable_requirement_ids) != len(set(self.inapplicable_requirement_ids)):
+            raise ValueError("inapplicable visual requirement IDs must be unique")
+        return self
+
+    @classmethod
+    def from_reviewed_plan(
+        cls,
+        reviewed_plan: ReviewedPlanReplay,
+        *,
+        original_prompt: str,
+        applicable_knowledge: FrozenJsonMapping | None = None,
+    ) -> ReviewedVisualContext:
+        """Derive visual context only from an imported reviewed-plan identity."""
+
+        if not isinstance(reviewed_plan, ReviewedPlanReplay):
+            raise TypeError("reviewed_plan must be an imported ReviewedPlanReplay")
+        provenance = reviewed_plan.provenance
+        return cls(
+            plan_id=provenance.plan_id,
+            plan_sha256=provenance.plan_sha256,
+            prompt_revision=provenance.prompt_revision,
+            original_prompt=original_prompt,
+            original_prompt_sha256=provenance.prompt_sha256,
+            source_sha256=provenance.source_sha256,
+            config_sha256=provenance.config_sha256,
+            planner_provider_id=provenance.planner_provider_id,
+            planner_model_id=provenance.planner_model_id,
+            inapplicable_requirement_ids=tuple(
+                item.id
+                for item in reviewed_plan.plan.requirements
+                if item.status is RequirementStatus.NOT_APPLICABLE
+            ),
+            applicable_knowledge=applicable_knowledge or {},
+            reviewed=provenance.reviewed,
+            frozen=provenance.frozen,
+        )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class VisualRawEvidence:
+    """One private raw completion bound to the exact visual prompt and image manifest."""
+
+    request_id: str
+    prompt_sha256: str
+    image_manifest_sha256: str
+    response: OwnedRawResponse = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if (
+            self.response.owner_run_id != self.request_id
+            or self.response.stage != "verify"
+            or hashlib.sha256(self.response.content.encode("utf-8")).hexdigest()
+            != self.response.sha256
+        ):
+            raise ValueError("visual raw evidence ownership or hash is invalid")
+
+    def __repr__(self) -> str:
+        return (
+            "VisualRawEvidence("
+            f"request_id={self.request_id!r}, prompt_sha256={self.prompt_sha256!r}, "
+            f"image_manifest_sha256={self.image_manifest_sha256!r}, response=<redacted>)"
+        )
+
+
+class VisualEvidenceStore:
+    """Thread-safe one-attempt evidence ownership without logging raw content."""
+
+    def __init__(self) -> None:
+        self._records: dict[str, VisualRawEvidence] = {}
+        self._lock = RLock()
+
+    def register(self, evidence: VisualRawEvidence) -> None:
+        with self._lock:
+            if evidence.request_id in self._records:
+                raise VisualCompositionError(
+                    "duplicate_visual_attempt",
+                    "Visual verification already retained an attempt for this request.",
+                )
+            self._records[evidence.request_id] = evidence
+
+    def for_request(self, request_id: str) -> VisualRawEvidence | None:
+        with self._lock:
+            return self._records.get(request_id)
+
+
+ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
+
+
+class QwenVisualVerifierTransport:
+    """Map one VisualVerifierCall to one selected Qwen client completion."""
+
+    def __init__(
+        self,
+        *,
+        client_context: ClientContextFactory,
+        expected_model_id: str,
+        evidence_store: VisualEvidenceStore | None = None,
+        owned_clients: ManagedQwenClientPool | None = None,
+    ) -> None:
+        if not callable(client_context) or not expected_model_id:
+            raise ValueError("Qwen visual transport configuration is invalid")
+        self._client_context = client_context
+        self._expected_model_id = expected_model_id
+        self._evidence = evidence_store or VisualEvidenceStore()
+        self._owned_clients = owned_clients
+        self._closed = False
+        self._lock = RLock()
+
+    @property
+    def evidence_store(self) -> VisualEvidenceStore:
+        return self._evidence
+
+    async def __call__(self, call: VisualVerifierCall) -> object:
+        with self._lock:
+            if self._closed:
+                raise VisualCompositionError(
+                    "visual_transport_closed", "Visual verification transport is closed."
+                )
+        if call.model_id != self._expected_model_id or call.evidence_source != "qwen_live":
+            raise VisualCompositionError(
+                "visual_model_mismatch", "Visual verification model identity changed."
+            )
+        return await asyncio.to_thread(self._execute, call)
+
+    def _execute(self, call: VisualVerifierCall) -> str:
+        attachments = tuple(
+            InlineImageAttachment(
+                label=image.label,
+                image_id=image.image_id,
+                sha256=image.sha256,
+                media_type=image.media_type,
+                width=image.width,
+                height=image.height,
+                data=image.data,
+            )
+            for image in call.images
+        )
+        try:
+            with self._client_context() as client:
+                raw = client.request_inline_completion(
+                    system_text=call.system_text,
+                    user_text=call.user_text,
+                    images=attachments,
+                    owner_run_id=call.request_id,
+                    stage="verify",
+                    response_schema=call.response_schema,
+                )
+        except QwenClientError as error:
+            for response in error.raw_responses:
+                self._record(call, response)
+            if error.code == "deadline_exceeded":
+                raise TimeoutError("Qwen visual verification timed out") from error
+            raise VisualCompositionError(
+                "visual_qwen_failed", "Qwen visual verification failed."
+            ) from error
+        self._record(call, raw)
+        return raw.content
+
+    def _record(self, call: VisualVerifierCall, response: OwnedRawResponse) -> None:
+        self._evidence.register(
+            VisualRawEvidence(
+                request_id=call.request_id,
+                prompt_sha256=call.prompt_sha256,
+                image_manifest_sha256=call.image_manifest_sha256,
+                response=response,
+            )
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+        if self._owned_clients is not None:
+            self._owned_clients.stop()
+
+
+class PipelineVisualVerifier:
+    """Synchronous CorrectionPipeline adapter for a reviewed visual context."""
+
+    def __init__(
+        self,
+        *,
+        context: ReviewedVisualContext,
+        verifier: VisualVerifier,
+        transport: QwenVisualVerifierTransport,
+    ) -> None:
+        self._context = context
+        self._verifier = verifier
+        self._transport = transport
+
+    @property
+    def evidence_store(self) -> VisualEvidenceStore:
+        return self._transport.evidence_store
+
+    def __call__(
+        self,
+        request: EditRequest,
+        result: EditorResult,
+        technical: TechnicalVerificationReport,
+    ) -> VerificationReport:
+        verification_request = build_visual_verification_request(
+            self._context,
+            request,
+            result,
+            technical,
+        )
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self._verifier.verify_live(verification_request))
+        raise VisualCompositionError(
+            "visual_sync_event_loop_active",
+            "Synchronous visual verification must run in the pipeline worker thread.",
+        )
+
+    def close(self) -> None:
+        self._transport.close()
+
+
+def build_visual_verification_request(
+    context: ReviewedVisualContext,
+    request: EditRequest,
+    result: EditorResult,
+    technical: TechnicalVerificationReport,
+) -> VisualVerificationRequest:
+    """Build exact verification inputs without adding planning or transfer permissions."""
+
+    if not isinstance(context, ReviewedVisualContext):
+        raise TypeError("context must be ReviewedVisualContext")
+    if not isinstance(request, EditRequest) or not isinstance(result, EditorResult):
+        raise TypeError("visual composition requires editor request and result contracts")
+    if not isinstance(technical, TechnicalVerificationReport):
+        raise TypeError("technical must be a TechnicalVerificationReport")
+    candidate = result.candidate
+    if (
+        context.plan_id != request.plan_id
+        or context.plan_sha256 != request.plan_sha256
+        or context.prompt_revision != request.prompt_revision
+        or context.source_sha256 != request.source.descriptor.sha256
+        or result.request_id != request.request_id
+        or result.capability_id != request.capabilities.capability_id
+        or result.status is not EditorResultStatus.COMPLETED
+        or candidate is None
+        or technical.outcome is not TechnicalOutcome.PASSED
+        or technical.source_sha256 != request.source.descriptor.sha256
+        or technical.candidate_sha256 != candidate.descriptor.sha256
+    ):
+        raise VisualCompositionError(
+            "visual_input_binding_mismatch",
+            "Visual verification inputs do not share one reviewed execution identity.",
+        )
+    known_requirement_ids = {item.requirement_id for item in request.requirements}
+    if not set(context.inapplicable_requirement_ids).issubset(known_requirement_ids):
+        raise VisualCompositionError(
+            "visual_input_binding_mismatch",
+            "Reviewed applicability names an unknown requirement.",
+        )
+    references = tuple(
+        VerificationReference(
+            reference_id=reference.reference_id,
+            image=reference.image,
+            role_description=_reference_role(reference),
+            requirement_ids=reference.requirement_ids,
+            preservation_ids=_reference_preservation_ids(request, reference.reference_id),
+        )
+        for reference in request.references
+    )
+    region_scope: dict[str, JsonValue] = {
+        region.region_id: {
+            "support_kind": region.support_kind.value,
+            "description": region.description,
+            "requirement_ids": list(region.requirement_ids),
+            "edit_ids": list(region.edit_ids),
+        }
+        for region in request.regions
+    }
+    return VisualVerificationRequest(
+        request_id=request.request_id,
+        original_prompt=context.original_prompt,
+        requirements=tuple(
+            VerificationRequirementInput(
+                requirement_id=item.requirement_id,
+                text=item.text,
+                mandatory=item.mandatory,
+                applicable=item.requirement_id not in context.inapplicable_requirement_ids,
+            )
+            for item in request.requirements
+        ),
+        preservation_goals=tuple(
+            VerificationPreservationInput(
+                preservation_id=item.preservation_id,
+                text=item.text,
+                mandatory=item.mandatory,
+            )
+            for item in request.preservation
+        ),
+        applicable_knowledge=context.applicable_knowledge,
+        region_scope_summary=region_scope,
+        source=request.source,
+        candidate=candidate,
+        references=references,
+        planner_provider_id=context.planner_provider_id,
+        planner_model_id=context.planner_model_id,
+    )
+
+
+def visual_pipeline_verifier_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    context: ReviewedVisualContext,
+    managed_clients: ManagedQwenClientPool | None = None,
+    evidence_store: VisualEvidenceStore | None = None,
+) -> PipelineVisualVerifier:
+    """Compose managed or external Qwen without opening a second planning boundary."""
+
+    vision = resolved.settings.vision
+    owned_clients: ManagedQwenClientPool | None = None
+    if vision.deployment_mode == "managed_local":
+        clients = managed_clients
+        if clients is None:
+            clients = managed_qwen_client_pool_from_settings(resolved)
+            owned_clients = clients
+        client_context: ClientContextFactory = clients.lease
+    else:
+        if managed_clients is not None:
+            raise ValueError("external Qwen verification cannot use a managed client pool")
+
+        def client_context() -> AbstractContextManager[QwenClient]:
+            return qwen_client_from_settings(resolved)
+
+    transport = QwenVisualVerifierTransport(
+        client_context=client_context,
+        expected_model_id=vision.model_alias,
+        evidence_store=evidence_store,
+        owned_clients=owned_clients,
+    )
+    verifier = VisualVerifier(
+        resolved.project_paths.root,
+        VisualVerifierSettings(
+            verifier_model_id=vision.model_alias,
+            timeout_seconds=vision.request_timeout_seconds,
+            max_response_bytes=vision.max_response_bytes,
+            max_image_bytes=vision.max_image_bytes,
+            max_total_image_bytes=vision.max_total_image_bytes,
+        ),
+        transport,
+    )
+    return PipelineVisualVerifier(context=context, verifier=verifier, transport=transport)
+
+
+def _reference_role(reference: EditorReferenceBinding) -> str:
+    payload = {
+        "role": reference.role.value,
+        "description": reference.role_description,
+        "allowed_transfers": list(reference.allowed_transfers),
+        "do_not_transfer": list(reference.do_not_transfer),
+    }
+    return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _reference_preservation_ids(request: EditRequest, reference_id: str) -> tuple[str, ...]:
+    ordered: list[str] = []
+    for edit in request.edits:
+        if reference_id not in edit.reference_ids:
+            continue
+        for preservation_id in edit.preservation_ids:
+            if preservation_id not in ordered:
+                ordered.append(preservation_id)
+    return tuple(ordered)

@@ -9,7 +9,7 @@ from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
@@ -24,11 +24,17 @@ from image_correction.orchestration import (
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
     LocalImageAttachment,
+    ManagedClientContextBuilder,
+    ManagedQwenClientPool,
     OwnedRawResponse,
     QwenClient,
     QwenClientError,
 )
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
+
+if TYPE_CHECKING:
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.qwen_service import QwenSupervisorPool
 
 
 class AuditExecutionError(RuntimeError):
@@ -262,3 +268,26 @@ class QwenAuditService:
             if descriptor is not None:
                 os.close(descriptor)
             partial.unlink(missing_ok=True)
+
+
+def managed_qwen_audit_service(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    renderer: VlmPromptRenderer | None = None,
+    pool: QwenSupervisorPool | None = None,
+    client_context_builder: ManagedClientContextBuilder | None = None,
+    artifact_registry: ArtifactRegistry | None = None,
+) -> QwenAuditService:
+    """Compose audits with a client bound to the dynamically leased replica."""
+
+    clients = ManagedQwenClientPool(
+        resolved,
+        pool=pool,
+        client_context_builder=client_context_builder,
+    )
+    return QwenAuditService(
+        paths=resolved.project_paths,
+        renderer=renderer or VlmPromptRenderer(resolved.project_paths.root),
+        client_context=clients.lease,
+        artifact_registry=artifact_registry,
+    )

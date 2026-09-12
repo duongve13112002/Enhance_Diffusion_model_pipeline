@@ -18,15 +18,15 @@ Use tiny images and in-memory fake model outputs for mask logic. Keep network of
 
 A simple documented script must accept model/config paths, output directory, GPU IDs/count or supported auto-discovery, worker limits, precision, sample count and time budget. It must support one GPU and multiple GPUs without code changes.
 
-Sprint 2 delivers `qwen-live-smoke` and `qwen-audit-smoke`; Sprint 3 adds `qwen-concurrency-smoke`, `sam3-live-smoke` and the standalone `sam3_parity` module. The SAM smoke covers text/box/combined/no-detection/multiple/occluded inputs, true batch-size-two admission, continuous parent/child/board sampling and transient child exit/reaping. Parity compares cached and uncached mask output at binary IoU 0.999 or better. None of these is a complete editor or end-to-end correction test.
+Sprint 2 delivers `qwen-live-smoke` and `qwen-audit-smoke`; Sprint 3 adds `qwen-concurrency-smoke`, `sam3-live-smoke` and the standalone `sam3_parity` module. Sprint 4 adds `editor-bootstrap`, `editor-live-smoke`, a separate SDXL service-concurrency harness, the Qwen-first C01-C14 evaluator and an application-injected Gemini qualification harness. The SAM smoke covers text/box/combined/no-detection/multiple/occluded inputs, true batch-size-two admission, continuous parent/child/board sampling and transient child exit/reaping. Parity compares cached and uncached mask output at binary IoU 0.999 or better.
 
-The bounded Windows SAM gate has run on generated non-private fixtures and records original-size masks, no-detection, multiple candidates and transient-process cleanup. Repeat it on every target accelerator/OS before making a deployment claim. Run a configured local editor with a reviewed plan when available. Record actual devices, model/runtime revisions, effective configuration, source/region/result artifacts and peak parent/child/board memory separately.
+The bounded Windows SAM gate has run on generated non-private fixtures and records original-size masks, no-detection, multiple candidates and transient-process cleanup. The Windows SDXL gate records empty/full/partial masks, source-canvas output, direct batch behavior, two independent service submissions coalesced into one micro-batch, raw candidates and transient process/GPU teardown. It does not establish naturalness or pixel-exact preservation. Repeat each live gate on every target accelerator/OS before making a deployment claim. Record actual devices, model/runtime revisions, effective configuration, source/region/result artifacts and peak parent/child/board memory separately.
 
 A multi-GPU run should dispatch independent samples through the dynamic queue and verify which devices did actual work. If only one GPU exists, record the multi-GPU live test as not_run; do not silently pass a one-device run under a multi-GPU label.
 
 ## Cloud smoke suite
 
-Gemini live tests require explicit permission, credentials and a bounded call budget. Save raw candidates and compare requirements/preservation without hidden paste-back. A network timeout is not a reason for an unconditional retry. Cloud tests do not prove local editor correctness.
+Gemini live tests require explicit permission, credentials and a bounded cumulative call budget. Use only a reviewed subset of two to six calls; two independent overlapping calls are sufficient for concurrency evidence, and an instruction-only/soft-guide A/B pair can reuse those same calls. Save raw candidates and compare requirements/preservation without hidden paste-back. A network timeout is not a reason for an unconditional retry. Cloud tests do not prove local editor correctness.
 
 ## Training smoke, if training is assigned later
 

@@ -7,9 +7,12 @@ import os
 import socket
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Barrier, Thread
+from threading import Barrier, Event, Lock, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +23,12 @@ from image_correction.paths import ProjectPaths
 from image_correction.qwen_service import (
     QwenServerConfig,
     QwenServerSupervisor,
+    QwenServiceError,
+    QwenSupervisorPool,
     managed_qwen_server_config,
+    managed_qwen_server_configs,
+    managed_qwen_supervisor_pool,
+    qwen_replica_configs,
 )
 
 
@@ -153,6 +161,7 @@ def test_stop_escalates_only_after_bounded_wait(project_tmp: Path) -> None:
         process_factory=lambda *_args, **_kwargs: fake,  # type: ignore[arg-type]
         readiness_probe=lambda *_args: True,
     )
+    assert supervisor.base_url == config.base_url
     supervisor.start()
     supervisor.stop()
 
@@ -289,6 +298,38 @@ def test_managed_factory_honors_cpu_placement(
     assert config.gpu_layers == 0
     assert "--device" not in command
     assert command[-1] == "--no-mmproj-offload"
+
+
+def test_managed_factory_builds_all_replicas_without_starting_them(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = project_tmp / "managed-replica-factory"
+    root.mkdir(exist_ok=True)
+    settings = RuntimeSettings.model_validate(
+        {
+            "profile": "managed-replicas",
+            "vision": {"server_gpu_devices": ("CUDA0", "CUDA1")},
+            "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
+        }
+    )
+    resolved = resolve_runtime_settings(settings, root)
+    for name in ("vision_runtime_executable", "vision_gguf", "vision_mmproj"):
+        path = resolved.component_paths[name]
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fixture")
+    monkeypatch.setattr(service_module.platform, "system", lambda: "Windows")
+
+    configs = managed_qwen_server_configs(resolved)
+    pool = managed_qwen_supervisor_pool(resolved)
+
+    assert [item.device for item in configs] == ["CUDA0", "CUDA1"]
+    assert [item.base_url for item in configs] == [
+        "http://127.0.0.1:8080/v1",
+        "http://127.0.0.1:8081/v1",
+    ]
+    assert [item.base_url for item in pool.supervisors] == [item.base_url for item in configs]
+    assert not any(item.running for item in pool.supervisors)
 
 
 def test_managed_factory_rejects_external_and_cross_os_profiles(
@@ -454,3 +495,254 @@ def test_stop_cannot_interrupt_an_active_lease(project_tmp: Path) -> None:
         assert supervisor.running
 
     assert not supervisor.running
+
+
+def test_replica_configs_cover_one_two_four_devices_and_reject_port_overflow(
+    project_tmp: Path,
+) -> None:
+    base = service_config(project_tmp)
+    for count in (1, 2, 4):
+        devices = tuple(f"CUDA{index}" for index in range(count))
+        replicas = qwen_replica_configs(base, devices)
+        assert [item.device for item in replicas] == list(devices)
+        assert [item.port for item in replicas] == list(range(base.port, base.port + count))
+    with pytest.raises(ValueError, match="port range"):
+        qwen_replica_configs(replace(base, port=65_534), ("CUDA0", "CUDA1", "CUDA2"))
+
+
+def test_sharded_command_uses_only_verified_llama_device_split_flags(project_tmp: Path) -> None:
+    base = service_config(project_tmp)
+    config = replace(
+        base,
+        device="CUDA0,CUDA1",
+        split_mode="tensor",
+        tensor_split=(1.0, 2.0),
+    ).validate(project_paths(base))
+    command = config.command()
+
+    assert command[command.index("--device") + 1] == "CUDA0,CUDA1"
+    assert command[command.index("--split-mode") + 1] == "tensor"
+    assert command[command.index("--tensor-split") + 1] == "1.0,2.0"
+    assert "--main-gpu" not in command
+    with pytest.raises(ValueError, match="tensor split"):
+        replace(base, split_mode="tensor", tensor_split=(1.0,)).validate(project_paths(base))
+    with pytest.raises(ValueError, match="none or row"):
+        replace(
+            base,
+            device="CUDA0,CUDA1",
+            split_mode="tensor",
+            tensor_split=(1.0, 1.0),
+            main_gpu=1,
+        ).validate(project_paths(base))
+    row = replace(base, device="CUDA0,CUDA1", split_mode="row", main_gpu=1).validate(
+        project_paths(base)
+    )
+    assert row.command()[row.command().index("--main-gpu") + 1] == "1"
+
+
+def test_replica_pool_uses_least_active_and_isolates_start_failure() -> None:
+    class Supervisor:
+        def __init__(self, name: str, *, fail: bool = False) -> None:
+            self.name = name
+            self.fail = fail
+            self.active_leases = 0
+            self.stops = 0
+
+        @contextmanager
+        def lease(self):
+            if self.fail:
+                raise QwenServiceError("simulated replica failure")
+            self.active_leases += 1
+            try:
+                yield self
+            finally:
+                self.active_leases -= 1
+
+        def stop(self) -> None:
+            self.stops += 1
+
+    replicas = tuple(Supervisor(f"gpu-{index}") for index in range(4))
+    pool = QwenSupervisorPool(replicas)  # type: ignore[arg-type]
+    with (
+        pool.lease() as first,
+        pool.lease() as second,
+        pool.lease() as third,
+        pool.lease() as fourth,
+    ):
+        assert {first.name, second.name, third.name, fourth.name} == {
+            "gpu-0",
+            "gpu-1",
+            "gpu-2",
+            "gpu-3",
+        }
+    assignments: list[str] = []
+    entered = Barrier(9)
+
+    def uneven(index: int) -> None:
+        with pool.lease() as selected:
+            assignments.append(selected.name)  # type: ignore[attr-defined]
+            entered.wait(timeout=2)
+            if index == 0:
+                time.sleep(0.05)
+
+    workers = [Thread(target=uneven, args=(index,)) for index in range(8)]
+    for worker in workers:
+        worker.start()
+    entered.wait(timeout=2)
+    for worker in workers:
+        worker.join(timeout=2)
+    assert set(assignments) == {f"gpu-{index}" for index in range(4)}
+    assert all(replica.active_leases == 0 for replica in replicas)
+    with pytest.raises(RuntimeError, match="cancelled"), pool.lease():
+        raise RuntimeError("cancelled request")
+    assert all(replica.active_leases == 0 for replica in replicas)
+    pool.stop()
+    assert pool.closed
+    assert all(replica.stops == 1 for replica in replicas)
+    with pytest.raises(QwenServiceError, match="closed"), pool.lease():
+        pass
+
+    failed = Supervisor("failed", fail=True)
+    healthy = Supervisor("healthy")
+    isolated = QwenSupervisorPool((failed, healthy))  # type: ignore[arg-type]
+    with pytest.raises(QwenServiceError), isolated.lease():
+        pass
+    with isolated.lease() as selected:
+        assert selected.name == "healthy"
+
+
+def test_replica_pool_starts_cold_replicas_concurrently_without_double_assignment() -> None:
+    start_barrier = Barrier(3)
+    release = Event()
+    assignments: list[str] = []
+
+    class SlowSupervisor:
+        def __init__(self, name: str) -> None:
+            self.name = name
+            self._active_leases = 0
+            self._state_lock = Lock()
+
+        @property
+        def active_leases(self) -> int:
+            with self._state_lock:
+                return self._active_leases
+
+        @contextmanager
+        def lease(self):
+            with self._state_lock:
+                start_barrier.wait(timeout=1)
+                assert release.wait(timeout=1)
+                self._active_leases += 1
+            try:
+                yield self
+            finally:
+                with self._state_lock:
+                    self._active_leases -= 1
+
+        def stop(self) -> None:
+            assert self.active_leases == 0
+
+    replicas = (SlowSupervisor("gpu-0"), SlowSupervisor("gpu-1"))
+    pool = QwenSupervisorPool(replicas)  # type: ignore[arg-type]
+
+    def use_replica() -> None:
+        with pool.lease() as selected:
+            assignments.append(selected.name)  # type: ignore[attr-defined]
+
+    workers = [Thread(target=use_replica) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    start_barrier.wait(timeout=1)
+    release.set()
+    for worker in workers:
+        worker.join(timeout=1)
+
+    assert not any(worker.is_alive() for worker in workers)
+    assert sorted(assignments) == ["gpu-0", "gpu-1"]
+
+
+def test_replica_pool_recovers_after_cooldown_without_same_request_retry() -> None:
+    now = [10.0]
+
+    class TransientSupervisor:
+        active_leases = 0
+
+        def __init__(self) -> None:
+            self.attempts = 0
+
+        @contextmanager
+        def lease(self):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise QwenServiceError("transient startup")
+            self.active_leases += 1
+            try:
+                yield self
+            finally:
+                self.active_leases -= 1
+
+        def stop(self) -> None:
+            return None
+
+    replica = TransientSupervisor()
+    pool = QwenSupervisorPool(
+        (replica,),  # type: ignore[arg-type]
+        failure_cooldown_seconds=2.0,
+        clock=lambda: now[0],
+    )
+    with pytest.raises(QwenServiceError, match="transient"), pool.lease():
+        pass
+    assert replica.attempts == 1
+    with pytest.raises(QwenServiceError, match="healthy"), pool.lease():
+        pass
+    assert replica.attempts == 1
+    now[0] = 12.0
+    with pool.lease():
+        pass
+    assert replica.attempts == 2
+
+
+def test_pool_stop_blocks_new_leases_without_stopping_active_replica() -> None:
+    entered = Event()
+    release = Event()
+    stop_calls: list[str] = []
+    guard = Lock()
+
+    class ActiveSupervisor:
+        active_leases = 0
+
+        @contextmanager
+        def lease(self):
+            with guard:
+                self.active_leases += 1
+            entered.set()
+            try:
+                assert release.wait(timeout=1)
+                yield self
+            finally:
+                with guard:
+                    self.active_leases -= 1
+
+        def stop(self) -> None:
+            assert self.active_leases == 0
+            stop_calls.append("stop")
+
+    supervisor = ActiveSupervisor()
+    pool = QwenSupervisorPool((supervisor,))  # type: ignore[arg-type]
+
+    def hold_lease() -> None:
+        with pool.lease():
+            pass
+
+    worker = Thread(target=hold_lease)
+    worker.start()
+    assert entered.wait(timeout=1)
+    with pytest.raises(QwenServiceError, match="active request"):
+        pool.stop()
+    assert not stop_calls
+    with pytest.raises(QwenServiceError, match="closed"), pool.lease():
+        pass
+    release.set()
+    worker.join(timeout=1)
+    pool.stop()
+    assert stop_calls == ["stop"]

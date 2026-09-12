@@ -1,12 +1,16 @@
 # Gemini and Local Editor Adapters
 
-Both providers implement the same application EditRequest concept, not identical vendor arguments or guarantees. Each must have a real request/response implementation. Missing credentials block live testing, not implementation of the adapter contract.
+Both providers implement the same immutable `EditRequest`, `EditorResult` and evidence-bound `EditorCapabilities` concepts, not identical vendor arguments or guarantees. The real adapters are implemented; missing credentials or hardware block only their corresponding live qualification. The gateway remains backend-neutral so a future Qwen Image Edit or FLUX.2 adapter can register another implementation without changing orchestration contracts.
 
 ## Gemini
 
-Use the Google GenAI SDK and the currently verified image-editing endpoint. The v0.5 source register described Interactions and the example model ID `gemini-3.1-flash-image`; treat this as an inherited candidate to verify against the user's account, not a permanent default hardcoded in source. [S12][S13][S14] See [sources](sources.md).
+The implemented adapter uses `google-genai==2.23.0`, the Interactions API and the user-selected exact model `gemini-3.1-flash-lite-image`. `gemini-3.1-flash-image` is not accepted by configuration and requires separate authorization. The API key is loaded only by project Python through `SecretLoader`; the adapter never logs, exports or persists it.
 
-Sprint 4 research also identifies configurable `gemini-3.1-flash-lite-image`. Current official documentation says it supports image-plus-text editing and 1K output only, while Flash Image supports additional resolutions. Neither model documents a native hard-mask field. Current pricing lists no free API tier for either image model and lists Lite at a lower 1K output price; verify account availability and current pricing at execution time rather than embedding prices in code. The selected model and a hard call ceiling remain configuration/policy inputs. See [N008](note/N008-sprint4-editor-and-correction-planning.md).
+The request uses ordered inline SOURCE, optional scoped REFERENCE images, optional REGION_GUIDE and one deterministic V06 edit instruction. Output is fixed to 1K JPEG, raw bytes are retained unchanged, and responses containing no image, multiple images, remote-image URIs, wrong media, oversized bytes, incomplete status or provider errors fail explicitly. Each call creates and closes its own SDK client.
+
+Gemini has one concurrency-safe paid-call budget with a hard maximum of six attempts and zero automatic retries. A live qualification accepts only a reviewed 2–6-call subset; two independent requests overlap to establish concurrency. Instruction-only and visual-guide A/B evidence is optional, but when supplied it must bind to the same reviewed edit identity. A successful live report, not configuration, upgrades the advertised capacity from one to the observed overlap. Current pricing/availability remain provider facts to verify before each paid run. See [N008](note/N008-sprint4-editor-and-correction-planning.md).
+
+The first Windows live attempt used zero calls because the secret file's inherited ACL failed the project policy. After restricting only that file's ACL without reading its contents, a minimum two-call A/B run reached the provider with 1.797 seconds of request overlap. Both calls failed without image candidates, both clients closed and no retry occurred. This failed report is retained but cannot upgrade capabilities; a future explicitly authorized call can use the newer bounded API-status classification to distinguish request, credential, permission, model, rate and provider failures without retaining response details.
 
 Label SOURCE clearly. Label each reference with identity/design/illustration role, target assignment and do-not-transfer fields. An optional REGION_GUIDE is a separate spatial hint, not an overlay painted into SOURCE and not content to render in the result.
 
@@ -20,9 +24,9 @@ An ambiguous timeout may still have consumed provider work/cost. Do not blindly 
 
 ## Local editor
 
-Provide a separate self-hosted adapter. An OpenAI-shaped `/v1/images/edits` server, such as a tested sd-server preset, is a possible baseline. Verify actual source/reference ordering, mask channel and polarity, response parsing, checkpoint selection and server lifecycle. [S15][S16]
+The initial managed backend is Diffusers SDXL Inpainting 0.1 at exact revision `115134f363124c53c7d878647567d04daf26e41e`. It uses source-sized RGB plus a source-sized grayscale native mask where white means edit, one coordinated request, the configured inference steps/guidance/strength and a transient child process. It does not accept reference images. The common external-editor client can call any explicitly configured compatible HTTPS service through the same versioned multipart/JSON contract and does not require shared filesystem paths.
 
-A model alias may identify a server whose checkpoint is fixed at startup; changing the alias may not load a different model. Do not infer a C++ server's behavior from a Diffusers pipeline or vice versa.
+The Windows/RTX 5070 qualification verified empty/full/partial masks, source canvas, a direct two-item batch, raw candidate retention and child reaping. A separate service report verified that two independent submissions coalesced into one micro-batch, with invalid-request and deadline failure isolation. Only both exact same-runtime reports advertise native-mask and concurrency capacity two. Visual inspection observed unwanted face changes, so this evidence does not certify product quality or pixel-exact preservation.
 
 | Mode | Payload and meaning |
 |---|---|
@@ -32,7 +36,7 @@ A model alias may identify a server whose checkpoint is fixed at startup; changi
 
 Do not enable native behavior by guessing that white means edit. Test empty/full masks, alpha/grayscale, resize, source/reference order, no-op, addition and leakage. If the server performs its own paste-back, disclose it and reject that preset when policy forbids it.
 
-A missing server/checkpoint must produce a clear live-test blocker. Do not implement a stub, use Gemini secretly, or return fixtures as a local result. Model files, caches and optional downloads follow [model storage](model-storage.md).
+A missing server/checkpoint must produce a clear live-test blocker. Pre-live capabilities remain capacity one and do not claim native-mask execution. Do not implement a stub, use Gemini secretly, or return fixtures as a local result. Model files, caches and optional downloads follow [model storage](model-storage.md).
 
 ## Candidate integrity
 
@@ -44,4 +48,4 @@ If the backend returns a different canvas and same-size is required, preserve th
 
 The same EditRequest can yield different images and quality between providers, checkpoints, quantizations or runtimes. Gemini acceptance does not certify local acceptance. Repeat task-quality tests when changing a backend. A hosted model has no project-local checkpoint, but all local components retain project-local storage defaults.
 
-Independent jobs may run through a dynamic queue under device/provider capacity limits. Do not retry a paid call merely because its worker lost a connection. Keep local GPU scheduling separate from hosted-service rate limiting. See [GPU execution](gpu-execution.md).
+Independent jobs run through a bounded dynamic queue under device/provider capacity limits. One constrained GPU uses compatible micro-batches; multiple selected GPUs create one transient worker per device and dynamically distribute independent batches. Configuration fails if a selected GPU would be silently ignored. This is separate from single-request model sharding and from hosted Gemini rate limiting. Do not retry a paid call merely because its worker lost a connection. See [GPU execution](gpu-execution.md).

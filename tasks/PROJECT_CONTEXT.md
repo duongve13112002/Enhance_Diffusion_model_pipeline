@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` after Sprint 3 `DONE`.
+Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` Sprint 4.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -21,11 +21,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - VLM, SAM, embedding and editor are separate provider-neutral service boundaries. Each may be project-managed or an explicitly configured compatible external deployment.
 - Every client-side and project-managed environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root. External infrastructure stays externally owned and is accessed only through the versioned protocol.
 - Sprint 4 local editor decision: SDXL Inpainting 0.1 is the initial backend, delivered as a concurrent provider-neutral managed/external service. Orchestration must allow future Qwen Image Edit and FLUX.2 adapters without contract changes.
-- Further sprint implementation starts only after an explicit user command.
+- Sprint 4 implementation is explicitly authorized. Later sprint implementation still requires an explicit user command.
 - The PM handles simple, bounded, low-risk work directly. Agent delegation is used only when specialization, independent QA or meaningful parallel execution justifies its context and usage cost.
 - Sprint 1, Foundation and Contracts, is implemented and CPU-tested.
 - Hugging Face and Gemini credentials use separate ignored files under `.secrets/`; agents never inspect their contents. Only the authorized Python bootstrap loads the Hugging Face token while acquiring a gated snapshot, and only the Gemini adapter loads the Gemini key for an approved cloud call.
-- The current Gemini credential is user-described as free-tier. Cloud use remains disabled by default; do not infer paid quota, retry budget or permission from the file's presence. The user will provide a billed credential only when needed.
+- The user later supplied the billed Gemini credential and authorized a deliberately limited Sprint 4 live check. Cloud remains policy-gated per request; the file's presence never authorizes retries or unrelated calls.
 - Project-owned models, workers, servers and CPU/RAM/VRAM allocations must unload or stop when no task is runnable or in flight. Warm residency is disabled unless the user explicitly approves a bounded profile.
 
 ## Completed work
@@ -48,9 +48,14 @@ Build a production correction stage after an existing prompt-enhancement and ima
 ## Current work state
 
 - Sprint 1, Sprint 2 and Sprint 3 are delivered. Sprint 3 contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency, transient compute-process isolation, Windows live gates and Windows/Ubuntu CI pass.
-- Sprint 4 is proposed as a deliberately broader dual-editor, verification and executable correction slice. It awaits four user decisions and is not approved for implementation yet; see N008 and the implementation plan.
+- Sprint 4 dual-editor, verification and executable correction code is implemented and independently reviewed. Exact editor dependencies resolve in the shared `.venv`; the 18-file, 6,941,218,469-byte SDXL snapshot is verified under `models/editors/`.
 - The user expanded Sprint 4 to detailed C01-C14 full-flow evaluation and authorized one GPT-5.6 Luna Codex subagent to simulate VLM audit/verification when Qwen is ineffective. Luna artifacts are non-production reviewed/replay evidence, not a deployed service.
-- No model service or GPU allocation is currently running.
+- Qwen remains the first VLM for every evaluation case. Luna is used only after the initial Qwen call plus at most one bounded repair/re-evaluation still fails response, validation or mandatory expectation coverage; failed Qwen attempts remain visible evidence.
+- Every self-hosted GPU service must scale from one to multiple configured GPUs. Independent requests use a dynamic per-device worker pool plus compatible micro-batching; coupled edits stay intact, oversized models require real supported sharding/offload, and all device workers unload on queue drain. Current single-GPU evidence never certifies the future multi-GPU deployment.
+- Windows SDXL qualification and service-concurrency reports pass exact runtime, native-mask/source-canvas behavior, a two-request service micro-batch and transient child/GPU teardown. Visible face changes prevent a naturalness or pixel-exact claim.
+- Qwen-first C01-C14 produced no full semantic-ledger pass. Luna v3/v4 each validated structurally, but only safe-stop C08 and C09 plans passed PM review; no edit plan was frozen. Production composition returned no-op/review without an editor call.
+- The minimum two-call Gemini A/B attempt overlapped at the provider and closed both clients, but both calls returned bounded failures with no candidate. It was not retried and does not mint a capability.
+- No model service or GPU allocation is currently running. Observed project board memory and owned heavy-process count returned to zero after every live run.
 
 ## Confirmed decisions and research direction
 
@@ -69,7 +74,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 - Linux/H200 llama.cpp source build and live inference are not yet run; the current Windows result cannot certify them.
 - Qwen extended quality failed the production planner gate: the 2-bit model omitted negation/missing-object obligations, collapsed multi-obligation prompts and looped to truncation. A trusted requirement-ledger stage or higher-quantization evaluation requires user decision; no silent substitution is allowed.
-- Embedding model and local editor checkpoint/runtime are not selected.
+- Embedding model remains unselected. The local editor checkpoint/runtime is selected and technically qualified, while product-quality thresholds remain open.
 - Authoritative reference corpus, rights policy, curator workflow and labelled evaluation set do not exist yet.
 - Strict `pixel_exact` may be unsupported by generative editor candidates.
 - Production concurrency/performance on one H200 still requires target-host measurements; the Windows 8 GB profile is measured.
@@ -78,7 +83,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - The `facebook/sam3` repository remains manually gated for future clean-host acquisition; the user accepted access and the current exact snapshot is verified locally.
 - SAM's Windows BF16 profile fits the 8 GB development GPU in the tested matrix, but this bounded result does not establish production capacity or Linux/H200 performance.
 - External SAM HTTPS multipart/JSON transport is approved and contract-tested; no live remote endpoint has been called.
-- Sprint 4 resolved gates: SDXL service baseline, project-local acquisition/RTX test and expanded Luna-assisted full-flow scope are approved. Remaining gates are the intended Gemini Flash Lite versus Flash model and a proposed six-call paid ceiling.
+- Sprint 4 resolved gates: SDXL service baseline, project-local acquisition/RTX test, expanded Luna-assisted full-flow scope, Gemini Flash Lite default and the six-call paid ceiling are approved. Flash Image remains disabled without separate permission.
+- Sprint 4 open evidence: fresh Windows/Ubuntu CI, successful Gemini image output, autonomous planner coverage, Linux/H200 and physical multi-GPU live runs.
 
 ## Relevant files
 
@@ -90,6 +96,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `docs/note/N008-sprint4-editor-and-correction-planning.md`
 - `tests/SPRINT2_TEST_REPORT.md`
 - `tests/SPRINT3_TEST_REPORT.md`
+- `tests/SPRINT4_TEST_REPORT.md`
 - `src/image_correction/`
 - `tests/SPRINT1_TEST_REPORT.md`
 - `docs/architecture.md`
@@ -101,11 +108,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Resolve the two Gemini clarifications, then mark the expanded Sprint 4 scope approved before implementation. Do not repeat delivered Sprint 3 work.
+Deliver the reviewed Sprint 4 change set and observe fresh Windows/Ubuntu CI without repeating live model or provider calls.
 
 ## Handoff note
 
-- **Current status:** overall project `PLANNING`; Sprint 3 is `DONE`; expanded Sprint 4 awaits only Gemini model/call-cap clarification.
-- **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work, transient cleanup, cross-platform mypy and portable CI tests are verified and delivered.
-- **What the next agent must do:** Confirm Flash Lite versus Flash and the six-call ceiling, then verify exact SDK/model artifacts and begin only after the explicit implementation command implied by that confirmation.
-- **What must not be repeated:** Do not reacquire Qwen/SAM models, inspect secrets, regenerate Sprint 3 fixtures, expose Luna simulation as production, restore in-process heavy residency or claim editor/end-to-end/Linux-H200 evidence.
+- **Current status:** overall project `READY TO RELEASE`; Sprint 3 is `DONE`; Sprint 4 implementation, authorized live checks, 85% coverage gate and independent review are complete.
+- **What was already done:** Provider-neutral dual editors, support composition, one-round pipeline/API, technical/visual gates, C01-C14 evaluation, SDXL live/concurrency/teardown, multi-GPU scheduler contracts and conservative Qwen/Luna/Gemini outcomes are recorded.
+- **What the next agent must do:** Regenerate and audit the release manifest, commit and push normally, then observe and repair Windows/Ubuntu CI if needed.
+- **What must not be repeated:** Do not reacquire models, inspect secrets, repeat failed Gemini calls, tune Luna to hidden answers, expose Luna as production, restore in-process heavy residency or claim Linux/H200/physical multi-GPU evidence.

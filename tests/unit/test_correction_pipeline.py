@@ -1,0 +1,729 @@
+"""CPU-only tests for the one-round correction state machine."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import replace
+
+import pytest
+
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.contracts import ImageSize
+from image_correction.correction_pipeline import (
+    CorrectionPipeline,
+    CorrectionPipelineInput,
+    PipelineReplayRecord,
+    PipelineStage,
+    PipelineStatus,
+    ReplayDisposition,
+    SupportStatus,
+)
+from image_correction.edit_compiler import compile_edit_instruction
+from image_correction.editor_contracts import (
+    CancellationSupport,
+    CanvasMode,
+    CanvasRequest,
+    ConcurrencyMode,
+    EditBinding,
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    IdempotencySupport,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    PreservationBinding,
+    PreservationMode,
+    RawCandidateProvenance,
+    ReferenceSupport,
+    RegionBinding,
+    RegionSupportKind,
+    RequirementBinding,
+    RequirementDisposition,
+)
+from image_correction.evaluation_replay import (
+    ReplayExpectations,
+    canonical_plan_sha256,
+    import_reviewed_plan_replay,
+)
+from image_correction.technical_verifier import (
+    TechnicalCheck,
+    TechnicalCheckId,
+    TechnicalCheckStatus,
+    TechnicalOutcome,
+    TechnicalVerificationReport,
+)
+from image_correction.verification_contracts import (
+    FrozenPreservationGoal,
+    FrozenRequirement,
+    VerificationPayload,
+    VerificationProvenance,
+    VerificationReport,
+    VerificationValidationContext,
+)
+
+PROMPT = "a person wearing a red cap"
+PROMPT_SHA256 = hashlib.sha256(PROMPT.encode()).hexdigest()
+CONFIG_SHA256 = "c" * 64
+SOURCE_BYTES = b"source-image-bytes"
+SOURCE_SHA256 = hashlib.sha256(SOURCE_BYTES).hexdigest()
+CANDIDATE_BYTES = b"raw-provider-candidate"
+CANDIDATE_SHA256 = hashlib.sha256(CANDIDATE_BYTES).hexdigest()
+
+
+def audit_context() -> AuditPlanValidationContext:
+    return AuditPlanValidationContext.model_validate(
+        {
+            "original_prompt": PROMPT,
+            "user_selection_sources": {},
+            "approved_standard_sources": {},
+            "system_default_sources": {},
+            "knowledge_candidate_ids": [],
+            "reference_ids": [],
+            "reference_requirement_allowlist": {},
+            "policy": {},
+        }
+    )
+
+
+def edit_plan_payload() -> dict[str, object]:
+    return {
+        "schema_version": "0.5",
+        "stage": "audit_plan",
+        "requirements": [
+            {
+                "id": "q1",
+                "kind": "attribute",
+                "text": "The person wears a red cap.",
+                "source": {
+                    "kind": "user_prompt",
+                    "ref": "original_prompt",
+                    "span": "wearing a red cap",
+                },
+                "depends_on": [],
+                "status": "violated",
+                "evidence": "The visible cap is blue.",
+                "observation_type": "visible",
+            }
+        ],
+        "entities": [
+            {
+                "id": "e1",
+                "description": "The visible person.",
+                "visibility": "visible",
+                "box_xyxy_norm": [0.1, 0.1, 0.9, 0.9],
+            }
+        ],
+        "knowledge_decisions": [],
+        "regions": [
+            {
+                "id": "r1",
+                "kind": "existing",
+                "target_entity_ids": ["e1"],
+                "sam_text": "cap",
+                "selection": "one",
+                "selector_box_xyxy_norm": None,
+                "parent_region_id": None,
+                "box_xyxy_norm": None,
+                "purpose": "Select the visible cap.",
+            }
+        ],
+        "edits": [
+            {
+                "id": "ed1",
+                "requirement_ids": ["q1"],
+                "operation": "attribute",
+                "target_entity_ids": ["e1"],
+                "region_ids": ["r1"],
+                "reference_ids": [],
+                "change_instruction": "Change the visible cap from blue to red.",
+                "preserve_content": ["The person, face, pose and background."],
+            }
+        ],
+        "retrieval_requests": [],
+        "recommendation": "edit",
+        "open_questions": [],
+        "coverage_notes": "The violated cap-color requirement is bound to one edit.",
+    }
+
+
+def no_op_plan_payload() -> dict[str, object]:
+    payload = edit_plan_payload()
+    requirement = payload["requirements"][0]  # type: ignore[index]
+    requirement["status"] = "satisfied"
+    requirement["evidence"] = "The visible cap is red."
+    payload["entities"] = []
+    payload["regions"] = []
+    payload["edits"] = []
+    payload["recommendation"] = "unchanged"
+    payload["coverage_notes"] = "The requirement is already satisfied."
+    return payload
+
+
+def review_plan_payload() -> dict[str, object]:
+    payload = no_op_plan_payload()
+    requirement = payload["requirements"][0]  # type: ignore[index]
+    requirement["status"] = "unverifiable"
+    requirement["observation_type"] = "too_small"
+    payload["recommendation"] = "review"
+    payload["open_questions"] = ["The cap detail is too small to verify."]
+    return payload
+
+
+def reviewed_plan(
+    plan_payload: dict[str, object] | None = None,
+    *,
+    config_sha256: str = CONFIG_SHA256,
+):
+    payload = plan_payload or edit_plan_payload()
+    validated = AuditPlan.validate_payload(payload, context=audit_context())
+    artifact = {
+        "plan": payload,
+        "provenance": {
+            "replay_id": "replay-1",
+            "plan_id": "plan-1",
+            "evidence_source": "qwen_live",
+            "planner_provider_id": "qwen",
+            "planner_model_id": "qwen3.5-2b",
+            "prompt_revision": "V06",
+            "prompt_sha256": PROMPT_SHA256,
+            "source_sha256": SOURCE_SHA256,
+            "config_sha256": config_sha256,
+            "plan_sha256": canonical_plan_sha256(validated),
+            "reviewed": True,
+            "frozen": True,
+            "reviewed_by": "reviewer-1",
+        },
+    }
+    return import_reviewed_plan_replay(
+        artifact,
+        context=audit_context(),
+        expected=ReplayExpectations(
+            evidence_source="qwen_live",
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            reviewed_by="reviewer-1",
+            prompt_revision="V06",
+            prompt_sha256=PROMPT_SHA256,
+            source_sha256=SOURCE_SHA256,
+            config_sha256=config_sha256,
+        ),
+    )
+
+
+def image_payload(image_id: str, role: ImageRole, data: bytes) -> ImagePayload:
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.PNG,
+            size=ImageSize(width=4, height=3),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def capabilities() -> EditorCapabilities:
+    return EditorCapabilities(
+        capability_id="capability-1",
+        backend_id="backend-1",
+        provider_id="provider-1",
+        model_id="model-1",
+        model_revision="model-revision-1",
+        runtime_revision="runtime-revision-1",
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
+        cancellation=CancellationSupport.NONE,
+        idempotency=IdempotencySupport.NONE,
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        raw_candidate_output=True,
+    )
+
+
+def edit_request(replay=None) -> EditRequest:
+    replay = replay or reviewed_plan()
+    source = image_payload("source-image", ImageRole.SOURCE, SOURCE_BYTES)
+    return EditRequest(
+        request_id="request-1",
+        plan_id=replay.provenance.plan_id,
+        plan_sha256=replay.provenance.plan_sha256,
+        source=source,
+        requirements=(
+            RequirementBinding(
+                requirement_id="q1",
+                text="The person wears a red cap.",
+                disposition=RequirementDisposition.REPAIR,
+                mandatory=True,
+            ),
+        ),
+        preservation=(
+            PreservationBinding(
+                preservation_id="preserve-1",
+                text="The person, face, pose and background.",
+                mandatory=True,
+            ),
+        ),
+        regions=(
+            RegionBinding(
+                region_id="r1",
+                support_kind=RegionSupportKind.VISIBLE,
+                requirement_ids=("q1",),
+                edit_ids=("ed1",),
+                source_sha256=SOURCE_SHA256,
+                description="Only the visible cap.",
+            ),
+        ),
+        edits=(
+            EditBinding(
+                edit_id="ed1",
+                requirement_ids=("q1",),
+                region_ids=("r1",),
+                reference_ids=(),
+                preservation_ids=("preserve-1",),
+                change_instruction="Change the visible cap from blue to red.",
+            ),
+        ),
+        selected_mask_transport=MaskTransport.NONE,
+        preservation_mode=PreservationMode.SEMANTIC,
+        canvas=CanvasRequest(mode=CanvasMode.SOURCE_SIZE),
+        capabilities=capabilities(),
+    )
+
+
+REQUIREMENTS = (FrozenRequirement(requirement_id="q1", mandatory=True),)
+PRESERVATIONS = (FrozenPreservationGoal(preservation_id="preserve-1", mandatory=True),)
+
+
+def pipeline_input(
+    *,
+    replay=None,
+    request: EditRequest | None = None,
+    support_status: SupportStatus = SupportStatus.READY,
+    support_reason_code: str | None = None,
+    deadline: float | None = None,
+) -> CorrectionPipelineInput:
+    replay = replay or reviewed_plan()
+    if request is None and replay.plan.recommendation.value == "edit":
+        request = edit_request(replay)
+    return CorrectionPipelineInput(
+        job_id="job-1",
+        reviewed_plan=replay,
+        config_sha256=replay.provenance.config_sha256,
+        support_status=support_status,
+        support_reason_code=support_reason_code,
+        edit_request=request,
+        requirements=REQUIREMENTS,
+        preservation_goals=PRESERVATIONS if request is not None else (),
+        deadline_monotonic=deadline,
+    )
+
+
+def editor_result(status: EditorResultStatus = EditorResultStatus.COMPLETED) -> EditorResult:
+    if status is not EditorResultStatus.COMPLETED:
+        return EditorResult(
+            request_id="request-1",
+            capability_id="capability-1",
+            status=status,
+            reason_codes=("provider_status",),
+        )
+    candidate = image_payload("candidate-1", ImageRole.CANDIDATE, CANDIDATE_BYTES)
+    return EditorResult(
+        request_id="request-1",
+        capability_id="capability-1",
+        status=status,
+        candidate=candidate,
+        provenance=RawCandidateProvenance(
+            provenance_id="provenance-1",
+            request_id="request-1",
+            capability_id="capability-1",
+            raw_candidate_image_id="candidate-1",
+            raw_candidate_sha256=CANDIDATE_SHA256,
+            raw_candidate_byte_count=len(CANDIDATE_BYTES),
+            raw_candidate_retained=True,
+        ),
+    )
+
+
+def technical_report(outcome: TechnicalOutcome = TechnicalOutcome.PASSED):
+    status = (
+        TechnicalCheckStatus.PASSED
+        if outcome is TechnicalOutcome.PASSED
+        else TechnicalCheckStatus.FAILED
+    )
+    return TechnicalVerificationReport(
+        outcome=outcome,
+        source_sha256=SOURCE_SHA256,
+        candidate_sha256=CANDIDATE_SHA256,
+        candidate_media_type="image/png",
+        candidate_width=4,
+        candidate_height=3,
+        candidate_mode="RGB",
+        checks=tuple(
+            TechnicalCheck(check_id=check_id, status=status, reason="Injected test evidence.")
+            for check_id in TechnicalCheckId
+        ),
+    )
+
+
+def visual_report() -> VerificationReport:
+    payload = VerificationPayload.validate_payload(
+        {
+            "schema_version": "0.5",
+            "stage": "verify",
+            "checks": [
+                {
+                    "requirement_id": "q1",
+                    "status": "satisfied",
+                    "evidence": "The candidate contains the requested red cap.",
+                }
+            ],
+            "preservation_checks": [
+                {
+                    "preservation_id": "preserve-1",
+                    "status": "passed",
+                    "evidence": "The face, pose and background remain stable.",
+                }
+            ],
+            "new_issues": [],
+            "uncertainties": [],
+            "recommendation": "accept",
+        },
+        context=VerificationValidationContext(
+            requirements=REQUIREMENTS,
+            preservation_goals=PRESERVATIONS,
+        ),
+    )
+    return VerificationReport(
+        payload=payload,
+        provenance=VerificationProvenance(
+            verifier_provider_id="judge",
+            verifier_model_id="judge-model",
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            evidence_source="live_service",
+            prompt_revision="V06",
+            prompt_sha256=PROMPT_SHA256,
+            source_sha256=SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+        ),
+    )
+
+
+def test_full_flow_calls_each_dependency_once_and_retains_raw_candidate() -> None:
+    calls: list[str] = []
+
+    def preflight(_request: EditRequest) -> tuple[str, ...]:
+        calls.append("preflight")
+        return ()
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        calls.append("editor")
+        return editor_result()
+
+    def technical(_request: EditRequest, _result: EditorResult):
+        calls.append("technical")
+        return technical_report()
+
+    def visual(_request: EditRequest, _result: EditorResult, _technical):
+        calls.append("visual")
+        return visual_report()
+
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=technical,
+        visual_verifier=visual,
+        capability_preflight=preflight,
+    ).run(pipeline_input())
+
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    assert result.terminal_stage is PipelineStage.RESULT_GATE
+    assert calls == ["preflight", "editor", "technical", "visual"]
+    assert result.editor_result is not None
+    assert result.editor_result.candidate is not None
+    assert result.editor_result.candidate.data is CANDIDATE_BYTES
+    assert result.final_decision is not None
+
+
+@pytest.mark.parametrize(
+    ("plan_payload", "support_status", "reason", "expected"),
+    [
+        (no_op_plan_payload(), SupportStatus.READY, None, PipelineStatus.NO_OP),
+        (review_plan_payload(), SupportStatus.READY, None, PipelineStatus.NEEDS_REVIEW),
+        (
+            edit_plan_payload(),
+            SupportStatus.CONFLICT,
+            "protected_overlap",
+            PipelineStatus.NEEDS_REVIEW,
+        ),
+        (
+            edit_plan_payload(),
+            SupportStatus.UNSUPPORTED,
+            "support_unavailable",
+            PipelineStatus.UNSUPPORTED,
+        ),
+    ],
+)
+def test_pre_editor_stop_paths_never_call_heavy_dependencies(
+    plan_payload: dict[str, object],
+    support_status: SupportStatus,
+    reason: str | None,
+    expected: PipelineStatus,
+) -> None:
+    replay = reviewed_plan(plan_payload)
+    called = False
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal called
+        called = True
+        return editor_result()
+
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    ).run(
+        pipeline_input(
+            replay=replay,
+            request=(edit_request(replay) if replay.plan.recommendation.value == "edit" else None),
+            support_status=support_status,
+            support_reason_code=reason,
+        )
+    )
+
+    assert result.status is expected
+    assert not called
+
+
+def test_capability_preflight_rejects_before_compile_or_editor() -> None:
+    editor_calls = 0
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal editor_calls
+        editor_calls += 1
+        return editor_result()
+
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        capability_preflight=lambda _request: ("runtime_unavailable",),
+    ).run(pipeline_input())
+
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.terminal_stage is PipelineStage.PREFLIGHT
+    assert editor_calls == 0
+
+
+@pytest.mark.parametrize(
+    ("editor_status", "expected"),
+    [
+        (EditorResultStatus.UNSUPPORTED, PipelineStatus.UNSUPPORTED),
+        (EditorResultStatus.FAILED, PipelineStatus.FAILED),
+        (EditorResultStatus.PROVIDER_BLOCKED, PipelineStatus.FAILED),
+        (EditorResultStatus.CANCELLED, PipelineStatus.CANCELLED),
+        (EditorResultStatus.TIMED_OUT, PipelineStatus.TIMED_OUT),
+    ],
+)
+def test_provider_terminal_statuses_remain_distinct(
+    editor_status: EditorResultStatus,
+    expected: PipelineStatus,
+) -> None:
+    result = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(editor_status),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    ).run(pipeline_input())
+
+    assert result.status is expected
+    assert result.technical_report is None
+
+
+def test_cancellation_deadline_and_editor_timeout_are_terminal_without_retry() -> None:
+    calls = 0
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal calls
+        calls += 1
+        raise TimeoutError
+
+    cancelled = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        cancel_requested=lambda: True,
+    ).run(pipeline_input())
+    expired = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        monotonic=lambda: 5.0,
+    ).run(pipeline_input(deadline=5.0))
+    timed_out = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    ).run(pipeline_input())
+
+    assert cancelled.status is PipelineStatus.CANCELLED
+    assert expired.status is PipelineStatus.TIMED_OUT
+    assert timed_out.status is PipelineStatus.TIMED_OUT
+    assert calls == 1
+
+
+def test_stale_edit_request_binding_fails_without_editor_execution() -> None:
+    request = edit_request().model_copy(update={"plan_sha256": "f" * 64})
+    calls = 0
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal calls
+        calls += 1
+        return editor_result()
+
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    ).run(pipeline_input(request=request))
+
+    assert result.status is PipelineStatus.FAILED
+    assert result.reason_codes == ("edit_request_plan_mismatch",)
+    assert calls == 0
+
+
+def test_preservation_text_cannot_expand_beyond_the_reviewed_plan() -> None:
+    original = edit_request()
+    changed = original.model_copy(
+        update={
+            "preservation": (
+                original.preservation[0].model_copy(
+                    update={"text": "Preserve a newly invented protected area."}
+                ),
+            )
+        }
+    )
+    calls = 0
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal calls
+        calls += 1
+        return editor_result()
+
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    ).run(pipeline_input(request=changed))
+
+    assert result.reason_codes == ("edit_request_preservation_text_mismatch",)
+    assert calls == 0
+
+
+def test_technical_failure_skips_visual_and_reaches_application_gate() -> None:
+    visual_calls = 0
+
+    def visual(_request: EditRequest, _result: EditorResult, _technical):
+        nonlocal visual_calls
+        visual_calls += 1
+        return visual_report()
+
+    result = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(TechnicalOutcome.FAILED),
+        visual_verifier=visual,
+    ).run(pipeline_input())
+
+    assert result.status is PipelineStatus.FAILED
+    assert result.reason_codes == ("technical_verification_failed",)
+    assert visual_calls == 0
+
+
+def test_exact_replay_hits_and_config_change_invalidates_before_editor() -> None:
+    calls = 0
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal calls
+        calls += 1
+        return editor_result()
+
+    pipeline = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    )
+    first = pipeline.run(pipeline_input())
+    record = PipelineReplayRecord(key=first.replay_key, result=first)
+    hit = pipeline.run(pipeline_input(), replay=record)
+
+    changed_replay = reviewed_plan(config_sha256="d" * 64)
+    changed_request = edit_request(changed_replay)
+    invalidated = pipeline.run(
+        pipeline_input(replay=changed_replay, request=changed_request),
+        replay=record,
+    )
+
+    assert hit.replay_disposition is ReplayDisposition.HIT
+    assert invalidated.replay_disposition is ReplayDisposition.INVALIDATED
+    assert calls == 2
+
+
+def test_compiler_template_change_invalidates_replay_key() -> None:
+    first_pipeline = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+    )
+    first = first_pipeline.run(pipeline_input())
+    record = PipelineReplayRecord(key=first.replay_key, result=first)
+    calls = 0
+
+    def changed_compiler(request: EditRequest):
+        compiled = compile_edit_instruction(request)
+        return replace(compiled, template_sha256="f" * 64)
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        nonlocal calls
+        calls += 1
+        return editor_result()
+
+    changed = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        compiler=changed_compiler,
+    ).run(pipeline_input(), replay=record)
+
+    assert changed.replay_disposition is ReplayDisposition.INVALIDATED
+    assert calls == 1
+
+
+def test_invalid_injected_outputs_fail_closed_without_exposing_exception_text() -> None:
+    invalid_compiler = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        compiler=lambda _request: object(),  # type: ignore[arg-type,return-value]
+    ).run(pipeline_input())
+    invalid_control = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        cancel_requested=lambda: 1,  # type: ignore[arg-type,return-value]
+    ).run(pipeline_input())
+    invalid_gate = CorrectionPipeline(
+        editor=lambda _request, _instruction: editor_result(),
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        result_gate=lambda _gate_input: object(),  # type: ignore[arg-type,return-value]
+    ).run(pipeline_input())
+
+    assert invalid_compiler.reason_codes == ("compiled_instruction_invalid",)
+    assert invalid_control.reason_codes == ("execution_control_failed",)
+    assert invalid_gate.reason_codes == ("result_gate_output_invalid",)

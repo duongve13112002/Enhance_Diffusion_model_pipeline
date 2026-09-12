@@ -17,6 +17,10 @@ class ServiceBusyError(RuntimeError):
 class ServiceDeadlineError(TimeoutError):
     """Raised when a request expires before a result is available."""
 
+    def __init__(self, message: str, *, work_continues: bool = False) -> None:
+        super().__init__(message)
+        self.work_continues = work_continues
+
 
 @dataclass(frozen=True, slots=True)
 class ConcurrencySnapshot:
@@ -85,7 +89,14 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         self._max_active_batches = 0
         self._max_batch_size_seen = 0
 
-    def submit(self, item: InputT, *, key: KeyT, timeout_seconds: float) -> OutputT:
+    def submit(
+        self,
+        item: InputT,
+        *,
+        key: KeyT,
+        timeout_seconds: float,
+        on_late_completion: Callable[[], None] | None = None,
+    ) -> OutputT:
         """Submit one request and block only that caller until completion or deadline."""
 
         if (
@@ -116,11 +127,16 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             return future.result(timeout=remaining)
         except TimeoutError as error:
             cancelled = future.cancel()
+            if not cancelled and on_late_completion is not None:
+                future.add_done_callback(lambda _future: on_late_completion())
             with self._condition:
                 if cancelled:
                     self._discard_unrunnable_locked(self._clock())
                 self._condition.notify_all()
-            raise ServiceDeadlineError("service request exceeded its deadline") from error
+            raise ServiceDeadlineError(
+                "service request exceeded its deadline",
+                work_continues=not cancelled,
+            ) from error
 
     def snapshot(self) -> ConcurrencySnapshot:
         """Return current and high-water scheduling counters."""
@@ -265,7 +281,7 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         self._pending = retained
 
     def _process_batch(self, batch: list[_Pending[InputT, OutputT, KeyT]]) -> None:
-        active = [request for request in batch if not request.future.cancelled()]
+        active = [request for request in batch if request.future.set_running_or_notify_cancel()]
         if not active:
             return
         try:
@@ -278,7 +294,6 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
                     request.future.set_exception(error)
             return
         for request, result in zip(active, results, strict=True):
-            if request.future.set_running_or_notify_cancel():
-                request.future.set_result(result)
-                with self._condition:
-                    self._completed += 1
+            request.future.set_result(result)
+            with self._condition:
+                self._completed += 1

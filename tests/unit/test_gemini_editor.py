@@ -1,0 +1,659 @@
+"""Strict no-network tests for the Gemini Flash Lite editor adapter."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import inspect
+import io
+from dataclasses import replace
+from typing import Any
+
+import pytest
+from google import genai
+from google.genai import errors as genai_errors
+from google.genai import interactions, types
+from google.genai._gaos.google_genai import AsyncGeminiNextGenInteractions
+from PIL import Image
+
+from image_correction.contracts import ImageSize
+from image_correction.edit_compiler import compile_edit_instruction
+from image_correction.editor_contracts import (
+    CancellationSupport,
+    CanvasMode,
+    CanvasRequest,
+    CapabilityEvidenceBinding,
+    ConcurrencyEvidence,
+    ConcurrencyMode,
+    EditBinding,
+    EditorCapabilities,
+    EditorReferenceBinding,
+    EditorRequest,
+    EditorResultStatus,
+    IdempotencySupport,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    PreservationBinding,
+    PreservationMode,
+    ReferenceSupport,
+    RegionBinding,
+    RegionGuideBinding,
+    RegionSupportKind,
+    RequirementBinding,
+    RequirementDisposition,
+)
+from image_correction.gemini_editor import (
+    GEMINI_FLASH_LITE_IMAGE_MODEL,
+    GeminiCallBudget,
+    GeminiEditorAdapter,
+    GeminiEditorSettings,
+    gemini_editor_capabilities_from_settings,
+)
+from image_correction.references import ReferenceRole
+from image_correction.secrets import LoadedSecret
+
+DUMMY_KEY = "unit-test-key-never-sent"
+
+
+def encoded_image(image_format: str = "PNG", *, color: str = "black") -> bytes:
+    image = Image.new("RGB", (4, 3), color)
+    with io.BytesIO() as output:
+        image.save(output, format=image_format)
+        return output.getvalue()
+
+
+def image_payload(image_id: str, role: ImageRole, *, color: str) -> ImagePayload:
+    data = encoded_image(color=color)
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.PNG,
+            size=ImageSize(width=4, height=3),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def capabilities() -> EditorCapabilities:
+    evidence = CapabilityEvidenceBinding(
+        evidence_id="gemini-evidence",
+        report_sha256="e" * 64,
+        backend_id="gemini-interactions",
+        model_revision="flash-lite-current",
+        runtime_revision="google-genai-2.23.0",
+    )
+    return EditorCapabilities(
+        capability_id="gemini-capability",
+        backend_id="gemini-interactions",
+        provider_id="gemini",
+        model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
+        model_revision="flash-lite-current",
+        runtime_revision="google-genai-2.23.0",
+        mask_transport=MaskTransport.VISUAL_HINT,
+        reference_support=ReferenceSupport.MULTIPLE,
+        max_reference_images=4,
+        canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
+        cancellation=CancellationSupport.NONE,
+        idempotency=IdempotencySupport.NONE,
+        concurrency_mode=ConcurrencyMode.REQUEST_OVERLAP,
+        max_concurrent_requests=2,
+        raw_candidate_output=True,
+        concurrency_evidence=ConcurrencyEvidence(
+            binding=evidence,
+            mode=ConcurrencyMode.REQUEST_OVERLAP,
+            observed_concurrent_requests=2,
+        ),
+    )
+
+
+def edit_request() -> EditorRequest:
+    source = image_payload("source-image", ImageRole.SOURCE, color="black")
+    reference = EditorReferenceBinding(
+        reference_id="reference-1",
+        image=image_payload("reference-image", ImageRole.REFERENCE, color="blue"),
+        role=ReferenceRole.COMPONENT_EVIDENCE,
+        role_description="Use only the approved emblem geometry.",
+        requirement_ids=("requirement-1",),
+        edit_ids=("edit-1",),
+        region_ids=("region-1",),
+        allowed_transfers=("emblem geometry",),
+        do_not_transfer=("face", "background", "camera angle"),
+    )
+    guide = RegionGuideBinding(
+        image=image_payload("guide-image", ImageRole.REGION_GUIDE, color="white"),
+        region_ids=("region-1",),
+        edit_ids=("edit-1",),
+    )
+    return EditorRequest(
+        request_id="request-1",
+        plan_id="plan-1",
+        plan_sha256="a" * 64,
+        source=source,
+        requirements=(
+            RequirementBinding(
+                requirement_id="requirement-1",
+                text="The cap has the approved emblem.",
+                disposition=RequirementDisposition.REPAIR,
+                mandatory=True,
+            ),
+            RequirementBinding(
+                requirement_id="requirement-2",
+                text="Identity remains recognizable.",
+                disposition=RequirementDisposition.PROTECT,
+                mandatory=True,
+            ),
+        ),
+        preservation=(
+            PreservationBinding(
+                preservation_id="preserve-1",
+                text="Preserve the face and background.",
+                mandatory=True,
+            ),
+        ),
+        regions=(
+            RegionBinding(
+                region_id="region-1",
+                support_kind=RegionSupportKind.VISIBLE,
+                requirement_ids=("requirement-1",),
+                edit_ids=("edit-1",),
+                source_sha256=source.descriptor.sha256,
+                description="Only the visible cap emblem area.",
+            ),
+        ),
+        edits=(
+            EditBinding(
+                edit_id="edit-1",
+                requirement_ids=("requirement-1",),
+                region_ids=("region-1",),
+                reference_ids=("reference-1",),
+                preservation_ids=("preserve-1",),
+                change_instruction="Regenerate only the emblem.",
+            ),
+        ),
+        references=(reference,),
+        selected_mask_transport=MaskTransport.VISUAL_HINT,
+        region_guide=guide,
+        preservation_mode=PreservationMode.SEMANTIC,
+        canvas=CanvasRequest(mode=CanvasMode.FIXED_SIZE),
+        capabilities=capabilities(),
+    )
+
+
+def instruction_only_request(active_capabilities: EditorCapabilities) -> EditorRequest:
+    payload = edit_request().model_dump(mode="python")
+    payload["request_id"] = "instruction-only-request"
+    payload["selected_mask_transport"] = MaskTransport.NONE
+    payload["region_guide"] = None
+    payload["capabilities"] = active_capabilities
+    return EditorRequest.model_validate(payload)
+
+
+def interaction(
+    images: tuple[tuple[bytes, str], ...] = ((encoded_image("JPEG", color="red"), "image/jpeg"),),
+    *,
+    status: str = "completed",
+    text_only: bool = False,
+    with_error: bool = False,
+) -> interactions.Interaction:
+    content: list[dict[str, Any]] = []
+    if text_only:
+        content.append({"type": "text", "text": "No image returned."})
+    for data, mime_type in images:
+        content.append(
+            {
+                "type": "image",
+                "data": base64.b64encode(data).decode("ascii"),
+                "mime_type": mime_type,
+            }
+        )
+    step: dict[str, Any] = {"type": "model_output", "content": content}
+    if with_error:
+        step["error"] = {"code": 7, "message": "blocked"}
+    return interactions.Interaction.model_validate(
+        {
+            "id": "provider/response/1",
+            "status": status,
+            "steps": [step],
+        }
+    )
+
+
+class FakeSecretLoader:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.fail = fail
+        self.calls = 0
+
+    def load(self, path: str) -> LoadedSecret:
+        self.calls += 1
+        assert path == ".secrets/gemini.api-key"
+        if self.fail:
+            raise RuntimeError(f"secret failure {DUMMY_KEY}")
+        return LoadedSecret(DUMMY_KEY)
+
+
+class FakeInteractions:
+    def __init__(
+        self,
+        response: object,
+        *,
+        failure: BaseException | None = None,
+        delay: float = 0.0,
+    ) -> None:
+        self.response = response
+        self.failure = failure
+        self.delay = delay
+        self.calls: list[dict[str, Any]] = []
+        self.active = 0
+        self.peak_active = 0
+
+    async def create(self, **kwargs: Any) -> object:
+        self.calls.append(kwargs)
+        self.active += 1
+        self.peak_active = max(self.peak_active, self.active)
+        try:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            if self.failure is not None:
+                raise self.failure
+            return self.response
+        finally:
+            self.active -= 1
+
+
+class FakeAsyncClient:
+    def __init__(self, interactions_client: FakeInteractions) -> None:
+        self.interactions = interactions_client
+        self.closed = False
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class FakeClient:
+    def __init__(self, interactions_client: FakeInteractions) -> None:
+        self.aio = FakeAsyncClient(interactions_client)
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeClientFactory:
+    def __init__(self, interactions_client: FakeInteractions) -> None:
+        self.interactions = interactions_client
+        self.keys: list[str] = []
+        self.http_options: list[types.HttpOptions] = []
+        self.clients: list[FakeClient] = []
+
+    def __call__(self, *, api_key: str, http_options: types.HttpOptions) -> FakeClient:
+        self.keys.append(api_key)
+        self.http_options.append(http_options)
+        client = FakeClient(self.interactions)
+        self.clients.append(client)
+        return client
+
+
+def adapter(
+    interactions_client: FakeInteractions,
+    *,
+    budget: GeminiCallBudget | None = None,
+    loader: FakeSecretLoader | None = None,
+    settings: GeminiEditorSettings | None = None,
+) -> tuple[GeminiEditorAdapter, FakeClientFactory, FakeSecretLoader, GeminiCallBudget]:
+    actual_loader = loader or FakeSecretLoader()
+    actual_budget = budget or GeminiCallBudget()
+    factory = FakeClientFactory(interactions_client)
+    instance = GeminiEditorAdapter(
+        settings or GeminiEditorSettings(),
+        actual_loader,  # type: ignore[arg-type]
+        actual_budget,
+        client_factory=factory,
+    )
+    return instance, factory, actual_loader, actual_budget
+
+
+def test_installed_interactions_api_and_retry_controls_match_adapter_contract() -> None:
+    assert genai.__version__ == "2.23.0"
+    assert "api_key" in inspect.signature(genai.Client).parameters
+    assert "http_options" in inspect.signature(genai.Client).parameters
+    create_parameters = inspect.signature(AsyncGeminiNextGenInteractions.create).parameters
+    assert "timeout" in create_parameters and "body" in create_parameters
+    retry = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
+    assert retry.retry_options is not None and retry.retry_options.attempts == 1
+    assert interactions.ImageResponseFormat(image_size="1K", delivery="inline").type == "image"
+    create_record = interactions.CreateModelInteraction.model_validate(
+        {
+            "model": GEMINI_FLASH_LITE_IMAGE_MODEL,
+            "input": [{"type": "text", "text": "edit"}],
+            "response_format": {"type": "image", "image_size": "1K"},
+        }
+    )
+    assert create_record.model == GEMINI_FLASH_LITE_IMAGE_MODEL
+    with pytest.raises(ValueError, match="one and six"):
+        GeminiCallBudget(max_calls=7)
+
+
+@pytest.mark.asyncio
+async def test_request_order_config_raw_output_and_client_cleanup() -> None:
+    request = edit_request()
+    compiled = compile_edit_instruction(request)
+    interactions_client = FakeInteractions(interaction())
+    instance, factory, loader, budget = adapter(interactions_client)
+
+    result = await instance.edit(request, compiled)
+
+    assert result.status is EditorResultStatus.COMPLETED
+    assert result.candidate is not None
+    assert result.candidate.data == encoded_image("JPEG", color="red")
+    assert result.candidate.descriptor.media_type is ImageMediaType.JPEG
+    assert result.provenance is not None
+    assert result.provenance.client_postprocessing == "none"
+    assert loader.calls == 1 and budget.used == 1
+    assert factory.keys == [DUMMY_KEY]
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+    call = interactions_client.calls[0]
+    assert call["model"] == GEMINI_FLASH_LITE_IMAGE_MODEL
+    assert call["store"] is False and call["stream"] is False
+    assert "previous_interaction_id" not in call
+    assert call["response_format"] == {
+        "type": "image",
+        "delivery": "inline",
+        "image_size": "1K",
+        "mime_type": "image/jpeg",
+    }
+    assert call["generation_config"] == {"thinking_level": "minimal"}
+    blocks = call["input"]
+    assert [block["type"] for block in blocks] == [
+        "text",
+        "image",
+        "text",
+        "image",
+        "text",
+        "image",
+        "text",
+    ]
+    assert "SOURCE" in blocks[0]["text"]
+    assert "REFERENCE:reference-1" in blocks[2]["text"]
+    assert "REGION_GUIDE" in blocks[4]["text"]
+    assert compiled.text in blocks[6]["text"]
+    assert base64.b64decode(blocks[1]["data"]) == request.source.data
+    assert base64.b64decode(blocks[3]["data"]) == request.references[0].image.data
+    expected_guide = request.region_guide.image.data  # type: ignore[union-attr]
+    assert base64.b64decode(blocks[5]["data"]) == expected_guide
+    options = factory.http_options[0]
+    assert options.retry_options is not None and options.retry_options.attempts == 1
+    assert options.client_args == {"follow_redirects": False}
+    assert options.async_client_args == {"follow_redirects": False}
+
+
+@pytest.mark.asyncio
+async def test_instruction_only_profile_omits_guide_and_keeps_source_reference_order() -> None:
+    evidence = CapabilityEvidenceBinding(
+        evidence_id="instruction-evidence",
+        report_sha256="f" * 64,
+        backend_id="gemini-interactions",
+        model_revision="flash-lite-current",
+        runtime_revision="google-genai-2.23.0",
+    )
+    instruction_capabilities = EditorCapabilities(
+        capability_id="gemini-instruction-capability",
+        backend_id="gemini-interactions",
+        provider_id="gemini",
+        model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
+        model_revision="flash-lite-current",
+        runtime_revision="google-genai-2.23.0",
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.MULTIPLE,
+        max_reference_images=4,
+        canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
+        cancellation=CancellationSupport.NONE,
+        idempotency=IdempotencySupport.NONE,
+        concurrency_mode=ConcurrencyMode.REQUEST_OVERLAP,
+        max_concurrent_requests=2,
+        raw_candidate_output=True,
+        concurrency_evidence=ConcurrencyEvidence(
+            binding=evidence,
+            mode=ConcurrencyMode.REQUEST_OVERLAP,
+            observed_concurrent_requests=2,
+        ),
+    )
+    request = instruction_only_request(instruction_capabilities)
+    interactions_client = FakeInteractions(interaction())
+    instance, _, _, budget = adapter(interactions_client)
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+
+    assert result.status is EditorResultStatus.COMPLETED and budget.used == 1
+    blocks = interactions_client.calls[0]["input"]
+    assert [block["type"] for block in blocks] == ["text", "image", "text", "image", "text"]
+    assert "SOURCE" in blocks[0]["text"]
+    assert "REFERENCE:reference-1" in blocks[2]["text"]
+    assert "EDIT INSTRUCTION V06" in blocks[4]["text"]
+    assert not any(block.get("text", "").startswith("REGION_GUIDE") for block in blocks[:-1])
+
+
+def test_prelive_capability_factory_exposes_distinct_capacity_one_profiles(
+    project_root,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    instruction = gemini_editor_capabilities_from_settings(
+        resolved,
+        mask_transport=MaskTransport.NONE,
+    )
+    guide = gemini_editor_capabilities_from_settings(
+        resolved,
+        mask_transport=MaskTransport.VISUAL_HINT,
+    )
+
+    assert instruction.mask_transport is MaskTransport.NONE
+    assert guide.mask_transport is MaskTransport.VISUAL_HINT
+    assert instruction.capability_id != guide.capability_id
+    assert instruction.concurrency_mode is guide.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
+    assert instruction.max_concurrent_requests == guide.max_concurrent_requests == 1
+    assert instruction.concurrency_evidence is guide.concurrency_evidence is None
+    assert instruction.mask_execution_evidence is guide.mask_execution_evidence is None
+    assert instruction.pixel_exact_evidence is guide.pixel_exact_evidence is None
+    assert instruction.canvas_modes == guide.canvas_modes == frozenset({CanvasMode.FIXED_SIZE})
+
+
+@pytest.mark.asyncio
+async def test_high_thinking_is_sent_exactly_and_flash_image_cannot_be_selected() -> None:
+    request = edit_request()
+    interactions_client = FakeInteractions(interaction())
+    instance, _, _, _ = adapter(
+        interactions_client,
+        settings=GeminiEditorSettings(thinking_level="high"),
+    )
+    result = await instance.edit(request, compile_edit_instruction(request))
+    assert result.status is EditorResultStatus.COMPLETED
+    assert interactions_client.calls[0]["generation_config"] == {"thinking_level": "high"}
+
+    with pytest.raises(ValueError):
+        GeminiEditorSettings(model_id="gemini-3.1-flash-image")  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> None:
+    request = edit_request()
+    compiled = compile_edit_instruction(request)
+    interactions_client = FakeInteractions(interaction(), delay=0.03)
+    shared_budget = GeminiCallBudget(max_calls=2)
+    instance, factory, _, _ = adapter(interactions_client, budget=shared_budget)
+
+    results = await asyncio.gather(*(instance.edit(request, compiled) for _ in range(3)))
+
+    assert [item.status for item in results].count(EditorResultStatus.COMPLETED) == 2
+    assert [item.reason_codes for item in results].count(("gemini_call_budget_exhausted",)) == 1
+    assert len(interactions_client.calls) == 2
+    assert interactions_client.peak_active == 2
+    assert shared_budget.used == 2
+    assert len(factory.clients) == 3
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_timeout_is_not_retried_consumes_budget_and_closes_client() -> None:
+    request = edit_request()
+    interactions_client = FakeInteractions(interaction(), failure=TimeoutError(DUMMY_KEY))
+    instance, factory, _, budget = adapter(interactions_client)
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+
+    assert result.status is EditorResultStatus.TIMED_OUT
+    assert result.reason_codes == ("gemini_timeout_ambiguous",)
+    assert len(interactions_client.calls) == 1
+    assert budget.used == 1
+    assert factory.clients[0].closed and factory.clients[0].aio.closed
+    assert DUMMY_KEY not in repr(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status_code", "expected_status", "reason"),
+    [
+        (400, EditorResultStatus.FAILED, "gemini_request_rejected"),
+        (401, EditorResultStatus.FAILED, "gemini_credential_rejected"),
+        (403, EditorResultStatus.FAILED, "gemini_permission_denied"),
+        (404, EditorResultStatus.FAILED, "gemini_model_unavailable"),
+        (408, EditorResultStatus.TIMED_OUT, "gemini_timeout_ambiguous"),
+        (409, EditorResultStatus.FAILED, "gemini_request_conflict"),
+        (429, EditorResultStatus.FAILED, "gemini_rate_limited"),
+        (500, EditorResultStatus.FAILED, "gemini_provider_unavailable"),
+        (399, EditorResultStatus.FAILED, "gemini_api_failed"),
+    ],
+)
+async def test_provider_api_errors_are_classified_without_response_details(
+    status_code: int,
+    expected_status: EditorResultStatus,
+    reason: str,
+) -> None:
+    request = edit_request()
+    failure = genai_errors.APIError(
+        status_code,
+        {"status": "SECRET_STATUS", "message": DUMMY_KEY},
+    )
+    interactions_client = FakeInteractions(interaction(), failure=failure)
+    instance, factory, _, budget = adapter(interactions_client)
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+
+    assert result.status is expected_status
+    assert result.reason_codes == (reason,)
+    assert DUMMY_KEY not in repr(result)
+    assert budget.used == 1
+    assert factory.clients[0].closed and factory.clients[0].aio.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "reason"),
+    [
+        (interaction(images=(), text_only=True), "gemini_image_missing"),
+        (
+            interaction(
+                images=(
+                    (encoded_image("JPEG", color="red"), "image/jpeg"),
+                    (encoded_image("JPEG", color="blue"), "image/jpeg"),
+                )
+            ),
+            "gemini_multiple_images",
+        ),
+        (
+            interaction(images=((encoded_image("PNG", color="red"), "image/png"),)),
+            "gemini_image_mime_invalid",
+        ),
+        (interaction(status="failed", with_error=True), "gemini_provider_blocked"),
+    ],
+)
+async def test_absent_multiple_wrong_mime_and_provider_block_are_explicit(
+    response: object,
+    reason: str,
+) -> None:
+    request = edit_request()
+    instance, _, _, _ = adapter(FakeInteractions(response))
+    result = await instance.edit(request, compile_edit_instruction(request))
+
+    assert result.status is not EditorResultStatus.COMPLETED
+    assert result.candidate is None
+    assert result.reason_codes == (reason,)
+
+
+@pytest.mark.asyncio
+async def test_oversized_or_corrupt_image_is_not_promoted() -> None:
+    request = edit_request()
+    candidate = encoded_image("JPEG", color="red")
+    too_small = GeminiEditorSettings(max_candidate_bytes=len(candidate) - 1)
+    instance, _, _, _ = adapter(FakeInteractions(interaction()), settings=too_small)
+    oversized = await instance.edit(request, compile_edit_instruction(request))
+    assert oversized.reason_codes == ("gemini_image_size_invalid",)
+
+    corrupt_response = interactions.Interaction.model_validate(
+        {
+            "status": "completed",
+            "steps": [
+                {
+                    "type": "model_output",
+                    "content": [
+                        {
+                            "type": "image",
+                            "data": base64.b64encode(b"not-jpeg").decode("ascii"),
+                            "mime_type": "image/jpeg",
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    instance, _, _, _ = adapter(FakeInteractions(corrupt_response))
+    corrupt = await instance.edit(request, compile_edit_instruction(request))
+    assert corrupt.reason_codes == ("gemini_image_decode_invalid",)
+
+
+@pytest.mark.asyncio
+async def test_invalid_instruction_and_secret_fail_without_exposing_secret() -> None:
+    request = edit_request()
+    compiled = compile_edit_instruction(request)
+    invalid = replace(compiled, text=compiled.text + " invented")
+    interactions_client = FakeInteractions(interaction())
+    instance, _, loader, budget = adapter(interactions_client)
+
+    rejected = await instance.edit(request, invalid)
+    assert rejected.status is EditorResultStatus.FAILED
+    assert not interactions_client.calls and loader.calls == 0 and budget.used == 0
+
+    failing_loader = FakeSecretLoader(fail=True)
+    instance, _, _, budget = adapter(interactions_client, loader=failing_loader)
+    failed = await instance.edit(request, compiled)
+    assert failed.reason_codes == ("gemini_request_failed",)
+    assert DUMMY_KEY not in repr(failed)
+    assert DUMMY_KEY not in repr(instance)
+    assert not interactions_client.calls
+    assert budget.used == 0
+
+
+@pytest.mark.asyncio
+async def test_provider_mask_and_pixel_exact_mismatches_stop_before_paid_work() -> None:
+    request = edit_request()
+    interactions_client = FakeInteractions(interaction())
+    instance, _, loader, budget = adapter(interactions_client)
+
+    wrong_provider = request.model_copy(
+        update={"capabilities": request.capabilities.model_copy(update={"provider_id": "other"})}
+    )
+    wrong_mask = request.model_copy(update={"selected_mask_transport": MaskTransport.NONE})
+    pixel_exact = request.model_copy(update={"preservation_mode": PreservationMode.PIXEL_EXACT})
+
+    for invalid in (wrong_provider, wrong_mask, pixel_exact):
+        result = await instance.edit(invalid, compile_edit_instruction(invalid))
+        assert result.status is EditorResultStatus.UNSUPPORTED
+    assert not interactions_client.calls and loader.calls == 0 and budget.used == 0

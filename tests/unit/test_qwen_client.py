@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,7 @@ import image_correction.qwen_client as client_module
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
     LocalImageAttachment,
+    ManagedQwenClientPool,
     ProjectSecretCredentialProvider,
     QwenClient,
     QwenClientConfig,
@@ -148,6 +150,47 @@ def test_client_factories_cover_managed_and_external_profiles_without_eager_secr
     external = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
     client = qwen_client_from_settings(external)
     client.close()
+
+
+def test_managed_client_session_uses_exact_leased_replica_endpoint(project_root: Path) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    seen_urls: list[str] = []
+    transport = FakeTransport()
+
+    class Supervisor:
+        base_url = "http://127.0.0.1:8083/v1"
+
+    class Pool:
+        @contextmanager
+        def lease(self):
+            yield Supervisor()
+
+        def stop(self) -> None:
+            return None
+
+    @contextmanager
+    def build_client(config: QwenClientConfig):
+        seen_urls.append(config.base_url)
+        with QwenClient(
+            project_root=project_root,
+            config=config,
+            transport=transport,
+        ) as client:
+            yield client
+
+    clients = ManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+        client_context_builder=build_client,
+    )
+    with clients.session() as session:
+        assert session.base_url == Supervisor.base_url
+        assert session.client is not None
+
+    assert seen_urls == [Supervisor.base_url]
+    assert transport.closed
 
 
 def test_official_transport_sends_json_schema_and_closes(

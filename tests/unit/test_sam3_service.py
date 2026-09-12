@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -136,6 +137,66 @@ def test_compatible_concurrent_requests_share_batch_then_unload() -> None:
     assert created[0].unloads == 1
     service.close()
     assert service.snapshot().worker_count == 0
+
+
+def test_multi_device_workers_use_every_configured_slot_and_overlap() -> None:
+    state_lock = threading.Lock()
+    active = 0
+    max_active = 0
+    slots: set[int] = set()
+
+    class SlotAdapter(FakeAdapter):
+        def __init__(self, slot: int) -> None:
+            super().__init__()
+            self.slot = slot
+
+        def process_batch(self, items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
+            nonlocal active, max_active
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+                slots.add(self.slot)
+            try:
+                time.sleep(0.05)
+                return tuple(response(item) for item in items)
+            finally:
+                with state_lock:
+                    active -= 1
+
+    multi = replace(
+        config(),
+        max_batch_size=1,
+        max_concurrent_requests=4,
+        worker_count=2,
+    )
+    service = Sam3ManagedService(multi, SlotAdapter)
+    barrier = threading.Barrier(5)
+    results: list[str] = []
+    errors: list[BaseException] = []
+
+    def caller(item: SamWorkItem) -> None:
+        try:
+            barrier.wait(timeout=2)
+            results.append(service.segment(item).request_id)
+        except BaseException as error:
+            errors.append(error)
+
+    callers = [threading.Thread(target=caller, args=(work_item(index),)) for index in range(4)]
+    try:
+        for caller_thread in callers:
+            caller_thread.start()
+        barrier.wait(timeout=2)
+        for caller_thread in callers:
+            caller_thread.join(timeout=3)
+        assert not any(caller_thread.is_alive() for caller_thread in callers)
+        assert not errors
+        assert len(results) == 4
+        assert slots == {0, 1}
+        assert max_active == 2
+        assert service.snapshot().max_active_batches == 2
+        assert not service.model_resident
+    finally:
+        service.close()
 
 
 def test_adapter_failure_still_unloads_after_drain() -> None:

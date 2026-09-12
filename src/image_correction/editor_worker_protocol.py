@@ -1,0 +1,288 @@
+"""Bounded framed JSON protocol for one transient editor micro-batch."""
+
+from __future__ import annotations
+
+import base64
+import json
+import struct
+from collections.abc import Sequence
+from typing import Any, BinaryIO
+
+from pydantic import ValidationError
+
+from .editor_contracts import EditorResult, EditRequest
+
+PROTOCOL_VERSION = "editor-worker-1"
+MAX_FRAME_BYTES = 512 * 1024 * 1024
+MAX_BATCH_ITEMS = 8
+MAX_GENERATION = 2**63 - 1
+RESULT_FRAME_ENVELOPE_BYTES = 4 * 1024
+RESULT_METADATA_BYTES_PER_ITEM = 32 * 1024
+
+
+class EditorWorkerProtocolError(RuntimeError):
+    """A generation-fatal worker protocol violation."""
+
+
+def validate_limit(limit: int) -> None:
+    if type(limit) is not int or not 1 <= limit <= MAX_FRAME_BYTES:
+        raise ValueError("editor worker frame limit is invalid")
+
+
+def minimum_result_frame_bytes(*, max_output_bytes: int, max_batch_size: int) -> int:
+    """Return a conservative bound for one Base64 JSON result micro-batch."""
+
+    if (
+        type(max_output_bytes) is not int
+        or max_output_bytes < 1
+        or type(max_batch_size) is not int
+        or not 1 <= max_batch_size <= MAX_BATCH_ITEMS
+    ):
+        raise ValueError("editor worker result bounds are invalid")
+    encoded_candidate_bytes = 4 * ((max_output_bytes + 2) // 3)
+    return RESULT_FRAME_ENVELOPE_BYTES + max_batch_size * (
+        encoded_candidate_bytes + RESULT_METADATA_BYTES_PER_ITEM
+    )
+
+
+def envelope(generation: int, kind: str, **fields: Any) -> dict[str, Any]:
+    if type(generation) is not int or not 1 <= generation <= MAX_GENERATION:
+        raise EditorWorkerProtocolError("editor worker generation is invalid")
+    return {"version": PROTOCOL_VERSION, "generation": generation, "kind": kind, **fields}
+
+
+def check_envelope(payload: dict[str, Any], generation: int, kind: str, fields: set[str]) -> None:
+    if (
+        set(payload) != {"version", "generation", "kind"} | fields
+        or payload["version"] != PROTOCOL_VERSION
+        or payload["generation"] != generation
+        or type(payload["generation"]) is not int
+        or payload["kind"] != kind
+    ):
+        raise EditorWorkerProtocolError("editor worker envelope identity mismatch")
+
+
+def encode_frame(payload: dict[str, Any], limit: int) -> bytes:
+    validate_limit(limit)
+    try:
+        data = json.dumps(payload, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    except (TypeError, ValueError, RecursionError) as error:
+        raise EditorWorkerProtocolError("editor worker payload is not bounded JSON") from error
+    if not 0 < len(data) <= limit:
+        raise EditorWorkerProtocolError("editor worker frame exceeds its bound")
+    return struct.pack("!I", len(data)) + data
+
+
+def write_frame(stream: BinaryIO, payload: dict[str, Any], limit: int) -> None:
+    remaining = memoryview(encode_frame(payload, limit))
+    while remaining:
+        written = stream.write(remaining)
+        if not written:
+            raise EditorWorkerProtocolError("editor worker output pipe closed")
+        remaining = remaining[written:]
+
+
+def read_frame(stream: BinaryIO, limit: int) -> dict[str, Any]:
+    validate_limit(limit)
+    size = struct.unpack("!I", _read_exact(stream, 4))[0]
+    if not 0 < size <= limit:
+        raise EditorWorkerProtocolError("editor worker frame exceeds its bound")
+    try:
+        value = json.loads(
+            _read_exact(stream, size),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_constant,
+        )
+    except (UnicodeError, ValueError, RecursionError) as error:
+        raise EditorWorkerProtocolError("editor worker frame is invalid JSON") from error
+    if not isinstance(value, dict):
+        raise EditorWorkerProtocolError("editor worker frame must be an object")
+    return value
+
+
+def batch_payload(requests: Sequence[EditRequest], generation: int) -> dict[str, Any]:
+    if not 1 <= len(requests) <= MAX_BATCH_ITEMS:
+        raise EditorWorkerProtocolError("editor worker batch size is invalid")
+    identities = [request.request_id for request in requests]
+    if len(identities) != len(set(identities)):
+        raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+    return envelope(
+        generation,
+        "run",
+        requests=[_request_to_wire(request) for request in requests],
+    )
+
+
+def parse_requests(
+    payload: dict[str, Any],
+    generation: int,
+    *,
+    max_image_bytes: int,
+    max_request_body_bytes: int,
+) -> tuple[EditRequest, ...]:
+    check_envelope(payload, generation, "run", {"requests"})
+    raw = payload["requests"]
+    if not isinstance(raw, list) or not 1 <= len(raw) <= MAX_BATCH_ITEMS:
+        raise EditorWorkerProtocolError("editor worker batch size is invalid")
+    requests = []
+    try:
+        for item in raw:
+            if not isinstance(item, dict):
+                raise EditorWorkerProtocolError("editor worker request is invalid")
+            decoded = _decode_request_wire(item, max_image_bytes, max_request_body_bytes)
+            requests.append(EditRequest.model_validate(decoded))
+    except (ValidationError, ValueError, TypeError) as error:
+        raise EditorWorkerProtocolError("editor worker request is invalid") from error
+    identities = [request.request_id for request in requests]
+    if len(identities) != len(set(identities)):
+        raise EditorWorkerProtocolError("editor worker request identities are duplicated")
+    return tuple(requests)
+
+
+def result_payload(results: Sequence[EditorResult], generation: int) -> dict[str, Any]:
+    return envelope(
+        generation,
+        "result",
+        results=[_result_to_wire(result) for result in results],
+    )
+
+
+def parse_results(
+    payload: dict[str, Any],
+    generation: int,
+    requests: Sequence[EditRequest],
+    *,
+    max_output_bytes: int,
+) -> tuple[EditorResult, ...]:
+    check_envelope(payload, generation, "result", {"results"})
+    raw = payload["results"]
+    if not isinstance(raw, list) or len(raw) != len(requests):
+        raise EditorWorkerProtocolError("editor worker result count mismatch")
+    try:
+        results = tuple(
+            EditorResult.model_validate(_decode_result_wire(item, max_output_bytes)) for item in raw
+        )
+    except (ValidationError, ValueError, TypeError) as error:
+        raise EditorWorkerProtocolError("editor worker result is invalid") from error
+    for request, result in zip(requests, results, strict=True):
+        if (
+            result.request_id != request.request_id
+            or result.capability_id != request.capabilities.capability_id
+        ):
+            raise EditorWorkerProtocolError("editor worker result identity mismatch")
+    return results
+
+
+def _request_to_wire(request: EditRequest) -> dict[str, Any]:
+    payload = request.model_dump(mode="python")
+    payload["source"]["data"] = base64.b64encode(request.source.data).decode("ascii")
+    if request.native_mask is not None:
+        payload["native_mask"]["image"]["data"] = base64.b64encode(
+            request.native_mask.image.data
+        ).decode("ascii")
+    for index, reference in enumerate(request.references):
+        payload["references"][index]["image"]["data"] = base64.b64encode(
+            reference.image.data
+        ).decode("ascii")
+    if request.region_guide is not None:
+        payload["region_guide"]["image"]["data"] = base64.b64encode(
+            request.region_guide.image.data
+        ).decode("ascii")
+    safe = _json_safe(payload)
+    if not isinstance(safe, dict):
+        raise EditorWorkerProtocolError("editor worker request is invalid")
+    return safe
+
+
+def _decode_request_wire(
+    payload: dict[str, Any], max_image_bytes: int, max_request_body_bytes: int
+) -> dict[str, Any]:
+    encoded_values: list[tuple[dict[str, Any], str]] = []
+    source = payload.get("source")
+    if isinstance(source, dict) and isinstance(source.get("data"), str):
+        encoded_values.append((source, source["data"]))
+    native = payload.get("native_mask")
+    if isinstance(native, dict):
+        image = native.get("image")
+        if isinstance(image, dict) and isinstance(image.get("data"), str):
+            encoded_values.append((image, image["data"]))
+    guide = payload.get("region_guide")
+    if isinstance(guide, dict):
+        image = guide.get("image")
+        if isinstance(image, dict) and isinstance(image.get("data"), str):
+            encoded_values.append((image, image["data"]))
+    references = payload.get("references")
+    if isinstance(references, list):
+        for reference in references:
+            if isinstance(reference, dict) and isinstance(reference.get("image"), dict):
+                image = reference["image"]
+                if isinstance(image.get("data"), str):
+                    encoded_values.append((image, image["data"]))
+    total = 0
+    for container, encoded in encoded_values:
+        if len(encoded) > 4 * ((max_image_bytes + 2) // 3):
+            raise EditorWorkerProtocolError("editor worker image exceeds its bound")
+        data = base64.b64decode(encoded, validate=True)
+        if not 0 < len(data) <= max_image_bytes:
+            raise EditorWorkerProtocolError("editor worker image exceeds its bound")
+        total += len(data)
+        container["data"] = data
+    if len(encoded_values) < 2 or total > max_request_body_bytes:
+        raise EditorWorkerProtocolError("editor worker request body exceeds its bound")
+    return payload
+
+
+def _result_to_wire(result: EditorResult) -> dict[str, Any]:
+    payload = result.model_dump(mode="python")
+    if result.candidate is not None:
+        payload["candidate"]["data"] = base64.b64encode(result.candidate.data).decode("ascii")
+    return payload
+
+
+def _decode_result_wire(payload: object, max_output_bytes: int) -> object:
+    if not isinstance(payload, dict):
+        return payload
+    candidate = payload.get("candidate")
+    if candidate is None:
+        return payload
+    if not isinstance(candidate, dict) or not isinstance(candidate.get("data"), str):
+        raise EditorWorkerProtocolError("editor worker candidate is invalid")
+    encoded = candidate["data"]
+    if len(encoded) > 4 * ((max_output_bytes + 2) // 3):
+        raise EditorWorkerProtocolError("editor worker candidate exceeds its bound")
+    data = base64.b64decode(encoded, validate=True)
+    if not 0 < len(data) <= max_output_bytes:
+        raise EditorWorkerProtocolError("editor worker candidate exceeds its bound")
+    candidate["data"] = data
+    return payload
+
+
+def _read_exact(stream: BinaryIO, size: int) -> bytes:
+    data = bytearray()
+    while len(data) < size:
+        chunk = stream.read(min(size - len(data), 1024 * 1024))
+        if not chunk:
+            raise EditorWorkerProtocolError("editor worker closed an incomplete frame")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise EditorWorkerProtocolError("duplicate editor worker JSON field")
+        result[key] = value
+    return result
+
+
+def _reject_constant(_: str) -> None:
+    raise EditorWorkerProtocolError("non-finite editor worker JSON value")
+
+
+def _json_safe(value: object) -> object:
+    if isinstance(value, dict):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list, set, frozenset)):
+        return [_json_safe(item) for item in value]
+    return value

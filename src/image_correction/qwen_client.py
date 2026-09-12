@@ -8,7 +8,8 @@ import ipaddress
 import json
 import math
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
@@ -16,6 +17,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
 
+from image_correction.immutables import deep_thaw
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import (
@@ -26,6 +28,7 @@ from image_correction.vlm_prompts import (
 
 if TYPE_CHECKING:
     from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.qwen_service import QwenServerSupervisor, QwenSupervisorPool
 
 
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
@@ -198,6 +201,46 @@ class LocalImageAttachment:
 
     manifest: ImageManifestEntry
     path: str | Path
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class InlineImageAttachment:
+    """Reviewed in-memory image bytes for consumers that already own validated pixels."""
+
+    label: str
+    image_id: str
+    sha256: str
+    media_type: str
+    width: int
+    height: int
+    data: bytes
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.label, str)
+            or not 1 <= len(self.label) <= 256
+            or any(character in self.label for character in "\r\n\x00")
+            or not isinstance(self.image_id, str)
+            or not _OWNER_ID_PATTERN.fullmatch(self.image_id)
+            or self.media_type not in {"image/png", "image/jpeg", "image/webp"}
+            or type(self.width) is not int
+            or type(self.height) is not int
+            or not 1 <= self.width <= 32_768
+            or not 1 <= self.height <= 32_768
+            or not isinstance(self.data, bytes)
+            or not self.data
+            or hashlib.sha256(self.data).hexdigest() != self.sha256
+            or _detect_image_media_type(self.data) != self.media_type
+        ):
+            raise ValueError("inline Qwen image attachment is invalid")
+
+    def __repr__(self) -> str:
+        return (
+            "InlineImageAttachment("
+            f"label={self.label!r}, image_id={self.image_id!r}, sha256={self.sha256!r}, "
+            f"media_type={self.media_type!r}, width={self.width}, height={self.height}, "
+            "data=<redacted>)"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -406,6 +449,59 @@ class QwenClient:
             )
         return QwenValidatedResult(value=value, raw_responses=(raw,), repaired=False)
 
+    def request_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+    ) -> OwnedRawResponse:
+        """Run one no-retry completion over reviewed inline bytes in exact supplied order."""
+
+        if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
+            raise ValueError("owner_run_id must be a bounded non-empty identifier")
+        if (
+            not isinstance(stage, str)
+            or not _OWNER_ID_PATTERN.fullmatch(stage)
+            or not isinstance(system_text, str)
+            or not system_text.strip()
+            or not isinstance(user_text, str)
+            or not user_text.strip()
+        ):
+            raise ValueError("inline Qwen prompt identity is invalid")
+        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+        if prompt_bytes > 1_048_576:
+            raise QwenClientError("prompt_too_large", "Qwen prompt exceeds its budget.")
+        attachments = tuple(images)
+        if not attachments or len(attachments) > 66:
+            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
+        image_ids = [item.image_id for item in attachments]
+        if len(image_ids) != len(set(image_ids)):
+            raise QwenClientError(
+                "image_manifest_mismatch", "Inline image identities are duplicated."
+            )
+        messages = self._inline_messages(system_text, user_text, attachments)
+        try:
+            response = self._transport.create_completion(
+                messages=messages,
+                model=self._config.expected_model,
+                timeout_seconds=self._config.timeout_seconds,
+                max_output_tokens=self._config.max_output_tokens,
+                response_schema=deep_thaw(response_schema),
+            )
+        except (TimeoutError, CancelledError) as error:
+            raise QwenClientError(
+                "deadline_exceeded", "Qwen endpoint request timed out."
+            ) from error
+        except QwenClientError:
+            raise
+        except Exception as error:
+            raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
+        return self._normalize_response(response, owner_run_id=owner_run_id, stage=stage)
+
     def _request(
         self,
         *,
@@ -462,6 +558,34 @@ class QwenClient:
         content.append({"type": "text", "text": prompt.user_text})
         return [
             {"role": "system", "content": prompt.system_text},
+            {"role": "user", "content": content},
+        ]
+
+    def _inline_messages(
+        self,
+        system_text: str,
+        user_text: str,
+        images: tuple[InlineImageAttachment, ...],
+    ) -> list[dict[str, Any]]:
+        content: list[dict[str, Any]] = []
+        total_bytes = 0
+        for attachment in images:
+            if len(attachment.data) > self._config.max_image_bytes:
+                raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
+            total_bytes += len(attachment.data)
+            if total_bytes > self._config.max_total_image_bytes:
+                raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
+            encoded = base64.b64encode(attachment.data).decode("ascii")
+            content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.label}"})
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:{attachment.media_type};base64,{encoded}"},
+                }
+            )
+        content.append({"type": "text", "text": user_text})
+        return [
+            {"role": "system", "content": system_text},
             {"role": "user", "content": content},
         ]
 
@@ -560,12 +684,14 @@ class QwenClient:
 
 def qwen_client_config_from_settings(
     resolved: ResolvedRuntimeSettings,
+    *,
+    base_url: str | None = None,
 ) -> QwenClientConfig:
     """Build the transport contract shared by managed and external deployments."""
 
     vision = resolved.settings.vision
     return QwenClientConfig(
-        base_url=vision.base_url,
+        base_url=vision.base_url if base_url is None else base_url,
         expected_model=vision.model_alias,
         timeout_seconds=vision.request_timeout_seconds,
         max_output_tokens=vision.max_output_tokens,
@@ -593,6 +719,97 @@ def qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> QwenClient:
         project_root=resolved.project_paths.root,
         config=qwen_client_config_from_settings(resolved),
         credential_provider=credential_provider,
+    )
+
+
+ManagedClientContextBuilder = Callable[
+    [QwenClientConfig],
+    AbstractContextManager[QwenClient],
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedQwenClientSession:
+    """One client bound to the exact managed supervisor leased for its endpoint."""
+
+    supervisor: QwenServerSupervisor
+    client: QwenClient
+
+    @property
+    def base_url(self) -> str:
+        return self.supervisor.base_url
+
+
+class ManagedQwenClientPool:
+    """Couple replica selection, owned service lifetime and client endpoint."""
+
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        *,
+        pool: QwenSupervisorPool | None = None,
+        client_context_builder: ManagedClientContextBuilder | None = None,
+    ) -> None:
+        if resolved.settings.vision.deployment_mode != "managed_local":
+            raise ValueError("managed Qwen clients require managed-local deployment")
+        if pool is None:
+            from image_correction.qwen_service import managed_qwen_supervisor_pool
+
+            pool = managed_qwen_supervisor_pool(resolved)
+        self._resolved = resolved
+        self._pool = pool
+        self._client_context_builder = client_context_builder or self._default_client_context
+
+    @property
+    def pool(self) -> QwenSupervisorPool:
+        return self._pool
+
+    def _default_client_context(
+        self,
+        config: QwenClientConfig,
+    ) -> AbstractContextManager[QwenClient]:
+        return QwenClient(
+            project_root=self._resolved.project_paths.root,
+            config=config,
+        )
+
+    @contextmanager
+    def session(self) -> Iterator[ManagedQwenClientSession]:
+        """Yield a client whose URL is derived only from its selected replica."""
+
+        with self._pool.lease() as supervisor:
+            config = qwen_client_config_from_settings(
+                self._resolved,
+                base_url=supervisor.base_url,
+            )
+            with self._client_context_builder(config) as client:
+                yield ManagedQwenClientSession(supervisor=supervisor, client=client)
+
+    @contextmanager
+    def lease(self) -> Iterator[QwenClient]:
+        """Expose the coupled client context expected by Qwen consumers."""
+
+        with self.session() as session:
+            yield session.client
+
+    def stop(self) -> None:
+        """Close the pool after proving that it has no active leases."""
+
+        self._pool.stop()
+
+
+def managed_qwen_client_pool_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    pool: QwenSupervisorPool | None = None,
+    client_context_builder: ManagedClientContextBuilder | None = None,
+) -> ManagedQwenClientPool:
+    """Build a reusable managed client pool without starting a model process."""
+
+    return ManagedQwenClientPool(
+        resolved,
+        pool=pool,
+        client_context_builder=client_context_builder,
     )
 
 

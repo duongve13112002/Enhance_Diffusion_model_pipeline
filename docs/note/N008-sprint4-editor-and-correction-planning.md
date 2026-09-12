@@ -1,12 +1,12 @@
 # N008: Sprint 4 Editor and Correction-Slice Planning
 
-Status: expanded proposal; SDXL service/acquisition approved, Gemini model/call cap pending clarification. Owner: project PM. Created, updated and accessed: 2026-09-12. Supersedes no earlier note.
+Status: implemented baseline with Windows SDXL/Qwen live evidence; Gemini/Linux/multi-GPU live evidence pending. Owner: project PM. Created, updated and accessed: 2026-09-12. Supersedes no earlier note.
 
 ## Question and purpose
 
 How should Sprint 4 deliver materially more product behavior than a single adapter sprint while keeping editor capability claims, free-tier cloud use, 8 GB development limits, concurrency and resource teardown truthful?
 
-This note supports the Sprint 4 proposal for Gemini editing, one real self-hosted local editor, deterministic and visual verification, final result gating and an executable correction flow from a reviewed `AuditPlan`. It does not approve downloads, cloud calls or a local checkpoint.
+This note records the Sprint 4 decisions and subsequent implementation evidence for Gemini editing, one real self-hosted local editor, deterministic and visual verification, final result gating and an executable correction flow from a reviewed `AuditPlan`. User authorization for the exact local snapshot/RTX run and a maximum of six paid Gemini calls is recorded below; authorization never permits agents or shell tools to inspect credential contents.
 
 ## Sources and evidence
 
@@ -21,7 +21,7 @@ This note supports the Sprint 4 proposal for Gemini editing, one real self-hoste
 - The official OpenAI [GPT-5.6 Luna model page](https://developers.openai.com/api/docs/models/gpt-5.6-luna), inspected on 2026-09-12, documents image input, text output and structured outputs through API endpoints. The user subsequently clarified that Sprint 4 should use a Codex Luna subagent as an evaluation-time VLM simulation, not integrate this paid API into the production pipeline.
 - The official [FLUX.2 repository](https://github.com/black-forest-labs/flux2), inspected on 2026-09-12, documents single/multi-reference editing across its variants and identifies FLUX.2 Klein 4B as an Apache-2.0 consumer-GPU candidate around the 8 GB class. It is future backend evidence only; it does not prove native mask semantics or authorize acquisition.
 
-No package was installed, no repository was cloned, no model or wheel was downloaded, no secret was read, and no cloud/GPU inference was run for this planning note.
+The source research itself did not install a package or run inference. Subsequent approved implementation reused the project `.venv`, installed exact editor dependencies, acquired the exact SDXL snapshot under the project root and ran the separately recorded Windows/RTX 5070 live gates. No Gemini call had occurred at the latest update.
 
 ## Findings
 
@@ -36,13 +36,13 @@ No package was installed, no repository was cloned, no model or wheel was downlo
 9. A Luna Codex subagent can inspect generated fixtures and emit V06-shaped audit/verification artifacts during this development session. The application can consume those through a reviewed-plan/replay boundary, but the subagent cannot be packaged as the deployed VLM service or exercised by ordinary CI.
 10. The editor service needs a backend plugin boundary, not a growing union of SDXL/Qwen/FLUX arguments in the orchestrator. Common contracts carry images, roles, support and requested outcomes; adapters own model-specific payloads and expose tested capabilities.
 
-## Proposed baseline and tradeoffs
+## Selected baseline and tradeoffs
 
-- Hosted editor: configurable `gemini-3.1-flash-lite-image` or `gemini-3.1-flash-image` through the official Google GenAI SDK, with no blind retries and synthetic/non-private live fixtures only unless the user explicitly supplies another input. Flash Lite is the provisional cost-oriented default pending clarification.
+- Hosted editor: exact `gemini-3.1-flash-lite-image` through Google GenAI 2.23.0, with no blind retries and synthetic/non-private live fixtures only unless the user explicitly supplies another input. Flash Image is rejected without separate authorization.
 - Managed local editor: the user approved `diffusers/stable-diffusion-xl-1.0-inpainting-0.1` through an exact verified Diffusers API in a transient project-owned service. Start with native-mask inpainting and explicitly reject unsupported reference/global/strict-preservation operations.
 - External local editor: any explicitly configured HTTPS service implementing the same versioned editor request/result/capability contract. A future Qwen Image Edit, FLUX or stable-diffusion.cpp deployment can plug in without changing orchestration, but it receives no capability flags until tested.
 - Verification: deterministic technical checks plus a bounded V06 visual-verification call. Reusing Qwen is advisory rather than independent certification; missing/duplicate requirement results or mandatory uncertainty prevents acceptance.
-- Evaluation-time VLM: run delivered Qwen and one persistent GPT-5.6 Luna Codex subagent against the same detailed fixture matrix. If Qwen fails plan coverage, a labeled Luna artifact may drive the reviewed/replay full-flow test. This keeps downstream testing moving without pretending Luna is a deployed provider.
+- Evaluation-time VLM: Qwen receives every detailed fixture first and may use at most one bounded schema-repair/re-evaluation call. Only a case that remains unanswered, invalid or incomplete against its expectation ledger goes to one persistent GPT-5.6 Luna Codex subagent. A labeled Luna artifact may drive the reviewed/replay full-flow test, keeping downstream testing moving without pretending Luna is a deployed provider or hiding Qwen failures.
 - Orchestration: one bounded edit round from a reviewed frozen plan, including no-op, unsupported, review, provider failure and successful-candidate paths across all initial C01-C14 behavior classes. This is intentionally broader than editor-only M4 but does not make a Luna-assisted run production-autonomous.
 
 The main tradeoff is breadth versus autonomy: this proposal makes the real correction path usable and testable now, while leaving fully autonomous requirement completeness and semantic corpus retrieval for a later dedicated sprint instead of concealing the Qwen quality gap.
@@ -53,17 +53,17 @@ The main tradeoff is breadth versus autonomy: this proposal makes the real corre
 - Confirmed: project-local dependency/model acquisition and bounded RTX 5070 testing are authorized after exact artifact/version/license review, with immediate teardown.
 - Confirmed: the user will provide a paid Gemini key and requires calls to remain deliberately limited.
 - Confirmed: Sprint 4 expands to detailed full-flow evaluation, and a GPT-5.6 Luna Codex subagent may simulate the VLM when Qwen is ineffective. Its artifacts remain explicitly labeled non-production replay evidence.
-- Pending clarification: the earlier sentence names Flash Lite Image but says not to use “Flash Lite” because it is expensive. Current official pricing shows Flash Lite is cheaper. Confirm whether the intended default is Flash Lite instead of Flash Image.
-- Proposed call cap awaiting confirmation: at most six Gemini image-edit calls total, including one instruction-only versus guide A/B pair, with zero automatic retries.
+- Confirmed: `gemini-3.1-flash-lite-image` is the default because it is cheaper than Flash Image. Flash Image requires separate user authorization.
+- Confirmed: at most six Gemini image-edit calls total, including one instruction-only versus guide A/B pair, with zero automatic retries.
 
-## Validation still required
+## Implementation and evidence update
 
-- Installed-source verification of the selected Google GenAI, Diffusers, Torch and image APIs in the shared `.venv`; split the environment only on demonstrated conflict.
-- CPU contract/adversarial coverage for payload bounds, image roles, native-mask polarity, capability rejection, timeouts, cancellation, concurrency, full verification-ID coverage, artifact ownership and replay invalidation.
-- A local live matrix covering empty/full/partial masks, output geometry, leakage outside support, naturalness, source/reference ordering where supported, compatible concurrent work and complete child teardown.
-- A bounded paid Gemini live matrix covering instruction-only versus soft-guide behavior, absent-image/provider-block handling, output geometry, no blind retry and concurrent calls within the approved hard call ceiling.
-- A C01-C14 full-flow matrix that records the exact planner source (`qwen_live`, `luna_agent_simulation` or human-reviewed replay), stops correctly on no-op/review/unsupported cases and runs only the representative editor calls needed for coverage.
-- Windows/Ubuntu CPU CI. Windows RTX 5070 evidence remains separate from later Linux/H200 live validation.
+- Installed-source verification passed in the shared `.venv` for Google GenAI 2.23.0, Diffusers 0.40.0, Accelerate 1.15.0 and Torch 2.14.0+cu130. The exact 18-file SDXL snapshot at revision `115134f363124c53c7d878647567d04daf26e41e` is hash-verified under `models/editors/`.
+- CPU contracts cover bounded image roles, native/soft/no-mask distinctions, capability rejection, timeouts, cancellation, concurrency, verification coverage, artifact ownership, replay invalidation and production composition. The 85% full-suite coverage gate remains active until final QA completes it.
+- The Windows SDXL matrix passed empty/full/partial masks, source canvas, direct batching, two independent service submissions coalesced into one batch and complete child/GPU teardown. Noticeable face changes prevent a product-quality or pixel-exact claim.
+- Qwen-first C01-C14 ran with concurrent calls and stop-on-idle cleanup. Nine outputs were structurally valid, five failed strictly, none covered the full mandatory ledger and only C08 selected the safe route. Luna simulation remains non-production; schema validity alone did not pass semantic review.
+- A bounded Gemini live run still requires a minimum reviewed two-call subset. The same two calls can provide concurrency and instruction-only/soft-guide A/B evidence without spending the six-call ceiling.
+- Windows/Ubuntu CPU CI, hosted Gemini evidence, Linux/H200 live validation and physical multi-GPU validation remain required before the corresponding claims.
 
 ## Index update
 

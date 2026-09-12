@@ -1,0 +1,527 @@
+"""Generic local-editor registry and the real Diffusers SDXL inpainting backend."""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import importlib
+import io
+import math
+import time
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Protocol
+
+from PIL import Image
+
+from .config import SDXL_INPAINT_REVISION
+from .contracts import ImageSize
+from .edit_compiler import compile_edit_instruction
+from .editor_contracts import (
+    CanvasMode,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    RawCandidateProvenance,
+    ReferenceSupport,
+)
+from .paths import resolve_project_path, resolve_project_root
+
+SDXL_BACKEND_ID = "sdxl_inpaint"
+SDXL_MODEL_ID = "sdxl-inpaint-0.1"
+SDXL_RUNTIME_REVISION = "diffusers-0.40.0"
+
+
+class LocalEditorError(RuntimeError):
+    """A bounded backend failure without provider or payload details."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = False
+
+
+@dataclass(frozen=True, slots=True)
+class BackendCompatibilityKey:
+    """Fields that must match before requests may share one native model call."""
+
+    backend_id: str
+    capability_id: str
+    width: int
+    height: int
+    mask_transport: MaskTransport
+    prompt_revision: str
+
+
+@dataclass(frozen=True, slots=True)
+class EditorWorkItem:
+    """One validated request plus its application-owned monotonic deadline."""
+
+    request: EditRequest
+    deadline_monotonic: float | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.request, EditRequest):
+            raise ValueError("editor work item request is invalid")
+        if self.deadline_monotonic is not None and (
+            isinstance(self.deadline_monotonic, bool)
+            or not isinstance(self.deadline_monotonic, (int, float))
+            or not math.isfinite(self.deadline_monotonic)
+        ):
+            raise ValueError("editor work item deadline is invalid")
+
+
+class EditorBackend(Protocol):
+    """Provider-neutral batch interface implemented by model-specific adapters."""
+
+    backend_id: str
+
+    def compatibility_key(self, request: EditRequest) -> Hashable: ...
+
+    def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]: ...
+
+    def unload(self) -> None: ...
+
+
+class EditorBackendRegistry:
+    """Explicit backend registry; unknown or duplicate providers fail closed."""
+
+    def __init__(self) -> None:
+        self._backends: dict[str, EditorBackend] = {}
+
+    def register(self, backend: EditorBackend) -> None:
+        backend_id = getattr(backend, "backend_id", None)
+        if not isinstance(backend_id, str) or not backend_id:
+            raise ValueError("editor backend identity is invalid")
+        if backend_id in self._backends:
+            raise ValueError("editor backend identity is already registered")
+        self._backends[backend_id] = backend
+
+    def resolve(self, backend_id: str) -> EditorBackend:
+        try:
+            return self._backends[backend_id]
+        except KeyError:
+            raise LocalEditorError(
+                "unsupported_backend", "Local editor backend is unavailable."
+            ) from None
+
+    def compatibility_key(self, request: EditRequest) -> Hashable:
+        return self.resolve(request.capabilities.backend_id).compatibility_key(request)
+
+    def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        items = tuple(work_items)
+        if not items:
+            raise ValueError("editor batch must not be empty")
+        backend_ids = {item.request.capabilities.backend_id for item in items}
+        if len(backend_ids) != 1:
+            raise LocalEditorError("incompatible_batch", "Local editor batch is incompatible.")
+        backend = self.resolve(next(iter(backend_ids)))
+        keys = {backend.compatibility_key(item.request) for item in items}
+        if len(keys) != 1:
+            raise LocalEditorError("incompatible_batch", "Local editor batch is incompatible.")
+        results = tuple(backend.edit_batch(items))
+        if len(results) != len(items):
+            raise LocalEditorError(
+                "runtime_failed", "Local editor returned the wrong result count."
+            )
+        return results
+
+    def unload(self) -> None:
+        errors: list[BaseException] = []
+        for backend in self._backends.values():
+            try:
+                backend.unload()
+            except BaseException as error:
+                errors.append(error)
+        if errors:
+            raise LocalEditorError("cleanup_failed", "Local editor cleanup failed.") from errors[0]
+
+
+@dataclass(frozen=True, slots=True)
+class SdxlRawInferenceItem:
+    """Capability-free input used by the shared SDXL inference core."""
+
+    prompt: str
+    source: Image.Image
+    mask: Image.Image
+    seed: int
+
+
+@dataclass(frozen=True, slots=True)
+class SdxlBackendConfig:
+    """Trusted SDXL runtime settings that inference requests cannot override."""
+
+    project_root: Path
+    snapshot_path: Path
+    device: str
+    dtype: str
+    gpu_id: int | None
+    source_min_side: int
+    source_max_side: int
+    source_max_pixels: int
+    source_size_multiple: int
+    inference_steps: int
+    guidance_scale: float
+    strength: float
+    max_output_bytes: int
+    enable_model_cpu_offload: bool
+    enable_vae_tiling: bool
+    enable_vae_slicing: bool
+
+    def __post_init__(self) -> None:
+        root = resolve_project_root(self.project_root)
+        snapshot = resolve_project_path(
+            root,
+            self.snapshot_path,
+            approved_directories={"models"},
+            require_exists=True,
+        )
+        object.__setattr__(self, "project_root", root)
+        object.__setattr__(self, "snapshot_path", snapshot)
+        if self.device not in {"cpu", "cuda"} or self.dtype not in {
+            "float16",
+            "bfloat16",
+            "float32",
+        }:
+            raise ValueError("SDXL device or dtype is invalid")
+        if self.device == "cpu" and (self.gpu_id is not None or self.enable_model_cpu_offload):
+            raise ValueError("CPU SDXL cannot own CUDA offload settings")
+        if self.device == "cuda" and (type(self.gpu_id) is not int or self.gpu_id < 0):
+            raise ValueError("CUDA SDXL requires a non-negative GPU ID")
+        for integer_value in (
+            self.source_min_side,
+            self.source_max_side,
+            self.source_max_pixels,
+            self.source_size_multiple,
+            self.inference_steps,
+        ):
+            if type(integer_value) is not int or integer_value < 1:
+                raise ValueError("SDXL integer settings must be positive")
+        smallest_valid_side = (
+            (self.source_min_side + self.source_size_multiple - 1)
+            // self.source_size_multiple
+            * self.source_size_multiple
+        )
+        if (
+            self.source_min_side > self.source_max_side
+            or smallest_valid_side > self.source_max_side
+            or self.source_max_pixels < smallest_valid_side**2
+            or self.source_max_pixels > 67_108_864
+            or self.source_size_multiple > 128
+            or self.inference_steps > 100
+        ):
+            raise ValueError("SDXL geometry or step count exceeds its bound")
+        for numeric_value in (self.guidance_scale, self.strength):
+            if (
+                isinstance(numeric_value, bool)
+                or not isinstance(numeric_value, (int, float))
+                or not math.isfinite(numeric_value)
+            ):
+                raise ValueError("SDXL numeric settings must be finite")
+        if not 0 < self.strength < 1 or not 0 <= self.guidance_scale <= 30:
+            raise ValueError("SDXL guidance or strength is outside the supported bound")
+        if type(self.max_output_bytes) is not int or not 1 <= self.max_output_bytes <= 64 << 20:
+            raise ValueError("SDXL output byte bound is invalid")
+        if any(
+            type(value) is not bool
+            for value in (
+                self.enable_model_cpu_offload,
+                self.enable_vae_tiling,
+                self.enable_vae_slicing,
+            )
+        ):
+            raise ValueError("SDXL lifecycle settings must be boolean")
+
+
+@dataclass(slots=True)
+class SdxlDiffusersBackend:
+    """One lazy SDXL pipeline; compatible requests execute as one list batch."""
+
+    config: SdxlBackendConfig
+    pipeline_loader: Callable[..., Any] | None = field(default=None, repr=False)
+    torch_loader: Callable[[], ModuleType] = field(
+        default=lambda: importlib.import_module("torch"), repr=False
+    )
+    backend_id: str = field(default=SDXL_BACKEND_ID, init=False)
+    _pipeline: Any | None = field(default=None, init=False, repr=False)
+    _torch: ModuleType | None = field(default=None, init=False, repr=False)
+
+    @property
+    def loaded(self) -> bool:
+        return self._pipeline is not None
+
+    def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
+        self._validate_request(request)
+        return BackendCompatibilityKey(
+            backend_id=self.backend_id,
+            capability_id=request.capabilities.capability_id,
+            width=request.source.descriptor.size.width,
+            height=request.source.descriptor.size.height,
+            mask_transport=request.selected_mask_transport,
+            prompt_revision=request.prompt_revision,
+        )
+
+    def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        items = tuple(work_items)
+        if not items:
+            raise LocalEditorError("invalid_request", "SDXL edit batch is empty.")
+        keys = {self.compatibility_key(item.request) for item in items}
+        if len(keys) != 1:
+            raise LocalEditorError("incompatible_batch", "SDXL edit batch is incompatible.")
+        sources: list[Image.Image] = []
+        masks: list[Image.Image] = []
+        prompts: list[str] = []
+        now = time.monotonic()
+        for item in items:
+            if item.deadline_monotonic is not None and item.deadline_monotonic <= now:
+                raise LocalEditorError("deadline_exceeded", "SDXL edit batch expired.")
+            request = item.request
+            source, mask = self._decode_inputs(request)
+            sources.append(source)
+            masks.append(mask)
+            prompts.append(compile_edit_instruction(request).text)
+        raw_items = tuple(
+            SdxlRawInferenceItem(
+                prompt=prompt,
+                source=source,
+                mask=mask,
+                seed=_request_seed(item.request),
+            )
+            for item, prompt, source, mask in zip(items, prompts, sources, masks, strict=True)
+        )
+        images = self.infer_raw_batch(raw_items)
+        return tuple(
+            self._result(item.request, image) for item, image in zip(items, images, strict=True)
+        )
+
+    def infer_raw_batch(self, raw_items: Sequence[SdxlRawInferenceItem]) -> tuple[Image.Image, ...]:
+        """Execute one native list call without requiring capability claims.
+
+        This is the common inference boundary used by both normal requests and
+        pre-capability live qualification. Callers remain responsible for
+        retaining raw outputs and attaching any higher-level contract identity.
+        """
+
+        items = tuple(raw_items)
+        if not items:
+            raise LocalEditorError("invalid_request", "SDXL raw batch is empty.")
+        first_size = items[0].source.size
+        for item in items:
+            if (
+                not item.prompt
+                or len(item.prompt) > 16_384
+                or type(item.seed) is not int
+                or not 0 <= item.seed <= 0x7FFF_FFFF_FFFF_FFFF
+                or item.source.mode != "RGB"
+                or item.mask.mode != "L"
+                or item.source.size != first_size
+                or item.mask.size != first_size
+                or set(item.mask.get_flattened_data()) - {0, 255}
+            ):
+                raise LocalEditorError("invalid_image", "SDXL raw batch input is invalid.")
+        width, height = first_size
+        if (
+            min(width, height) < self.config.source_min_side
+            or max(width, height) > self.config.source_max_side
+            or width * height > self.config.source_max_pixels
+            or width % self.config.source_size_multiple != 0
+            or height % self.config.source_size_multiple != 0
+        ):
+            raise LocalEditorError("invalid_image", "SDXL raw batch geometry is invalid.")
+        pipeline, torch = self._load()
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(item.seed)
+            for item in items
+        ]
+        try:
+            output = pipeline(
+                prompt=[item.prompt for item in items],
+                image=[item.source for item in items],
+                mask_image=[item.mask for item in items],
+                height=height,
+                width=width,
+                strength=self.config.strength,
+                num_inference_steps=self.config.inference_steps,
+                guidance_scale=self.config.guidance_scale,
+                generator=generators,
+                num_images_per_prompt=1,
+                output_type="pil",
+                return_dict=True,
+            )
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+            raise LocalEditorError(code, "SDXL inference failed.") from error
+        images = getattr(output, "images", None)
+        if not isinstance(images, list) or len(images) != len(items):
+            raise LocalEditorError("runtime_failed", "SDXL returned an invalid image batch.")
+        if any(not isinstance(image, Image.Image) or image.size != first_size for image in images):
+            raise LocalEditorError("invalid_output", "SDXL returned invalid image geometry.")
+        return tuple(images)
+
+    def unload(self) -> None:
+        self._pipeline = None
+        gc.collect()
+        if self._torch is not None:
+            cuda = getattr(self._torch, "cuda", None)
+            if cuda is not None and callable(getattr(cuda, "empty_cache", None)):
+                cuda.empty_cache()
+        self._torch = None
+
+    def _load(self) -> tuple[Any, ModuleType]:
+        if self._pipeline is not None and self._torch is not None:
+            return self._pipeline, self._torch
+        try:
+            torch = self.torch_loader()
+            dtype = getattr(torch, self.config.dtype)
+            loader = self.pipeline_loader
+            if loader is None:
+                diffusers = importlib.import_module("diffusers")
+                if getattr(diffusers, "__version__", None) != "0.40.0":
+                    raise RuntimeError("unapproved Diffusers version")
+                loader = diffusers.AutoPipelineForInpainting.from_pretrained
+            pipeline = loader(
+                self.config.snapshot_path,
+                variant="fp16",
+                torch_dtype=dtype,
+                local_files_only=True,
+                use_safetensors=True,
+            )
+            if self.config.enable_model_cpu_offload:
+                pipeline.enable_model_cpu_offload(gpu_id=self.config.gpu_id, device="cuda")
+            else:
+                pipeline.to(self._generator_device())
+            vae = pipeline.vae
+            if self.config.enable_vae_tiling:
+                vae.enable_tiling()
+            if self.config.enable_vae_slicing:
+                vae.enable_slicing()
+            self._pipeline = pipeline
+            self._torch = torch
+            return pipeline, torch
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            self.unload()
+            raise LocalEditorError("setup_required", "SDXL runtime setup failed.") from error
+
+    def _generator_device(self) -> str:
+        if self.config.device == "cuda":
+            return f"cuda:{self.config.gpu_id}"
+        return "cpu"
+
+    def _validate_request(self, request: EditRequest) -> None:
+        capabilities = request.capabilities
+        if (
+            capabilities.backend_id != self.backend_id
+            or capabilities.provider_id != "diffusers"
+            or capabilities.model_id != SDXL_MODEL_ID
+            or capabilities.model_revision != SDXL_INPAINT_REVISION
+            or capabilities.runtime_revision != SDXL_RUNTIME_REVISION
+            or capabilities.mask_transport is not MaskTransport.NATIVE_MASK
+            or capabilities.reference_support is not ReferenceSupport.NONE
+            or request.selected_mask_transport is not MaskTransport.NATIVE_MASK
+            or request.native_mask is None
+            or request.native_mask.image.descriptor.media_type is not ImageMediaType.PNG
+            or request.references
+            or request.canvas.mode is not CanvasMode.SOURCE_SIZE
+        ):
+            raise LocalEditorError("unsupported", "SDXL request exceeds backend capabilities.")
+        size = request.source.descriptor.size
+        if (
+            min(size.width, size.height) < self.config.source_min_side
+            or max(size.width, size.height) > self.config.source_max_side
+            or size.width * size.height > self.config.source_max_pixels
+            or size.width % self.config.source_size_multiple != 0
+            or size.height % self.config.source_size_multiple != 0
+            or request.native_mask.image.descriptor.size != size
+        ):
+            raise LocalEditorError("invalid_image", "SDXL source and mask geometry is invalid.")
+
+    def _decode_inputs(self, request: EditRequest) -> tuple[Image.Image, Image.Image]:
+        assert request.native_mask is not None
+        try:
+            source = _decode_image(request.source, "RGB")
+            mask = _decode_image(request.native_mask.image, "L")
+        except (OSError, ValueError) as error:
+            raise LocalEditorError(
+                "invalid_image", "SDXL source or mask could not be decoded."
+            ) from error
+        expected = (
+            request.source.descriptor.size.width,
+            request.source.descriptor.size.height,
+        )
+        if source.size != expected or mask.size != expected:
+            raise LocalEditorError("invalid_image", "SDXL source and mask geometry is invalid.")
+        if set(mask.get_flattened_data()) - {0, 255}:
+            raise LocalEditorError("invalid_mask", "SDXL native mask must be binary.")
+        return source, mask
+
+    def _result(self, request: EditRequest, image: object) -> EditorResult:
+        if not isinstance(image, Image.Image) or image.size != (
+            request.source.descriptor.size.width,
+            request.source.descriptor.size.height,
+        ):
+            raise LocalEditorError("invalid_output", "SDXL returned invalid image geometry.")
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", optimize=False)
+        data = buffer.getvalue()
+        if not 0 < len(data) <= self.config.max_output_bytes:
+            raise LocalEditorError("output_too_large", "SDXL output exceeded its byte bound.")
+        digest = hashlib.sha256(data).hexdigest()
+        suffix = hashlib.sha256(f"{request.request_id}:{digest}".encode()).hexdigest()[:24]
+        image_id = f"candidate-{suffix}"
+        payload = ImagePayload(
+            descriptor=ImageDescriptor(
+                image_id=image_id,
+                role=ImageRole.CANDIDATE,
+                sha256=digest,
+                media_type=ImageMediaType.PNG,
+                size=ImageSize(width=image.width, height=image.height),
+                byte_count=len(data),
+            ),
+            data=data,
+        )
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=payload,
+            provenance=RawCandidateProvenance(
+                provenance_id=f"provenance-{suffix}",
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                raw_candidate_image_id=image_id,
+                raw_candidate_sha256=digest,
+                raw_candidate_byte_count=len(data),
+                raw_candidate_retained=True,
+                client_postprocessing="none",
+            ),
+        )
+
+
+def _decode_image(payload: ImagePayload, mode: str) -> Image.Image:
+    with Image.open(io.BytesIO(payload.data)) as loaded:
+        loaded.load()
+        if loaded.size != (payload.descriptor.size.width, payload.descriptor.size.height):
+            raise ValueError("decoded image geometry does not match its descriptor")
+        if mode == "L" and loaded.mode not in {"1", "L", "RGB"}:
+            raise ValueError("native mask mode is ambiguous")
+        return loaded.convert(mode)
+
+
+def _request_seed(request: EditRequest) -> int:
+    instruction = compile_edit_instruction(request)
+    material = f"{request.request_id}:{request.plan_sha256}:{instruction.sha256}".encode()
+    return int.from_bytes(hashlib.sha256(material).digest()[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF
+
+
+def _is_out_of_memory(error: BaseException, torch: ModuleType) -> bool:
+    out_of_memory = getattr(getattr(torch, "cuda", None), "OutOfMemoryError", ())
+    return isinstance(error, out_of_memory) or "out of memory" in str(error).casefold()

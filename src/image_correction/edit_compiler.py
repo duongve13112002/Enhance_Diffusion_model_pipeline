@@ -1,0 +1,277 @@
+"""Deterministic EDIT_INSTRUCTION_V06 compilation from validated editor records."""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from enum import StrEnum
+
+from image_correction.editor_contracts import (
+    EditRequest,
+    ImageDescriptor,
+    MaskTransport,
+    RequirementDisposition,
+)
+
+EDIT_INSTRUCTION_V06 = """TASK
+Edit the supplied SOURCE image to satisfy the requirements below. Modify
+the current image rather than replacing it with an unrelated scene.
+
+REQUIRED OUTCOMES
+{{REQUIRED_OUTCOMES_TEXT}}
+
+SPECIFIC CHANGES
+{{VALIDATED_EDITS_TEXT}}
+
+CONTENT TO PRESERVE
+{{PRESERVE_CONTENT_TEXT}}
+
+IMAGE ROLES
+SOURCE defines the current scene, camera view and content to preserve.
+{{REFERENCE_ROLES_TEXT}}
+{{REGION_GUIDE_ROLES_TEXT}}
+
+REFERENCE USE
+Use only the designated features of each reference. Regenerate the relevant
+content according to SOURCE's viewpoint, surface curvature, occlusion and
+lighting. Do not transfer reference faces, background, pose or camera angle
+unless explicitly requested. Never render guide borders, labels or mask
+colors into the result.
+
+PERMITTED CHANGE SUPPORT
+{{ALLOWED_CHANGE_SUPPORT_TEXT}}
+Do not change unrelated content. Where geometry must change, preserve the
+specified content properties rather than forcing the new shape into the
+old pose.
+
+OUTPUT
+Return the edited image through the backend's image-output mechanism.
+Do not produce a contact sheet, before/after panel or mask instead of the
+result. Honor the requested size/aspect settings that the backend supports;
+do not change composition unnecessarily."""
+
+GEMINI_GUIDE_APPENDIX_V06 = (
+    "REGION_GUIDE is a spatial guide, not target image content. It uses the same\n"
+    "coordinate space as SOURCE. Light areas indicate proposed change support;\n"
+    "dark areas identify content intended to remain unchanged. The instructions\n"
+    "bind each change to its relevant region IDs.\n\n"
+    "Use this guide to understand location. Do not draw its black/white colors,\n"
+    "borders, labels or mask shapes into the final image. Generate new content\n"
+    "in SOURCE's scene rather than reproducing the guide."
+)
+
+LOCAL_NATIVE_MASK_APPENDIX_V06 = (
+    "The source image is the image to edit. A binary mask is supplied through the\n"
+    "backend's native-mask field after conversion by the adapter to its verified\n"
+    "convention. The instructions above bind content changes to those regions.\n"
+    "Regenerate the requested content in source context and preserve protected\n"
+    "content as required."
+)
+
+
+class EditorAppendixId(StrEnum):
+    NONE = "none"
+    GEMINI_GUIDE_APPENDIX_V06 = "GEMINI_GUIDE_APPENDIX_V06"
+    LOCAL_NATIVE_MASK_APPENDIX_V06 = "LOCAL_NATIVE_MASK_APPENDIX_V06"
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledImageManifestEntry:
+    """Ordered image identity used by an adapter after instruction compilation."""
+
+    order: int
+    label: str
+    descriptor: ImageDescriptor
+
+
+@dataclass(frozen=True, slots=True)
+class CompiledEditorInstruction:
+    """Bounded deterministic text and its ordered transport manifest."""
+
+    prompt_id: str
+    revision: str
+    appendix_id: EditorAppendixId
+    text: str
+    template_sha256: str
+    sha256: str
+    utf8_bytes: int
+    images: tuple[CompiledImageManifestEntry, ...]
+
+
+def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
+    """Compile one validated plan without inference, normalization or new edits."""
+
+    values = {
+        "REQUIRED_OUTCOMES_TEXT": _render_requirements(request),
+        "VALIDATED_EDITS_TEXT": _render_edits(request),
+        "PRESERVE_CONTENT_TEXT": _render_preservation(request),
+        "REFERENCE_ROLES_TEXT": _render_references(request),
+        "REGION_GUIDE_ROLES_TEXT": _render_region_guide_role(request),
+        "ALLOWED_CHANGE_SUPPORT_TEXT": _render_regions(request),
+    }
+    text = EDIT_INSTRUCTION_V06
+    for variable, value in values.items():
+        marker = "{{" + variable + "}}"
+        if text.count(marker) != 1:
+            raise ValueError("editor template variable set is invalid")
+        text = text.replace(marker, value)
+    if "{{" in text or "}}" in text:
+        raise ValueError("editor template contains an unresolved variable")
+
+    appendix_id, appendix_text = _select_appendix(request.selected_mask_transport)
+    if appendix_text:
+        text = f"{text}\n\n{appendix_text}"
+    encoded = text.encode("utf-8")
+    template_source = (
+        f"{EDIT_INSTRUCTION_V06}\n\n{appendix_text}" if appendix_text else EDIT_INSTRUCTION_V06
+    )
+    template_bytes = template_source.encode("utf-8")
+    if len(encoded) > 262_144:
+        raise ValueError("compiled editor instruction exceeds its UTF-8 bound")
+    return CompiledEditorInstruction(
+        prompt_id="EDIT_INSTRUCTION_V06",
+        revision=request.prompt_revision,
+        appendix_id=appendix_id,
+        text=text,
+        template_sha256=hashlib.sha256(template_bytes).hexdigest(),
+        sha256=hashlib.sha256(encoded).hexdigest(),
+        utf8_bytes=len(encoded),
+        images=_ordered_images(request),
+    )
+
+
+def _render_requirements(request: EditRequest) -> str:
+    lines = []
+    for item in request.requirements:
+        authority = "mandatory" if item.mandatory else "optional"
+        lines.append(
+            f"- [{item.requirement_id}] ({item.disposition.value}, {authority}) {item.text}"
+        )
+    return "\n".join(lines)
+
+
+def _render_edits(request: EditRequest) -> str:
+    blocks = []
+    for edit in request.edits:
+        references = ", ".join(edit.reference_ids) if edit.reference_ids else "none"
+        blocks.append(
+            "\n".join(
+                (
+                    f"EDIT:{edit.edit_id}",
+                    f"Requirements: {', '.join(edit.requirement_ids)}.",
+                    f"Regions: {', '.join(edit.region_ids)}.",
+                    f"References: {references}.",
+                    f"Preserve: {', '.join(edit.preservation_ids)}.",
+                    f"Change: {edit.change_instruction}",
+                )
+            )
+        )
+    return "\n\n".join(blocks)
+
+
+def _render_preservation(request: EditRequest) -> str:
+    lines = []
+    for requirement in request.requirements:
+        if requirement.disposition is RequirementDisposition.PROTECT:
+            lines.append(f"- Requirement [{requirement.requirement_id}]: {requirement.text}")
+    for item in request.preservation:
+        authority = "mandatory" if item.mandatory else "optional"
+        lines.append(f"- [{item.preservation_id}] ({authority}) {item.text}")
+    return "\n".join(lines)
+
+
+def _render_references(request: EditRequest) -> str:
+    if not request.references:
+        return "No REFERENCE images are supplied."
+    blocks = []
+    for reference in request.references:
+        allowed = ", ".join(reference.allowed_transfers) or "none"
+        regions = ", ".join(reference.region_ids) or "none"
+        blocks.append(
+            "\n".join(
+                (
+                    f"REFERENCE:{reference.reference_id}",
+                    f"Role: {reference.role.value}. {reference.role_description}",
+                    "Applies to: "
+                    f"edits {', '.join(reference.edit_ids)}; "
+                    f"requirements {', '.join(reference.requirement_ids)}; regions {regions}.",
+                    f"Transfer: only {allowed}.",
+                    f"Do not transfer: {', '.join(reference.do_not_transfer)}.",
+                )
+            )
+        )
+    return "\n\n".join(blocks)
+
+
+def _render_region_guide_role(request: EditRequest) -> str:
+    if request.region_guide is None:
+        return "No REGION_GUIDE image is supplied."
+    guide = request.region_guide
+    return "\n".join(
+        (
+            f"REGION_GUIDE:{guide.image.descriptor.image_id}",
+            f"Applies to: edits {', '.join(guide.edit_ids)}; "
+            f"regions {', '.join(guide.region_ids)}.",
+            "Role: spatial support only; it is not target image content.",
+        )
+    )
+
+
+def _render_regions(request: EditRequest) -> str:
+    blocks = []
+    for region in request.regions:
+        blocks.append(
+            "\n".join(
+                (
+                    f"REGION:{region.region_id}",
+                    f"Support: {region.support_kind.value}.",
+                    f"Applies to: edits {', '.join(region.edit_ids)}; "
+                    f"requirements {', '.join(region.requirement_ids)}.",
+                    f"Scope: {region.description}",
+                )
+            )
+        )
+    return "\n\n".join(blocks)
+
+
+def _select_appendix(mask_transport: MaskTransport) -> tuple[EditorAppendixId, str]:
+    if mask_transport is MaskTransport.VISUAL_HINT:
+        return EditorAppendixId.GEMINI_GUIDE_APPENDIX_V06, GEMINI_GUIDE_APPENDIX_V06
+    if mask_transport is MaskTransport.NATIVE_MASK:
+        return EditorAppendixId.LOCAL_NATIVE_MASK_APPENDIX_V06, LOCAL_NATIVE_MASK_APPENDIX_V06
+    return EditorAppendixId.NONE, ""
+
+
+def _ordered_images(request: EditRequest) -> tuple[CompiledImageManifestEntry, ...]:
+    entries = [
+        CompiledImageManifestEntry(
+            order=0,
+            label="SOURCE",
+            descriptor=request.source.descriptor,
+        )
+    ]
+    for reference in request.references:
+        entries.append(
+            CompiledImageManifestEntry(
+                order=len(entries),
+                label=f"REFERENCE:{reference.reference_id}",
+                descriptor=reference.image.descriptor,
+            )
+        )
+    if request.region_guide is not None:
+        entries.append(
+            CompiledImageManifestEntry(
+                order=len(entries),
+                label="REGION_GUIDE",
+                descriptor=request.region_guide.image.descriptor,
+            )
+        )
+    if request.native_mask is not None:
+        entries.append(
+            CompiledImageManifestEntry(
+                order=len(entries),
+                label="NATIVE_MASK",
+                descriptor=request.native_mask.image.descriptor,
+            )
+        )
+    return tuple(entries)

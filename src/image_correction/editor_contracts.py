@@ -1,0 +1,721 @@
+"""Provider-neutral contracts for one bounded image-edit operation."""
+
+from __future__ import annotations
+
+import hashlib
+from enum import StrEnum
+from typing import Annotated, Literal, Self
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictBytes,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.references import ReferenceRole
+
+EDITOR_SCHEMA_VERSION: Literal["0.1"] = "0.1"
+EDITOR_PROMPT_REVISION: Literal["V06"] = "V06"
+
+MAX_SOURCE_IMAGE_BYTES = 64 * 1024 * 1024
+MAX_REFERENCE_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_GUIDE_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_MASK_IMAGE_BYTES = 32 * 1024 * 1024
+MAX_CANDIDATE_IMAGE_BYTES = 64 * 1024 * 1024
+MAX_BINDINGS = 512
+MAX_REFERENCES = 64
+MAX_TEXT = 4_096
+
+
+class EditorContractModel(BaseModel):
+    """Base for immutable editor records that reject undocumented fields."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class ImageRole(StrEnum):
+    SOURCE = "source"
+    REFERENCE = "reference"
+    REGION_GUIDE = "region_guide"
+    NATIVE_MASK = "native_mask"
+    CANDIDATE = "candidate"
+
+
+class ImageMediaType(StrEnum):
+    PNG = "image/png"
+    JPEG = "image/jpeg"
+    WEBP = "image/webp"
+
+
+_ROLE_BYTE_LIMITS: dict[ImageRole, int] = {
+    ImageRole.SOURCE: MAX_SOURCE_IMAGE_BYTES,
+    ImageRole.REFERENCE: MAX_REFERENCE_IMAGE_BYTES,
+    ImageRole.REGION_GUIDE: MAX_GUIDE_IMAGE_BYTES,
+    ImageRole.NATIVE_MASK: MAX_MASK_IMAGE_BYTES,
+    ImageRole.CANDIDATE: MAX_CANDIDATE_IMAGE_BYTES,
+}
+
+
+class ImageDescriptor(EditorContractModel):
+    """Transport-independent identity and geometry for bounded image bytes."""
+
+    image_id: RegistryId
+    role: ImageRole
+    sha256: Sha256Digest
+    media_type: ImageMediaType
+    size: ImageSize
+    byte_count: StrictInt = Field(ge=1, le=MAX_SOURCE_IMAGE_BYTES)
+
+    @model_validator(mode="after")
+    def enforce_role_bound(self) -> Self:
+        if self.size.width > 32_768 or self.size.height > 32_768:
+            raise ValueError("image dimensions exceed the editor bound")
+        if self.byte_count > _ROLE_BYTE_LIMITS[self.role]:
+            raise ValueError(f"{self.role.value} bytes exceed the role-specific bound")
+        return self
+
+
+class ImagePayload(EditorContractModel):
+    """Validated image bytes with no path, URL, device or credential fields."""
+
+    descriptor: ImageDescriptor
+    data: StrictBytes = Field(repr=False)
+
+    @model_validator(mode="after")
+    def bind_bytes_to_descriptor(self) -> Self:
+        if not self.data:
+            raise ValueError("image payload must not be empty")
+        if len(self.data) != self.descriptor.byte_count:
+            raise ValueError("image byte count does not match its descriptor")
+        if hashlib.sha256(self.data).hexdigest() != self.descriptor.sha256:
+            raise ValueError("image bytes do not match their descriptor hash")
+        return self
+
+
+class RequirementDisposition(StrEnum):
+    REPAIR = "repair"
+    PROTECT = "protect"
+
+
+class RequirementBinding(EditorContractModel):
+    """One frozen requirement retained through compilation and verification."""
+
+    requirement_id: RegistryId
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    disposition: RequirementDisposition
+    mandatory: StrictBool
+
+    @field_validator("text")
+    @classmethod
+    def text_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("requirement text must not be blank")
+        return value
+
+
+class PreservationBinding(EditorContractModel):
+    """Stable application-owned preservation item."""
+
+    preservation_id: RegistryId
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    mandatory: StrictBool
+
+    @field_validator("text")
+    @classmethod
+    def text_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("preservation text must not be blank")
+        return value
+
+
+class RegionSupportKind(StrEnum):
+    VISIBLE = "visible"
+    HOST_SUBREGION = "host_subregion"
+    PLACEMENT = "placement"
+    GLOBAL = "global"
+
+
+class RegionBinding(EditorContractModel):
+    """One approved edit-support region and its stable plan assignments."""
+
+    region_id: RegistryId
+    support_kind: RegionSupportKind
+    requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    edit_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    source_sha256: Sha256Digest
+    description: str = Field(min_length=1, max_length=MAX_TEXT)
+
+    @field_validator("requirement_ids", "edit_ids")
+    @classmethod
+    def identifiers_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("region assignments must be unique")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def description_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("region description must not be blank")
+        return value
+
+
+class EditorReferenceBinding(EditorContractModel):
+    """Ordered reference bytes plus explicit, default-deny transfer scope."""
+
+    reference_id: RegistryId
+    image: ImagePayload
+    role: ReferenceRole
+    role_description: str = Field(min_length=1, max_length=MAX_TEXT)
+    requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    edit_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    region_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_BINDINGS)] = ()
+    allowed_transfers: Annotated[tuple[str, ...], Field(max_length=128)] = ()
+    do_not_transfer: Annotated[tuple[str, ...], Field(min_length=1, max_length=128)]
+
+    @field_validator(
+        "requirement_ids",
+        "edit_ids",
+        "region_ids",
+        "allowed_transfers",
+        "do_not_transfer",
+    )
+    @classmethod
+    def entries_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("reference assignments and transfer entries must be unique")
+        return value
+
+    @field_validator("role_description")
+    @classmethod
+    def description_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("reference role description must not be blank")
+        return value
+
+    @field_validator("allowed_transfers", "do_not_transfer")
+    @classmethod
+    def transfer_entries_are_explicit(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() or item == "*" or len(item) > 256 for item in value):
+            raise ValueError("reference transfer entries must be explicit bounded text")
+        return value
+
+    @model_validator(mode="after")
+    def validate_reference_role_and_transfer_scope(self) -> Self:
+        if self.image.descriptor.role is not ImageRole.REFERENCE:
+            raise ValueError("reference binding requires reference-role image bytes")
+        if self.role is ReferenceRole.VERIFICATION_ONLY:
+            raise ValueError("verification-only references cannot be sent to an editor")
+        overlap = set(self.allowed_transfers) & set(self.do_not_transfer)
+        if overlap:
+            raise ValueError("a reference property cannot be both allowed and prohibited")
+        return self
+
+
+class EditBinding(EditorContractModel):
+    """One validated edit; this record cannot ask an editor to discover a new plan."""
+
+    edit_id: RegistryId
+    requirement_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    region_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    reference_ids: Annotated[tuple[RegistryId, ...], Field(max_length=MAX_REFERENCES)] = ()
+    preservation_ids: Annotated[
+        tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)
+    ]
+    change_instruction: str = Field(min_length=1, max_length=MAX_TEXT)
+
+    @field_validator("requirement_ids", "region_ids", "reference_ids", "preservation_ids")
+    @classmethod
+    def identifiers_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("edit assignments must be unique")
+        return value
+
+    @field_validator("change_instruction")
+    @classmethod
+    def instruction_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("change instruction must not be blank")
+        return value
+
+
+class RegionGuideBinding(EditorContractModel):
+    image: ImagePayload
+    region_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    edit_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+
+    @field_validator("region_ids", "edit_ids")
+    @classmethod
+    def identifiers_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("guide assignments must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def require_guide_role(self) -> Self:
+        if self.image.descriptor.role is not ImageRole.REGION_GUIDE:
+            raise ValueError("region guide binding requires region-guide image bytes")
+        return self
+
+
+class NativeMaskBinding(EditorContractModel):
+    image: ImagePayload
+    region_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    edit_ids: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+
+    @field_validator("region_ids", "edit_ids")
+    @classmethod
+    def identifiers_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("mask assignments must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def require_mask_role(self) -> Self:
+        if self.image.descriptor.role is not ImageRole.NATIVE_MASK:
+            raise ValueError("native mask binding requires native-mask image bytes")
+        return self
+
+
+class MaskTransport(StrEnum):
+    NONE = "none"
+    VISUAL_HINT = "visual_hint"
+    NATIVE_MASK = "native_mask"
+
+
+class ReferenceSupport(StrEnum):
+    NONE = "none"
+    SINGLE = "single"
+    MULTIPLE = "multiple"
+
+
+class CanvasMode(StrEnum):
+    SOURCE_SIZE = "source_size"
+    EXPLICIT_SIZE = "explicit_size"
+    FIXED_SIZE = "fixed_size"
+
+
+class CancellationSupport(StrEnum):
+    NONE = "none"
+    BEST_EFFORT = "best_effort"
+    CONFIRMED = "confirmed"
+
+
+class IdempotencySupport(StrEnum):
+    NONE = "none"
+    REQUEST_DEDUPLICATION = "request_deduplication"
+    PROVIDER_KEY = "provider_key"
+
+
+class ConcurrencyMode(StrEnum):
+    CAPACITY_ONE = "capacity_one"
+    REQUEST_OVERLAP = "request_overlap"
+    MICRO_BATCH = "micro_batch"
+    PARALLEL_WORKERS = "parallel_workers"
+    CAPACITY_REJECTION = "capacity_rejection"
+
+
+class CapabilityEvidenceBinding(EditorContractModel):
+    """Hash-addressed evidence bound to the exact advertised runtime identity."""
+
+    evidence_id: RegistryId
+    report_sha256: Sha256Digest
+    backend_id: RegistryId
+    model_revision: RegistryId
+    runtime_revision: RegistryId
+
+
+class MaskExecutionEvidence(EditorContractModel):
+    binding: CapabilityEvidenceBinding
+    convention: str = Field(min_length=1, max_length=512)
+    empty_full_partial_tested: StrictBool
+    source_canvas_tested: StrictBool
+
+    @model_validator(mode="after")
+    def require_complete_mask_evidence(self) -> Self:
+        if not self.empty_full_partial_tested or not self.source_canvas_tested:
+            raise ValueError("mask evidence requires source-canvas empty/full/partial tests")
+        return self
+
+
+class PixelExactEvidence(EditorContractModel):
+    binding: CapabilityEvidenceBinding
+    strict_preservation_tested: StrictBool
+    source_pixel_reinsertion_used: StrictBool
+
+    @model_validator(mode="after")
+    def require_strict_non_reinsertion_evidence(self) -> Self:
+        if not self.strict_preservation_tested or self.source_pixel_reinsertion_used:
+            raise ValueError("pixel-exact evidence requires a strict test without reinsertion")
+        return self
+
+
+class ConcurrencyEvidence(EditorContractModel):
+    binding: CapabilityEvidenceBinding
+    mode: Literal[
+        ConcurrencyMode.REQUEST_OVERLAP,
+        ConcurrencyMode.MICRO_BATCH,
+        ConcurrencyMode.PARALLEL_WORKERS,
+        ConcurrencyMode.CAPACITY_REJECTION,
+    ]
+    observed_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+
+
+class EditorCapabilities(EditorContractModel):
+    """Truthful backend capability discovery, independent of vendor arguments."""
+
+    schema_version: Literal["0.1"] = EDITOR_SCHEMA_VERSION
+    capability_id: RegistryId
+    backend_id: RegistryId
+    provider_id: RegistryId
+    model_id: RegistryId
+    model_revision: RegistryId
+    runtime_revision: RegistryId
+    mask_transport: MaskTransport
+    reference_support: ReferenceSupport
+    max_reference_images: StrictInt = Field(ge=0, le=MAX_REFERENCES)
+    canvas_modes: frozenset[CanvasMode] = Field(min_length=1)
+    cancellation: CancellationSupport
+    idempotency: IdempotencySupport
+    concurrency_mode: ConcurrencyMode
+    max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
+    raw_candidate_output: StrictBool
+    mask_execution_evidence: MaskExecutionEvidence | None = None
+    pixel_exact_evidence: PixelExactEvidence | None = None
+    concurrency_evidence: ConcurrencyEvidence | None = None
+
+    @model_validator(mode="after")
+    def capabilities_are_evidence_bound(self) -> Self:
+        if not self.raw_candidate_output:
+            raise ValueError("editor capability must expose its raw candidate")
+        if self.reference_support is ReferenceSupport.NONE and self.max_reference_images != 0:
+            raise ValueError("reference_support=none requires a zero reference limit")
+        if self.reference_support is ReferenceSupport.SINGLE and self.max_reference_images != 1:
+            raise ValueError("reference_support=single requires a one-reference limit")
+        if self.reference_support is ReferenceSupport.MULTIPLE and self.max_reference_images < 2:
+            raise ValueError("reference_support=multiple requires at least two references")
+
+        if self.mask_transport is MaskTransport.NATIVE_MASK:
+            if self.mask_execution_evidence is None:
+                raise ValueError("native-mask capability requires execution evidence")
+        elif self.mask_execution_evidence is not None:
+            raise ValueError("mask execution evidence is valid only for native-mask capability")
+
+        evidence_items = (
+            self.mask_execution_evidence.binding if self.mask_execution_evidence else None,
+            self.pixel_exact_evidence.binding if self.pixel_exact_evidence else None,
+            self.concurrency_evidence.binding if self.concurrency_evidence else None,
+        )
+        for evidence in evidence_items:
+            if evidence is not None and (
+                evidence.backend_id != self.backend_id
+                or evidence.model_revision != self.model_revision
+                or evidence.runtime_revision != self.runtime_revision
+            ):
+                raise ValueError("capability evidence belongs to a different runtime identity")
+
+        if self.concurrency_mode is not ConcurrencyMode.CAPACITY_ONE:
+            if self.concurrency_evidence is None:
+                raise ValueError("concurrency behavior requires measured evidence")
+            if (
+                self.concurrency_mode is not ConcurrencyMode.CAPACITY_REJECTION
+                and self.concurrency_evidence.observed_concurrent_requests
+                < self.max_concurrent_requests
+            ):
+                raise ValueError("advertised concurrency exceeds measured evidence")
+            if self.concurrency_evidence.mode is not self.concurrency_mode:
+                raise ValueError("concurrency mode does not match its evidence")
+        elif self.max_concurrent_requests != 1 or self.concurrency_evidence is not None:
+            raise ValueError("capacity_one requires capacity one and no concurrency evidence")
+        return self
+
+    @property
+    def supports_pixel_exact(self) -> bool:
+        """Return strict support only when dedicated same-runtime evidence exists."""
+
+        return self.pixel_exact_evidence is not None
+
+
+class CanvasRequest(EditorContractModel):
+    mode: CanvasMode
+    size: ImageSize | None = None
+
+    @model_validator(mode="after")
+    def size_matches_mode(self) -> Self:
+        if self.mode is CanvasMode.EXPLICIT_SIZE and self.size is None:
+            raise ValueError("explicit-size canvas requires dimensions")
+        if self.mode is not CanvasMode.EXPLICIT_SIZE and self.size is not None:
+            raise ValueError("only explicit-size canvas accepts dimensions")
+        return self
+
+
+class PreservationMode(StrEnum):
+    SEMANTIC = "semantic"
+    PIXEL_EXACT = "pixel_exact"
+
+
+class EditRequest(EditorContractModel):
+    """One validated, capability-bound edit request with ordered image roles."""
+
+    schema_version: Literal["0.1"] = EDITOR_SCHEMA_VERSION
+    stage: Literal["edit_request"] = "edit_request"
+    request_id: RegistryId
+    plan_id: RegistryId
+    plan_sha256: Sha256Digest
+    prompt_revision: Literal["V06"] = EDITOR_PROMPT_REVISION
+    source: ImagePayload
+    requirements: Annotated[
+        tuple[RequirementBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)
+    ]
+    preservation: Annotated[
+        tuple[PreservationBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)
+    ]
+    regions: Annotated[tuple[RegionBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    edits: Annotated[tuple[EditBinding, ...], Field(min_length=1, max_length=MAX_BINDINGS)]
+    references: Annotated[tuple[EditorReferenceBinding, ...], Field(max_length=MAX_REFERENCES)] = ()
+    selected_mask_transport: MaskTransport
+    region_guide: RegionGuideBinding | None = None
+    native_mask: NativeMaskBinding | None = None
+    preservation_mode: PreservationMode
+    canvas: CanvasRequest
+    capabilities: EditorCapabilities
+
+    @model_validator(mode="after")
+    def validate_bindings_and_capabilities(self) -> Self:
+        if self.source.descriptor.role is not ImageRole.SOURCE:
+            raise ValueError("source requires source-role image bytes")
+        self._require_unique_namespaces()
+        self._validate_assignments()
+        issues = editor_support_issues(self)
+        if issues:
+            details = ", ".join(item.value for item in issues)
+            raise ValueError(f"unsupported editor request: {details}")
+        return self
+
+    def _require_unique_namespaces(self) -> None:
+        identifier_groups = {
+            "requirement": [item.requirement_id for item in self.requirements],
+            "preservation": [item.preservation_id for item in self.preservation],
+            "region": [item.region_id for item in self.regions],
+            "edit": [item.edit_id for item in self.edits],
+            "reference": [item.reference_id for item in self.references],
+        }
+        for name, identifiers in identifier_groups.items():
+            if len(identifiers) != len(set(identifiers)):
+                raise ValueError(f"{name} identifiers must be unique")
+        all_identifiers = [item for group in identifier_groups.values() for item in group]
+        if len(all_identifiers) != len(set(all_identifiers)):
+            raise ValueError("binding identifiers must be globally unique")
+
+        image_ids = [self.source.descriptor.image_id]
+        image_ids.extend(item.image.descriptor.image_id for item in self.references)
+        if self.region_guide is not None:
+            image_ids.append(self.region_guide.image.descriptor.image_id)
+        if self.native_mask is not None:
+            image_ids.append(self.native_mask.image.descriptor.image_id)
+        if len(image_ids) != len(set(image_ids)):
+            raise ValueError("editor image identifiers must be unique")
+
+    def _validate_assignments(self) -> None:
+        requirement_ids = {item.requirement_id for item in self.requirements}
+        preservation_ids = {item.preservation_id for item in self.preservation}
+        region_ids = {item.region_id for item in self.regions}
+        edit_ids = {item.edit_id for item in self.edits}
+        reference_ids = {item.reference_id for item in self.references}
+
+        repair_ids = {
+            item.requirement_id
+            for item in self.requirements
+            if item.disposition is RequirementDisposition.REPAIR
+        }
+        covered_repair_ids: set[str] = set()
+        covered_preservation_ids: set[str] = set()
+        for edit in self.edits:
+            if not set(edit.requirement_ids).issubset(repair_ids):
+                raise ValueError("edits may bind only repair requirements")
+            covered_repair_ids.update(edit.requirement_ids)
+            covered_preservation_ids.update(edit.preservation_ids)
+            if not set(edit.region_ids).issubset(region_ids):
+                raise ValueError("edit references an unknown region")
+            if not set(edit.reference_ids).issubset(reference_ids):
+                raise ValueError("edit references an unknown reference binding")
+            if not set(edit.preservation_ids).issubset(preservation_ids):
+                raise ValueError("edit references an unknown preservation item")
+            for region_id in edit.region_ids:
+                region = next(item for item in self.regions if item.region_id == region_id)
+                if edit.edit_id not in region.edit_ids:
+                    raise ValueError("region and edit bindings must be reciprocal")
+            for reference_id in edit.reference_ids:
+                reference = next(
+                    item for item in self.references if item.reference_id == reference_id
+                )
+                if edit.edit_id not in reference.edit_ids:
+                    raise ValueError("reference and edit bindings must be reciprocal")
+        if covered_repair_ids != repair_ids:
+            raise ValueError("every repair requirement must be assigned to an edit")
+        if covered_preservation_ids != preservation_ids:
+            raise ValueError("every preservation item must be assigned to an edit")
+
+        for region in self.regions:
+            if region.source_sha256 != self.source.descriptor.sha256:
+                raise ValueError("region is bound to a different source hash")
+            if not set(region.requirement_ids).issubset(requirement_ids):
+                raise ValueError("region references an unknown requirement")
+            if not set(region.edit_ids).issubset(edit_ids):
+                raise ValueError("region references an unknown edit")
+
+        for reference in self.references:
+            if not set(reference.requirement_ids).issubset(requirement_ids):
+                raise ValueError("reference references an unknown requirement")
+            if not set(reference.edit_ids).issubset(edit_ids):
+                raise ValueError("reference references an unknown edit")
+            if not set(reference.region_ids).issubset(region_ids):
+                raise ValueError("reference references an unknown region")
+            for edit_id in reference.edit_ids:
+                edit = next(item for item in self.edits if item.edit_id == edit_id)
+                if reference.reference_id not in edit.reference_ids:
+                    raise ValueError("reference and edit bindings must be reciprocal")
+
+        for support in (self.region_guide, self.native_mask):
+            if support is None:
+                continue
+            if not set(support.region_ids).issubset(region_ids):
+                raise ValueError("support image references an unknown region")
+            if not set(support.edit_ids).issubset(edit_ids):
+                raise ValueError("support image references an unknown edit")
+
+
+class EditorSupportCode(StrEnum):
+    MASK_TRANSPORT_UNAVAILABLE = "mask_transport_unavailable"
+    GUIDE_REQUIRED = "guide_required"
+    GUIDE_FORBIDDEN = "guide_forbidden"
+    NATIVE_MASK_REQUIRED = "native_mask_required"
+    NATIVE_MASK_FORBIDDEN = "native_mask_forbidden"
+    REFERENCES_UNSUPPORTED = "references_unsupported"
+    REFERENCE_LIMIT_EXCEEDED = "reference_limit_exceeded"
+    CANVAS_MODE_UNSUPPORTED = "canvas_mode_unsupported"
+    PIXEL_EXACT_UNSUPPORTED = "pixel_exact_unsupported"
+
+
+EditorRequest = EditRequest
+BinaryImagePayload = ImagePayload
+
+
+def editor_support_issues(request: EditRequest) -> tuple[EditorSupportCode, ...]:
+    """Return deterministic pre-inference rejection reasons for a request."""
+
+    capabilities = request.capabilities
+    issues: list[EditorSupportCode] = []
+    if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
+        if capabilities.mask_transport is not MaskTransport.VISUAL_HINT:
+            issues.append(EditorSupportCode.MASK_TRANSPORT_UNAVAILABLE)
+        if request.region_guide is None:
+            issues.append(EditorSupportCode.GUIDE_REQUIRED)
+        if request.native_mask is not None:
+            issues.append(EditorSupportCode.NATIVE_MASK_FORBIDDEN)
+    elif request.selected_mask_transport is MaskTransport.NATIVE_MASK:
+        if capabilities.mask_transport is not MaskTransport.NATIVE_MASK:
+            issues.append(EditorSupportCode.MASK_TRANSPORT_UNAVAILABLE)
+        if request.native_mask is None:
+            issues.append(EditorSupportCode.NATIVE_MASK_REQUIRED)
+        if request.region_guide is not None:
+            issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
+    else:
+        if request.region_guide is not None:
+            issues.append(EditorSupportCode.GUIDE_FORBIDDEN)
+        if request.native_mask is not None:
+            issues.append(EditorSupportCode.NATIVE_MASK_FORBIDDEN)
+
+    if capabilities.reference_support is ReferenceSupport.NONE and request.references:
+        issues.append(EditorSupportCode.REFERENCES_UNSUPPORTED)
+    if len(request.references) > capabilities.max_reference_images:
+        issues.append(EditorSupportCode.REFERENCE_LIMIT_EXCEEDED)
+    if request.canvas.mode not in capabilities.canvas_modes:
+        issues.append(EditorSupportCode.CANVAS_MODE_UNSUPPORTED)
+    if (
+        request.preservation_mode is PreservationMode.PIXEL_EXACT
+        and not capabilities.supports_pixel_exact
+    ):
+        issues.append(EditorSupportCode.PIXEL_EXACT_UNSUPPORTED)
+    return tuple(dict.fromkeys(issues))
+
+
+class RawCandidateProvenance(EditorContractModel):
+    """Evidence that the retained bytes are the unmodified backend candidate."""
+
+    provenance_id: RegistryId
+    request_id: RegistryId
+    capability_id: RegistryId
+    provider_response_id: RegistryId | None = None
+    raw_candidate_image_id: RegistryId
+    raw_candidate_sha256: Sha256Digest
+    raw_candidate_byte_count: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
+    raw_candidate_retained: StrictBool
+    client_postprocessing: Literal["none"] = "none"
+
+    @model_validator(mode="after")
+    def require_raw_retention(self) -> Self:
+        if not self.raw_candidate_retained:
+            raise ValueError("raw candidate provenance requires retained bytes")
+        return self
+
+
+class EditorResultStatus(StrEnum):
+    COMPLETED = "completed"
+    UNSUPPORTED = "unsupported"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+    PROVIDER_BLOCKED = "provider_blocked"
+
+
+class EditorResult(EditorContractModel):
+    """Raw editor result without application-owned final acceptance claims."""
+
+    schema_version: Literal["0.1"] = EDITOR_SCHEMA_VERSION
+    stage: Literal["editor_result"] = "editor_result"
+    request_id: RegistryId
+    capability_id: RegistryId
+    status: EditorResultStatus
+    candidate: ImagePayload | None = None
+    provenance: RawCandidateProvenance | None = None
+    reason_codes: Annotated[tuple[RegistryId, ...], Field(max_length=64)] = ()
+
+    @field_validator("reason_codes")
+    @classmethod
+    def reason_codes_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("editor result reason codes must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def result_status_matches_candidate(self) -> Self:
+        if (self.candidate is None) != (self.provenance is None):
+            raise ValueError("candidate bytes and provenance must be supplied together")
+        if self.status is EditorResultStatus.COMPLETED and self.candidate is None:
+            raise ValueError("completed editor result requires raw candidate bytes")
+        if self.status is EditorResultStatus.UNSUPPORTED and self.candidate is not None:
+            raise ValueError("unsupported requests cannot have a provider candidate")
+        if self.status is not EditorResultStatus.COMPLETED and not self.reason_codes:
+            raise ValueError("non-completed editor result requires a reason code")
+        if self.candidate is not None and self.provenance is not None:
+            descriptor = self.candidate.descriptor
+            if descriptor.role is not ImageRole.CANDIDATE:
+                raise ValueError("editor result requires candidate-role image bytes")
+            if self.provenance.request_id != self.request_id:
+                raise ValueError("candidate provenance belongs to another request")
+            if self.provenance.capability_id != self.capability_id:
+                raise ValueError("candidate provenance belongs to another capability")
+            if (
+                self.provenance.raw_candidate_image_id != descriptor.image_id
+                or self.provenance.raw_candidate_sha256 != descriptor.sha256
+                or self.provenance.raw_candidate_byte_count != descriptor.byte_count
+            ):
+                raise ValueError("candidate descriptor does not match raw provenance")
+        return self

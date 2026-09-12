@@ -1,5 +1,21 @@
 # Changelog
 
+## Documentation release 0.11: Sprint 4 editors and correction slice
+
+Implemented evidence-bound provider-neutral editor contracts, deterministic V06 instruction compilation, the real Google GenAI `gemini-3.1-flash-lite-image` adapter and the real Diffusers SDXL Inpainting 0.1 adapter. Added external HTTPS editor transport, transient process-backed managed SDXL execution, bounded batching/backpressure/deadlines, raw candidate retention and capability discovery that cannot advertise native-mask or concurrency behavior without exact live reports.
+
+Added reviewed-plan replay import, deterministic support assembly from existing/host-subregion/placement/global geometry, reference/right/default-deny binding, technical raw-candidate verification, Qwen/reviewed-Luna visual verification, application result gating, a one-round correction state machine and a production composition root for pre-registered concurrent correction API execution. The API never reconstructs context-bound trusted plans or edit requests directly from untrusted JSON.
+
+Expanded Qwen to future multi-GPU replica or verified llama.cpp sharding topologies with least-active leasing, isolated cold-start failures and stop-on-idle lifecycle. SAM and SDXL now validate one worker per selected CUDA device and sufficient concurrent admission, dynamically distribute independent batches across workers and retain per-worker micro-batching. CPU tests prove simulated 2/4-worker overlap and every-slot use; physical multi-GPU live inference remains not run.
+
+Acquired and hash-verified the exact 18-file SDXL snapshot under the project root. Windows/RTX 5070 live evidence passed empty/full/partial masks, source canvas, raw output, adapter list batching and two independent service requests coalesced into one micro-batch. Peak board use was 7,254 MiB of 8,151 MiB and returned to zero after transient child reaping. Visible face changes mean the result is not a naturalness or pixel-exact certificate.
+
+Added nine generated private C01-C14 fixtures covering natural language, tags, JSON and XML; objects, attributes, counts, relations/events, global context, negation, reference version/scope, ambiguous selection, analysis coordinates and tiny-detail abstention. A managed concurrent Qwen run produced no complete semantic-ledger pass. One persistent GPT-5.6 Luna simulation produced context-valid replays, but no edit route passed hidden PM review. Accepted C08/C09 safe flows terminated no-op/review without invoking an editor.
+
+The minimum two-call Gemini A/B live run reached the provider with 1.797 seconds of overlap, closed both clients and used zero retries, but returned no image candidates. The failed report is retained and cannot mint a capability. Future API failures are classified into bounded status categories without retaining provider response text or details.
+
+Final CPU coverage, independent release review, Git delivery and Windows/Ubuntu CI status are recorded in [the Sprint 4 report](tests/SPRINT4_TEST_REPORT.md) and [handoff](HANDOFF_STATUS.md).
+
 ## Documentation release 0.10: Sprint 3 SAM 3 segmentation
 
 Implemented strict SAM request/result contracts, original-canvas lossless masks, conservative instance selection and deterministic visible/host/placement/global/protected edit-support geometry. Added the real pinned Transformers `Sam3Model`/`Sam3Processor` adapter with text, positive/negative box and combined prompts, official postprocessing and configurable cached vision features.
