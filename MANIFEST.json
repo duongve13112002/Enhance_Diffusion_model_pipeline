@@ -12,8 +12,8 @@
   "model_inference_tested": true,
   "model_inference_scope": "bounded Qwen3.5-2B GGUF vision and minimal AuditPlan gates on Windows/RTX 5070",
   "validation": {
-    "markdown_files": 60,
-    "local_links_checked": 212,
+    "markdown_files": 61,
+    "local_links_checked": 219,
     "json_files_parsed": 3,
     "json_examples_parsed": 6,
     "yaml_files_parsed": 4,
@@ -80,13 +80,13 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 4404,
-      "sha256": "c670c6da2d91da2e55bc16c03d640d92cee579af4301134137b9c6fe8882473e"
+      "bytes": 4902,
+      "sha256": "5ffc60cbf68de44ab05fb9ca62266e6c1ec9fffdb6eda02d0220304aecd40da6"
     },
     {
       "path": "README.md",
-      "bytes": 10728,
-      "sha256": "325473e426daeeda784a4bbede2c9a72dda380e8d1055eeff8a45af1bf03e0bf"
+      "bytes": 10982,
+      "sha256": "a1f7fa99ad538c6db0bbda38cd6c1ab1cc39cf7969919c16d691eed1616a9a75"
     },
     {
       "path": "SOURCE_MAP.json",
@@ -145,8 +145,8 @@
     },
     {
       "path": "docs/dependencies-and-environments.md",
-      "bytes": 5451,
-      "sha256": "c59b82892572995b60a3623ae3e634dc3a7fcb944483ea9ecd4acb2560debf5c"
+      "bytes": 5889,
+      "sha256": "16c2b12a5ac29a12e2939f673c9df86d1f49374535d659ff487129cdc6f1f617"
     },
     {
       "path": "docs/dev-8gb.md",
@@ -214,14 +214,19 @@
       "sha256": "0a5ac3fda803148a8bcfc11562e26bf60b33ec720f8fd49ce756f27415b4ed44"
     },
     {
+      "path": "docs/note/N007-sprint3-sam3-transformers-planning.md",
+      "bytes": 10530,
+      "sha256": "bdb9c878fa2598b069fb073dc805ddca2832a7a4f07406f63453d6a5a3413e2d"
+    },
+    {
       "path": "docs/note/NOTE_TEMPLATE.md",
       "bytes": 1646,
       "sha256": "45deb6e678f96401ad0d5c4d49fbf2efa12b55090686b7f86259aeaa42d79973"
     },
     {
       "path": "docs/note/README.md",
-      "bytes": 4317,
-      "sha256": "1675832bea70ea2bb8a66718d64a06e237fe872f786f545374a2a8162685a327"
+      "bytes": 4814,
+      "sha256": "e52daf4f1d3bb0c6fe4dc6682fbcaec068c18d8c39c886a2229d4dcda27efe99"
     },
     {
       "path": "docs/qwen-vlm.md",
@@ -235,8 +240,8 @@
     },
     {
       "path": "docs/sam3-transformers.md",
-      "bytes": 5028,
-      "sha256": "94082a25bbaaddd9d58c430fd3266d731f0d1a93319508bd2f776e2c596f4172"
+      "bytes": 6051,
+      "sha256": "e92c699a2b7251b12a90bb13168e38ac39ff89193040351c3250c4fa8f1b4dc0"
     },
     {
       "path": "docs/sources.md",
@@ -265,8 +270,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 18076,
-      "sha256": "29f7776270f09112f3da875a1d388c2d65a9d16cac5c2d99e45ae832b1cbbe2e"
+      "bytes": 19760,
+      "sha256": "a2bbca1c081b274162306246f49e5964397f5a79b85c0ac20b5183611c545c85"
     },
     {
       "path": "models/README.md",
@@ -465,18 +470,18 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 28138,
-      "sha256": "eaf1189d4fdf0bc9490d0f7d1049e224e311bd0da2c4cef892013cd0b46b99fc"
+      "bytes": 42440,
+      "sha256": "58cbed4511ec2bd3180b792d809a126a609924214b2675db7d16b9e3788832a8"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 8487,
-      "sha256": "6161f9ff073acb302257f66023e7426c36dcdb9abd8f5fad7216bc46752934ff"
+      "bytes": 9755,
+      "sha256": "b92fde4d5bf2da070bb14ed4c9221da922e2afc0ac9103dac9db434ff52a6713"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 9746,
-      "sha256": "9bcecc0a9b9c2a0173b261883b5c5023f9bf45695199f6da562a5b0d5b6ba00c"
+      "bytes": 11072,
+      "sha256": "d9a7433c43881557a655210338b7337ea35fd30dd741854cb7c2aed8a26b8dc2"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",

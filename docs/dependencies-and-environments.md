@@ -30,6 +30,8 @@ The project uses `requirements.txt` for pinned runtime dependencies and `require
 
 Release 0.9 adds `openai==3.13.0`, `huggingface-hub==1.31.0` and direct `httpx==0.28.1` for Qwen transport and explicit artifact acquisition. llama.cpp is a separately pinned native runtime under `models/`, not a Python package. The lock contains 49 installed packages and the ignored Windows wheelhouse contains 49 platform/resolution files. SAM 3, Gemini, local-editor, GPU Python and training dependencies remain uninstalled; keep later profiles separate and validate them on their actual targets.
 
+Sprint 3 planning proposes a dedicated `services/sam3/.venv` rather than adding the multi-gigabyte Torch stack to the lightweight root environment. Transformers 5.17.0, PyTorch 2.14.0 and TorchVision 0.29.0 are planning candidates only. The exact CPU/CUDA indexes, transitive lock, Windows/Linux wheelhouses and compatibility evidence must be produced during an approved implementation; they are not part of the current 49-package lock.
+
 Verify exact classes, arguments and returned structures before pinning versions. Record actual Python, library, server, driver/runtime and checkpoint revisions in research/implementation notes. A documentation URL ending in main is not a production version pin. A successful import is not an inference benchmark.
 
 ## CPU and GPU profiles

@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` after the Sprint 2 Linux CI hotfix.
+Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` for proposed Sprint 3.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -38,10 +38,12 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Sprint 2 implements strict AuditPlan validation, V06 runtime rendering, local/external OpenAI-compatible Qwen transport, immutable artifact bootstrap, Windows release runtime, Linux source build, owned server lifecycle and live-smoke commands.
 - Windows/RTX 5070 live gates passed for two-image dependence and a minimal validated no-op AuditPlan. Both runs stopped the service and returned observed board use to zero; see N006 and the Sprint 2 report.
 - Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. CI was initially `not_observed`; authenticated inspection now shows its Windows matrix job passed and Ubuntu failed strict mypy at the Windows RSS probe. The bounded fix is locally complete and awaiting its own push/rerun.
+- The Linux CI hotfix and final status were delivered through `5e29a6892290acbbcf789b22245709b93e5fb8c8`; Actions run `34630223498` passed every Windows and Ubuntu step.
+- Sprint 3 SAM 3 planning research is recorded in N007. No SAM dependency, model artifact, token access, service process or live inference occurred.
 
 ## Current work state
 
-- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. The Ubuntu-only mypy error at direct `ctypes.windll` access was repaired in hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79`; Actions run `34629947969` passed every Windows and Ubuntu step. The production requirement-planner decision and Linux/H200 live validation remain open.
+- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Windows/Ubuntu CPU CI is green. Sprint 3 is a planning-only proposal pending gated-access, dependency/download/live-scope, service-transport and instance-selection decisions. The production requirement-planner decision and Linux/H200 live validation remain open.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -54,6 +56,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Proposed: semantic retrieval proposes candidates; deterministic applicability, provenance and rights gates decide eligibility.
 - Proposed: default-deny transfer so a reference exposes only approved properties to an editor.
 - Proposed: do not standardize all services on vLLM. Current baseline direction is llama.cpp for Qwen GGUF, Transformers for SAM 3, evaluated TEI/vLLM for embeddings and an evaluated dedicated editor runtime.
+- Proposed for Sprint 3: gated `facebook/sam3` Transformers safetensors at a reverified immutable revision, a dedicated project-local SAM service environment, 1008-pixel eager SDPA inference, BF16-first GPU evaluation and job-scoped vision-feature reuse. Candidate versions are not approved or installed.
 
 ## Open risks and decisions
 
@@ -64,6 +67,9 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Strict `pixel_exact` may be unsupported by generative editor candidates.
 - Service lifecycle on 8 GB VRAM and production concurrency on one H200 require measurements.
 - Python cannot reliably zeroize immutable secret strings; minimize lifetime and prevent persistence/logging rather than claiming guaranteed memory erasure.
+- The `facebook/sam3` repository is manually gated; implementation cannot acquire it until the user accepts the terms/contact-sharing flow on the account represented by the ignored token.
+- SAM's roughly 3.44 GB safetensors plus CUDA dependencies may exceed practical 8 GB runtime or disk budgets; exact fit, dtype/operator support and teardown require measurement.
+- The external SAM image/mask wire encoding and whether remote deployment belongs in Sprint 3 are not yet user-approved.
 
 ## Relevant files
 
@@ -71,6 +77,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `docs/note/N004-service-runtime-and-quality-gates.md`
 - `docs/note/N005-sprint1-dependency-verification.md`
 - `docs/note/N006-qwen35-2b-gguf-service-planning.md`
+- `docs/note/N007-sprint3-sam3-transformers-planning.md`
 - `tests/SPRINT2_TEST_REPORT.md`
 - `src/image_correction/`
 - `tests/SPRINT1_TEST_REPORT.md`
@@ -83,11 +90,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Obtain the user's decision between a frozen trusted requirement ledger with Qwen as visual observer and a higher-quantization comparison experiment. Do not silently substitute either path.
+Obtain the user's Sprint 3 decisions: gated-model acceptance, dedicated environment/version direction, controlled download and RTX 5070 live scope, external-service wire scope and conservative instance-selection policy. Do not install, download or access the project token before approval.
 
 ## Handoff note
 
-- **Current status:** `PLANNING`; Sprint 2 and its Linux CI portability hotfix are delivered with green Windows/Ubuntu CPU CI.
-- **What was already done:** Foundation plus Qwen audit code, Windows live smoke, the platform-safe RSS probe, normal Git delivery and observed dual-platform CI are complete.
-- **What the next agent must do:** Carry forward the user's planner-quality decision and obtain Linux/H200 live evidence only on the actual target.
-- **What must not be repeated:** Do not redownload verified artifacts, rerun risky automatic-reasoning CUDA cases, read secrets, call Gemini, rebuild Sprint 1 or claim Linux/H200 and broad Qwen quality evidence.
+- **Current status:** `PLANNING`; Sprint 2 is delivered and the detailed Sprint 3 SAM proposal awaits five user decisions.
+- **What was already done:** Foundation, Qwen audit, Windows live smoke and green dual-platform CPU CI are complete; current SAM artifact/API/dependency evidence is indexed in N007.
+- **What the next agent must do:** Record the user's Sprint 3 decisions, reverify exact pins and implement only after explicit authorization.
+- **What must not be repeated:** Do not redownload Qwen artifacts, rerun risky automatic-reasoning CUDA cases, use native SAM APIs, read secrets, call Gemini, install/download SAM before approval or claim 8 GB/Linux-H200 evidence without live tests.

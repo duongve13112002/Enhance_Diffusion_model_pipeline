@@ -2,7 +2,7 @@
 
 Documentation release: 0.9 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed. The Ubuntu mypy portability hotfix is delivered and Windows/Ubuntu CPU CI is green; Linux/H200 live validation remains a separate evidence gap.
+Sprint 1 Foundation and Contracts and Sprint 2 Qwen Vision Audit are delivered. Windows artifact/runtime and bounded RTX 5070 live gates passed. Windows/Ubuntu CPU CI is green. Sprint 3 SAM 3 is now a planning proposal pending five user decisions; Linux/H200 live validation remains a separate evidence gap.
 
 ## Implemented scope
 
@@ -35,16 +35,17 @@ Full evidence: [Sprint 2 test report](tests/SPRINT2_TEST_REPORT.md) and [N006](d
 - GitHub Windows/Ubuntu CI: defined; actual result pending push.
 - The current 2-bit Qwen failed the extended production-planner gate through omitted negative/missing requirements, collapsed obligations and one truncation loop. A trusted requirement ledger or higher-quantization evaluation is an open user decision.
 - External HTTPS Qwen mode: contract-tested, no live remote endpoint called.
-- SAM 3, embeddings, Gemini, local editor and end-to-end correction: not implemented.
+- SAM 3 implementation has not started. Its current gated artifact/API/dependency/service proposal and decision gates are recorded in [N007](docs/note/N007-sprint3-sam3-transformers-planning.md).
+- Embeddings, Gemini, local editor and end-to-end correction: not implemented.
 - Windows junction and real POSIX secret-mode evidence remain platform-specific pending checks.
 
 ## Current state and handoff
 
-- State: `PLANNING` after the Linux CI hotfix.
-- **Current status:** Sprint 2 and the direct `ctypes.windll` Ubuntu mypy hotfix are delivered; Actions run `34629947969` passed both matrix jobs.
-- **What was already done:** Pinned artifacts, cross-platform runtime paths, audit/client/service/bootstrap code, CPU tests and final full-GPU Windows smokes.
-- **What the next agent must do:** Carry forward the user's planner decision and obtain Linux/H200 live evidence on the actual target environment.
-- **What must not be repeated:** Do not redownload verified artifacts, read secrets, call Gemini, rerun the automatic-reasoning CUDA crash case, or claim Linux/H200/full-pipeline quality.
+- State: `PLANNING` for proposed Sprint 3.
+- **Current status:** Sprint 2 and its Linux CI hotfix are delivered with green dual-platform CPU CI; Sprint 3 awaits gated-access, environment/download/live-scope, external-transport and instance-selection decisions.
+- **What was already done:** Pinned Qwen artifacts, cross-platform runtime paths, audit/client/service/bootstrap code, CPU tests and final full-GPU Windows smokes. SAM 3 official APIs, gated repository metadata and current dependency candidates were inspected without installation or credential access.
+- **What the next agent must do:** Record the user's five Sprint 3 decisions, reverify exact artifact/dependency pins and implement only after explicit authorization.
+- **What must not be repeated:** Do not redownload Qwen artifacts, read secrets, call Gemini, use native SAM APIs, install/download SAM before approval, rerun the automatic-reasoning CUDA crash case or claim 8 GB/Linux-H200/full-pipeline quality.
 
 ## Git delivery
 

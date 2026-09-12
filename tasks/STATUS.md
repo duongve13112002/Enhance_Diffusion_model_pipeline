@@ -7,7 +7,7 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 | M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
 | M2: Qwen local | done | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA, Windows/RTX 5070 live gates and Git delivery are complete. Extended planner quality failed and CI/Linux live evidence remain explicit external gaps. |
-| M3: SAM 3 Transformers | not_started | Complete adapter; actual masks, coordinates, memory and cache parity. |
+| M3: SAM 3 Transformers | planning | Detailed artifact/API/service/geometry/lifecycle/test plan is proposed in N007; five user decision gates remain before implementation. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
 | M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
 | M6: Acceptance and delivery | not_started | Review, documents/dependencies, CPU/GPU evidence and actual Git delivery. |
@@ -75,3 +75,11 @@ Each update must include status, date, changed files, actual evidence and blocke
 - State moved to `IMPLEMENTING` for a bounded capability-lookup fix, unit regression, full local gates, normal push and observed Windows/Ubuntu rerun. No model download, GPU inference, secret access or cloud call is required.
 - The capability-checked loader fix and regression test are complete. Local gate: 306 passed, 2 platform skips, 85.03% coverage; Ruff check/format, strict mypy, Flake8, compileall and `pip check` pass. State moved to `READY TO RELEASE` for normal push and observed matrix rerun.
 - Hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79` was pushed normally. Actions run `34629947969` passed every step on Ubuntu in 48 seconds and Windows in 1 minute 9 seconds. State returned to `PLANNING`; the Linux/H200 live and production planner-quality decisions remain open.
+
+## 2026-09-12 Sprint 3 planning update
+
+- User requested a Sprint 3 plan and explicit questions before coding. State remains `PLANNING`; no implementation is authorized yet.
+- Official Transformers 5.17.0 documentation/source and public model metadata confirm `Sam3Model`, `Sam3Processor`, text/positive-negative box inputs, original-size instance postprocessing and structured vision-feature reuse. Planning-time `facebook/sam3` revision is `3c879f39826c281e95690f02c7821c4de09afae7`; it is manually gated and must be reverified before acquisition.
+- Proposed a dedicated project-local SAM service environment, Transformers-compatible safetensors-only snapshot, 1008-pixel eager SDPA baseline, BF16-first evaluation, managed/optional external service contract, conservative candidate selection and immediate teardown.
+- Pending decisions: gated-license/account acceptance; candidate environment/version direction; controlled multi-gigabyte download and RTX 5070 smoke; external HTTPS binary/mask transport scope; all-candidates-plus-review selection policy.
+- No dependency installation, model download, credential access, GPU use, service launch or cloud call occurred. Evidence and risks are in [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).

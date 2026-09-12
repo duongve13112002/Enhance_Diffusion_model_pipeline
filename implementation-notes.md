@@ -124,6 +124,18 @@ Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit impl
 
 **Fix and evidence:** Resolve the optional Windows loader with `getattr(ctypes, "windll", None)` and fail closed when unavailable. Added a regression test for this capability boundary. Local evidence after the change is 306 passed, 2 platform skips, 85.03% coverage; Ruff check/format, strict mypy across 22 modules, Flake8, compileall and `pip check` pass. Hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79` was pushed normally. Actions run `34629947969` then passed every step on Ubuntu in 48 seconds and Windows in 1 minute 9 seconds. No model, GPU, secret or cloud service was used for this hotfix.
 
+## 2026-09-12: Proposed Sprint 3 SAM 3 segmentation service
+
+**Task:** Produce a detailed Sprint 3 plan and identify user decisions before writing SAM code.
+
+**Proposal:** Scope Sprint 3 to real Transformers image concept segmentation, original-canvas masks, conservative instance selection, deterministic edit-support composition, job-scoped vision-feature reuse, managed/on-demand lifecycle, optional external HTTPS transport and bounded RTX 5070 live evidence. Defer editors, embeddings, video, training and the open Qwen requirement-ledger decision.
+
+**Artifact/dependency direction:** Prefer only the Transformers-compatible files in gated `facebook/sam3`, with planning-time revision `3c879f39826c281e95690f02c7821c4de09afae7`; exclude duplicate native `sam3.pt`. Use a dedicated project-local service environment. Transformers 5.17.0, PyTorch 2.14.0 and TorchVision 0.29.0 are current planning candidates, not tested locks. Begin with documented 1008-pixel eager SDPA inference and BF16 as the first GPU candidate; custom resolution and compilation require separate parity evidence.
+
+**Contract decision proposed:** SAM returns bounded candidates, original-size masks, boxes/scores and provenance. Trusted application logic selects by ROI/identity or returns review; confidence alone does not establish identity. Existing masks, host subregions, placements and global support remain distinct. An empty SAM response does not prove absence.
+
+**Evidence and decisions:** [N007](docs/note/N007-sprint3-sam3-transformers-planning.md) records official API/source/model/license evidence and five user gates. No dependency, model, credential, GPU or service was used during planning.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

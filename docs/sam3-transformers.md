@@ -2,6 +2,12 @@
 
 This document carries forward the API guidance from v0.5. Verify every symbol against the selected library release and write the outcome in [research notes](note/README.md) before implementation. Source IDs refer to [the source register](sources.md).
 
+## Sprint 3 planning verification
+
+Official Transformers 5.17.0 documentation and tagged source were inspected on 2026-09-12. They confirm `Sam3Model`, `Sam3Processor`, text prompts, positive/negative pixel-XYXY box inputs, `post_process_instance_segmentation`, `get_vision_features` and `vision_embeds`. The processor returns original sizes for postprocessing, while model-forward box tensors are processor-normalized internally. The cached vision value is a structured `Sam3VisionEncoderOutput`, not one interchangeable tensor.
+
+The manually gated `facebook/sam3` repository reported planning-time revision `3c879f39826c281e95690f02c7821c4de09afae7` and a roughly 3.44 GB Transformers `model.safetensors`. Sprint 3 proposes excluding the duplicate native `sam3.pt`, using a dedicated project-local service environment and evaluating Transformers 5.17.0 with PyTorch 2.14.0/TorchVision 0.29.0. These are proposed candidates, not installed or live-tested pins. See [N007](note/N007-sprint3-sam3-transformers-planning.md).
+
 ## Required integration path
 
 Use the image concept-segmentation path with `transformers.Sam3Model` and `transformers.Sam3Processor`. This is not a renamed wrapper around the native repository API. [S01]

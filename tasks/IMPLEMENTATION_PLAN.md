@@ -201,6 +201,124 @@ Purpose: repair the Ubuntu static-analysis failure observed in GitHub Actions ru
 
 Affected scope: replace direct Windows-loader access in `qwen_smoke.py` with a capability-checked lookup, add a unit failure-path case for an unavailable Windows loader, run all local CPU/static gates, update status/evidence, push normally and observe both matrix jobs. Acceptance passed in hotfix commit `0f1179a95de00a5ee9024d2f2a43c3f77fa3ad79` and Actions run `34629947969`; no model, GPU, credential file or cloud provider was needed.
 
+## Proposed Sprint 3: SAM 3 Segmentation and Edit-Support Service
+
+Approval status: proposed on 2026-09-12; implementation is not authorized until the user closes the decision gates below. Current state: `PLANNING`. Research evidence: [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).
+
+### Sprint objective
+
+Implement a production-oriented image concept-segmentation service using Hugging Face Transformers `Sam3Model` and `Sam3Processor`. It must convert validated AuditPlan region requests into original-canvas instance masks and deterministic edit-support artifacts, preserve ambiguity/review paths, reuse image features safely within one job and release every owned CPU/RAM/VRAM/service resource immediately after work completes.
+
+Sprint 3 establishes grounding and support geometry. It does not perform generative editing, retrieval embedding, Qwen planner replacement, edited-image verification, video tracking or training.
+
+### Proposed technical baseline
+
+- Model repository: gated `facebook/sam3`, planning-time revision `3c879f39826c281e95690f02c7821c4de09afae7`; reverify immediately before download and pin the complete Transformers-compatible file set.
+- Weight format: `model.safetensors` plus exact config/processor/tokenizer/license files. Exclude the separate native `sam3.pt` because the required backend is Transformers and duplicate weights waste storage.
+- Candidate service environment: `services/sam3/.venv` with its cache, temp, wheelhouse and build outputs under `services/sam3/` or another validated project-local root. Do not install Torch into system Python or silently reshape the lightweight root environment.
+- Candidate versions for compatibility testing: Python 3.12, Transformers 5.17.0, PyTorch 2.14.0 and TorchVision 0.29.0. Final manifests must distinguish Windows/Linux and CPU/CUDA wheels and record their actual sources/hashes.
+- Initial correctness profile: 1008-pixel processor/model configuration, eager `torch.inference_mode()`, SDPA, batch size one, BF16 candidate on RTX 5070/H200, configurable FP16/FP32 fallback and no default `torch.compile` or custom-resolution optimization.
+- Query surface: text concepts, positive boxes, negative boxes and documented text/box combinations. Point prompts, native predictor APIs, tracker/video APIs and generic pipeline substitution are excluded.
+- Output surface: original-canvas binary instance masks, absolute/normalized XYXY boxes, scores, stable candidate/query IDs, model/processor/config provenance and lossless application-owned mask artifacts.
+
+These are proposals, not tested pins. User approval and installed/live evidence are required before they become runtime claims.
+
+### Work packages and agent assignments
+
+| Work package | Primary role | Required result |
+|---|---|---|
+| S3-01 decision, license and immutable pins | PM + AI Engineer | User decisions recorded; gated access verified without exposing the token; model revision/files/license and exact candidate dependency sources approved. |
+| S3-02 isolated service environment and bootstrap | DevOps + Developer | Dedicated project-local environment/cache/temp/wheel/build layout; platform-specific dependency manifests; gated atomic snapshot acquisition and offline verification. |
+| S3-03 segmentation request/result contracts | BA + Developer | Strict image/query/candidate/mask/provenance schemas with bounded sizes, stable IDs, canonical coordinates and no model-owned paths or permissions. |
+| S3-04 Transformers SAM adapter | AI Engineer + Developer | Real `Sam3Model`/`Sam3Processor` loading, dtype/device handling, text/box/combined prompts, inference mode, official postprocessing and explicit failures. |
+| S3-05 geometry, instance selection and edit support | Developer + BA | Normalized-to-pixel conversion, original-canvas masks, one/all ambiguity handling, host intersection, placement/global support and protected-region conflict gates. |
+| S3-06 managed/external service boundary | Developer + DevOps | Versioned local worker lifecycle and, if approved, an HTTPS remote client using the same protocol without shared-path assumptions or public fallback. |
+| S3-07 feature reuse and scheduling | AI Engineer + Developer | Job-scoped `Sam3VisionEncoderOutput` reuse, deterministic cache keys/invalidation and one/multi-GPU dynamic dispatch for independent images only. |
+| S3-08 CPU contract/adversarial QA | QA | Network/model-free tests for contracts, geometry, masks, ambiguity, cache, policy, malformed results, timeouts, cancellation and cleanup on Windows/Linux. |
+| S3-09 bounded RTX 5070 live evaluation | AI Engineer + QA | If approved: real text/box/combined/no-detection/multi-instance runs, cached parity, RAM/VRAM/timing evidence and verified teardown. |
+| S3-10 documentation, review and Git delivery | PM + QA | Updated notes/config/setup/test evidence/snapshot, independent review, secret/artifact staging audit, normal push and observed dual-platform CI. |
+
+### Planned modules and interfaces
+
+- Extend `model_artifacts.py` or add a SAM-specific manifest adapter for exact gated Hugging Face snapshots. Bootstrap may load the project token through `SecretLoader` only when access requires it; ordinary service startup is offline-only.
+- Add `sam3_contracts.py` for bounded service requests/results, query types, candidate IDs and backend provenance. Reject arbitrary file paths, URLs, dtypes, devices and output destinations from callers/model output.
+- Add `geometry.py` and/or `masking.py` for canonical source-normalized XYXY to half-open pixel XYXY conversion, binary-mask validation, intersections/unions/halos and protected-region conflicts.
+- Add `sam3_adapter.py` for the installed Transformers boundary. Move tensors without converting integer token/label tensors to floating point; validate structured vision features and postprocessor results explicitly.
+- Add `sam3_service.py` for on-demand model ownership, job-scoped features, deadlines/cancellation and immediate teardown. No warm model pool is enabled.
+- Add `sam3_client.py` for the optional external HTTPS deployment using the approved image/mask wire encoding, zero unsafe retry and no public/provider fallback.
+- Add `sam3_smoke.py` and CLI commands such as `sam3-bootstrap` and `sam3-live-smoke`; names remain provisional until implementation inspection confirms the cleanest integration.
+- Extend validated configs with deployment mode, artifact revision/path, endpoint/credential path, device/GPU IDs, dtype, attention backend, resolution, thresholds, query/batch budgets, deadlines, cache policy and output root.
+
+### Request-to-mask control flow
+
+1. Accept only a validated source image identity/hash/size plus trusted AuditPlan region/query IDs and policy.
+2. Resolve an exact offline snapshot and compatible service environment; otherwise return setup-required without starting a worker.
+3. Start/load one owned SAM worker on the configured device and verify actual model/processor/runtime identity.
+4. Convert canonical normalized boxes once into source-pixel XYXY and build processor inputs for text, boxes or their documented combination.
+5. Preprocess the unchanged image once and compute structured vision features once when multiple queries can reuse them.
+6. Run bounded inference under `torch.inference_mode()` and the configured precision/attention implementation.
+7. Use `post_process_instance_segmentation` with processor-derived original `(height, width)` sizes; validate masks, boxes, scores and finite bounds.
+8. Return all bounded candidates. Apply trusted selection evidence for `one`, union the intended target set for `all`, or return review when identity remains ambiguous.
+9. Build edit support separately: existing visible mask, host-subregion intersection, validated placement footprint or explicitly approved global support. Detect protected conflicts rather than expanding permissions.
+10. Persist lossless uint8 mask/provenance artifacts under the owning run, release features/model/tensors and stop the service immediately on success, failure, timeout or cancellation.
+
+### CPU/static test matrix
+
+- Contracts: unknown fields, duplicate IDs, query/image mismatch, invalid hashes, budgets, unsupported prompt types, non-finite scores and untrusted backend metadata.
+- Geometry: non-square sources, edge coordinates at 0/1, floor-left/top and ceil-right/bottom, clamp/reject behavior, empty boxes and crop mappings.
+- Masks: binary values, original dimensions, box/mask agreement diagnostics, stable candidate order, empty/multiple candidates and lossless serialization.
+- Selection/support: `one` ambiguity, `all` exclusions, host intersection, missing-object placement distinction, global permission, halo provenance and protected conflicts.
+- Adapter: exact API arguments/return structures through test doubles, integer dtype preservation, processor original sizes, official postprocessor use and cached/uncached equivalence at the contract level.
+- Lifecycle: setup failure, OOM-shaped error, timeout, cancellation, malformed output, cleanup failure/retry, job-scoped feature invalidation and zero warm residency.
+- Platform/security: Windows/Linux path/process adapters, external HTTPS validation, no remote image URL, project-root containment, redaction and no secret/model/network access in default tests.
+
+### Live and quality gates, if authorized
+
+- Download the gated snapshot exactly once through project Python, verify the immutable manifest and prove normal inference is offline.
+- Detect/segment at least one concept with text, one positive-box target and one text-plus-negative-box case.
+- Cover no detection and multiple instances; verify original-canvas shape, binary mask, finite pixel boxes, stable IDs and selection/review behavior.
+- Compare uncached and reused-vision-feature results within a documented exact/tolerance policy and measure the speed/memory difference.
+- Evaluate BF16 first, then FP16 only if required; never hide OOM or unsupported operators with silent CPU fallback or lower resolution.
+- Record startup, preprocessing, feature, per-query and teardown timings; peak process RAM and board VRAM; Torch/CUDA/driver/GPU/model/processor identities; and service cleanup.
+- Run one worker on the 8 GB RTX 5070. Multi-GPU live remains `not_run` on this machine; one H200 validation remains a later target-host gate.
+
+### Acceptance criteria
+
+- The exact gated artifact set, dependency versions/indexes and platform identities are recorded and reproducibly verified under the project root.
+- `Sam3Model` and `Sam3Processor` are the actual backend. No native repository, SAM 2, tracker or generic-pipeline substitution is hidden behind the adapter.
+- Text/box/combined inputs follow the installed processor signature. Source boxes are converted once; output masks and boxes match the original canonical canvas.
+- The application receives bounded candidate instances and preserves ambiguity. No highest-score-only identity selection and no claim that empty SAM output proves absence.
+- Existing, host-subregion, placement and global support remain distinct, policy-bound and provenance-rich; protected conflicts fail/review explicitly.
+- Multiple concepts on an unchanged image reuse documented vision features when parity passes; caches cannot cross incompatible image/model/processor/resolution/dtype settings and cannot survive idle teardown.
+- Managed and approved external deployments use the same validated protocol without shared paths, redirects, arbitrary URLs, cloud fallback or leaked credentials.
+- Success and every failure path stop the owned process and release model/features/tensors. Default tests start no model, network or GPU.
+- CPU/static gates pass on Windows and Ubuntu. Live RTX 5070 evidence is truthful; Linux/H200 live remains separate until actually run.
+- Documentation, research/status/snapshot, dependency manifests, setup instructions, test report, release manifest and Git delivery evidence are current.
+
+### Explicitly out of Sprint 3
+
+- Generative editor calls, reference-conditioned diffusion, Gemini and edited-candidate verification.
+- Embedding model/index selection or reference-corpus implementation.
+- Fixing the Sprint 2 requirement-planner quality problem.
+- SAM 3 video tracking, native predictor APIs, point prompts, fine-tuning/training or custom CUDA extensions.
+- Default `torch.compile`, FlashAttention, custom model resolution or multi-GPU model sharding without separate measured approval.
+- Automatic placement generation for absent objects; Sprint 3 validates/rasterizes trusted placement support but SAM cannot observe future content.
+
+### Decision gates before implementation
+
+1. Has the user accepted the `facebook/sam3` gated repository terms/contact sharing on the Hugging Face account associated with the project token?
+2. Approve the dedicated `services/sam3/.venv` and candidate Transformers 5.17.0 / PyTorch 2.14.0 / TorchVision 0.29.0 stack, subject to exact compatibility verification.
+3. Authorize a future controlled download of the roughly 3.44 GB safetensors snapshot, project-local platform wheels and bounded RTX 5070 live smoke.
+4. Decide whether Sprint 3 must include external HTTPS SAM deployment now. Recommended wire baseline: bounded binary image upload plus JSON request metadata and bounded lossless mask payloads/metadata; no remote image URL or shared filesystem assumption.
+5. Approve returning all bounded candidates and using trusted ROI/identity evidence or review, rather than automatically choosing the highest-scoring mask.
+
+### Sprint 3 handoff contract
+
+- **Current status:** `PLANNING`; current official APIs/artifacts/dependency candidates are researched and the implementation plan is proposed, not approved.
+- **What was already done:** Sprint 1/2 and cross-platform CI are delivered. N007 records the SAM 3 planning evidence and explicit capability boundaries.
+- **What the next agent must do:** Record the user's five decisions, reverify immutable revisions and exact install sources, then implement only the approved scope.
+- **What must not be repeated:** Do not redesign Sprint 1/2, use native SAM APIs, install globally, download before approval, inspect credential contents, assume 8 GB fit, select ambiguous instances by score alone or claim Linux/H200 live evidence.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.

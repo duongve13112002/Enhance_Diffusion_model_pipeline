@@ -136,7 +136,7 @@ Run the read-only checks with `.venv\Scripts\python.exe -m image_correction doct
 
 ## Remaining decisions
 
-Actual generator response details and output resolution, local editor checkpoint/runtime, embedding model, approved reference data and rights, edit permissions, Gemini budget and measured production concurrency still need confirmation when they block an operation. Linux/H200 live validation also remains outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM directions, project-local microservices or the requirement for both editor backends.
+Sprint 3 SAM 3 planning is documented in [N007](docs/note/N007-sprint3-sam3-transformers-planning.md) and awaits gated-access, isolated-environment/download/live-scope, external-transport and conservative instance-selection decisions before code starts. Actual generator response details and output resolution, local editor checkpoint/runtime, embedding model, approved reference data and rights, edit permissions, Gemini budget and measured production concurrency still need confirmation when they block an operation. Linux/H200 live validation also remains outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM directions, project-local microservices or the requirement for both editor backends.
 
 ## Evidence boundaries
 
