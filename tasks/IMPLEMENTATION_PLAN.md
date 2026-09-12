@@ -329,6 +329,129 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 - **What the next agent must do:** Await an explicit user command and plan the next sprint from the current project snapshot without repeating Sprint 3.
 - **What must not be repeated:** Do not redesign Sprint 1/2, use native SAM APIs, install globally, download before approval, inspect credential contents, assume 8 GB fit, select ambiguous instances by score alone or claim Linux/H200 live evidence.
 
+## Proposed Sprint 4: Dual Editors, Verification and Executable Correction Slice
+
+Status: `PLANNING`; proposal recorded on 2026-09-12 and awaiting the user decisions below. No implementation, dependency installation, model acquisition, secret access, cloud call or GPU run is authorized by this planning section.
+
+### Sprint objective
+
+Deliver the first executable correction slice rather than another isolated model adapter. Starting from the mandatory prompt/image request and a validated, explicitly reviewed/frozen `AuditPlan`, the system must resolve edit support, compile one deterministic editor instruction, execute either Gemini or one real local native-mask editor, retain the raw candidate, run deterministic and visual verification, apply an application-owned result gate and expose the flow through library, CLI and ASGI entrypoints.
+
+Sprint 4 intentionally combines most of M4 with a bounded vertical slice of M5. It supports one edit round, no-op, review, unsupported and failure outcomes; explicit user-provided reference bindings; provider-neutral managed/external services; concurrent requests; resume-safe artifacts; and immediate resource teardown. It does not claim fully autonomous prompt coverage while the Qwen 2-bit planner gap remains unresolved.
+
+### Proposed technical baseline
+
+- Gemini: `gemini-3.1-flash-image` through the current official Google GenAI Interactions API, subject to installed-SDK verification. Source and references are labeled explicitly. A region guide is a soft hint only; no invented native-mask parameter is allowed.
+- Local managed editor: recommended `diffusers/stable-diffusion-xl-1.0-inpainting-0.1` through the exact verified Diffusers inpainting pipeline inside a transient child process. Native-mask polarity, geometry, leakage and actual 8 GB resource behavior must be live-tested before the capability is marked available.
+- Local external editor: any explicit compatible HTTPS endpoint implementing the same versioned binary-image/editor metadata contract. A future Qwen Image Edit, FLUX or stable-diffusion.cpp deployment can be configured only after its exact protocol and capabilities are verified; there is no provider fallback.
+- Plan authority: a Qwen `AuditPlan` remains advisory. Editing requires a frozen plan that has either passed a future completeness gate or is explicitly marked reviewed. A Qwen-only plan whose requirement completeness is not established returns `needs_review` rather than triggering a potentially destructive edit.
+- Verification: deterministic image/policy/preservation checks plus one bounded V06 visual verification. The same Qwen instance may provide advisory visual evidence but is not treated as an independent judge.
+- Preservation: `pixel_exact` is rejected as unsupported for both proposed generative paths unless exact runtime evidence proves it without post-hoc source-pixel reinsertion. Native mask transport alone is insufficient.
+- Environment: reuse the shared root `.venv` if exact dependency/ABI resolution succeeds. All dependency caches, model files, transient artifacts and outputs remain under the project root. Split only on demonstrated incompatibility.
+
+See [N008](../docs/note/N008-sprint4-editor-and-correction-planning.md) for current official-documentation evidence and unresolved choices.
+
+### Work packages and usage-aware ownership
+
+Role labels identify required expertise, not an instruction to spawn one agent per row. The PM handles short low-risk documentation, configuration glue and obvious fixes directly. Specialist delegation is reserved for independent hard implementation/review work whose benefit exceeds handoff cost.
+
+| Work package | Primary role | Required result |
+|---|---|---|
+| S4-00 decisions and exact API/artifact pins | PM + AI Engineer | User gates recorded; exact SDK/runtime/model revisions, licenses, artifact sizes and shared-environment compatibility verified without reading secret contents. |
+| S4-01 editor/verification contracts | Developer + BA | Strict internal `EditRequest`, `EditorCapabilities`, `EditorResult`, verification report and final result models with bounded bytes, stable IDs, hashes, image roles and truthful unsupported states. |
+| S4-02 deterministic edit compiler and reference binding | PM + Developer | Render V06 from validated edits only; preserve per-requirement/reference/region assignments, forbidden transfer fields and capability-specific appendices without a second planning call. |
+| S4-03 Gemini adapter | AI Engineer + Developer | Real Google GenAI request/response path, source/reference/soft-guide ordering, bounded outputs, provider-block handling, no blind retry, opaque credential loading and explicit free-tier limits. |
+| S4-04 managed/external local editor | AI Engineer + Developer | Real native-mask local adapter/service, exact artifact/runtime identity, managed transient worker and compatible external HTTPS client with no shared paths or hidden fallback. |
+| S4-05 concurrent scheduling and lifecycle | Developer + DevOps | Bounded concurrent admission, compatible local micro-batching or parallel device workers, cloud concurrency/rate-limit handling, cancellation isolation and zero idle owned workers/RAM/VRAM. |
+| S4-06 deterministic technical verifier | Developer + QA | Decode/geometry/hash/source-reuse/reference-transmission checks, mask/support leakage metrics, policy/provenance validation and explicit not-applicable handling for global edits. |
+| S4-07 visual verifier and result gate | AI Engineer + QA | Complete unique frozen-requirement and preservation checks, advisory VLM evidence, mandatory-failure dominance and truthful accept/review/reject mapping. |
+| S4-08 correction orchestrator, replay, API and CLI | Developer | One-round no-op/edit/verify state machine, artifact manifests, hash-based resume invalidation, cancellation/deadline propagation, service API and bounded smoke commands. |
+| S4-09 multi-domain/live QA | QA + AI Engineer | CPU adversarial suite plus approved synthetic Windows/RTX and Gemini gates; naturalness, preservation and concurrent overlap reviewed separately per backend. |
+| S4-10 release review and delivery | PM + QA | Documentation/status/test report/manifest reconciliation, focused independent review only where risk warrants it, clean Git audit, normal push and observed Windows/Ubuntu CI. |
+
+### Planned modules and interfaces
+
+- Add `editor_contracts.py` with versioned binary-image request/result and capability records. Callers cannot supply paths, credentials, devices, model aliases, retry policy or permission escalations through model-controlled data.
+- Add `edit_compiler.py` to convert the frozen plan, grounded supports, preservation goals and reference bindings into `EDIT_INSTRUCTION_V06` plus exactly one verified provider appendix.
+- Add `gemini_editor.py` and an optional ASGI-facing client wrapper. Load `.secrets/gemini.api-key` only inside the Python call boundary; never export or log it. Accept no automatic retry for an ambiguous edit request.
+- Add `local_editor.py`, `editor_process.py` and a bounded worker protocol for project-managed inference. The child owns the diffusion runtime and exits after compatible queue drain; Windows Job Object and Linux parent-death/process-group semantics reuse the proven SAM ownership design where applicable.
+- Add `editor_client.py` and `editor_service.py` so managed and external deployments share one contract. External mode uses HTTPS, an opaque service credential, bounded multipart source/reference/mask bytes and no remote URL or filesystem path.
+- Add `verification_contracts.py`, `technical_verifier.py`, `visual_verifier.py` and `result_gate.py`. Preserve raw candidate bytes before diagnostics; do not resize, align, recolor, paste references or copy source pixels into the candidate.
+- Extend `orchestration.py` or add `correction_pipeline.py` for one-round execution from a reviewed frozen plan, including no-op without editor cost, plan/mask review boundaries, provider capability rejection, candidate verification and replay invalidation.
+- Extend CLI/ASGI with bounded `correct`, `editor-capabilities`, `editor-live-smoke` and `verify-replay` operations. Exact command names remain provisional until implementation inspection confirms a consistent interface.
+- Extend validated configuration with editor deployment mode/endpoint/credential, exact provider/model/runtime identity, mask mode/polarity, image/reference/output budgets, deadline/concurrency/batch settings, free-tier call ceiling, artifact paths, device/GPU workers and teardown bounds.
+
+### Correction control flow
+
+1. Validate the existing `CorrectionRequest`, canonical image identity, policy, explicit references and a full `AuditPlan` against prompt spans and registry IDs.
+2. Freeze requirement, preservation, operation and reference assignments. Stop at `needs_review` unless plan completeness is trusted/reviewed; never let the editor repair an incomplete plan by guessing.
+3. Return `unchanged` immediately for a validated no-op without starting Qwen, SAM, local editor or Gemini.
+4. Ground visible regions through delivered SAM behavior; rasterize only reviewed placement/global supports under existing policy. Reject ambiguity, missing support or protected conflicts.
+5. Discover the selected editor's versioned capabilities. Reject unsupported mask, reference, canvas, permission or preservation requirements before spending provider/GPU work.
+6. Compile one deterministic edit instruction and transport only assigned source/reference/guide data within explicit byte/image budgets.
+7. Admit independent requests concurrently. Form compatible local micro-batches or dispatch across configured device workers; let cloud calls overlap only within configured quota/rate limits. Do not hide a sequential backend behind concurrent HTTP acceptance.
+8. Retain the raw candidate and response metadata under its owning run. An absent image, mismatched canvas, duplicate output or ambiguous timeout is a provider failure/review result, never source-image success.
+9. Run deterministic checks first. If they do not block, run the bounded visual verifier against frozen requirements, SOURCE, CANDIDATE and assigned references.
+10. Apply application-owned result gating: every mandatory requirement and preservation ID must be present exactly once, mandatory failures dominate, uncertainties remain review and no average can erase a blocker.
+11. Persist the audit/mask/edit/verification/result manifests, invalidate replay on any relevant hash/revision/config change, and stop/reap every owned worker when runnable and in-flight work reaches zero.
+
+### CPU/static and contract test matrix
+
+- Contracts: unknown fields, duplicate IDs, invalid hashes/MIME/dimensions, path/URL injection, oversized multipart/base64, missing image blocks, capability lies and provider metadata spoofing.
+- Compiler: exact operation/requirement/reference/region binding, mandatory evidence not dropped, soft versus native appendix selection, arbitrary prompt formats and prompt-injection-shaped image/reference text.
+- Gemini: installed API arguments through strict doubles, image-block iteration, multiple/absent outputs, provider blocks, timeout ambiguity, no retry, quota/backpressure, concurrent overlap and credential redaction.
+- Local editor: source/mask polarity, alpha/grayscale/full/empty/partial masks, image ordering, native field mapping, deterministic seed ownership, output parsing, geometry mismatch, crash/OOM/corrupt IPC and exact capability rejection.
+- Verification: raw decodability, canonical geometry, unchanged-source detection, reference/guide transmission, outside-support change metrics, global-edit not-applicable rules, full unique requirement/preservation coverage and mandatory-failure dominance.
+- Orchestration: no-op skips every heavy stage; reviewed-plan edit; plan/mask review; unsupported `pixel_exact`; provider failure; candidate rejection; cancellation/deadline propagation; artifact ownership; resume hit; hash/config/revision invalidation.
+- Concurrency: simultaneous endpoint uploads, bounded queue/backpressure, compatible local batch formation, simulated multi-GPU parallel dispatch, cloud overlap, failure isolation and a regression that fails if eligible work is always executed sequentially.
+- Lifecycle/platform/security: Windows/Linux child ownership, graceful/forced reaping, zero idle workers, project-root containment, no global temp/cache, no secret/network/model access in default tests and clean recovery after failure.
+
+### Proposed bounded live and quality gates
+
+- Use only generated non-private fixtures for cloud tests unless the user explicitly supplies another image.
+- No-op: a valid source reaches `unchanged` with zero editor calls.
+- Local attribute edit: native partial mask changes one visible attribute while measuring leakage, canvas integrity, naturalness, RAM/VRAM and teardown.
+- Local absent-detail edit: host-subregion support adds a bounded detail; full/empty-mask controls establish mask execution and polarity.
+- Gemini semantic edit: one relation/event or coherent scene change that is unsuitable for the local baseline; compare instruction-only and soft-guide behavior within the approved call budget.
+- Protected/strict path: a protected conflict and `pixel_exact` request return review/unsupported without an editor call.
+- Concurrent pair: two compatible local requests show a real batch/overlap, and two approved cloud calls overlap or return a truthful provider-capacity result rather than internal serialization.
+- Verification: every edited case retains the raw candidate, complete check IDs and human-reviewed naturalness/preservation notes. Provider results are reported separately; Gemini success does not certify the local editor.
+- Cleanup: every owned process exits/reaps and project board VRAM returns to the observed baseline. Later Linux/H200 live behavior remains `not_run` until executed there.
+
+### Acceptance criteria
+
+- Both production adapters perform real request/response work. Neither is a stub or a fallback for the other, and unavailable credentials/checkpoints block only their own live path.
+- A reviewed plan can run through support, editor, raw-candidate retention, deterministic verification, visual verification and final result gating through library and service entrypoints.
+- No-op, review, unsupported, failed, not-completed and passed-automated-check paths are distinguishable with owned artifacts and reason codes.
+- Source/reference/guide roles, order, transfer restrictions and requirement bindings survive compilation and transport. No reference paste or hidden source-pixel reinsertion occurs.
+- Capability discovery prevents unsupported strict/mask/reference/canvas operations before inference. `pixel_exact` is not claimed from a native mask.
+- All services accept concurrent calls with measured compatible batch/overlap or truthful capacity rejection. Queue acceptance alone is not evidence.
+- Managed local compute unloads and reaps after queue drain on every success/failure/timeout/cancellation path; external resources are not claimed as project-owned.
+- CPU/static gates pass on Windows and Ubuntu. Approved Windows/Gemini live results remain clearly separate from Linux/H200 and production SLA evidence.
+- Documentation, note index, implementation notes, project snapshot, status, test report, dependency/artifact manifests and Git delivery evidence are reconciled.
+
+### Explicitly out of Sprint 4
+
+- A production semantic embedding model, populated reference corpus, curator UI, rights workflow or full automatic reference retrieval.
+- Replacing or silently upgrading the user-selected Qwen3.5-2B 2-bit planner. A new stronger planner service requires an explicit selection and scope decision.
+- Full autonomous acceptance across all fourteen multi-domain cases, multiple edit rounds, automatic prompt rewriting, training/fine-tuning or editor ensembles.
+- Claiming `pixel_exact` success, independent visual judgment, production throughput/SLA or Linux/H200 live evidence without the corresponding test.
+- Downloading the roughly 57.7 GB Qwen Image Edit source snapshot as the default 8 GB development baseline.
+
+### User decisions required before implementation
+
+1. Local editor: approve the recommended SDXL Inpainting 0.1 managed-local baseline, choose a different checkpoint/runtime, or provide an explicit compatible external editor endpoint.
+2. Local acquisition/live gate: authorize model/dependency acquisition into project-local storage and a bounded RTX 5070 run after exact version/license/size review.
+3. Gemini live gate: authorize at most three free-tier synthetic-image edit calls, with no paid fallback and no automatic retry.
+4. Plan authority: approve the reviewed/frozen-plan gate for Sprint 4, or expand the sprint to select and integrate a stronger requirement-planner service.
+
+### Sprint 4 handoff contract
+
+- **Current status:** `PLANNING`; the broader Sprint 4 proposal is documented and awaits four user decisions. No implementation or live/model/cloud action has started.
+- **What was already done:** Sprint 1-3 are delivered; existing request/AuditPlan, Qwen, SAM, concurrency, resource ownership and provider-neutral patterns are reusable. Current official editor documentation and candidate constraints are recorded in N008.
+- **What the next agent must do:** Record the user's four decisions, verify exact selected APIs/artifacts, then update the proposal to approved before any implementation.
+- **What must not be repeated:** Do not rebuild Qwen/SAM, reacquire their artifacts, inspect secrets, infer `pixel_exact`, treat Qwen as a complete or independent judge, call Gemini/download an editor before authorization or hide sequential/local capability limits.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.

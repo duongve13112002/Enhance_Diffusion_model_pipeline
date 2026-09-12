@@ -176,6 +176,14 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Delivery:** CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` was pushed normally to `origin/main`. Actions run `34691018333` passed every Windows step in 2 minutes 51 seconds and every Ubuntu step in 2 minutes 6 seconds, including isolated dependency installation, Flake8, Ruff, strict mypy, the full CPU/coverage suite, compileall and synchronized agent rules. Log inspection found neither the Node 20 deprecation warning nor Torch's missing-NumPy warning. Sprint 3 is `DONE`; Linux/H200 live inference, external live endpoints, editors, embeddings and end-to-end correction remain future work.
 
+## 2026-09-12: Sprint 4 scope and usage-aware PM planning
+
+**User direction:** The next sprint should deliver more product behavior than the preceding stage-focused sprints. The PM should handle simple, bounded and low-risk fixes directly instead of creating unnecessary agent context/usage; delegation remains appropriate for hard specialist work, independent QA and meaningful parallel execution.
+
+**Proposal:** Combine both editor adapters, capability gating, deterministic and visual verification, application-owned result gating, concurrent service behavior and a one-round executable correction flow from a reviewed frozen `AuditPlan`. This creates a useful vertical slice while keeping semantic embedding/retrieval and the unresolved Qwen 2-bit completeness problem outside the sprint. Recommend Gemini 3.1 Flash Image for broad semantic editing and SDXL Inpainting 0.1 as the first native-mask managed-local development candidate, with all alternatives reachable through the same external editor contract. See [N008](docs/note/N008-sprint4-editor-and-correction-planning.md).
+
+**Unapproved gates:** The user must decide the local backend, local artifact/RTX authorization, permission for at most three free-tier Gemini synthetic calls and whether editing requires a reviewed plan or Sprint 4 must also add a stronger planner service. No dependencies, artifacts, secrets, cloud calls, GPU work or implementation code were used for this proposal.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

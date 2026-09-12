@@ -22,6 +22,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Every client-side and project-managed environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root. External infrastructure stays externally owned and is accessed only through the versioned protocol.
 - The local editor is not selected; it must be evaluated before a decision.
 - Further sprint implementation starts only after an explicit user command.
+- The PM handles simple, bounded, low-risk work directly. Agent delegation is used only when specialization, independent QA or meaningful parallel execution justifies its context and usage cost.
 - Sprint 1, Foundation and Contracts, is implemented and CPU-tested.
 - Hugging Face and Gemini credentials use separate ignored files under `.secrets/`; agents never inspect their contents. Only the authorized Python bootstrap loads the Hugging Face token while acquiring a gated snapshot, and only the Gemini adapter loads the Gemini key for an approved cloud call.
 - The current Gemini credential is user-described as free-tier. Cloud use remains disabled by default; do not infer paid quota, retry budget or permission from the file's presence. The user will provide a billed credential only when needed.
@@ -46,7 +47,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current work state
 
-- Sprint 1, Sprint 2 and Sprint 3 are delivered. Sprint 3 contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency, transient compute-process isolation, Windows live gates and Windows/Ubuntu CI pass. The project awaits explicit direction for the next sprint.
+- Sprint 1, Sprint 2 and Sprint 3 are delivered. Sprint 3 contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency, transient compute-process isolation, Windows live gates and Windows/Ubuntu CI pass.
+- Sprint 4 is proposed as a deliberately broader dual-editor, verification and executable correction slice. It awaits four user decisions and is not approved for implementation yet; see N008 and the implementation plan.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -75,6 +77,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - The `facebook/sam3` repository remains manually gated for future clean-host acquisition; the user accepted access and the current exact snapshot is verified locally.
 - SAM's Windows BF16 profile fits the 8 GB development GPU in the tested matrix, but this bounded result does not establish production capacity or Linux/H200 performance.
 - External SAM HTTPS multipart/JSON transport is approved and contract-tested; no live remote endpoint has been called.
+- Sprint 4 open gates: exact local editor/checkpoint, permission for project-local acquisition and RTX testing, permission for up to three free-tier Gemini synthetic calls, and reviewed-plan versus stronger-planner scope.
 
 ## Relevant files
 
@@ -83,6 +86,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `docs/note/N005-sprint1-dependency-verification.md`
 - `docs/note/N006-qwen35-2b-gguf-service-planning.md`
 - `docs/note/N007-sprint3-sam3-transformers-planning.md`
+- `docs/note/N008-sprint4-editor-and-correction-planning.md`
 - `tests/SPRINT2_TEST_REPORT.md`
 - `tests/SPRINT3_TEST_REPORT.md`
 - `src/image_correction/`
@@ -96,11 +100,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Await an explicit user command and prepare the next sprint without repeating delivered Sprint 3 work.
+Obtain the user's Sprint 4 decisions, then mark the selected scope approved before implementation. Do not repeat delivered Sprint 3 work.
 
 ## Handoff note
 
-- **Current status:** overall project `PLANNING`; Sprint 3 `DONE` and delivered through green Windows/Ubuntu CI.
+- **Current status:** overall project `PLANNING`; Sprint 3 is `DONE`, and the broader Sprint 4 proposal awaits four decisions.
 - **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work, transient cleanup, cross-platform mypy and portable CI tests are verified and delivered.
-- **What the next agent must do:** Wait for explicit user authorization, then plan the next sprint from this snapshot.
-- **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency or claim Linux/H200/editor/end-to-end evidence.
+- **What the next agent must do:** Record the local-editor, acquisition/live, Gemini-call and plan-authority decisions; then approve or revise Sprint 4 before coding.
+- **What must not be repeated:** Do not reacquire Qwen/SAM models, inspect secrets, regenerate Sprint 3 fixtures, restore in-process heavy SAM residency or claim editor/end-to-end/Linux-H200 evidence.

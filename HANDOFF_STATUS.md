@@ -2,7 +2,7 @@
 
 Documentation release: 0.10 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are implemented, independently reviewed and delivered. Windows Qwen/SAM live gates and Windows/Ubuntu CPU CI pass. The overall project returns to planning for the next user-authorized sprint; Linux/H200 live validation remains separate.
+Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are implemented, independently reviewed and delivered. Windows Qwen/SAM live gates and Windows/Ubuntu CPU CI pass. Sprint 4 is proposed as a broader dual-editor, verification and executable correction slice, but it awaits user decisions and is not implemented. Linux/H200 live validation remains separate.
 
 ## Implemented scope
 
@@ -35,17 +35,18 @@ Full evidence: [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md), [Sprint 3 report
 - Linux/H200 source/runtime/model/performance/teardown live evidence: not run.
 - External HTTPS Qwen/SAM modes: contract-tested, no remote endpoint called.
 - The Qwen 2-bit model is still not accepted as the sole production requirement planner after its extended semantic failures.
+- Sprint 4 requires decisions on the local editor baseline, local model/RTX authorization, bounded free-tier Gemini calls and reviewed-plan versus stronger-planner scope.
 - Cached/uncached timings include cold-start order and are not a performance comparison.
 - Broad human-rated SAM boundary quality, embeddings, Gemini/local editing, edited-image verification and end-to-end correction remain future work.
 - Windows junction and real POSIX secret-mode evidence remain platform-specific pending checks.
 
 ## Current state and handoff
 
-- State: overall project `PLANNING`; Sprint 3 `DONE`.
-- **Current status:** Sprint 3 implementation, remediation commits, Windows live evidence and Windows/Ubuntu CI are delivered and green.
+- State: overall project `PLANNING`; Sprint 3 `DONE`; Sprint 4 proposed and awaiting decisions.
+- **Current status:** Sprint 3 implementation, remediation commits, Windows live evidence and Windows/Ubuntu CI are delivered and green. N008 and the implementation plan define the unapproved Sprint 4 proposal.
 - **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures, Windows live gates, cross-platform mypy remediation and final CI-test stabilization.
-- **What the next agent must do:** Await an explicit user command, then plan the next sprint from the project snapshot without repeating Sprint 3 work.
-- **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency, weaken concurrency/teardown gates or claim Linux/H200/editor/end-to-end evidence.
+- **What the next agent must do:** Record the user's four Sprint 4 decisions, verify exact selected editor APIs/artifacts, then mark the plan approved before implementation.
+- **What must not be repeated:** Do not reacquire Qwen/SAM models, inspect secrets, regenerate Sprint 3 fixtures, restore in-process heavy SAM residency, weaken concurrency/teardown gates, call/download editors before authorization or claim Linux/H200/editor/end-to-end evidence.
 
 ## Git delivery
 

@@ -1,6 +1,6 @@
 # Implementation Status
 
-At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundation. AI model/editor adapters and live correction remain unimplemented. No earlier documentation-only test count is inherited.
+At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are delivered. The overall project is `PLANNING`; Sprint 4 dual-editor/verification/correction-slice work is proposed but not implemented.
 
 | Milestone | Current status | Evidence required from implementation |
 |---|---|---|
@@ -15,6 +15,14 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 Documentation packaging status is reported separately in [HANDOFF_STATUS.md](../HANDOFF_STATUS.md). Do not change an implementation row to done because Markdown exists.
 
 Each update must include status, date, changed files, actual evidence and blockers. Use clear states such as not_started, in_progress, blocked, failed or done, with separate test categories. Continue clear independent work when credentials/hardware are missing, but do not mark the blocked live test as completed.
+
+## 2026-09-12 Sprint 4 planning update
+
+- Proposed a broader Sprint 4 that combines Gemini, one real local native-mask editor, capability gates, deterministic and visual verification, result gating, concurrent managed/external service behavior and a one-round correction flow from a reviewed frozen plan.
+- Recommended SDXL Inpainting 0.1 as the first managed-local 8 GB candidate, while retaining a provider-neutral external editor contract. This is a proposal, not an approved checkpoint or live capability.
+- Recorded four implementation gates: local editor selection, local acquisition/RTX authorization, bounded free-tier Gemini authorization and reviewed-plan versus stronger-planner scope.
+- Added usage-aware PM operation: small bounded low-risk work is handled directly; agents are reserved for materially useful specialization, independent QA or parallel execution.
+- Evidence: repository/code/contract inspection and current official-documentation research recorded in N008. No dependency install, model download, secret access, provider call, image edit, GPU run or implementation code change occurred.
 
 ## 2026-09-11 discovery update
 

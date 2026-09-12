@@ -29,6 +29,7 @@ This checklist maps the latest user requirements to active English documents and
 | Reference hierarchy/context requires deep research | N003/N004 and retrieval design; typed graph edges, applicability facets, provenance, rights, bindings and QA metrics. |
 | User-selectable `pixel_exact` preservation | Configuration, data model, N003/N004 and verification rules; unsupported strict behavior fails honestly without hidden compositing. |
 | PM preserves state and concise cross-agent context | Agent rules section 13 and tasks/PROJECT_CONTEXT.md; task assignment and mandatory four-part handoff. |
+| PM handles simple work directly to conserve usage | Agent rules section 13; small bounded low-risk work stays with the PM, while delegation requires material specialization, independent QA or parallel benefit. |
 | Preferred agent model allocation | Agent rules section 13; Terra/Luna for easy-medium, Sol for hard and Astra only when genuinely necessary. |
 | Wait for an explicit implementation command | Agent rules section 13, implementation plan and project snapshot; requested research/documentation remains in scope. |
 | Hugging Face and Gemini keys are opaque Python-loaded files | Agent rules section 6, `.secrets/README.md`, security/configuration docs and Sprint 1; agents never inspect values and Git ignores all credential files. |
