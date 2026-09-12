@@ -158,6 +158,18 @@ def test_job_query_failure_never_returns_partial_ownership(
     job.close()
 
 
+def test_job_query_without_windows_last_error_capability_fails_generically(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kernel = fake_kernel(monkeypatch)
+    job = ownership.WindowsJob()
+    kernel.QueryInformationJobObject.result = 0
+    monkeypatch.delattr(ownership.ctypes, "get_last_error", raising=False)
+    with pytest.raises(ownership.ProcessOwnershipError, match="enumeration failed"):
+        job.process_ids()
+    job.close()
+
+
 @pytest.mark.parametrize(
     "assigned,listed,identities",
     [(1, 2, (42, 43)), (2, 1, (42,)), (2, 2, (42, 42)), (2, 2, (0, 43))],

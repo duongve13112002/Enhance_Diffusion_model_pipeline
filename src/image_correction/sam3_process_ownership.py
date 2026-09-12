@@ -62,6 +62,9 @@ def establish_linux_parent_death(expected_parent: int) -> None:
 class WindowsJob:
     """An owned, non-inheritable job that kills all assigned processes on close."""
 
+    _kernel: Any
+    _handle: Any | None
+
     def __init__(self) -> None:
         if sys.platform != "win32":
             raise ProcessOwnershipError("Windows job ownership is unavailable")
@@ -185,7 +188,8 @@ class WindowsJob:
             ctypes.sizeof(processes),
             ctypes.byref(returned_bytes),
         ):
-            if ctypes.get_last_error() == 234:  # ERROR_MORE_DATA
+            get_last_error = getattr(ctypes, "get_last_error", None)
+            if callable(get_last_error) and get_last_error() == 234:  # ERROR_MORE_DATA
                 raise ProcessOwnershipError("Windows job process count exceeded its bound")
             raise ProcessOwnershipError("Windows job process enumeration failed")
         assigned = processes.NumberOfAssignedProcesses

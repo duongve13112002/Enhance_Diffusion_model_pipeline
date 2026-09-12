@@ -417,6 +417,19 @@ def test_startup_failure_closes_owned_handles_and_clean_retry_works(
     assert_reaped(adapter)
 
 
+@pytest.mark.parametrize("flag", [None, "not-an-integer"])
+def test_windows_invalid_hidden_window_capability_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, flag: object | None
+) -> None:
+    monkeypatch.setattr(process_module.sys, "platform", "win32")
+    if flag is None:
+        monkeypatch.delattr(process_module.subprocess, "CREATE_NO_WINDOW", raising=False)
+    else:
+        monkeypatch.setattr(process_module.subprocess, "CREATE_NO_WINDOW", flag)
+    with pytest.raises(process_module.ProcessOwnershipError, match="hidden-child"):
+        process_module._worker_creation_flags()
+
+
 def test_fixed_production_command_binds_root_venv_and_no_user_metadata(project_root: Path) -> None:
     adapter = FixtureAdapter(project_root)
     command = Sam3ProcessAdapter._command(adapter, 1)

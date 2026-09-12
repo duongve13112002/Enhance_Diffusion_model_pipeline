@@ -57,3 +57,9 @@ warn_unused_configs = true
 [[tool.mypy.overrides]]
 module = ["defusedxml.*", "yaml"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# CPU CI deliberately omits the optional SAM runtime. When it is installed,
+# mypy still reads and checks the available Transformers types.
+module = ["transformers"]
+ignore_missing_imports = true

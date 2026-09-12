@@ -7,7 +7,7 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 | M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
 | M2: Qwen local | done | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA, Windows/RTX 5070 live gates and Git delivery are complete. Extended planner quality failed and CI/Linux live evidence remain explicit external gaps. |
-| M3: SAM 3 Transformers | ready_to_release | Contracts/runtime/services/concurrency/transient lifecycle, documentation, independent review and Windows live gates pass locally. Git delivery and Windows/Ubuntu CI observation remain. |
+| M3: SAM 3 Transformers | ready_to_release | Contracts/runtime/services/concurrency/transient lifecycle, documentation, independent review, Windows live gates and the implementation push are complete. Typing-hotfix delivery and Windows/Ubuntu CI observation remain. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
 | M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
 | M6: Acceptance and delivery | not_started | Review, documents/dependencies, CPU/GPU evidence and actual Git delivery. |
@@ -106,6 +106,12 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Final process-isolated SAM smoke passed six semantic cases and a two-request micro-batch. Seven of seven generations exited/reaped; after close parent RSS was approximately 61 MB, child RSS/process count and scheduler work were zero, and board memory returned to the 0 MiB baseline.
 - Cached/uncached mask parity passed at minimum binary IoU 0.999703. Qwen two-slot concurrency passed with 4.659 seconds request overlap and final shared-server stop.
 - Final release review repairs bound multipart admission and one absolute upload-to-inference deadline. Aggregate response budgeting now prevents whole-collection mask conversion, partial candidate prefixes and oversized result frames by returning explicit `resource_limited` query outcomes.
-- Final local CPU suite passed 569 tests with 2 platform skips and 85.48% coverage. Ruff/format, strict mypy across 36 source modules, Flake8, compileall and `pip check` passed. CI is pending.
+- Final local CPU suite passed 572 tests with 2 platform skips and 85.48% coverage after the typing regressions. Ruff/format, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8, compileall and `pip check` passed. The matrix hotfix rerun is pending.
 - Project state moved to `REVIEWING` for documentation, manifest, Git delivery and dual-platform CI observation.
 - Independent final review found no remaining implementation or release-integrity blocker after the ingress and response-budget repairs. Documentation and the release manifest were reconciled; state moved to `READY TO RELEASE` for normal commit/push and observed Windows/Ubuntu CI.
+
+## 2026-09-12 Sprint 3 CI typing remediation
+
+- The first observed Sprint 3 matrix run failed before tests at strict mypy. Windows and Ubuntu intentionally omit the optional Transformers SAM runtime from the CPU profile, so `sam3_adapter.py` could not resolve `transformers`; Ubuntu also exposed platform-specific stub gaps for `WindowsJob` attributes, `ctypes.get_last_error`, and `subprocess.CREATE_NO_WINDOW`.
+- The narrow mypy override now permits only a missing top-level `transformers` import in that optional profile; an installed package remains available for type checking. Windows Job Object fields are declared explicitly. Windows-only capability lookups replace Linux-invisible stub references: a missing `get_last_error` reports generic enumeration failure, while a missing/invalid hidden-window launch flag fails closed rather than creating a visible managed child.
+- Focused CPU/static evidence after the fix: adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. The matrix rerun and final delivery record remain with the release owner.

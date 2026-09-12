@@ -163,6 +163,17 @@ def project_python(root: Path) -> Path:
     return executable
 
 
+def _worker_creation_flags() -> int:
+    """Require hidden managed children on Windows without affecting Linux launches."""
+
+    if sys.platform != "win32":
+        return 0
+    flag = getattr(subprocess, "CREATE_NO_WINDOW", None)
+    if type(flag) is not int:
+        raise ProcessOwnershipError("Windows hidden-child launch capability is unavailable")
+    return flag
+
+
 class Sam3ProcessAdapter:
     """One child per atomic micro-batch; every generation exits before returning.
 
@@ -297,7 +308,7 @@ class Sam3ProcessAdapter:
                     shell=False,
                     bufsize=0,
                     close_fds=True,
-                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                    creationflags=_worker_creation_flags(),
                     start_new_session=sys.platform == "linux",
                 )
                 if self._job is not None:

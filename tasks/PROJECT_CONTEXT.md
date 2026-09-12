@@ -40,10 +40,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. CI was initially `not_observed`; authenticated inspection now shows its Windows matrix job passed and Ubuntu failed strict mypy at the Windows RSS probe. The bounded fix is locally complete and awaiting its own push/rerun.
 - The Linux CI hotfix and final status were delivered through `5e29a6892290acbbcf789b22245709b93e5fb8c8`; Actions run `34630223498` passed every Windows and Ubuntu step.
 - Sprint 3 SAM 3 research is recorded in N007. The shared `.venv` contains the verified Windows CUDA stack; the exact Transformers snapshot is present and hash-verified under `models/`; no credential content was exposed.
+- Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally. Actions run `34689874418` used the Node 24 actions and installed the CPU Torch profile, then both jobs stopped at strict mypy because the clean profile omits optional Transformers; Ubuntu also exposed Windows-only stub assumptions. The narrow cross-platform typing fix passes locally and awaits delivery.
 
 ## Current work state
 
-- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Windows/Ubuntu CPU CI is green. Sprint 3 is locally implemented and independently cleared for release: contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency and transient compute-process isolation pass their local gates. Git delivery and new Windows/Ubuntu CI observation remain.
+- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Sprint 3 implementation is pushed and independently reviewed: contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency and transient compute-process isolation pass local gates. A bounded typing hotfix is `READY TO RELEASE`; its Windows/Ubuntu rerun remains.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -93,11 +94,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Commit and push the reviewed Sprint 3 change set, observe Windows/Ubuntu CI including the Node 24 action migration, then record the final delivery state.
+Commit and push the reviewed cross-platform typing hotfix, observe Windows/Ubuntu CI, then record the final Sprint 3 delivery state.
 
 ## Handoff note
 
-- **Current status:** `READY TO RELEASE`; local Sprint 3 implementation, independent review, release records, CPU/static checks and Windows Qwen/SAM live gates pass.
-- **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work and transient cleanup are verified locally.
-- **What the next agent must do:** Commit and push normally to `origin/main`, observe both CI jobs and record the final commit/run.
+- **Current status:** `READY TO RELEASE`; Sprint 3 implementation is pushed, the first matrix failure is diagnosed, and its locally verified typing hotfix is ready.
+- **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work, transient cleanup and the cross-platform mypy repair are verified locally.
+- **What the next agent must do:** Commit and push the hotfix normally to `origin/main`, observe both CI jobs and record the final commit/run.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency or claim Linux/H200/editor/end-to-end evidence.

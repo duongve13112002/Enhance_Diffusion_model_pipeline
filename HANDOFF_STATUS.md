@@ -21,7 +21,7 @@ Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation 
 ## Current evidence
 
 - Shared project Python 3.12.10 `.venv`; `pip check` passes. SAM uses Torch 2.14.0+cu130, TorchVision 0.29.0+cu130 and Transformers 5.17.0.
-- Final CPU suite: 569 passed, 2 platform skips, 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules, Flake8 and compileall pass. CI is pending.
+- Final CPU suite: 572 passed, 2 platform skips, 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8 and compileall pass. The matrix hotfix rerun is pending.
 - Exact `facebook/sam3` revision `3c879f39826c281e95690f02c7821c4de09afae7` and 10-file Transformers manifest verified. Native `sam3.pt` is absent.
 - Final SAM live gate: six semantic cases plus one two-request batch pass. Peak child RSS is 3,768,426,496 bytes; peak board VRAM is 2,994 MiB. Seven generations exited/reaped. After close: child count/RSS and scheduler work are zero, parent is approximately 61 MB and board memory returns to the 0 MiB baseline.
 - Cached/uncached output parity: minimum binary-mask IoU 0.999703, with exact status/count/box/score results.
@@ -41,12 +41,12 @@ Full evidence: [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md), [Sprint 3 report
 
 ## Current state and handoff
 
-- State: `READY TO RELEASE`; local implementation, independent review, tests and live evidence pass, while Git/CI delivery remains.
-- **Current status:** Sprint 3 is implemented locally with process-isolated cleanup and multi-request evidence.
-- **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures and Windows live gates.
-- **What the next agent must do:** Commit/push to `origin/main`, observe both CI matrix jobs, then move the project to `DONE` or report an exact CI blocker.
+- State: `READY TO RELEASE`; the implementation commit is pushed and the observed cross-platform mypy hotfix passes local review, tests and static gates.
+- **Current status:** Sprint 3 implementation is on `origin/main`; the first matrix run exposed only clean-environment typing gaps, and the bounded hotfix is ready to commit.
+- **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures, Windows live gates and cross-platform mypy remediation.
+- **What the next agent must do:** Commit/push the typing hotfix, observe both CI matrix jobs, then move the project to `DONE` or report an exact CI blocker.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency, weaken concurrency/teardown gates or claim Linux/H200/editor/end-to-end evidence.
 
 ## Git delivery
 
-Latest delivered baseline is Sprint 2 planning commit `11ea8e804e9b9753e41c3cfc80b10af748d5d39d` on `origin/main`; Actions run `34666165701` passed Windows and Ubuntu. Sprint 3 commit/push/CI identifiers are pending this delivery turn.
+Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally to `origin/main`. Actions run `34689874418` installed the CPU Torch profile and used the Node 24 action revisions without the prior warning, but both jobs stopped at strict mypy: both lacked the optional Transformers runtime, and Ubuntu additionally exposed Windows-only stub assumptions. The locally passing remediation is pending its own commit/push/rerun.

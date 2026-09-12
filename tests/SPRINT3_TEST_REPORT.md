@@ -1,6 +1,6 @@
 # Sprint 3 SAM 3 Test Report
 
-Date: 2026-09-12. State at this report: `READY TO RELEASE`; local Windows gates and independent review pass, while dual-platform CI is pending the delivery push.
+Date: 2026-09-12. State at this report: `READY TO RELEASE`; local Windows gates and independent review pass, while the cross-platform typing hotfix rerun is pending.
 
 ## Implemented scope
 
@@ -27,17 +27,23 @@ Date: 2026-09-12. State at this report: `READY TO RELEASE`; local Windows gates 
 
 ## CPU, contract and static evidence
 
-- Final full suite: **569 passed, 2 expected platform skips**, **85.48% branch-aware coverage** with the unchanged 85% gate.
+- Final full suite: **572 passed, 2 expected platform skips**, **85.48% branch-aware coverage** with the unchanged 85% gate.
 - Ruff check and format check: passed.
 - Flake8: passed.
 - Compileall: passed.
 - `pip check`: passed.
-- Strict mypy: passed across all 36 source modules.
+- Strict mypy: passed across all 36 source modules on native Windows and with `--platform linux`.
 - Upload regressions cover simultaneous slow-client backpressure, stalled-stream timeout, disconnect recovery, remaining-budget propagation and a bounded inference wait without admission leaks.
 - Response regressions prove that whole mask collections are not converted to Python lists, retained PNG/base64 data stays within budget, full query outcomes replace partial prefixes and every emitted result fits the configured frame.
 - Compressed-image regressions prove lazy header validation never calls pixel load/copy/transpose, enforce the configured pixel cap, preserve EXIF orientation 5–8 dimensions, reject malformed EXIF/decompression-bomb inputs and keep the event loop responsive inside the request deadline.
 - Windows real-child tests covered Job Object assignment/enumeration/kill-on-close, a touched 32 MiB allocation, graceful exit/reaping, hung compute/shutdown escalation, crash/OOM/corrupt IPC, recovery, cleanup-handle retention and close/start races.
 - Linux ownership and path branches have CPU doubles and will run in Ubuntu CI; this is not Linux/H200 live evidence.
+
+## CI typing remediation
+
+- The first Sprint 3 Windows/Ubuntu matrix reached strict mypy but failed before tests because the intentionally lightweight CPU profile omits optional `transformers`. Ubuntu also rejected direct references to Windows-only `ctypes.get_last_error` and `subprocess.CREATE_NO_WINDOW`, and could not infer the platform-gated `WindowsJob` fields.
+- The remediation permits only a missing top-level `transformers` import in mypy; installed Transformers types continue to be checked. Windows-only APIs now use explicit capability lookup. A missing hidden-window flag fails closed on Windows, preserving the requirement that managed children remain hidden; Linux uses zero creation flags. Missing Windows last-error support reports a generic ownership-enumeration failure rather than guessing an error code.
+- Local post-fix evidence: focused SAM adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No live model or GPU evidence was rerun. The delivery owner must observe the matrix rerun before treating this as cross-platform CI proof.
 
 ## Windows/RTX 5070 live evidence
 
@@ -83,7 +89,7 @@ Command: `python -m image_correction sam3-live-smoke` with the generated project
 
 ## Remaining limits
 
-- Ubuntu CPU/static CI and the Node 24 warning removal require observation after push.
+- Actions run `34689874418` confirmed the Node 24 action migration without the prior deprecation warning, but both matrix jobs stopped at the now-remediated strict-mypy gaps before tests. The Windows/Ubuntu hotfix rerun is pending.
 - Linux/H200 artifact resolution, native ownership behavior, model inference, performance and teardown are not live-run.
 - External SAM and Qwen transports are contract-tested but no remote deployment was called.
 - SAM masks were validated structurally and against the generated cases; broad human-rated boundary quality/IoU datasets are not part of this sprint.

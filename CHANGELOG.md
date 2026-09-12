@@ -12,7 +12,9 @@ Replaced logical in-process SAM unload after independent lifecycle review showed
 
 Installed and hash-verified the exact gated `facebook/sam3` Transformers snapshot and the compatible Windows CUDA dependency profile inside the shared project `.venv`; native `sam3.pt` was excluded. Generated four non-private edge fixtures. The final Windows/RTX 5070 run passed six semantic cases and one batch-size-two concurrent case, measured a 3.77 GB peak child working set and 2,994 MiB peak board VRAM, reaped all seven generations and returned board use to zero. Cached/uncached masks reached 0.999703 minimum binary IoU. Qwen's live two-request gate observed 4.659 seconds of overlap and stopped after the final lease.
 
-The final local CPU gate passes 569 tests with 2 platform skips and 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules, Flake8, compileall and dependency integrity pass. Windows/Ubuntu CI remains the delivery gate and installs a narrow Torch 2.14.0 CPU profile for real adapter tests. Updated checkout/setup-python actions to commit-pinned Node 24 releases.
+The final local CPU gate passes 572 tests with 2 platform skips and 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules on native Windows and explicit Linux targets, Flake8, compileall and dependency integrity pass. Windows/Ubuntu CI remains the delivery gate and installs a narrow Torch 2.14.0 CPU profile for real adapter tests. Updated checkout/setup-python actions to commit-pinned Node 24 releases.
+
+The first observed matrix run confirmed the Node 24 migration but exposed clean-environment mypy gaps before tests: optional Transformers was absent, and Linux stubs rejected Windows-only API assumptions. The included narrow missing-import policy, explicit Job Object fields and capability-checked/fail-closed Windows launch paths pass native and Linux-targeted mypy locally; the follow-up matrix remains the delivery gate.
 
 Linux/H200 live behavior, external live endpoints, embeddings, Gemini/local editing and end-to-end correction remain pending and are not implied by this release.
 
