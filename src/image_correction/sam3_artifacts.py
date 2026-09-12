@@ -1,0 +1,112 @@
+"""Offline verification of the exact project-managed SAM3 snapshot."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from .config import (
+    SAM3_ARTIFACT_MANIFEST_PATH,
+    SAM3_ARTIFACT_MANIFEST_SHA256,
+    SAM3_MODEL_SNAPSHOT_PATH,
+    SAM3_REPOSITORY,
+    SAM3_REVISION,
+    ResolvedRuntimeSettings,
+)
+from .model_artifacts import (
+    ArtifactBootstrapper,
+    ArtifactDownloadRequest,
+    ArtifactManifest,
+    ArtifactManifestError,
+    ArtifactRole,
+    ArtifactSource,
+    ArtifactVerificationError,
+    DownloadPolicy,
+    load_artifact_manifest,
+)
+
+_SAM3_TRANSFORMERS_FILES = frozenset(
+    {
+        (ArtifactRole.LICENSE, "LICENSE"),
+        (ArtifactRole.DOCUMENTATION, "README.md"),
+        (ArtifactRole.MODEL_CONFIG, "config.json"),
+        (ArtifactRole.TOKENIZER, "merges.txt"),
+        (ArtifactRole.MODEL, "model.safetensors"),
+        (ArtifactRole.PROCESSOR, "processor_config.json"),
+        (ArtifactRole.TOKENIZER, "special_tokens_map.json"),
+        (ArtifactRole.TOKENIZER, "tokenizer.json"),
+        (ArtifactRole.TOKENIZER, "tokenizer_config.json"),
+        (ArtifactRole.TOKENIZER, "vocab.json"),
+    }
+)
+
+
+class Sam3ArtifactError(RuntimeError):
+    """Raised when the managed SAM3 snapshot is unavailable or untrusted."""
+
+    def __init__(self) -> None:
+        super().__init__("The managed SAM3 snapshot is unavailable or invalid.")
+
+
+class _RejectingOfflineDownloader:
+    def download(self, _request: ArtifactDownloadRequest) -> Path:
+        raise AssertionError("SAM3 snapshot verification must not download artifacts")
+
+
+def verify_sam3_snapshot(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    bootstrapper: ArtifactBootstrapper | None = None,
+) -> Path:
+    """Return the verified local SAM3 snapshot without network or credential access."""
+
+    try:
+        settings = resolved.settings.segmentation
+        if (
+            settings.deployment_mode != "managed_local"
+            or settings.artifact_repository != SAM3_REPOSITORY
+            or settings.artifact_revision != SAM3_REVISION
+            or settings.artifact_manifest_path != SAM3_ARTIFACT_MANIFEST_PATH
+            or settings.model_snapshot_path != SAM3_MODEL_SNAPSHOT_PATH
+            or settings.local_files_only is not True
+            or settings.offline_only_startup is not True
+        ):
+            raise ValueError("managed SAM3 configuration is not immutable and offline")
+        manifest_path = settings.artifact_manifest_path
+        if manifest_path is None:
+            raise ValueError("managed SAM3 artifact manifest is missing")
+        manifest = load_artifact_manifest(resolved.project_paths, manifest_path)
+        _validate_manifest(manifest)
+        expected_directory = resolved.project_paths.resolve(
+            SAM3_MODEL_SNAPSHOT_PATH,
+            approved_directories={"models"},
+        )
+        if resolved.component_paths.get("segmentation_snapshot") != expected_directory:
+            raise ValueError("resolved SAM3 snapshot path is invalid")
+        verifier = bootstrapper or ArtifactBootstrapper(
+            resolved.project_paths,
+            _RejectingOfflineDownloader(),
+            policy=DownloadPolicy(enabled=False),
+        )
+        if verifier.paths.root != resolved.project_paths.root:
+            raise ValueError("SAM3 verifier uses a different project root")
+        verified = verifier.verify(manifest)
+        if verified.directory != expected_directory:
+            raise ValueError("verified SAM3 directory does not match the configured snapshot")
+        return verified.directory
+    except (ArtifactManifestError, ArtifactVerificationError, OSError, ValueError):
+        raise Sam3ArtifactError() from None
+
+
+def _validate_manifest(manifest: ArtifactManifest) -> None:
+    if (
+        manifest.source is not ArtifactSource.HUGGING_FACE
+        or manifest.repository != SAM3_REPOSITORY
+        or manifest.revision != SAM3_REVISION
+        or manifest.sha256 != SAM3_ARTIFACT_MANIFEST_SHA256
+        or manifest.destination != SAM3_MODEL_SNAPSHOT_PATH.removeprefix("./")
+        or manifest.archives
+        or {(item.role, item.filename) for item in manifest.files} != _SAM3_TRANSFORMERS_FILES
+    ):
+        raise ArtifactManifestError(
+            "SAM3 manifest does not match the approved safetensors snapshot"
+        )

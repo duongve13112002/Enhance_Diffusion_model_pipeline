@@ -1,0 +1,42 @@
+schema_version: "0.5"
+profile: external_sam3_example
+segmentation:
+  backend: transformers_sam3
+  deployment_mode: external
+  base_url: https://sam3.internal.example:8443/v1
+  allow_remote_endpoint: true
+  service_api_key_file: ./.secrets/sam3-service.api-key
+  artifact_repository: null
+  artifact_revision: null
+  artifact_manifest_path: null
+  model_snapshot_path: null
+  local_files_only: true
+  offline_only_startup: true
+  device: null
+  dtype: null
+  attention_backend: null
+  image_resolution: null
+  instance_threshold: 0.5
+  mask_threshold: 0.5
+  reuse_vision_features: true
+  max_queries_per_request: 16
+  max_query_bytes: 4096
+  max_image_bytes: 16777216
+  max_image_pixels: 16777216
+  max_request_body_bytes: 33554432
+  max_queue_depth: 32
+  max_batch_size: 2
+  max_concurrent_requests: 2
+  batch_window_milliseconds: 10
+  request_deadline_seconds: 120.0
+  gpu_ids: null
+  gpu_count: null
+  max_gpu_workers: null
+  worker_shutdown_seconds: null
+  worker_kill_seconds: null
+  worker_max_frame_bytes: null
+  worker_max_response_bytes: null
+  worker_cpu_threads: null
+  resource_residency: unload_when_idle
+  idle_grace_seconds: 0
+  allow_warm_pool: false

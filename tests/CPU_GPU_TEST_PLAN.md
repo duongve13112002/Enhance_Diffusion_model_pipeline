@@ -18,9 +18,9 @@ Use tiny images and in-memory fake model outputs for mask logic. Keep network of
 
 A simple documented script must accept model/config paths, output directory, GPU IDs/count or supported auto-discovery, worker limits, precision, sample count and time budget. It must support one GPU and multiple GPUs without code changes.
 
-Sprint 2 delivers the Qwen subset through `qwen-live-smoke` and `qwen-audit-smoke`. The former proves image dependence with two generated fixtures; the latter validates one real V06 AuditPlan. Both record model/runtime identity, timings, sampled process RAM/board VRAM, raw-response provenance and teardown. Later sprints must extend this without relabeling the Qwen-only result as a complete pipeline test.
+Sprint 2 delivers `qwen-live-smoke` and `qwen-audit-smoke`; Sprint 3 adds `qwen-concurrency-smoke`, `sam3-live-smoke` and the standalone `sam3_parity` module. The SAM smoke covers text/box/combined/no-detection/multiple/occluded inputs, true batch-size-two admission, continuous parent/child/board sampling and transient child exit/reaping. Parity compares cached and uncached mask output at binary IoU 0.999 or better. None of these is a complete editor or end-to-end correction test.
 
-Run actual SAM 3 Transformers on a small licensed fixture, check original-size masks, no-detection behavior and multi-instance selection. Run a configured local editor with a reviewed plan when available. Record actual devices, model/runtime revisions, effective configuration, source/region/result artifacts and peak process memory. Do not interpret process memory as total board memory.
+The bounded Windows SAM gate has run on generated non-private fixtures and records original-size masks, no-detection, multiple candidates and transient-process cleanup. Repeat it on every target accelerator/OS before making a deployment claim. Run a configured local editor with a reviewed plan when available. Record actual devices, model/runtime revisions, effective configuration, source/region/result artifacts and peak parent/child/board memory separately.
 
 A multi-GPU run should dispatch independent samples through the dynamic queue and verify which devices did actual work. If only one GPU exists, record the multi-GPU live test as not_run; do not silently pass a one-device run under a multi-GPU label.
 

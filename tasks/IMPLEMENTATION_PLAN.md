@@ -6,7 +6,7 @@ This is a detailed starting roadmap for the coding agent, not completed implemen
 
 - Upstream is a separate generation service. The correction request requires the original prompt and generated image; the enhanced prompt is optional and non-authoritative.
 - Prompt representations may be natural language, tags, JSON, XML or another caption format. Preserve raw data and add safe parsing diagnostics/source locators.
-- Qwen VLM, SAM 3, embedding and local editor run as separate project-managed services/processes. Their code, environments, models, caches, temporary trees, wheels, builds and outputs remain under this project root.
+- Qwen VLM, SAM 3, embedding and editor are provider-neutral service boundaries. Each stage may use a project-managed process or any explicitly configured compatible external service; localhost/self-deployment is not required. Managed artifacts remain under this project root, external infrastructure remains externally owned, and both modes use the same versioned wire contract without shared paths or silent fallback.
 - Development target: Windows 11, 32 GB RAM and one RTX 5070 with 8 GB VRAM. Deployment target currently described: one H200 GPU.
 - Preservation is user-selectable and includes strict `pixel_exact`; unsupported backends must fail or request review honestly.
 - The local editor and embedding model are evaluation decisions, not approved selections. See [N003](../docs/note/N003-reference-knowledge-architecture.md), [N004](../docs/note/N004-service-runtime-and-quality-gates.md) and the [project snapshot](PROJECT_CONTEXT.md).
@@ -110,6 +110,7 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 
 | Work package | Primary role | Required result |
 |---|---|---|
+| S3-00 cross-service concurrency contract and Qwen retrofit | Architect + Developer + QA | Common bounded-concurrency evidence contract; Qwen parallel slots, shared lifecycle leases and concurrent-request tests/live gate. No service may claim compliance from queue acceptance followed by strict serialization. |
 | S2-01 decision closure and version pinning | PM + AI Engineer | User decisions recorded; immutable model/projector/runtime/library revisions, hashes, licenses and compatibility evidence selected. |
 | S2-02 dependency and artifact profiles | DevOps + Developer | Separate pinned Qwen/client profile, project-local wheel/runtime staging, complete artifact manifest and atomic bootstrap with lock/recovery. |
 | S2-03 AuditPlan domain contracts | BA + Developer | Deeply immutable typed AuditPlan models and cross-field validators for sources, IDs, dependency graphs, observation/visibility, regions, edits, policy and references. |
@@ -123,6 +124,8 @@ Implement a complete, production-oriented Qwen3.5-2B GGUF vision audit service a
 
 ### Planned modules and interfaces
 
+- Add a reusable concurrent admission/batching/worker primitive and concurrency evidence fields shared by Qwen, SAM and later embedding/editor services. Record admission limit, batch size/window, active work, queue depth, worker/device ownership, overload result and measured overlap.
+- Retrofit Qwen configuration from the current hard-coded one slot/request to bounded configurable concurrency. Share one owned llama-server through reference-counted leases while requests are active, pass concurrent calls to verified llama.cpp parallel slots, and stop only after the last in-flight request completes and the queue drains.
 - Add `src/image_correction/audit_plan.py` for strict domain models and deterministic cross-field validation. Do not trust model-supplied paths, permissions, mandatory flags or provider settings.
 - Add `src/image_correction/vlm_prompts.py` for versioned V06 template loading/rendering, prompt-template hashes, JSON-safe substitutions and context-budget accounting.
 - Add `src/image_correction/qwen_client.py` for the OpenAI-compatible request/response adapter, explicit local endpoint validation, image encoding, deadlines, bounded retries and finish-state inspection.
@@ -203,7 +206,7 @@ Affected scope: replace direct Windows-loader access in `qwen_smoke.py` with a c
 
 ## Proposed Sprint 3: SAM 3 Segmentation and Edit-Support Service
 
-Approval status: proposed on 2026-09-12; implementation is not authorized until the user closes the decision gates below. Current state: `PLANNING`. Research evidence: [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).
+Approval status: approved by the user on 2026-09-12, including gated-model acquisition, bounded RTX 5070 live tests, external service support, concurrent request handling and conservative instance selection. Current state: `REVIEWING`; local implementation/CPU/Windows live gates pass and Git/CI delivery remains. Research evidence: [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).
 
 ### Sprint objective
 
@@ -215,7 +218,7 @@ Sprint 3 establishes grounding and support geometry. It does not perform generat
 
 - Model repository: gated `facebook/sam3`, planning-time revision `3c879f39826c281e95690f02c7821c4de09afae7`; reverify immediately before download and pin the complete Transformers-compatible file set.
 - Weight format: `model.safetensors` plus exact config/processor/tokenizer/license files. Exclude the separate native `sam3.pt` because the required backend is Transformers and duplicate weights waste storage.
-- Candidate service environment: `services/sam3/.venv` with its cache, temp, wheelhouse and build outputs under `services/sam3/` or another validated project-local root. Do not install Torch into system Python or silently reshape the lightweight root environment.
+- Environment: use the existing root `.venv` while the exact dependency resolver and ABI checks pass, as requested by the user to avoid duplicate packages. Keep a separate SAM dependency profile and platform wheel evidence, but split to `services/sam3/.venv` only if a real conflict is demonstrated. All cache, temp, wheelhouse and build outputs remain under the project root.
 - Candidate versions for compatibility testing: Python 3.12, Transformers 5.17.0, PyTorch 2.14.0 and TorchVision 0.29.0. Final manifests must distinguish Windows/Linux and CPU/CUDA wheels and record their actual sources/hashes.
 - Initial correctness profile: 1008-pixel processor/model configuration, eager `torch.inference_mode()`, SDPA, batch size one, BF16 candidate on RTX 5070/H200, configurable FP16/FP32 fallback and no default `torch.compile` or custom-resolution optimization.
 - Query surface: text concepts, positive boxes, negative boxes and documented text/box combinations. Point prompts, native predictor APIs, tracker/video APIs and generic pipeline substitution are excluded.
@@ -232,8 +235,8 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 | S3-03 segmentation request/result contracts | BA + Developer | Strict image/query/candidate/mask/provenance schemas with bounded sizes, stable IDs, canonical coordinates and no model-owned paths or permissions. |
 | S3-04 Transformers SAM adapter | AI Engineer + Developer | Real `Sam3Model`/`Sam3Processor` loading, dtype/device handling, text/box/combined prompts, inference mode, official postprocessing and explicit failures. |
 | S3-05 geometry, instance selection and edit support | Developer + BA | Normalized-to-pixel conversion, original-canvas masks, one/all ambiguity handling, host intersection, placement/global support and protected-region conflict gates. |
-| S3-06 managed/external service boundary | Developer + DevOps | Versioned local worker lifecycle and, if approved, an HTTPS remote client using the same protocol without shared-path assumptions or public fallback. |
-| S3-07 feature reuse and scheduling | AI Engineer + Developer | Job-scoped `Sam3VisionEncoderOutput` reuse, deterministic cache keys/invalidation and one/multi-GPU dynamic dispatch for independent images only. |
+| S3-06 managed/external service boundary | Developer + DevOps | Versioned local worker lifecycle and HTTPS remote client using the same protocol without shared-path assumptions or public fallback. |
+| S3-07 feature reuse and scheduling | AI Engineer + Developer | Job-scoped `Sam3VisionEncoderOutput` reuse, deterministic cache keys/invalidation, concurrent admission, compatible dynamic micro-batching and one/multi-GPU worker dispatch. |
 | S3-08 CPU contract/adversarial QA | QA | Network/model-free tests for contracts, geometry, masks, ambiguity, cache, policy, malformed results, timeouts, cancellation and cleanup on Windows/Linux. |
 | S3-09 bounded RTX 5070 live evaluation | AI Engineer + QA | If approved: real text/box/combined/no-detection/multi-instance runs, cached parity, RAM/VRAM/timing evidence and verified teardown. |
 | S3-10 documentation, review and Git delivery | PM + QA | Updated notes/config/setup/test evidence/snapshot, independent review, secret/artifact staging audit, normal push and observed dual-platform CI. |
@@ -244,8 +247,9 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 - Add `sam3_contracts.py` for bounded service requests/results, query types, candidate IDs and backend provenance. Reject arbitrary file paths, URLs, dtypes, devices and output destinations from callers/model output.
 - Add `geometry.py` and/or `masking.py` for canonical source-normalized XYXY to half-open pixel XYXY conversion, binary-mask validation, intersections/unions/halos and protected-region conflicts.
 - Add `sam3_adapter.py` for the installed Transformers boundary. Move tensors without converting integer token/label tensors to floating point; validate structured vision features and postprocessor results explicitly.
-- Add `sam3_service.py` for on-demand model ownership, job-scoped features, deadlines/cancellation and immediate teardown. No warm model pool is enabled.
-- Add `sam3_client.py` for the optional external HTTPS deployment using the approved image/mask wire encoding, zero unsafe retry and no public/provider fallback.
+- Add `sam3_service.py` for concurrent admission, bounded backpressure, compatible dynamic micro-batching, job-scoped features and request-scoped deadlines. The lightweight parent uses a transient process-backed compute adapter: start one child for an eligible batch/generation, use the shared model once for siblings, then stop, kill if necessary and reap it immediately after the batch/drain. A single 8 GB GPU batches compatible work rather than serially processing calls; configured multi-GPU supervisors execute independent batches in parallel. No warm idle model pool is enabled.
+- Add a versioned bounded internal worker protocol and cross-platform supervisor. The parent launches the exact project `.venv` interpreter with project-local cache/temp/JIT paths and offline model settings. Windows requires an owned kill-on-close Job Object; Linux requires a parent-death/process-group guard. OOM, corrupt IPC, timeout and crash invalidate the worker generation. Preserve the owned handle until exit/reaping is proven.
+- Add `sam3_client.py` for external HTTPS deployment using binary image upload plus versioned JSON metadata and bounded lossless mask payloads, zero unsafe retry and no public/provider fallback.
 - Add `sam3_smoke.py` and CLI commands such as `sam3-bootstrap` and `sam3-live-smoke`; names remain provisional until implementation inspection confirms the cleanest integration.
 - Extend validated configs with deployment mode, artifact revision/path, endpoint/credential path, device/GPU IDs, dtype, attention backend, resolution, thresholds, query/batch budgets, deadlines, cache policy and output root.
 
@@ -254,13 +258,14 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 1. Accept only a validated source image identity/hash/size plus trusted AuditPlan region/query IDs and policy.
 2. Resolve an exact offline snapshot and compatible service environment; otherwise return setup-required without starting a worker.
 3. Start/load one owned SAM worker on the configured device and verify actual model/processor/runtime identity.
-4. Convert canonical normalized boxes once into source-pixel XYXY and build processor inputs for text, boxes or their documented combination.
-5. Preprocess the unchanged image once and compute structured vision features once when multiple queries can reuse them.
-6. Run bounded inference under `torch.inference_mode()` and the configured precision/attention implementation.
-7. Use `post_process_instance_segmentation` with processor-derived original `(height, width)` sizes; validate masks, boxes, scores and finite bounds.
-8. Return all bounded candidates. Apply trusted selection evidence for `one`, union the intended target set for `all`, or return review when identity remains ambiguous.
-9. Build edit support separately: existing visible mask, host-subregion intersection, validated placement footprint or explicitly approved global support. Detect protected conflicts rather than expanding permissions.
-10. Persist lossless uint8 mask/provenance artifacts under the owning run, release features/model/tensors and stop the service immediately on success, failure, timeout or cancellation.
+4. Admit concurrent calls into a bounded queue, reject overload clearly and form only compatible micro-batches by device/model/dtype/resolution/deadline without waiting past the configured batching window.
+5. Convert canonical normalized boxes once into source-pixel XYXY and build processor inputs for text, boxes or their documented combination.
+6. Preprocess each unchanged image once and compute structured vision features once when multiple queries can reuse them.
+7. Run bounded batched inference under `torch.inference_mode()` and the configured precision/attention implementation; multi-GPU workers consume independent batches dynamically.
+8. Use `post_process_instance_segmentation` with processor-derived original `(height, width)` sizes; validate masks, boxes, scores and finite bounds.
+9. Return all bounded candidates. Apply trusted selection evidence for `one`, union the intended target set for `all`, or return review when identity remains ambiguous.
+10. Build edit support separately: existing visible mask, host-subregion intersection, validated placement footprint or explicitly approved global support. Detect protected conflicts rather than expanding permissions.
+11. Persist lossless uint8 mask/provenance artifacts under the owning run, ask the transient compute child to stop, escalate terminate/kill within a finite deadline, and retain/reap the owned process handle. A lifecycle pass requires child exit evidence and scheduler drain; `gc.collect()`, `empty_cache()` or `worker_count == 0` alone is insufficient.
 
 ### CPU/static test matrix
 
@@ -269,7 +274,9 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 - Masks: binary values, original dimensions, box/mask agreement diagnostics, stable candidate order, empty/multiple candidates and lossless serialization.
 - Selection/support: `one` ambiguity, `all` exclusions, host intersection, missing-object placement distinction, global permission, halo provenance and protected conflicts.
 - Adapter: exact API arguments/return structures through test doubles, integer dtype preservation, processor original sizes, official postprocessor use and cached/uncached equivalence at the contract level.
-- Lifecycle: setup failure, OOM-shaped error, timeout, cancellation, malformed output, cleanup failure/retry, job-scoped feature invalidation and zero warm residency.
+- Lifecycle: setup failure, OOM-shaped error, timeout, cancellation, malformed output, cleanup failure/retry, job-scoped feature invalidation and zero warm residency. Lightweight real-child tests must prove graceful exit/reaping, forced termination for a hung child, clean recovery in a new generation, project-local child environment and no handle loss on cleanup failure.
+- Concurrency: simultaneous submissions, bounded backpressure, compatible coalescing, incompatible-batch separation, deadline fairness, one-GPU micro-batches and simulated multi-GPU parallel workers. A test must fail if the scheduler processes an eligible concurrent workload strictly one-by-one.
+- Qwen regression: two simultaneous audits retain the same service until both complete, execute through distinct llama.cpp parallel slots or measured overlap, keep raw artifacts isolated and stop exactly once after the last lease. Failure/timeout/cancellation of one request must not kill another in-flight request.
 - Platform/security: Windows/Linux path/process adapters, external HTTPS validation, no remote image URL, project-root containment, redaction and no secret/model/network access in default tests.
 
 ### Live and quality gates, if authorized
@@ -278,6 +285,7 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 - Detect/segment at least one concept with text, one positive-box target and one text-plus-negative-box case.
 - Cover no detection and multiple instances; verify original-canvas shape, binary mask, finite pixel boxes, stable IDs and selection/review behavior.
 - Compare uncached and reused-vision-feature results within a documented exact/tolerance policy and measure the speed/memory difference.
+- Submit concurrent live calls and record overlap/batch evidence. Sequential completion without batching/overlap is not accepted as multi-concurrency support.
 - Evaluate BF16 first, then FP16 only if required; never hide OOM or unsupported operators with silent CPU fallback or lower resolution.
 - Record startup, preprocessing, feature, per-query and teardown timings; peak process RAM and board VRAM; Torch/CUDA/driver/GPU/model/processor identities; and service cleanup.
 - Run one worker on the 8 GB RTX 5070. Multi-GPU live remains `not_run` on this machine; one H200 validation remains a later target-host gate.
@@ -291,7 +299,7 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 - Existing, host-subregion, placement and global support remain distinct, policy-bound and provenance-rich; protected conflicts fail/review explicitly.
 - Multiple concepts on an unchanged image reuse documented vision features when parity passes; caches cannot cross incompatible image/model/processor/resolution/dtype settings and cannot survive idle teardown.
 - Managed and approved external deployments use the same validated protocol without shared paths, redirects, arbitrary URLs, cloud fallback or leaked credentials.
-- Success and every failure path stop the owned process and release model/features/tensors. Default tests start no model, network or GPU.
+- Success and every failure path stop and reap the owned compute process and release model/features/tensors. The parent remains lightweight. Default tests may start only bounded synthetic child fixtures; they start no model, network or GPU.
 - CPU/static gates pass on Windows and Ubuntu. Live RTX 5070 evidence is truthful; Linux/H200 live remains separate until actually run.
 - Documentation, research/status/snapshot, dependency manifests, setup instructions, test report, release manifest and Git delivery evidence are current.
 
@@ -304,19 +312,21 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 - Default `torch.compile`, FlashAttention, custom model resolution or multi-GPU model sharding without separate measured approval.
 - Automatic placement generation for absent objects; Sprint 3 validates/rasterizes trusted placement support but SAM cannot observe future content.
 
-### Decision gates before implementation
+### Closed decisions and implementation gates
 
-1. Has the user accepted the `facebook/sam3` gated repository terms/contact sharing on the Hugging Face account associated with the project token?
-2. Approve the dedicated `services/sam3/.venv` and candidate Transformers 5.17.0 / PyTorch 2.14.0 / TorchVision 0.29.0 stack, subject to exact compatibility verification.
-3. Authorize a future controlled download of the roughly 3.44 GB safetensors snapshot, project-local platform wheels and bounded RTX 5070 live smoke.
-4. Decide whether Sprint 3 must include external HTTPS SAM deployment now. Recommended wire baseline: bounded binary image upload plus JSON request metadata and bounded lossless mask payloads/metadata; no remote image URL or shared filesystem assumption.
-5. Approve returning all bounded candidates and using trusted ROI/identity evidence or review, rather than automatically choosing the highest-scoring mask.
+1. Confirmed: the user accepted the `facebook/sam3` gated terms and can download the model with the Hugging Face account associated with the project token.
+2. Confirmed: reuse the root `.venv` unless exact resolution/ABI evidence demonstrates a conflict; retain a separate SAM dependency profile without duplicating the environment.
+3. Authorized: controlled project-local safetensors/wheel download and bounded RTX 5070 live testing, with immediate teardown afterward.
+4. Confirmed: Sprint 3 includes external service support and multiple concurrent calls. Use bounded binary image transfer plus versioned metadata/lossless masks; do not rely on shared paths.
+5. Confirmed: return all bounded candidates and select using trusted ROI/identity evidence or review, never highest score alone.
+6. Confirmed: generate a project-local ignored fixture matrix with the built-in image-generation tool and cover ordinary plus edge cases before service acceptance.
+7. Added delivery requirement: replace the Node 20 checkout/setup-python actions with verified Node 24 releases pinned by full commit SHA and observe clean Windows/Ubuntu CI.
 
 ### Sprint 3 handoff contract
 
-- **Current status:** `PLANNING`; current official APIs/artifacts/dependency candidates are researched and the implementation plan is proposed, not approved.
-- **What was already done:** Sprint 1/2 and cross-platform CI are delivered. N007 records the SAM 3 planning evidence and explicit capability boundaries.
-- **What the next agent must do:** Record the user's five decisions, reverify immutable revisions and exact install sources, then implement only the approved scope.
+- **Current status:** `IMPLEMENTING`; the user closed the Sprint 3 decisions and authorized model/dependency acquisition plus bounded live testing.
+- **What was already done:** Sprint 1/2 and cross-platform CI are delivered. N007 records the SAM 3 planning evidence; shared-environment, concurrency, external-service, selection, fixture and teardown requirements are now approved.
+- **What the next agent must do:** Reverify immutable revisions/install sources, implement the approved contracts/runtime/service/scheduler, generate fixtures, run CPU/GPU/concurrency gates, update documentation and deliver normally.
 - **What must not be repeated:** Do not redesign Sprint 1/2, use native SAM APIs, install globally, download before approval, inspect credential contents, assume 8 GB fit, select ambiguous instances by score alone or claim Linux/H200 live evidence.
 
 ## M0: Understand, inspect and prepare

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -18,7 +20,7 @@ def project_root() -> Path:
 def project_tmp(project_root: Path, request: pytest.FixtureRequest) -> Path:
     """Create a per-test directory below the ignored project-local temporary root."""
 
-    safe_name = request.node.nodeid.replace("/", "_").replace("\\", "_").replace(":", "_")
-    path = project_root / ".tmp" / "tests" / safe_name
+    node_digest = hashlib.sha256(request.node.nodeid.encode("utf-8")).hexdigest()[:12]
+    path = project_root / ".tmp" / "tests" / f"{node_digest}-{uuid4().hex[:8]}"
     path.mkdir(parents=True, exist_ok=True)
     return path

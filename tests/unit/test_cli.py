@@ -59,6 +59,27 @@ def test_qwen_bootstrap_rejects_external_profile_without_loading_credentials(
     }
 
 
+def test_sam3_bootstrap_rejects_external_profile_without_loading_credentials(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = main(
+        [
+            "sam3-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/external-sam3.example.yaml",
+        ]
+    )
+
+    assert result == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "failed",
+        "reason": "sam3_artifact_setup",
+    }
+
+
 class FakeBootstrapper:
     def __init__(self, *_args: object, **_kwargs: object) -> None:
         return None
@@ -93,6 +114,129 @@ def test_qwen_bootstrap_verifies_release_profile_without_network(
     assert payload["status"] == "ok"
     assert payload["runtime"]["mode"] == "release_archive"
     assert payload["credential_mode"] == "anonymous"
+
+
+def test_sam3_bootstrap_verifies_snapshot_without_network_or_secret_access(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    result = main(
+        [
+            "sam3-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 0
+    assert payload["status"] == "ok"
+    assert payload["sam3"]["acquired"] is False
+    assert payload["sam3"]["offline_only_startup"] is True
+    assert payload["credential_mode"] == "anonymous"
+    assert "sam3" in payload
+
+
+def test_sam3_bootstrap_rejects_token_use_without_download_before_secret_loading(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    class UnexpectedSecretLoader:
+        def __init__(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("secret loader must not be constructed")
+
+    monkeypatch.setattr(cli_module, "SecretLoader", UnexpectedSecretLoader)
+    result = main(
+        [
+            "sam3-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+            "--use-hf-token",
+        ]
+    )
+
+    assert result == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "sam3_artifact_setup"
+
+
+def test_sam3_bootstrap_passes_token_loader_to_double_without_reading_secret(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    constructed: list[object] = []
+
+    class RecordingSecretLoader:
+        def __init__(self, paths: object) -> None:
+            constructed.append(paths)
+
+        def load(self, _configured_path: object) -> object:
+            raise AssertionError("bootstrap double must not read a secret")
+
+    monkeypatch.setattr(cli_module, "ArtifactBootstrapper", FakeBootstrapper)
+    monkeypatch.setattr(cli_module, "SecretLoader", RecordingSecretLoader)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    result = main(
+        [
+            "sam3-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+            "--download",
+            "--use-hf-token",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 0
+    assert constructed
+    assert payload["credential_mode"] == "token"
+    assert payload["secrets_exposed"] is False
+
+
+def test_sam3_bootstrap_rejects_changed_manifest_pin(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "load_artifact_manifest",
+        lambda *_args: SimpleNamespace(
+            repository="facebook/sam3",
+            revision="3c879f39826c281e95690f02c7821c4de09afae7",
+            sha256="0" * 64,
+            destination="models/sam3/facebook-sam3-3c879f39826c281e95690f02c7821c4de09afae7",
+            files=(SimpleNamespace(filename="model.safetensors"),),
+        ),
+    )
+
+    result = main(
+        [
+            "sam3-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+        ]
+    )
+
+    assert result == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "sam3_artifact_setup"
 
 
 def test_qwen_bootstrap_rejects_unapproved_release_manifest(
@@ -225,6 +369,81 @@ def test_live_smoke_commands_report_machine_readable_results(
     )
     assert result == 0
     assert json.loads(capsys.readouterr().out)["recommendation"] == "unchanged"
+
+
+def test_sam3_live_smoke_command_is_explicit_and_reports_scheduler_evidence(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "run_sam3_live_smoke",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            passed=True,
+            case_count=7,
+            concurrent_overlap_observed=True,
+            scheduler=SimpleNamespace(max_batch_size=2, max_active_batches=1),
+            service_stopped=True,
+        ),
+    )
+
+    result = main(
+        [
+            "sam3-live-smoke",
+            "--project-root",
+            str(project_root),
+            "--fixture-dir",
+            "runs/sam3-fixtures",
+            "--output-dir",
+            "runs/sam3-output",
+        ]
+    )
+
+    assert result == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["case_count"] == 7
+    assert payload["concurrent_overlap_observed"] is True
+    assert payload["max_batch_size"] == 2
+
+
+def test_qwen_concurrency_smoke_command_reports_overlap_evidence(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "run_qwen_concurrency_smoke",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            passed=True,
+            parallel_slots=2,
+            overlap_seconds=0.25,
+            concurrent_wall_seconds=0.3,
+            service_stopped=True,
+        ),
+    )
+
+    result = main(
+        [
+            "qwen-concurrency-smoke",
+            "--project-root",
+            str(project_root),
+            "--first-image",
+            "runs/first.png",
+            "--second-image",
+            "runs/second.png",
+            "--output-dir",
+            "runs/concurrency",
+        ]
+    )
+
+    assert result == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["parallel_slots"] == 2
+    assert payload["overlap_seconds"] == 0.25
 
 
 def test_module_entrypoint_dispatches_cli(

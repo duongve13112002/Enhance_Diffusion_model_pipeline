@@ -1,0 +1,583 @@
+"""Real CPU child processes prove memory ownership, fatal failures and reaping."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+import image_correction.sam3_process as process_module
+import image_correction.sam3_smoke as smoke_module
+from image_correction.concurrency import ServiceDeadlineError
+from image_correction.sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
+from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
+from image_correction.sam3_process import (
+    Sam3ProcessAdapter,
+    Sam3ProcessConfig,
+    project_python,
+    project_worker_environment,
+)
+from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig
+from image_correction.sam3_worker_protocol import (
+    WorkerProtocolError,
+    batch_payload,
+    encode_frame,
+    envelope,
+    parse_batch,
+    parse_responses,
+    read_frame,
+    write_frame,
+)
+
+
+def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
+    data = b"explicit-test-fixture"
+    return SamWorkItem(
+        request=SamRequest(
+            request_id=f"request-{index}",
+            image_id=f"image-{index}",
+            image_sha256=hashlib.sha256(data).hexdigest(),
+            image_width=1,
+            image_height=1,
+            queries=(SamQuery(query_id="query", text="cup"),),
+            timeout_seconds=timeout,
+        ),
+        image_bytes=data,
+    )
+
+
+class FixtureAdapter(Sam3ProcessAdapter):
+    def __init__(self, root: Path, mode: str = "normal") -> None:
+        super().__init__(
+            Sam3ProcessConfig(
+                project_root=root,
+                adapter=Sam3AdapterConfig(
+                    snapshot_path=root / "models/sam3",
+                    device="cpu",
+                    dtype="float32",
+                    attention_backend="sdpa",
+                ),
+                max_image_bytes=1024 * 1024,
+                max_frame_bytes=1024 * 1024,
+                max_response_bytes=1024 * 1024,
+                request_timeout_seconds=2.0,
+                shutdown_seconds=0.1,
+                kill_seconds=0.5,
+            )
+        )
+        self.mode = mode
+        self.children: list[subprocess.Popen[bytes]] = []
+
+    def _command(self, generation: int) -> list[str]:
+        return [
+            str(
+                self.config.project_root
+                / ".venv"
+                / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+            ),
+            str(self.config.project_root / "tests/fixtures/sam3_worker_fixture.py"),
+            "--mode",
+            self.mode,
+            "--generation",
+            str(generation),
+            "--parent-pid",
+            str(os.getpid()),
+        ]
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        process = super()._start()
+        self.children.append(process)
+        return process
+
+
+def assert_reaped(adapter: FixtureAdapter) -> None:
+    snapshot = adapter.snapshot()
+    assert not snapshot.compute_child_alive
+    assert snapshot.compute_child_exited and snapshot.compute_child_reaped
+    assert snapshot.cleanup_verified and snapshot.healthy
+    assert not snapshot.io_worker_alive
+    assert adapter._process is None
+    assert all(process.poll() is not None for process in adapter.children)
+    assert all(process.stdin is not None and process.stdin.closed for process in adapter.children)
+    assert all(process.stdout is not None and process.stdout.closed for process in adapter.children)
+
+
+def test_transient_child_releases_allocation_and_next_batch_starts_clean_generation(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root)
+    try:
+        assert adapter.process_batch((item(),))[0].request_id == "request-1"
+        assert_reaped(adapter)
+        assert adapter.snapshot().generation == 1
+        assert adapter.snapshot().exit_code == 0
+        adapter.process_batch((item(2),))
+        assert_reaped(adapter)
+        assert adapter.snapshot().generation == 2
+        assert adapter.children[0].pid != adapter.children[1].pid
+    finally:
+        adapter.unload()
+
+
+@pytest.mark.parametrize(
+    "mode,exception",
+    [
+        ("crash", WorkerProtocolError),
+        ("malformed", WorkerProtocolError),
+        ("trailing", WorkerProtocolError),
+        ("oom", Sam3AdapterError),
+        ("hang", ServiceDeadlineError),
+    ],
+)
+def test_fatal_generation_is_reaped_and_next_generation_recovers(
+    project_root: Path, mode: str, exception: type[Exception]
+) -> None:
+    adapter = FixtureAdapter(project_root, mode)
+    started = time.monotonic()
+    try:
+        with pytest.raises(exception):
+            adapter.process_batch((item(timeout=0.8),))
+        assert time.monotonic() - started < 3
+        assert_reaped(adapter)
+        if mode == "oom":
+            assert adapter.snapshot().exit_reason == "out_of_memory"
+        if mode == "hang":
+            assert adapter.snapshot().termination_escalated
+        adapter.mode = "normal"
+        adapter.process_batch((item(),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_hung_unload_after_result_is_escalated_and_reaped(project_root: Path) -> None:
+    adapter = FixtureAdapter(project_root, "hang_after_response")
+    try:
+        adapter.process_batch((item(),))
+        assert_reaped(adapter)
+        assert adapter.snapshot().termination_escalated
+    finally:
+        adapter.unload()
+
+
+def test_cleanup_failure_preserves_ownership_and_unhealthy_until_retry(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FixtureAdapter(project_root, "hang_after_response")
+    original_start = adapter._start
+    original_wait = None
+
+    def start() -> subprocess.Popen[bytes]:
+        nonlocal original_wait
+        process = original_start()
+        original_wait = process.wait
+        monkeypatch.setattr(
+            process,
+            "wait",
+            lambda **_: (_ for _ in ()).throw(RuntimeError("synthetic wait failure")),
+        )
+        return process
+
+    monkeypatch.setattr(adapter, "_start", start)
+    try:
+        with pytest.raises(Sam3AdapterError, match="cleanup is unverified"):
+            adapter.process_batch((item(),))
+        assert adapter._process is adapter.children[0]
+        assert not adapter.snapshot().healthy
+        assert not adapter.snapshot().cleanup_verified
+        assert original_wait is not None
+        monkeypatch.setattr(adapter.children[0], "wait", original_wait)
+        adapter.unload()
+        assert_reaped(adapter)
+    finally:
+        if original_wait is not None:
+            monkeypatch.setattr(adapter.children[0], "wait", original_wait)
+        adapter.unload()
+
+
+def test_environment_is_offline_local_and_does_not_inherit_dummy_credentials(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HF_TOKEN", "dummy-test-owned")
+    monkeypatch.setenv("OPENAI_API_KEY", "dummy-test-owned")
+    adapter = FixtureAdapter(project_root)
+    environment = project_worker_environment(adapter.config)
+    assert "HF_TOKEN" not in environment and "OPENAI_API_KEY" not in environment
+    assert environment["HF_HUB_OFFLINE"] == "1"
+    adapter.process_batch((item(),))
+    assert_reaped(adapter)
+
+
+def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root, "slow")
+    service = Sam3ManagedService(
+        Sam3ServiceConfig(
+            max_image_bytes=1024,
+            max_request_body_bytes=4096,
+            max_queries_per_request=2,
+            max_query_bytes=64,
+            max_queue_size=4,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0.05,
+            request_deadline_seconds=2.0,
+        ),
+        lambda _: adapter,
+    )
+    outcomes: list[str] = []
+    barrier = threading.Barrier(3)
+
+    def submit(index: int, timeout: float) -> None:
+        barrier.wait(timeout=2)
+        try:
+            outcomes.append(service.segment(item(index, timeout)).request_id)
+        except ServiceDeadlineError:
+            outcomes.append("expired")
+
+    callers = [
+        threading.Thread(target=submit, args=(1, 0.15)),
+        threading.Thread(target=submit, args=(2, 2.0)),
+    ]
+    try:
+        for caller in callers:
+            caller.start()
+        barrier.wait(timeout=2)
+        for caller in callers:
+            caller.join(timeout=3)
+            assert not caller.is_alive()
+        assert sorted(outcomes) == ["expired", "request-2"]
+        assert service.snapshot().max_batch_size == 2
+        assert service._scheduler.wait_until_idle(1)
+        assert service.lifecycle_snapshot()["cleanup_verified"] is True
+        assert service.snapshot().worker_count == 0
+        assert_reaped(adapter)
+        service.segment(item(3))
+        assert adapter.snapshot().generation == 2
+    finally:
+        service.close()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        b"\x00\x00\x00\x10{}",
+        b"\xff\xff\xff\xff",
+        b"\x00\x00\x00\x02[]",
+        b'\x00\x00\x00\x0d{"a":1,"a":2}',
+        b'\x00\x00\x00\x09{"a":NaN}',
+    ],
+)
+def test_protocol_rejects_partial_oversized_duplicate_nonfinite_and_nonobject(data: bytes) -> None:
+    with pytest.raises(WorkerProtocolError):
+        read_frame(io.BytesIO(data), 1024)
+
+
+def test_protocol_rejects_duplicate_ids_unknown_paths_and_image_mismatch() -> None:
+    with pytest.raises(WorkerProtocolError):
+        batch_payload((item(), item()), 1)
+    payload = batch_payload((item(),), 1)
+    assert "deadline_monotonic" not in repr(payload)
+    payload["items"][0]["path"] = "/untrusted"
+    with pytest.raises(WorkerProtocolError):
+        parse_batch(payload, 1, 1024)
+    payload = batch_payload((item(),), 1)
+    payload["items"][0]["request"]["image_sha256"] = "0" * 64
+    with pytest.raises(WorkerProtocolError):
+        parse_batch(payload, 1, 1024)
+    with pytest.raises(WorkerProtocolError):
+        encode_frame(envelope(1, "run", value=float("nan")), 1024)
+    with pytest.raises(WorkerProtocolError):
+        encode_frame(envelope(1, "run"), 2)
+
+
+def test_internal_deadline_is_finite_bounded_and_expired_batch_never_starts(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root)
+    for value in (float("inf"), float("nan"), time.monotonic() + 50):
+        with pytest.raises(ValueError):
+            adapter.process_batch((replace(item(), deadline_monotonic=value),))
+    with pytest.raises(ServiceDeadlineError):
+        adapter.process_batch((replace(item(), deadline_monotonic=time.monotonic() - 1),))
+    assert adapter.snapshot().generation == 0
+
+
+def test_close_prevents_launch_after_slot_admission_race(project_root: Path) -> None:
+    adapter = FixtureAdapter(project_root)
+    entered = threading.Event()
+    release = threading.Event()
+    original_process = adapter.process_batch
+    failures: list[BaseException] = []
+
+    def paused(items: tuple[SamWorkItem, ...]) -> tuple:
+        entered.set()
+        assert release.wait(timeout=2)
+        return original_process(items)
+
+    adapter.process_batch = paused
+    service = Sam3ManagedService(
+        Sam3ServiceConfig(
+            max_image_bytes=1024,
+            max_request_body_bytes=4096,
+            max_queries_per_request=2,
+            max_query_bytes=64,
+            max_queue_size=4,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0,
+            request_deadline_seconds=2.0,
+        ),
+        lambda _: adapter,
+    )
+
+    def submit() -> None:
+        try:
+            service.segment(item())
+        except BaseException as error:
+            failures.append(error)
+
+    caller = threading.Thread(target=submit)
+    caller.start()
+    assert entered.wait(timeout=2)
+    adapter.close()
+    release.set()
+    caller.join(timeout=2)
+    service.close()
+    assert not caller.is_alive()
+    assert failures and isinstance(failures[0], Sam3AdapterError)
+    assert adapter.snapshot().generation == 0
+    assert service.snapshot().worker_count == 0
+
+
+def test_close_kills_active_hung_child_and_joins_scheduler(project_root: Path) -> None:
+    adapter = FixtureAdapter(project_root, "hang")
+    service = Sam3ManagedService(
+        Sam3ServiceConfig(
+            max_image_bytes=1024,
+            max_request_body_bytes=4096,
+            max_queries_per_request=2,
+            max_query_bytes=64,
+            max_queue_size=4,
+            max_batch_size=2,
+            max_concurrent_requests=2,
+            batch_window_seconds=0,
+            request_deadline_seconds=2.0,
+        ),
+        lambda _: adapter,
+    )
+    errors: list[BaseException] = []
+
+    def submit() -> None:
+        try:
+            service.segment(item())
+        except BaseException as error:
+            errors.append(error)
+
+    caller = threading.Thread(target=submit)
+    caller.start()
+    deadline = time.monotonic() + 2
+    while not adapter._owned_process_id() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert adapter._owned_process_id() is not None
+    service.close()
+    caller.join(timeout=2)
+    assert not caller.is_alive()
+    assert errors
+    assert service.snapshot().worker_count == 0
+    assert_reaped(adapter)
+
+
+def test_startup_failure_closes_owned_handles_and_clean_retry_works(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FixtureAdapter(project_root)
+    original = process_module.subprocess.Popen
+
+    def fail(*args: object, **kwargs: object) -> None:
+        raise OSError("test-owned launch failure")
+
+    monkeypatch.setattr(process_module.subprocess, "Popen", fail)
+    with pytest.raises(OSError):
+        adapter.process_batch((item(),))
+    assert adapter._job is None and adapter._log is None and adapter._process is None
+    assert adapter.snapshot().cleanup_verified
+    monkeypatch.setattr(process_module.subprocess, "Popen", original)
+    adapter.process_batch((item(),))
+    assert_reaped(adapter)
+
+
+def test_fixed_production_command_binds_root_venv_and_no_user_metadata(project_root: Path) -> None:
+    adapter = FixtureAdapter(project_root)
+    command = Sam3ProcessAdapter._command(adapter, 1)
+    assert command[0] == str(project_python(project_root))
+    assert command[1:3] == ["-m", "image_correction.sam3_worker"]
+    assert "request_id" not in " ".join(command)
+    checked = subprocess.run(
+        [
+            command[0],
+            "-c",
+            "import sys; import image_correction.sam3_service; "
+            "assert 'torch' not in sys.modules; assert 'transformers' not in sys.modules",
+        ],
+        env=project_worker_environment(adapter.config),
+        cwd=project_root,
+        capture_output=True,
+        timeout=10,
+        check=False,
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+    assert checked.returncode == 0
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"max_image_bytes": 0},
+        {"max_frame_bytes": 0},
+        {"max_response_bytes": 0},
+        {"max_response_bytes": 1024 * 1024 + 1},
+        {"cpu_threads": 0},
+        {"shutdown_seconds": float("nan")},
+        {"kill_seconds": -1},
+        {"request_timeout_seconds": float("inf")},
+    ],
+)
+def test_process_configuration_rejects_unbounded_limits(project_root: Path, change: dict) -> None:
+    config = FixtureAdapter(project_root).config
+    with pytest.raises(ValueError):
+        replace(config, **change)
+
+
+def test_external_snapshot_escape_is_rejected_before_spawn(project_root: Path) -> None:
+    config = FixtureAdapter(project_root).config
+    with pytest.raises(ValueError, match="inside the project"):
+        replace(
+            config,
+            adapter=replace(config.adapter, snapshot_path=project_root.parent / "outside-model"),
+        )
+
+
+def test_protocol_partial_write_round_trip_and_closed_writer() -> None:
+    class PartialWriter(io.BytesIO):
+        def write(self, value: bytes) -> int:
+            return super().write(value[:3])
+
+    stream = PartialWriter()
+    payload = batch_payload((item(),), 1)
+    write_frame(stream, payload, 4096)
+    stream.seek(0)
+    parsed = parse_batch(read_frame(stream, 4096), 1, 1024)
+    assert parsed == (item(),)
+
+    class ClosedWriter(io.BytesIO):
+        def write(self, value: bytes) -> int:
+            return 0
+
+    with pytest.raises(WorkerProtocolError, match="closed"):
+        write_frame(ClosedWriter(), payload, 4096)
+
+
+def test_response_envelope_rejects_generation_count_and_typed_data() -> None:
+    with pytest.raises(WorkerProtocolError, match="identity"):
+        parse_responses(envelope(2, "result", responses=[]), 1, (item(),))
+    with pytest.raises(WorkerProtocolError, match="count"):
+        parse_responses(envelope(1, "result", responses=[]), 1, (item(),))
+    with pytest.raises(WorkerProtocolError, match="invalid"):
+        parse_responses(envelope(1, "result", responses=[{"request_id": "wrong"}]), 1, (item(),))
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"items": []},
+        {"items": [None]},
+        {"items": [{"request": {}, "image_base64": 2}]},
+        {"items": [{"request": {}, "image_base64": "%%%"}]},
+    ],
+)
+def test_worker_rejects_malformed_batch_data(payload: dict) -> None:
+    with pytest.raises(WorkerProtocolError):
+        parse_batch(envelope(1, "run", **payload), 1, 1024)
+
+
+def test_parent_rejects_frame_budget_and_duplicate_identity_before_spawn(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root)
+    with pytest.raises(WorkerProtocolError):
+        adapter.process_batch(())
+    with pytest.raises(WorkerProtocolError):
+        adapter.process_batch((item(), item()))
+    with pytest.raises(WorkerProtocolError):
+        adapter.process_batch((replace(item(), image_bytes=b"x" * (1024 * 1024 + 1)),))
+    # Base64 expansion of a legal image still cannot exceed the aggregate IPC budget.
+    with pytest.raises(WorkerProtocolError, match="frame budget"):
+        adapter.process_batch((replace(item(), image_bytes=b"x" * (1024 * 1024)),))
+    assert adapter.snapshot().generation == 0
+
+
+def test_owned_job_or_group_sampler_observes_real_fixture_allocation_and_reaps(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = FixtureAdapter(project_root, "hang_after_response")
+    adapter.config = replace(adapter.config, request_timeout_seconds=5.0)
+    errors: list[BaseException] = []
+    responded = threading.Event()
+    allow_cleanup = threading.Event()
+    original_stop = adapter._stop
+
+    def hold_after_response(reason: str, *, graceful: bool) -> None:
+        if graceful:
+            responded.set()
+            assert allow_cleanup.wait(timeout=3.0)
+        original_stop(reason, graceful=graceful)
+
+    monkeypatch.setattr(adapter, "_stop", hold_after_response)
+    monkeypatch.setattr(
+        smoke_module,
+        "_resource_sample",
+        lambda *_: {
+            "process_rss_bytes": 0,
+            "board_gpu_memory": [],
+        },
+    )
+
+    def invoke() -> None:
+        try:
+            adapter.process_batch((item(timeout=5.0),))
+        except BaseException as error:
+            errors.append(error)
+
+    caller = threading.Thread(target=invoke)
+    caller.start()
+    sample: dict[str, object] = {}
+    try:
+        # The fixture allocates/touches 32 MiB before emitting its response.
+        # Holding this verified response briefly makes the measurement deterministic.
+        assert responded.wait(timeout=3.0)
+        members = adapter._owned_process_ids()
+        sample = smoke_module._sample_owned_resources(os.getpid(), (), members)
+        assert isinstance(sample.get("compute_children_rss_bytes"), int)
+        assert sample["compute_children_rss_bytes"] >= 32 * 1024 * 1024
+        assert sample["compute_children_running"] >= 1
+        assert "pid" not in repr(sample).lower()
+    finally:
+        allow_cleanup.set()
+        caller.join(timeout=2.0)
+        adapter.close()
+    assert not caller.is_alive()
+    assert not errors
+    assert adapter._owned_process_ids() == ()
+    assert_reaped(adapter)

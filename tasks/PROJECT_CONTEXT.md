@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-12. Owner: project PM. Project state: `PLANNING` for proposed Sprint 3.
+Updated: 2026-09-12. Owner: project PM. Project state: `READY TO RELEASE` for Sprint 3 delivery.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -18,8 +18,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Deployment target described so far: one H200 GPU.
 - The entire project must support both Windows and Linux. Shared contracts remain OS-neutral; runtime artifacts/configuration and live evidence are platform-specific.
 - Qwen target: pinned Qwen3.5-2B `UD-Q2_K_XL` GGUF and same-revision F16 projector behind official llama.cpp b10883.
-- VLM, SAM, embedding and local editor run as separate services/processes inside this project-managed monorepo boundary.
-- Every service environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root.
+- VLM, SAM, embedding and editor are separate provider-neutral service boundaries. Each may be project-managed or an explicitly configured compatible external deployment.
+- Every client-side and project-managed environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root. External infrastructure stays externally owned and is accessed only through the versioned protocol.
 - The local editor is not selected; it must be evaluated before a decision.
 - Further sprint implementation starts only after an explicit user command.
 - Sprint 1, Foundation and Contracts, is implemented and CPU-tested.
@@ -39,15 +39,16 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Windows/RTX 5070 live gates passed for two-image dependence and a minimal validated no-op AuditPlan. Both runs stopped the service and returned observed board use to zero; see N006 and the Sprint 2 report.
 - Sprint 2 implementation commit `c07bc6a48b0af875e539a235c9a1d44e23f93805` was pushed normally to `origin/main`. CI was initially `not_observed`; authenticated inspection now shows its Windows matrix job passed and Ubuntu failed strict mypy at the Windows RSS probe. The bounded fix is locally complete and awaiting its own push/rerun.
 - The Linux CI hotfix and final status were delivered through `5e29a6892290acbbcf789b22245709b93e5fb8c8`; Actions run `34630223498` passed every Windows and Ubuntu step.
-- Sprint 3 SAM 3 planning research is recorded in N007. No SAM dependency, model artifact, token access, service process or live inference occurred.
+- Sprint 3 SAM 3 research is recorded in N007. The shared `.venv` contains the verified Windows CUDA stack; the exact Transformers snapshot is present and hash-verified under `models/`; no credential content was exposed.
 
 ## Current work state
 
-- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Windows/Ubuntu CPU CI is green. Sprint 3 is a planning-only proposal pending gated-access, dependency/download/live-scope, service-transport and instance-selection decisions. The production requirement-planner decision and Linux/H200 live validation remain open.
+- Sprint 1 and Sprint 2 implementation, independent review, Windows live gates, local validation and Git delivery are complete. Windows/Ubuntu CPU CI is green. Sprint 3 is locally implemented and independently cleared for release: contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency and transient compute-process isolation pass their local gates. Git delivery and new Windows/Ubuntu CI observation remain.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
 
+- Confirmed: every pipeline stage may call a project-managed or arbitrary explicitly configured compatible external service. Self-deployment and localhost are optional, not required. The invariant is a shared versioned wire/capability/concurrency contract with no shared-path assumption or silent provider fallback; client-side artifacts remain project-local and remote infrastructure is not claimed as project-owned.
 - Confirmed: services and all project-managed artifacts stay inside the project root; `pixel_exact` is an explicit user-selectable policy.
 - Confirmed: Windows and Linux are both first-class project targets across every sprint, with CPU CI on both and no cross-platform evidence inference.
 - Confirmed: Qwen services may be managed locally or called on another backend through the same explicit OpenAI-compatible contract. External mode requires HTTPS and a service credential and cannot claim locally owned artifacts.
@@ -56,7 +57,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Proposed: semantic retrieval proposes candidates; deterministic applicability, provenance and rights gates decide eligibility.
 - Proposed: default-deny transfer so a reference exposes only approved properties to an editor.
 - Proposed: do not standardize all services on vLLM. Current baseline direction is llama.cpp for Qwen GGUF, Transformers for SAM 3, evaluated TEI/vLLM for embeddings and an evaluated dedicated editor runtime.
-- Proposed for Sprint 3: gated `facebook/sam3` Transformers safetensors at a reverified immutable revision, a dedicated project-local SAM service environment, 1008-pixel eager SDPA inference, BF16-first GPU evaluation and job-scoped vision-feature reuse. Candidate versions are not approved or installed.
+- Confirmed for Sprint 3: gated `facebook/sam3` Transformers safetensors at immutable revision `3c879f39826c281e95690f02c7821c4de09afae7`, shared `.venv`, 1008-pixel eager SDPA, BF16 Windows GPU execution, configurable job-scoped vision-feature reuse and transient compute-process ownership.
 
 ## Open risks and decisions
 
@@ -65,11 +66,12 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Embedding model and local editor checkpoint/runtime are not selected.
 - Authoritative reference corpus, rights policy, curator workflow and labelled evaluation set do not exist yet.
 - Strict `pixel_exact` may be unsupported by generative editor candidates.
-- Service lifecycle on 8 GB VRAM and production concurrency on one H200 require measurements.
+- Production concurrency/performance on one H200 still requires target-host measurements; the Windows 8 GB profile is measured.
+- Resolved Sprint 3 P0: rejected logical in-process unload was replaced by transient supervised compute children; Windows live evidence proves exit/reaping and resource return. Linux/H200 live proof remains separate.
 - Python cannot reliably zeroize immutable secret strings; minimize lifetime and prevent persistence/logging rather than claiming guaranteed memory erasure.
-- The `facebook/sam3` repository is manually gated; implementation cannot acquire it until the user accepts the terms/contact-sharing flow on the account represented by the ignored token.
-- SAM's roughly 3.44 GB safetensors plus CUDA dependencies may exceed practical 8 GB runtime or disk budgets; exact fit, dtype/operator support and teardown require measurement.
-- The external SAM image/mask wire encoding and whether remote deployment belongs in Sprint 3 are not yet user-approved.
+- The `facebook/sam3` repository remains manually gated for future clean-host acquisition; the user accepted access and the current exact snapshot is verified locally.
+- SAM's Windows BF16 profile fits the 8 GB development GPU in the tested matrix, but this bounded result does not establish production capacity or Linux/H200 performance.
+- External SAM HTTPS multipart/JSON transport is approved and contract-tested; no live remote endpoint has been called.
 
 ## Relevant files
 
@@ -79,6 +81,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `docs/note/N006-qwen35-2b-gguf-service-planning.md`
 - `docs/note/N007-sprint3-sam3-transformers-planning.md`
 - `tests/SPRINT2_TEST_REPORT.md`
+- `tests/SPRINT3_TEST_REPORT.md`
 - `src/image_correction/`
 - `tests/SPRINT1_TEST_REPORT.md`
 - `docs/architecture.md`
@@ -90,11 +93,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Obtain the user's Sprint 3 decisions: gated-model acceptance, dedicated environment/version direction, controlled download and RTX 5070 live scope, external-service wire scope and conservative instance-selection policy. Do not install, download or access the project token before approval.
+Commit and push the reviewed Sprint 3 change set, observe Windows/Ubuntu CI including the Node 24 action migration, then record the final delivery state.
 
 ## Handoff note
 
-- **Current status:** `PLANNING`; Sprint 2 is delivered and the detailed Sprint 3 SAM proposal awaits five user decisions.
-- **What was already done:** Foundation, Qwen audit, Windows live smoke and green dual-platform CPU CI are complete; current SAM artifact/API/dependency evidence is indexed in N007.
-- **What the next agent must do:** Record the user's Sprint 3 decisions, reverify exact pins and implement only after explicit authorization.
-- **What must not be repeated:** Do not redownload Qwen artifacts, rerun risky automatic-reasoning CUDA cases, use native SAM APIs, read secrets, call Gemini, install/download SAM before approval or claim 8 GB/Linux-H200 evidence without live tests.
+- **Current status:** `READY TO RELEASE`; local Sprint 3 implementation, independent review, release records, CPU/static checks and Windows Qwen/SAM live gates pass.
+- **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work and transient cleanup are verified locally.
+- **What the next agent must do:** Commit and push normally to `origin/main`, observe both CI jobs and record the final commit/run.
+- **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency or claim Linux/H200/editor/end-to-end evidence.

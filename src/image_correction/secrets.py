@@ -107,28 +107,37 @@ class SecretLoader:
     @staticmethod
     def _read_windows_security(path: Path) -> tuple[str, str]:
         script = (
-            "& { param([string]$p) "
+            "& { $p=[Console]::In.ReadLine(); "
             "$identity=[Security.Principal.WindowsIdentity]::GetCurrent(); "
             "(Get-Acl -LiteralPath $p).Sddl; $identity.User.Value }"
         )
-        completed = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                script,
-                str(path),
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
-        if len(lines) != 2 or "D:" not in lines[0] or not lines[1].startswith("S-1-"):
-            raise ValueError("Secret ACL could not be verified.")
-        return lines[0], lines[1]
+        for executable in ("pwsh.exe", "powershell.exe"):
+            try:
+                completed = subprocess.run(
+                    [
+                        executable,
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        script,
+                    ],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    input=str(path) + "\n",
+                )
+            except (OSError, subprocess.SubprocessError):
+                continue
+            lines = [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+            if (
+                completed.returncode == 0
+                and len(lines) == 2
+                and "D:" in lines[0]
+                and lines[1].startswith("S-1-")
+            ):
+                return lines[0], lines[1]
+        raise ValueError("Secret ACL could not be verified.")
 
     @staticmethod
     def _windows_sddl_is_restricted(sddl: str, current_sid: str) -> bool:

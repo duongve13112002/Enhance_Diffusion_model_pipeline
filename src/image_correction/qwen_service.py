@@ -9,7 +9,8 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -35,7 +36,7 @@ class QwenServerConfig:
     port: int = 8080
     model_alias: str = "qwen35-2b"
     context_size: int = 16_384
-    parallel_slots: int = 1
+    parallel_slots: int = 2
     gpu_layers: int = 99
     device: str | None = "CUDA0"
     image_min_tokens: int = 1_024
@@ -63,7 +64,7 @@ class QwenServerConfig:
             raise ValueError("Qwen model alias is invalid")
         integer_bounds = (
             (self.context_size, 1_024, 262_144),
-            (self.parallel_slots, 1, 1),
+            (self.parallel_slots, 2, 16),
             (self.gpu_layers, 0, 1_000),
             (self.image_min_tokens, 1, 16_384),
             (self.image_max_tokens, 1, 16_384),
@@ -207,6 +208,7 @@ class QwenServerSupervisor:
         self._wait = wait
         self._process: subprocess.Popen[bytes] | None = None
         self._lock = threading.RLock()
+        self._leases = 0
 
     @property
     def running(self) -> bool:
@@ -219,6 +221,29 @@ class QwenServerSupervisor:
 
         with self._lock:
             return self._process.pid if self.running and self._process is not None else None
+
+    @property
+    def active_leases(self) -> int:
+        """Return the number of in-flight callers sharing the owned service."""
+
+        with self._lock:
+            return self._leases
+
+    @contextmanager
+    def lease(self) -> Iterator[QwenServerSupervisor]:
+        """Keep one shared server alive until the last concurrent caller exits."""
+
+        with self._lock:
+            if self._leases == 0:
+                self.start()
+            self._leases += 1
+        try:
+            yield self
+        finally:
+            with self._lock:
+                self._leases -= 1
+                if self._leases == 0:
+                    self._stop_locked()
 
     def start(self) -> None:
         """Start and identify the configured service, or clean up on failure."""
@@ -257,6 +282,8 @@ class QwenServerSupervisor:
         """Terminate only the process created by this supervisor."""
 
         with self._lock:
+            if self._leases:
+                raise QwenServiceError("Qwen service still has active request leases")
             self._stop_locked()
 
     def _stop_locked(self) -> None:

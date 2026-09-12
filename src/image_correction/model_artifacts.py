@@ -92,9 +92,14 @@ class ArtifactSource(StrEnum):
 
 
 class ArtifactRole(StrEnum):
-    """Required roles within the Qwen and llama.cpp artifact sets."""
+    """Required roles within model and native-runtime artifact sets."""
 
     MODEL = "model"
+    MODEL_CONFIG = "model_config"
+    PROCESSOR = "processor"
+    TOKENIZER = "tokenizer"
+    LICENSE = "license"
+    DOCUMENTATION = "documentation"
     PROJECTOR = "projector"
     RUNTIME_EXECUTABLE = "runtime_executable"
     RUNTIME_LIBRARY = "runtime_library"
@@ -275,7 +280,17 @@ class ArtifactManifest:
         }
         contains_runtime = any(item.role in runtime_roles for item in installed_files)
         contains_model = any(
-            item.role in {ArtifactRole.MODEL, ArtifactRole.PROJECTOR} for item in installed_files
+            item.role
+            in {
+                ArtifactRole.MODEL,
+                ArtifactRole.MODEL_CONFIG,
+                ArtifactRole.PROCESSOR,
+                ArtifactRole.TOKENIZER,
+                ArtifactRole.LICENSE,
+                ArtifactRole.DOCUMENTATION,
+                ArtifactRole.PROJECTOR,
+            }
+            for item in installed_files
         )
         if contains_runtime and contains_model:
             raise ArtifactManifestError("model and native runtime files require separate manifests")

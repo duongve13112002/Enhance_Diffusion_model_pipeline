@@ -1,0 +1,502 @@
+"""Lightweight, deadline-bounded ownership of transient SAM compute processes."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Any, BinaryIO, cast
+from uuid import uuid4
+
+from .concurrency import ServiceDeadlineError
+from .paths import resolve_project_path, resolve_project_root
+from .sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
+from .sam3_contracts import SamResponse, SamWorkItem
+from .sam3_process_ownership import ProcessOwnershipError, WindowsJob, linux_process_group_ids
+from .sam3_worker_protocol import (
+    MAX_BATCH_ITEMS,
+    WorkerProtocolError,
+    batch_payload,
+    check_envelope,
+    encode_frame,
+    parse_responses,
+    read_frame,
+    validate_limit,
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Sam3ProcessConfig:
+    """Trusted launcher settings; inference callers cannot change these values."""
+
+    project_root: Path
+    adapter: Sam3AdapterConfig
+    max_image_bytes: int = 16 * 1024 * 1024
+    max_frame_bytes: int = 128 * 1024 * 1024
+    max_response_bytes: int | None = None
+    request_timeout_seconds: float = 120.0
+    shutdown_seconds: float = 2.0
+    kill_seconds: float = 2.0
+    cpu_threads: int = 1
+
+    def __post_init__(self) -> None:
+        root = resolve_project_root(self.project_root)
+        object.__setattr__(self, "project_root", root)
+        resolve_project_path(root, self.adapter.snapshot_path, approved_directories={"models"})
+        validate_limit(self.max_frame_bytes)
+        response_budget = self.max_response_bytes
+        if response_budget is None:
+            response_budget = self.max_frame_bytes
+            object.__setattr__(self, "max_response_bytes", response_budget)
+        validate_limit(response_budget)
+        if response_budget > self.max_frame_bytes:
+            raise ValueError("worker response budget cannot exceed its frame budget")
+        if (
+            type(self.max_image_bytes) is not int
+            or not 1 <= self.max_image_bytes <= self.max_frame_bytes
+        ):
+            raise ValueError("worker image limit must fit the frame budget")
+        for value in (self.request_timeout_seconds, self.shutdown_seconds, self.kill_seconds):
+            if type(value) not in {float, int} or not math.isfinite(value) or not 0 < value <= 3600:
+                raise ValueError("worker time budgets must be finite and positive")
+        if type(self.cpu_threads) is not int or not 1 <= self.cpu_threads <= 256:
+            raise ValueError("worker CPU thread count is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class Sam3ProcessSnapshot:
+    """Lifecycle facts without PIDs, paths, payloads or environment contents."""
+
+    generation: int
+    generations_reaped: int
+    compute_child_alive: bool
+    compute_child_exited: bool
+    compute_child_reaped: bool
+    cleanup_verified: bool
+    healthy: bool
+    ownership: str
+    exit_reason: str | None
+    exit_code: int | None
+    termination_escalated: bool
+    io_worker_alive: bool
+
+
+def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
+    """Build an allowlisted, offline environment with no inherited credentials."""
+
+    root = config.project_root
+    environment = {
+        name: os.environ[name]
+        for name in ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL")
+        if name in os.environ
+    }
+    directories = {
+        "TEMP": ".tmp/sam3",
+        "TMP": ".tmp/sam3",
+        "TMPDIR": ".tmp/sam3",
+        "HF_HOME": ".cache/sam3/huggingface",
+        "HF_HUB_CACHE": ".cache/sam3/huggingface/hub",
+        "HF_XET_CACHE": ".cache/sam3/huggingface/xet",
+        "TORCH_HOME": ".cache/sam3/torch",
+        "XDG_CACHE_HOME": ".cache/sam3/xdg",
+        "CUDA_CACHE_PATH": ".cache/sam3/cuda",
+        "PYTHONPYCACHEPREFIX": ".cache/sam3/pycache",
+        "HOME": ".cache/sam3/home",
+        "USERPROFILE": ".cache/sam3/home",
+        "APPDATA": ".cache/sam3/appdata",
+        "LOCALAPPDATA": ".cache/sam3/localappdata",
+        "TRITON_CACHE_DIR": ".cache/sam3/triton",
+        "TORCHINDUCTOR_CACHE_DIR": ".cache/sam3/inductor",
+    }
+    for name, relative in directories.items():
+        path = resolve_project_path(root, relative)
+        path.mkdir(parents=True, exist_ok=True)
+        environment[name] = str(resolve_project_path(root, path, require_exists=True))
+    executable = project_python(root)
+    search_path = [str(executable.parent)]
+    if sys.platform == "win32" and environment.get("SystemRoot"):
+        search_path.append(str(Path(environment["SystemRoot"]) / "System32"))
+    environment.update(
+        PATH=os.pathsep.join(search_path),
+        PYTHONNOUSERSITE="1",
+        PYTHONUNBUFFERED="1",
+        PYTHONUTF8="1",
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+        HF_HUB_DISABLE_IMPLICIT_TOKEN="1",
+        HF_HUB_DISABLE_TELEMETRY="1",
+        DO_NOT_TRACK="1",
+        TOKENIZERS_PARALLELISM="false",
+        OMP_NUM_THREADS=str(config.cpu_threads),
+        MKL_NUM_THREADS=str(config.cpu_threads),
+        OPENBLAS_NUM_THREADS=str(config.cpu_threads),
+    )
+    return environment
+
+
+def project_python(root: Path) -> Path:
+    """Select the exact root venv; Linux interpreter symlinks are OS prerequisites."""
+
+    venv = resolve_project_path(root, ".venv", require_exists=True)
+    executable_directory = "Scripts" if sys.platform == "win32" else "bin"
+    executable_name = "python.exe" if sys.platform == "win32" else "python"
+    directory = resolve_project_path(root, venv / executable_directory, require_exists=True)
+    executable = directory / executable_name
+    configuration = resolve_project_path(root, venv / "pyvenv.cfg", require_exists=True)
+    values = dict(
+        line.lower().strip().split("=", 1)
+        for line in configuration.read_text(encoding="utf-8").splitlines()
+        if "=" in line
+    )
+    values = {key.strip(): value.strip() for key, value in values.items()}
+    if values.get("include-system-site-packages") != "false" or not executable.is_file():
+        raise Sam3AdapterError("setup_required", "SAM 3 requires an isolated project .venv.")
+    return executable
+
+
+class Sam3ProcessAdapter:
+    """One child per atomic micro-batch; every generation exits before returning.
+
+    The last sibling deadline bounds a shared batch. An earlier caller can time
+    out independently, but may not kill a sibling that still owns useful work.
+    Termination/reaping has a separate finite cleanup budget after that deadline.
+    """
+
+    def __init__(self, config: Sam3ProcessConfig) -> None:
+        self.config = config
+        self._state_lock = threading.RLock()
+        self._batch_lock = threading.Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self._job: WindowsJob | None = None
+        self._log: BinaryIO | None = None
+        self._io_thread: threading.Thread | None = None
+        self._generation = 0
+        self._generations_reaped = 0
+        self._healthy = True
+        self._closed = False
+        self._reaped = False
+        self._cleanup_verified = True
+        self._exit_code: int | None = None
+        self._exit_reason: str | None = None
+        self._escalated = False
+        self._ownership = "not_started"
+
+    @property
+    def loaded(self) -> bool:
+        return self.snapshot().compute_child_alive
+
+    def _owned_process_id(self) -> int | None:
+        """Private resource sampling only; public lifecycle evidence omits PIDs."""
+
+        with self._state_lock:
+            if self._process is not None and self._process.poll() is None:
+                return self._process.pid
+            return None
+
+    def _owned_process_ids(self) -> tuple[int, ...]:
+        """Private complete Windows job/group sampling, never public PID evidence."""
+
+        with self._state_lock:
+            if self._job is not None:
+                return self._job.process_ids()
+            if self._process is not None and self._process.poll() is None:
+                return linux_process_group_ids(self._process.pid)
+            return ()
+
+    def snapshot(self) -> Sam3ProcessSnapshot:
+        with self._state_lock:
+            alive = self._process is not None and self._process.poll() is None
+            return Sam3ProcessSnapshot(
+                generation=self._generation,
+                generations_reaped=self._generations_reaped,
+                compute_child_alive=alive,
+                compute_child_exited=self._generation > 0
+                and not alive
+                and self._exit_code is not None,
+                compute_child_reaped=self._reaped,
+                cleanup_verified=self._cleanup_verified,
+                healthy=self._healthy,
+                ownership=self._ownership,
+                exit_reason=self._exit_reason,
+                exit_code=self._exit_code,
+                termination_escalated=self._escalated,
+                io_worker_alive=self._io_thread is not None and self._io_thread.is_alive(),
+            )
+
+    def _command(self, generation: int) -> list[str]:
+        """Trusted fixed production entrypoint; tests override this method explicitly."""
+
+        adapter = asdict(self.config.adapter)
+        adapter["snapshot_path"] = str(self.config.adapter.snapshot_path)
+        launch = {
+            "project_root": str(self.config.project_root),
+            "adapter": adapter,
+            "max_image_bytes": self.config.max_image_bytes,
+            "max_frame_bytes": self.config.max_frame_bytes,
+            "max_response_bytes": self.response_budget_bytes,
+            "cpu_threads": self.config.cpu_threads,
+        }
+        return [
+            str(project_python(self.config.project_root)),
+            "-m",
+            "image_correction.sam3_worker",
+            "--parent-pid",
+            str(os.getpid()),
+            "--generation",
+            str(generation),
+            "--launch",
+            json.dumps(launch, separators=(",", ":")),
+        ]
+
+    @property
+    def response_budget_bytes(self) -> int:
+        """Return the normalized child response limit after constructor validation."""
+
+        if self.config.max_response_bytes is None:
+            raise RuntimeError("worker response budget was not normalized")
+        return self.config.max_response_bytes
+
+    def _start(self) -> subprocess.Popen[bytes]:
+        with self._state_lock:
+            if self._closed or not self._healthy or self._process is not None:
+                raise Sam3AdapterError("cleanup_failed", "SAM 3 worker ownership is unhealthy.")
+            if sys.platform not in {"win32", "linux"}:
+                raise ProcessOwnershipError("SAM 3 process ownership supports Windows and Linux")
+            environment = project_worker_environment(self.config)
+            log_directory = resolve_project_path(self.config.project_root, "runs/sam3-worker-logs")
+            log_directory.mkdir(parents=True, exist_ok=True)
+            log_path = resolve_project_path(
+                self.config.project_root, log_directory / f"worker-{uuid4().hex}.log"
+            )
+            self._generation += 1
+            self._reaped = False
+            self._cleanup_verified = False
+            self._exit_code = None
+            self._exit_reason = None
+            self._escalated = False
+            try:
+                if sys.platform == "win32":
+                    self._job = WindowsJob()
+                self._log = log_path.open("xb")
+                self._process = subprocess.Popen(
+                    self._command(self._generation),
+                    cwd=self.config.project_root,
+                    env=environment,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=self._log,
+                    shell=False,
+                    bufsize=0,
+                    close_fds=True,
+                    creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+                    start_new_session=sys.platform == "linux",
+                )
+                if self._job is not None:
+                    self._job.assign(self._process.pid)
+                    self._ownership = "windows_job_kill_on_close"
+                else:
+                    self._ownership = "linux_session_parent_death"
+                return self._process
+            except BaseException:
+                self._stop("startup_failed", graceful=False)
+                raise
+
+    def process_batch(self, work_items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
+        items = tuple(work_items)
+        self._validate_batch_budget(items)
+        now = time.monotonic()
+        if not items:
+            raise WorkerProtocolError("worker batch is empty")
+        deadlines = []
+        for item in items:
+            deadline = item.deadline_monotonic
+            if deadline is None:
+                deadline = now + min(
+                    item.request.timeout_seconds, self.config.request_timeout_seconds
+                )
+            if (
+                type(deadline) not in {float, int}
+                or not math.isfinite(deadline)
+                or deadline > now + self.config.request_timeout_seconds + 0.01
+            ):
+                raise ValueError("internal SAM execution deadline is invalid")
+            deadlines.append(deadline)
+        deadline = max(deadlines)
+        if deadline <= now:
+            raise ServiceDeadlineError("SAM 3 batch expired before worker startup")
+        with self._batch_lock:
+            process = self._start()
+            reason = "completed"
+            graceful = False
+            completed = threading.Event()
+            received: list[dict[str, Any]] = []
+            failures: list[BaseException] = []
+
+            def exchange() -> None:
+                try:
+                    frame = encode_frame(
+                        batch_payload(items, self._generation), self.config.max_frame_bytes
+                    )
+                    assert process.stdin is not None and process.stdout is not None
+                    remaining = memoryview(frame)
+                    while remaining:
+                        written = process.stdin.write(remaining)
+                        if not written:
+                            raise WorkerProtocolError("worker input pipe closed")
+                        remaining = remaining[written:]
+                    process.stdin.close()
+                    received.append(
+                        read_frame(cast(BinaryIO, process.stdout), self.config.max_frame_bytes)
+                    )
+                    completed.set()
+                    if process.stdout.read(1):
+                        raise WorkerProtocolError("worker emitted trailing data after its frame")
+                except BaseException as error:
+                    failures.append(error)
+                finally:
+                    completed.set()
+
+            try:
+                with self._state_lock:
+                    self._io_thread = threading.Thread(
+                        target=exchange, name="sam3-worker-ipc", daemon=False
+                    )
+                    self._io_thread.start()
+                if not completed.wait(max(0.0, deadline - time.monotonic())):
+                    reason = "deadline_exceeded"
+                    raise ServiceDeadlineError(
+                        "SAM 3 compute worker exceeded the shared batch deadline"
+                    )
+                if failures:
+                    raise WorkerProtocolError("SAM 3 worker IPC failed") from failures[0]
+                payload = received[0]
+                if payload.get("kind") == "error":
+                    check_envelope(payload, self._generation, "error", {"code"})
+                    code = payload["code"]
+                    if code not in {"out_of_memory", "setup_required", "runtime_failed"}:
+                        raise WorkerProtocolError("SAM 3 worker error code is invalid")
+                    reason = code
+                    raise Sam3AdapterError(code, "SAM 3 compute worker failed.")
+                responses = parse_responses(payload, self._generation, items)
+                graceful = True
+                return responses
+            except BaseException:
+                if reason == "completed":
+                    reason = "runtime_failed"
+                raise
+            finally:
+                self._stop(reason, graceful=graceful)
+                if graceful and failures:
+                    self._exit_reason = "protocol_failed"
+                    raise WorkerProtocolError(
+                        "SAM 3 worker emitted invalid trailing data"
+                    ) from failures[0]
+
+    def _validate_batch_budget(self, items: tuple[SamWorkItem, ...]) -> None:
+        if not 1 <= len(items) <= MAX_BATCH_ITEMS:
+            raise WorkerProtocolError("worker batch size is invalid")
+        identities: set[str] = set()
+        estimated_bytes = 128
+        for item in items:
+            if (
+                not isinstance(item, SamWorkItem)
+                or not isinstance(item.image_bytes, bytes)
+                or not 0 < len(item.image_bytes) <= self.config.max_image_bytes
+            ):
+                raise WorkerProtocolError("worker image exceeds its bound")
+            if item.request.request_id in identities:
+                raise WorkerProtocolError("worker batch request identities are duplicated")
+            identities.add(item.request.request_id)
+            estimated_bytes += 512 + ((len(item.image_bytes) + 2) // 3) * 4
+            estimated_bytes += len(item.request.model_dump_json().encode("utf-8"))
+            if estimated_bytes > self.config.max_frame_bytes:
+                raise WorkerProtocolError("worker batch exceeds the IPC frame budget")
+
+    def unload(self) -> None:
+        """Stop an owned child even if inference is blocked in native code."""
+
+        self._stop("closed", graceful=False)
+
+    def close(self) -> None:
+        """Permanently reject future starts, including a callback racing service close."""
+
+        with self._state_lock:
+            self._closed = True
+        self.unload()
+
+    def _stop(self, reason: str, *, graceful: bool) -> None:
+        with self._state_lock:
+            process = self._process
+            if process is None and self._cleanup_verified:
+                return
+            self._exit_reason = reason
+            try:
+                if process is not None:
+                    if graceful:
+                        with suppress(subprocess.TimeoutExpired):
+                            process.wait(timeout=self.config.shutdown_seconds)
+                    if process.poll() is None:
+                        self._escalated = True
+                        if self._job is not None:
+                            self._job.terminate()
+                        elif sys.platform == "linux":
+                            with suppress(ProcessLookupError):
+                                os.killpg(process.pid, signal.SIGTERM)
+                        else:
+                            process.terminate()
+                        try:
+                            process.wait(timeout=self.config.kill_seconds)
+                        except subprocess.TimeoutExpired:
+                            if sys.platform == "linux":
+                                with suppress(ProcessLookupError):
+                                    os.killpg(process.pid, signal.SIGKILL)
+                            else:
+                                process.kill()
+                            process.wait(timeout=self.config.kill_seconds)
+                    self._exit_code = process.wait(timeout=self.config.kill_seconds)
+                    if not self._reaped:
+                        self._generations_reaped += 1
+                    self._reaped = True
+                    # A group may contain descendants even after its leader exits.
+                    if sys.platform == "linux":
+                        with suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                if self._job is not None:
+                    self._job.close()
+                    self._job = None
+                if self._io_thread is not None:
+                    self._io_thread.join(timeout=self.config.kill_seconds)
+                    if self._io_thread.is_alive():
+                        raise RuntimeError("SAM 3 IPC worker did not exit")
+                    self._io_thread = None
+                if process is not None:
+                    for pipe in (process.stdin, process.stdout):
+                        if pipe is not None:
+                            pipe.close()
+                if self._log is not None:
+                    self._log.close()
+                    self._log = None
+                self._process = None
+                self._cleanup_verified = True
+                self._healthy = True
+            except BaseException as error:
+                self._healthy = False
+                self._cleanup_verified = False
+                # Ownership is intentionally retained so close can retry and health
+                # cannot claim successful teardown after a failed wait/kill/close.
+                raise Sam3AdapterError(
+                    "cleanup_failed", "SAM 3 compute cleanup is unverified."
+                ) from error
+            if reason == "completed" and self._exit_code != 0 and not self._escalated:
+                raise Sam3AdapterError(
+                    "runtime_failed", "SAM 3 child exited abnormally after its result."
+                )

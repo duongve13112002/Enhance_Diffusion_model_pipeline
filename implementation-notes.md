@@ -2,7 +2,7 @@
 
 This file must be updated continuously during implementation. It records decisions beyond the specification, necessary deviations, tradeoffs, rejected alternatives, risks and anything the user needs to know. Do not wait until final delivery to reconstruct the history.
 
-Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit implementation. Earlier proposal entries remain historical decision records.
+Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sprint 3 SAM 3 segmentation implementation. Earlier proposal and corrected-failure entries remain historical decision records.
 
 ## 2026-09-11: English documentation and synchronized agent rules
 
@@ -135,6 +135,26 @@ Release 0.9 includes the Sprint 1 foundation and Sprint 2 Qwen vision-audit impl
 **Contract decision proposed:** SAM returns bounded candidates, original-size masks, boxes/scores and provenance. Trusted application logic selects by ROI/identity or returns review; confidence alone does not establish identity. Existing masks, host subregions, placements and global support remain distinct. An empty SAM response does not prove absence.
 
 **Evidence and decisions:** [N007](docs/note/N007-sprint3-sam3-transformers-planning.md) records official API/source/model/license evidence and five user gates. No dependency, model, credential, GPU or service was used during planning.
+
+## 2026-09-12: Sprint 3 decisions approved and implementation started
+
+**User decisions:** Gated model access is accepted; controlled download and bounded RTX 5070 live testing are authorized; external service support and conservative candidate selection are required. Reuse the root `.venv` to avoid duplicate packages and split only on demonstrated conflict. The service must support concurrent calls rather than an eligible workload completing strictly one-by-one. Generated fixtures should cover ordinary and edge cases. All live resources stop immediately after the queue drains.
+
+**Global service clarification:** Any stage may call an explicitly configured compatible external service and does not have to be self-deployed or localhost. Managed and external modes share versioned request/response, capability and concurrency contracts. External services cannot depend on project filesystem paths; the client cannot claim ownership of remote artifacts or silently fall back to another provider.
+
+**Interim live evidence and correction:** The first real Windows/RTX 5070 SAM run passed six functional cases and a compatible two-request micro-batch. Scheduler workers drained and the CLI process exit returned observed board memory to the 0 MiB baseline. However, samples after logical adapter unload still showed roughly 3.85 GB process RSS, so an independent reviewer correctly rejected the initial `service_stopped` claim. Cache clearing/reference deletion cannot bound a hung CUDA call or prove native RAM release inside a persistent ASGI process. Sprint 3 therefore remains implementing while a transient child compute-process supervisor is added and revalidated.
+
+**Final lifecycle and concurrency evidence:** Managed SAM now uses one transient supervised compute child per compatible batch. Bounded framed JSON IPC, Windows Job Object ownership, Linux parent-death/process-group guards, project-local offline runtime paths and finite graceful/terminate/kill/reap escalation replace the rejected in-process lifecycle. The final Windows run passed six semantic cases plus batch size two, measured 3,768,426,496 bytes peak child RSS and 2,994 MiB peak board VRAM, reaped seven of seven generations and returned child/GPU residency to zero. Cached/uncached masks reached 0.999703 minimum binary IoU. Qwen's two-slot live gate recorded 4.659 seconds of overlapping request time and stopped after the last lease. See [Sprint 3 evidence](tests/SPRINT3_TEST_REPORT.md).
+
+**Release-review repairs:** Endpoint admission is acquired before reading an authenticated multipart body and held through response serialization; a single absolute deadline covers upload, parse, validation, the remaining scheduler wait and serialization. The lightweight parent uses lazy image headers, a configurable 16,777,216-pixel default cap and a bounded 256 KiB TIFF orientation parser; it never calls Pillow pixel load/copy/transpose, while full decode remains in the transient child. Worker output has a separately configured aggregate response budget no larger than its frame. The adapter converts only one mask at a time, retains only budgeted PNG data and returns a complete `resource_limited` query result instead of a partial candidate prefix. A defense-in-depth canonical JSON check prevents oversized result frames. Clean CPU CI installs exact Torch 2.14.0 CPU wheels from the dedicated official index so adapter tests are not skipped.
+
+**Final CPU evidence:** 569 passed, 2 platform skips and 85.48% branch-aware coverage. Ruff check/format, strict mypy across 36 source modules, Flake8, compileall and `pip check` pass. Windows/Ubuntu CI remains pending the delivery push.
+
+**Implementation interpretation:** Keep separate SAM requirements/platform wheel evidence while sharing the environment. On one GPU, admit calls concurrently and form compatible bounded micro-batches; across multiple GPUs, use dynamically assigned parallel workers. Return all candidate masks and let trusted ROI/identity logic select or review. Use reviewed queries for SAM evaluation so the known Qwen planner limitation does not contaminate segmentation evidence.
+
+**Response-budget remediation:** A valid worst-case set of base64 PNG masks could exceed the child IPC frame despite request-frame checks. `worker_max_response_bytes` is now propagated into the transient child and the adapter. It reserves explicit `resource_limited` results, processes raw mask tensors by index, retains only response-budgeted PNG candidates and base64-encodes only a complete query result that fits canonical JSON. The final protocol check is a defense-in-depth frame guard. A limited query exposes no candidate prefix, so missing candidates are visible rather than silently dropped. CPU evidence: 136 focused adapter/worker/process/config tests and 185 SAM unit/integration tests passed; Ruff check/format and strict mypy passed for the changed source modules. No GPU, model download, secret or network operation was used for this remediation.
+
+**CI addition:** Replace SHA-pinned Node 20 checkout/setup-python revisions with official Node 24 releases pinned by full SHA. Planning inspection identified checkout v7.0.1 commit `3d3c42e5aac5ba805825da76410c181273ba90b1` and setup-python v7.0.0 commit `5fda3b95a4ea91299a34e894583c3862153e4b97`; verify action metadata and hosted-runner compatibility before delivery.
 
 ## Entry format for future work
 

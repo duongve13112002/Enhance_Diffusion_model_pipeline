@@ -12,6 +12,8 @@ Explicit GPU requests must fail clearly when devices or prerequisites are unavai
 
 Use a shared dynamic queue for independent preprocessing, cache/embedding creation, segmentation across images and independent inference requests. A worker acquires the next compatible task when its resources are available rather than receiving a fixed data slice for the entire run.
 
+Every active service must accept bounded concurrent submissions and prove non-sequential execution through compatible micro-batches, backend parallel slots or multiple workers. Merely accepting several requests into a queue and then executing every eligible item one-by-one is not compliant. On one GPU, batch compatible requests within a finite configured window; on multiple GPUs, assign independent batches dynamically. Keep cancellation/deadlines and result ownership per request.
+
 Track task ID, run/source/reference hashes, stage dependencies, required capabilities, estimated memory, retry budget, output ownership and status. Bound queue size and apply backpressure. Restrict each worker to its configured devices. Track model residency and unload policy; device idleness alone does not imply enough free memory.
 
 When a project-owned queue has no runnable or in-flight work, release its device lease and unload or stop the owning model worker/service. The same cleanup is mandatory on success, failure, timeout, cancellation and test teardown. Do not keep a warm model implicitly for latency. A warm pool is an explicit user-approved deployment profile with bounded per-service RAM/VRAM/CPU, maximum workers and idle timeout.
@@ -20,7 +22,7 @@ Use per-model/project caches with locking for downloads and atomic artifact writ
 
 Load balance compatible tasks while keeping required data/model affinity when beneficial. Tasks blocked on parent stages are not runnable. Keep one scene's interacting people, object-reflection relationship or coordinated edit in the same logical request; a mask count is not a request-sharding rule.
 
-The 8GB preset uses one eligible GPU worker with sequential heavy-stage ownership. A server can use multiple workers/devices without changing application source. Cloud editing uses its own rate/permission budget and is not a GPU worker simply because the application has GPUs.
+The 8GB preset allows only one incompatible heavy-model service to own the GPU at a time, but the active service must still micro-batch or otherwise overlap compatible client work. A server can use multiple workers/devices without changing application source. Cloud editing uses its own rate/permission budget and is not a GPU worker simply because the application has GPUs.
 
 ## Model parallelism versus task parallelism
 

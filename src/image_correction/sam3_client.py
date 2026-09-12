@@ -1,0 +1,403 @@
+"""Provider-neutral HTTPS multipart client for an external SAM 3 service."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import json
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+from urllib.parse import urlsplit
+
+from pydantic import ValidationError
+
+from .image_headers import validate_encoded_image_header
+from .masking import validate_mask_png
+from .qwen_client import validate_base_url
+from .sam3_contracts import SamRequest, SamResponse, SamWorkItem
+
+
+class Sam3ClientError(RuntimeError):
+    """A redacted, non-retryable external-service failure."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = False
+
+
+MultipartPart = tuple[str, tuple[str, bytes, str]]
+
+
+@dataclass(frozen=True, slots=True)
+class MultipartResponse:
+    """Bounded transport result independent of one HTTP library."""
+
+    status_code: int
+    content_type: str
+    body: bytes
+
+
+class Sam3MultipartTransport(Protocol):
+    """Injectable HTTPS seam used by the provider-neutral external client."""
+
+    def post(
+        self,
+        *,
+        url: str,
+        headers: Mapping[str, str],
+        files: Sequence[MultipartPart],
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> MultipartResponse: ...
+
+    def close(self) -> None: ...
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class Sam3ExternalClientConfig:
+    """Explicit endpoint and finite binary payload limits."""
+
+    base_url: str
+    authorization_value: str
+    timeout_seconds: float = 120.0
+    max_image_bytes: int = 16_777_216
+    max_image_pixels: int = 16_777_216
+    max_request_body_bytes: int = 33_554_432
+    max_response_bytes: int = 134_217_728
+
+    def __post_init__(self) -> None:
+        normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
+        if urlsplit(normalized).scheme != "https":
+            raise ValueError("external SAM 3 endpoint must use HTTPS")
+        object.__setattr__(self, "base_url", normalized)
+        if (
+            not isinstance(self.authorization_value, str)
+            or not self.authorization_value
+            or len(self.authorization_value) > 8_192
+            or any(character in self.authorization_value for character in "\r\n\x00")
+        ):
+            raise ValueError("external SAM 3 authorization value is invalid")
+        if (
+            isinstance(self.timeout_seconds, bool)
+            or not isinstance(self.timeout_seconds, (int, float))
+            or not math.isfinite(self.timeout_seconds)
+            or not 0 < self.timeout_seconds <= 3_600
+        ):
+            raise ValueError("external SAM 3 timeout is invalid")
+        for value in (
+            self.max_image_bytes,
+            self.max_request_body_bytes,
+            self.max_response_bytes,
+        ):
+            if type(value) is not int or value < 1 or value > 536_870_912:
+                raise ValueError("external SAM 3 byte budget is invalid")
+        if (
+            type(self.max_image_pixels) is not int
+            or self.max_image_pixels < 1
+            or self.max_image_pixels > 67_108_864
+        ):
+            raise ValueError("external SAM 3 pixel budget is invalid")
+        if self.max_request_body_bytes < self.max_image_bytes:
+            raise ValueError("external SAM 3 request budget is smaller than its image budget")
+
+    def __repr__(self) -> str:
+        return (
+            "Sam3ExternalClientConfig(base_url=<configured>, "
+            "authorization_value=<redacted>, timeout_seconds="
+            f"{self.timeout_seconds!r}, max_image_bytes={self.max_image_bytes}, "
+            f"max_image_pixels={self.max_image_pixels}, "
+            f"max_request_body_bytes={self.max_request_body_bytes}, "
+            f"max_response_bytes={self.max_response_bytes})"
+        )
+
+
+class _HttpxMultipartTransport:
+    """HTTPX transport with redirects, environment proxies and retries disabled."""
+
+    def __init__(self) -> None:
+        import httpx
+
+        self._client = httpx.Client(follow_redirects=False, trust_env=False)
+
+    def post(
+        self,
+        *,
+        url: str,
+        headers: Mapping[str, str],
+        files: Sequence[MultipartPart],
+        timeout_seconds: float,
+        max_response_bytes: int,
+    ) -> MultipartResponse:
+        try:
+            with self._client.stream(
+                "POST",
+                url,
+                headers=dict(headers),
+                files=list(files),
+                timeout=timeout_seconds,
+            ) as response:
+                body = bytearray()
+                for chunk in response.iter_bytes():
+                    body.extend(chunk)
+                    if len(body) > max_response_bytes:
+                        raise Sam3ClientError(
+                            "response_too_large", "External SAM 3 response exceeded its bound."
+                        )
+                return MultipartResponse(
+                    status_code=response.status_code,
+                    content_type=response.headers.get("content-type", ""),
+                    body=bytes(body),
+                )
+        except Sam3ClientError:
+            raise
+        except Exception as error:
+            raise Sam3ClientError(
+                "transport_failed", "External SAM 3 transport failed with unknown completion."
+            ) from error
+
+    def close(self) -> None:
+        self._client.close()
+
+
+class Sam3ExternalClient:
+    """Exchange the versioned SAM contract with any compatible HTTPS provider."""
+
+    def __init__(
+        self,
+        config: Sam3ExternalClientConfig,
+        *,
+        transport: Sam3MultipartTransport | None = None,
+    ) -> None:
+        self.config = config
+        self._transport = transport or _HttpxMultipartTransport()
+
+    def segment(self, work_item: SamWorkItem) -> SamResponse:
+        """Upload metadata plus source bytes once and validate every returned mask."""
+
+        image_media_type, image_filename = _validate_source(
+            work_item,
+            self.config.max_image_bytes,
+            self.config.max_image_pixels,
+        )
+        metadata = json.dumps(
+            work_item.request.model_dump(mode="json"),
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        ).encode("utf-8")
+        if len(metadata) + len(work_item.image_bytes) > self.config.max_request_body_bytes:
+            raise Sam3ClientError(
+                "request_too_large", "External SAM 3 request exceeded its body bound."
+            )
+        response = self._transport.post(
+            url=f"{self.config.base_url}/segment",
+            headers={
+                "Accept": "application/json",
+                "Authorization": self.config.authorization_value,
+                "X-SAM3-Contract-Version": work_item.request.schema_version,
+            },
+            files=(
+                ("metadata", ("request.json", metadata, "application/json")),
+                ("image", (image_filename, work_item.image_bytes, image_media_type)),
+            ),
+            timeout_seconds=min(work_item.request.timeout_seconds, self.config.timeout_seconds),
+            max_response_bytes=self.config.max_response_bytes,
+        )
+        if 300 <= response.status_code < 400:
+            raise Sam3ClientError("redirect_rejected", "External SAM 3 redirect was rejected.")
+        if response.status_code != 200:
+            raise Sam3ClientError("service_failed", "External SAM 3 service rejected the request.")
+        if not response.content_type.casefold().split(";", 1)[0].strip() == "application/json":
+            raise Sam3ClientError("invalid_content_type", "External SAM 3 response was not JSON.")
+        if not response.body or len(response.body) > self.config.max_response_bytes:
+            raise Sam3ClientError(
+                "response_too_large", "External SAM 3 response exceeded its bound."
+            )
+        payload = _parse_json_object(response.body)
+        try:
+            result = SamResponse.model_validate(payload)
+        except ValidationError as error:
+            raise Sam3ClientError(
+                "invalid_response", "External SAM 3 returned an invalid response."
+            ) from error
+        validate_sam_response(result, work_item.request)
+        return result
+
+    def close(self) -> None:
+        """Release the owned connection pool."""
+
+        self._transport.close()
+
+    def __enter__(self) -> Sam3ExternalClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+
+def validate_sam_response(response: SamResponse, request: SamRequest) -> None:
+    """Bind one managed/external response to its request and source canvas."""
+
+    if response.request_id != request.request_id or response.image_id != request.image_id:
+        raise Sam3ClientError("invalid_response", "SAM 3 response identity does not match request.")
+    query_ids = tuple(query.query_id for query in request.queries)
+    result_ids = tuple(result.query_id for result in response.results)
+    if result_ids != query_ids:
+        raise Sam3ClientError("invalid_response", "SAM 3 response query order is invalid.")
+    for result in response.results:
+        ordering: list[tuple[float, tuple[int, int, int, int], str]] = []
+        for candidate in result.candidates:
+            if candidate.box.x1 > request.image_width or candidate.box.y1 > request.image_height:
+                raise Sam3ClientError(
+                    "invalid_response", "SAM 3 candidate box exceeds the source canvas."
+                )
+            try:
+                png = base64.b64decode(candidate.mask_png_base64, validate=True)
+            except ValueError as error:
+                raise Sam3ClientError(
+                    "invalid_response", "SAM 3 candidate mask encoding is invalid."
+                ) from error
+            if hashlib.sha256(png).hexdigest() != candidate.mask_sha256:
+                raise Sam3ClientError(
+                    "invalid_response", "SAM 3 candidate mask digest does not match."
+                )
+            try:
+                mask = validate_mask_png(
+                    png,
+                    width=request.image_width,
+                    height=request.image_height,
+                )
+            except ValueError as error:
+                raise Sam3ClientError(
+                    "invalid_response", "SAM 3 candidate mask is invalid."
+                ) from error
+            if mask.area_pixels != candidate.area_pixels:
+                raise Sam3ClientError(
+                    "invalid_response", "SAM 3 candidate mask area does not match."
+                )
+            ordering.append(
+                (
+                    -candidate.score,
+                    (
+                        candidate.box.x0,
+                        candidate.box.y0,
+                        candidate.box.x1,
+                        candidate.box.y1,
+                    ),
+                    candidate.mask_sha256,
+                )
+            )
+        if ordering != sorted(ordering):
+            raise Sam3ClientError(
+                "invalid_response", "SAM 3 candidates are not deterministically ordered."
+            )
+
+
+def sam3_client_config_from_settings(
+    resolved: object,
+    *,
+    authorization_value: str,
+) -> Sam3ExternalClientConfig:
+    """Build an external client without opening the configured credential file."""
+
+    settings = resolved.settings.segmentation  # type: ignore[attr-defined]
+    if settings.deployment_mode != "external":
+        raise ValueError("managed-local SAM 3 deployment has no external client")
+    return Sam3ExternalClientConfig(
+        base_url=settings.base_url,
+        authorization_value=authorization_value,
+        timeout_seconds=settings.request_deadline_seconds,
+        max_image_bytes=settings.max_image_bytes,
+        max_image_pixels=settings.max_image_pixels,
+        max_request_body_bytes=settings.max_request_body_bytes,
+        max_response_bytes=settings.max_request_body_bytes,
+    )
+
+
+def sam3_client_from_settings(
+    resolved: object,
+    *,
+    authorization_value: str,
+    transport: Sam3MultipartTransport | None = None,
+) -> Sam3ExternalClient:
+    """Create an external client from explicit settings and an opaque in-memory credential."""
+
+    return Sam3ExternalClient(
+        sam3_client_config_from_settings(
+            resolved,
+            authorization_value=authorization_value,
+        ),
+        transport=transport,
+    )
+
+
+def _validate_source(
+    work_item: SamWorkItem,
+    max_image_bytes: int,
+    max_image_pixels: int,
+) -> tuple[str, str]:
+    if (
+        not isinstance(work_item.image_bytes, bytes)
+        or not 0 < len(work_item.image_bytes) <= max_image_bytes
+    ):
+        raise Sam3ClientError("invalid_image", "External SAM 3 image payload is invalid.")
+    if hashlib.sha256(work_item.image_bytes).hexdigest() != work_item.request.image_sha256:
+        raise Sam3ClientError("invalid_image", "External SAM 3 image digest does not match.")
+    try:
+        media_type, filename = _image_media(work_item.image_bytes)
+        validate_encoded_image_header(
+            work_item.image_bytes,
+            expected_sha256=work_item.request.image_sha256,
+            expected_width=work_item.request.image_width,
+            expected_height=work_item.request.image_height,
+            expected_media_type=media_type,
+            max_image_pixels=max_image_pixels,
+        )
+    except Sam3ClientError:
+        raise
+    except ValueError as error:
+        raise Sam3ClientError("invalid_image", f"External SAM 3 {error}.") from error
+    return media_type, filename
+
+
+def _image_media(data: bytes) -> tuple[str, str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", "source.png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg", "source.jpg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp", "source.webp"
+    raise Sam3ClientError(
+        "invalid_image", "External SAM 3 image could not be decoded or its format is unsupported."
+    )
+
+
+def _parse_json_object(body: bytes) -> Mapping[str, Any]:
+    def reject_constant(_: str) -> None:
+        raise ValueError("non-finite JSON constant")
+
+    def reject_duplicate(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate JSON key")
+            result[key] = value
+        return result
+
+    try:
+        value = json.loads(
+            body.decode("utf-8"),
+            parse_constant=reject_constant,
+            object_pairs_hook=reject_duplicate,
+        )
+    except (UnicodeError, json.JSONDecodeError, ValueError, RecursionError) as error:
+        raise Sam3ClientError(
+            "invalid_response", "External SAM 3 returned invalid JSON."
+        ) from error
+    if not isinstance(value, Mapping):
+        raise Sam3ClientError("invalid_response", "External SAM 3 returned invalid JSON.")
+    return value

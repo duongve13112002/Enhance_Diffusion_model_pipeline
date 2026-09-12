@@ -1,0 +1,320 @@
+"""In-process child control-flow contracts with explicit runtime and stream doubles."""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import hashlib
+import io
+import json
+from contextlib import nullcontext
+from dataclasses import asdict
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
+
+import pytest
+
+import image_correction.sam3_adapter as adapter_module
+import image_correction.sam3_worker as worker
+from image_correction.sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
+from image_correction.sam3_contracts import (
+    PixelBox,
+    SamCandidate,
+    SamProvenance,
+    SamQuery,
+    SamQueryResult,
+    SamRequest,
+    SamResponse,
+    SamWorkItem,
+)
+from image_correction.sam3_worker_protocol import (
+    batch_payload,
+    bounded_responses,
+    encode_frame,
+    parse_responses,
+    read_frame,
+)
+
+
+def work_item() -> SamWorkItem:
+    data = b"test-owned-image"
+    return SamWorkItem(
+        SamRequest(
+            request_id="request",
+            image_id="image",
+            image_sha256=hashlib.sha256(data).hexdigest(),
+            image_width=1,
+            image_height=1,
+            queries=(SamQuery(query_id="query", text="cup"),),
+        ),
+        data,
+    )
+
+
+def launch_config(root: Path) -> dict[str, object]:
+    adapter = asdict(
+        Sam3AdapterConfig(
+            snapshot_path=root / "models/sam3",
+            device="cpu",
+            dtype="float32",
+            attention_backend="sdpa",
+            max_response_bytes=4096,
+        )
+    )
+    adapter["snapshot_path"] = str(adapter["snapshot_path"])
+    return {
+        "project_root": str(root),
+        "adapter": adapter,
+        "max_image_bytes": 1024,
+        "max_frame_bytes": 4096,
+        "max_response_bytes": 4096,
+        "cpu_threads": 2,
+    }
+
+
+class FakeAdapter:
+    def __init__(
+        self,
+        failure: Exception | None = None,
+        responses: tuple[SamResponse, ...] | None = None,
+    ) -> None:
+        self.failure = failure
+        self.responses = responses
+        self.closed = 0
+        self.items: tuple[SamWorkItem, ...] = ()
+
+    def process_batch(self, items: tuple[SamWorkItem, ...]) -> tuple[SamResponse, ...]:
+        self.items = items
+        if self.failure is not None:
+            raise self.failure
+        if self.responses is not None:
+            return self.responses
+        return tuple(
+            SamResponse(
+                request_id=item.request.request_id,
+                image_id=item.request.image_id,
+                results=tuple(
+                    SamQueryResult(query_id=query.query_id, status="not_detected")
+                    for query in item.request.queries
+                ),
+                provenance=SamProvenance(
+                    model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+                    transformers_version="5.17.0",
+                    device="cpu",
+                    dtype="float32",
+                ),
+            )
+            for item in items
+        )
+
+    def unload(self) -> None:
+        self.closed += 1
+
+
+def install_doubles(monkeypatch: pytest.MonkeyPatch, adapter: FakeAdapter) -> list[tuple[str, int]]:
+    calls: list[tuple[str, int]] = []
+    torch = ModuleType("torch")
+    torch.set_num_threads = lambda value: calls.append(("intra", value))
+    torch.set_num_interop_threads = lambda value: calls.append(("inter", value))
+    monkeypatch.setitem(__import__("sys").modules, "torch", torch)
+    monkeypatch.setattr(adapter_module, "Sam3Adapter", lambda _: adapter)
+    return calls
+
+
+def test_child_validates_frame_binds_runtime_returns_result_and_unloads(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeAdapter()
+    calls = install_doubles(monkeypatch, adapter)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 4), 4096))
+    output = io.BytesIO()
+    assert worker._run_generation(json.dumps(launch_config(project_root)), 4, source, output) == 0
+    assert calls == [("intra", 2), ("inter", 2)]
+    assert adapter.items == (work_item(),)
+    assert adapter.closed == 1
+    output.seek(0)
+    assert parse_responses(read_frame(output, 4096), 4, (work_item(),))[0].request_id == "request"
+
+
+def _candidate_response(*, mask_bytes: int) -> SamResponse:
+    png = b"x" * mask_bytes
+    candidate = SamCandidate(
+        candidate_id="query-0000-testmask",
+        query_id="query",
+        score=0.9,
+        box=PixelBox(x0=0, y0=0, x1=1, y1=1),
+        area_pixels=1,
+        mask_png_base64=base64.b64encode(png).decode("ascii"),
+        mask_sha256=hashlib.sha256(png).hexdigest(),
+    )
+    return SamResponse(
+        request_id="request",
+        image_id="image",
+        results=(SamQueryResult(query_id="query", status="detected", candidates=(candidate,)),),
+        provenance=SamProvenance(
+            model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+            transformers_version="5.17.0",
+            device="cpu",
+            dtype="float32",
+        ),
+    )
+
+
+def test_response_budget_returns_explicit_outcome_without_partial_candidates() -> None:
+    original = _candidate_response(mask_bytes=1024)
+    limited = bounded_responses((original,), generation=1, max_response_bytes=512)
+
+    assert limited[0].results[0].status == "resource_limited"
+    assert limited[0].results[0].candidates == ()
+    payload = {
+        "version": "sam3-worker-1",
+        "generation": 1,
+        "kind": "result",
+        "responses": [response.model_dump(mode="json") for response in limited],
+    }
+    assert len(encode_frame(payload, 512)) - 4 <= 512
+
+
+def test_child_applies_response_budget_before_writing_its_frame(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeAdapter(responses=(_candidate_response(mask_bytes=1024),))
+    install_doubles(monkeypatch, adapter)
+    config = launch_config(project_root)
+    config["max_response_bytes"] = 512
+    adapter_config = config["adapter"]
+    assert isinstance(adapter_config, dict)
+    adapter_config["max_response_bytes"] = 512
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    output = io.BytesIO()
+
+    assert worker._run_generation(json.dumps(config), 1, source, output) == 0
+    output.seek(0)
+    payload = read_frame(output, 4096)
+    assert len(encode_frame(payload, 512)) - 4 <= 512
+    response = parse_responses(payload, 1, (work_item(),))[0]
+    assert response.results[0].status == "resource_limited"
+    assert response.results[0].candidates == ()
+
+
+@pytest.mark.parametrize(
+    "failure,code",
+    [
+        (MemoryError("private test detail"), "out_of_memory"),
+        (Sam3AdapterError("out_of_memory", "private test detail"), "out_of_memory"),
+        (Sam3AdapterError("setup_required", "private test detail"), "setup_required"),
+        (RuntimeError("private test detail"), "runtime_failed"),
+    ],
+)
+def test_child_failure_is_redacted_and_still_unloads(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, failure: Exception, code: str
+) -> None:
+    adapter = FakeAdapter(failure)
+    install_doubles(monkeypatch, adapter)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    output = io.BytesIO()
+    assert worker._run_generation(json.dumps(launch_config(project_root)), 1, source, output) == 1
+    assert adapter.closed == 1
+    output.seek(0)
+    payload = read_frame(output, 4096)
+    assert payload["code"] == code
+    assert "private test detail" not in repr(payload)
+
+
+@pytest.mark.parametrize(
+    "invalid", ["unknown_field", "wrong_venv", "invalid_frame", "invalid_json", "invalid_budget"]
+)
+def test_child_rejects_setup_or_protocol_before_runtime_load(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
+) -> None:
+    adapter = FakeAdapter()
+    calls = install_doubles(monkeypatch, adapter)
+    config = launch_config(project_root)
+    if invalid == "unknown_field":
+        config["url"] = "https://untrusted.invalid"
+    elif invalid == "wrong_venv":
+        monkeypatch.setattr(
+            worker, "sys", SimpleNamespace(prefix=str(project_root), base_prefix=str(project_root))
+        )
+    elif invalid == "invalid_budget":
+        config["max_frame_bytes"] = 0
+    source = (
+        io.BytesIO(b"BAD!")
+        if invalid == "invalid_frame"
+        else io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    )
+    output = io.BytesIO()
+    launch = "{" if invalid == "invalid_json" else json.dumps(config)
+    assert worker._run_generation(launch, 1, source, output) == 1
+    assert not calls and not adapter.items and adapter.closed == 0
+    output.seek(0)
+    assert read_frame(output, 4096)["code"] == "runtime_failed"
+
+
+def test_broken_output_pipe_cannot_skip_adapter_cleanup(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class BrokenPipe(io.BytesIO):
+        def write(self, value: bytes) -> int:
+            raise BrokenPipeError("test-owned pipe")
+
+    adapter = FakeAdapter()
+    install_doubles(monkeypatch, adapter)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    assert (
+        worker._run_generation(json.dumps(launch_config(project_root)), 1, source, BrokenPipe())
+        == 1
+    )
+    assert adapter.closed == 1
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux", "unsupported"])
+def test_entrypoint_establishes_ownership_and_isolates_stdout_before_runtime(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, platform: str
+) -> None:
+    calls: list[object] = []
+    adapter = FakeAdapter()
+    install_doubles(monkeypatch, adapter)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    output = io.BytesIO()
+    monkeypatch.setattr(
+        argparse.ArgumentParser,
+        "parse_args",
+        lambda _: SimpleNamespace(
+            parent_pid=42,
+            generation=1,
+            launch=json.dumps(launch_config(project_root)),
+        ),
+    )
+    monkeypatch.setattr(
+        worker,
+        "sys",
+        SimpleNamespace(
+            platform=platform,
+            prefix=str(project_root / ".venv"),
+            base_prefix=str(project_root / "base"),
+            stdin=SimpleNamespace(buffer=source),
+            stdout=SimpleNamespace(fileno=lambda: 1),
+            stderr=SimpleNamespace(fileno=lambda: 2),
+        ),
+    )
+    monkeypatch.setattr(
+        worker, "establish_linux_parent_death", lambda pid: calls.append(("parent_death", pid))
+    )
+    monkeypatch.setattr(
+        worker,
+        "os",
+        SimpleNamespace(
+            dup=lambda fd: calls.append(("dup", fd)) or 3,
+            dup2=lambda source, target: calls.append(("redirect", source, target)),
+            fdopen=lambda fd, mode, **kwargs: nullcontext(output),
+        ),
+    )
+    result = worker.main()
+    if platform == "unsupported":
+        assert result == 2 and not calls and not adapter.items
+    else:
+        assert result == 0 and adapter.closed == 1
+        if platform == "linux":
+            assert calls[0] == ("parent_death", 42)
+        assert calls[-2:] == [("dup", 1), ("redirect", 2, 1)]

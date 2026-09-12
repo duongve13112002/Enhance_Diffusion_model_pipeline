@@ -47,7 +47,7 @@ Configure download, cache, temporary, wheel and build locations explicitly for t
 
 Use atomic/staged downloads and integrity/completeness checks. Never expose partially downloaded files as a ready model. Protect concurrent bootstrap operations with a per-artifact lock; independent workers must not race to overwrite the same model. Capture repository/revision, artifact hashes when feasible, acquisition status and actual paths.
 
-External model/cache/build/temp/output paths are invalid even when explicitly supplied. A separately running project service is not an exception: its managed artifacts remain inside this project root. Do not resolve arbitrary model-output paths or follow untrusted model-generated URLs. Protect credentials and respect gated access.
+External model/cache/build/temp/output paths are invalid for client-side or project-managed artifacts even when explicitly supplied. A project-managed separate process is not an exception. An explicitly configured compatible external service owns its remote infrastructure independently; the client exchanges bounded bytes/identities, does not resolve the service's paths and does not claim its remote artifacts as project-owned. Do not follow untrusted model-generated URLs. Protect credentials and respect gated access.
 
 ## Git and tests
 

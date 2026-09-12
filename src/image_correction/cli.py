@@ -9,7 +9,16 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from .config import ConfigurationError, ResolvedRuntimeSettings, load_runtime_settings
+from .config import (
+    SAM3_ARTIFACT_MANIFEST_PATH,
+    SAM3_ARTIFACT_MANIFEST_SHA256,
+    SAM3_MODEL_SNAPSHOT_PATH,
+    SAM3_REPOSITORY,
+    SAM3_REVISION,
+    ConfigurationError,
+    ResolvedRuntimeSettings,
+    load_runtime_settings,
+)
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
@@ -34,8 +43,10 @@ from .qwen_service import QwenServiceError
 from .qwen_smoke import (
     QwenLiveSmokeError,
     run_qwen_audit_smoke,
+    run_qwen_concurrency_smoke,
     run_qwen_image_dependence_smoke,
 )
+from .sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
 from .secrets import SecretLoader
 from .service_contracts import unconfigured_service_info
 
@@ -72,6 +83,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="CMake CUDA architecture for a source build; repeat for multiple targets",
     )
 
+    sam3_bootstrap = subparsers.add_parser(
+        "sam3-bootstrap",
+        help="Verify or explicitly acquire the pinned Transformers SAM3 snapshot",
+    )
+    sam3_bootstrap.add_argument("--project-root", type=Path, default=Path.cwd())
+    sam3_bootstrap.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    sam3_bootstrap.add_argument(
+        "--download",
+        action="store_true",
+        help="Permit network acquisition only when the selected config also permits it",
+    )
+    sam3_bootstrap.add_argument(
+        "--use-hf-token",
+        action="store_true",
+        help="Load the configured Hugging Face token only if a model download is required",
+    )
+
     smoke = subparsers.add_parser(
         "qwen-live-smoke",
         help="Run bounded real inference on distinct fox and car PNG inputs",
@@ -91,6 +119,25 @@ def _build_parser() -> argparse.ArgumentParser:
     audit_smoke.add_argument("--source-image", type=Path, required=True)
     audit_smoke.add_argument("--original-prompt", required=True)
     audit_smoke.add_argument("--output-dir", type=Path, required=True)
+
+    concurrency_smoke = subparsers.add_parser(
+        "qwen-concurrency-smoke",
+        help="Run explicit leased concurrent image-bearing Qwen calls",
+    )
+    concurrency_smoke.add_argument("--project-root", type=Path, default=Path.cwd())
+    concurrency_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    concurrency_smoke.add_argument("--first-image", type=Path, required=True)
+    concurrency_smoke.add_argument("--second-image", type=Path, required=True)
+    concurrency_smoke.add_argument("--output-dir", type=Path, required=True)
+
+    sam3_smoke = subparsers.add_parser(
+        "sam3-live-smoke",
+        help="Run explicit bounded SAM 3 fixture and concurrent-call validation",
+    )
+    sam3_smoke.add_argument("--project-root", type=Path, default=Path.cwd())
+    sam3_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    sam3_smoke.add_argument("--fixture-dir", type=Path, required=True)
+    sam3_smoke.add_argument("--output-dir", type=Path, required=True)
 
     subparsers.add_parser("service-info", help="Print the truthful unconfigured service contract")
     return parser
@@ -282,6 +329,87 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+def _sam3_bootstrap(args: argparse.Namespace) -> int:
+    """Verify or acquire only the approved local SAM3 snapshot."""
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        segmentation = resolved.settings.segmentation
+        setup = resolved.settings.model_setup
+        if segmentation.deployment_mode != "managed_local":
+            raise ConfigurationError("external SAM3 services do not own local artifacts")
+        if args.download and not (setup.download_missing and setup.allow_network):
+            raise ConfigurationError("selected config does not authorize artifact download")
+        if args.use_hf_token and not args.download:
+            raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        if (
+            segmentation.artifact_repository != SAM3_REPOSITORY
+            or segmentation.artifact_revision != SAM3_REVISION
+            or segmentation.artifact_manifest_path != SAM3_ARTIFACT_MANIFEST_PATH
+            or segmentation.model_snapshot_path != SAM3_MODEL_SNAPSHOT_PATH
+        ):
+            raise ConfigurationError("SAM3 config does not match the approved immutable snapshot")
+
+        manifest = load_artifact_manifest(
+            resolved.project_paths,
+            segmentation.artifact_manifest_path,
+        )
+        if (
+            manifest.repository != SAM3_REPOSITORY
+            or manifest.revision != SAM3_REVISION
+            or manifest.sha256 != SAM3_ARTIFACT_MANIFEST_SHA256
+            or manifest.destination != SAM3_MODEL_SNAPSHOT_PATH.removeprefix("./")
+            or not any(item.filename == "model.safetensors" for item in manifest.files)
+            or any(item.filename == "sam3.pt" for item in manifest.files)
+        ):
+            raise ConfigurationError("SAM3 artifact manifest does not match the approved snapshot")
+
+        authentication = (
+            DownloadAuthentication.TOKEN if args.use_hf_token else DownloadAuthentication.ANONYMOUS
+        )
+        policy = DownloadPolicy(
+            enabled=bool(args.download),
+            authentication=authentication,
+            token_path=setup.hf_token_file if args.use_hf_token else None,
+        )
+        artifact_set = ArtifactBootstrapper(
+            resolved.project_paths,
+            HuggingFaceHubDownloader(),
+            policy=policy,
+            secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
+        ).ensure(manifest)
+    except (
+        ArtifactBootstrapError,
+        ArtifactManifestError,
+        ArtifactVerificationError,
+        ConfigurationError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "sam3_artifact_setup"}))
+        return 2
+
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "profile": resolved.settings.profile,
+                "host_os": platform.system().casefold(),
+                "sam3": {
+                    "manifest_sha256": artifact_set.manifest_sha256,
+                    "acquired": artifact_set.downloaded,
+                    "offline_only_startup": segmentation.offline_only_startup,
+                },
+                "credential_mode": authentication.value,
+                "secrets_exposed": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _qwen_live_smoke(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -351,6 +479,64 @@ def _qwen_audit_smoke(args: argparse.Namespace) -> int:
     return 0 if result.passed else 3
 
 
+def _qwen_concurrency_smoke(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        result = run_qwen_concurrency_smoke(
+            resolved,
+            first_image=args.first_image,
+            second_image=args.second_image,
+            output_directory=args.output_dir,
+        )
+    except (ConfigurationError, OSError, QwenLiveSmokeError, QwenServiceError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "qwen_concurrency_smoke"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "gpu_live",
+                "parallel_slots": result.parallel_slots,
+                "overlap_seconds": round(result.overlap_seconds, 6),
+                "concurrent_wall_seconds": round(result.concurrent_wall_seconds, 6),
+                "service_stopped": result.service_stopped,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
+def _sam3_live_smoke(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        result = run_sam3_live_smoke(
+            resolved,
+            fixture_directory=args.fixture_dir,
+            output_directory=args.output_dir,
+        )
+    except (ConfigurationError, OSError, Sam3LiveSmokeError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "sam3_live_smoke"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "gpu_live",
+                "case_count": result.case_count,
+                "concurrent_overlap_observed": result.concurrent_overlap_observed,
+                "max_batch_size": result.scheduler.max_batch_size,
+                "max_active_batches": result.scheduler.max_active_batches,
+                "service_stopped": result.service_stopped,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run one bounded command without starting a long-lived service."""
 
@@ -359,10 +545,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _doctor(args.project_root, args.config)
     if args.command == "qwen-bootstrap":
         return _qwen_bootstrap(args)
+    if args.command == "sam3-bootstrap":
+        return _sam3_bootstrap(args)
     if args.command == "qwen-live-smoke":
         return _qwen_live_smoke(args)
     if args.command == "qwen-audit-smoke":
         return _qwen_audit_smoke(args)
+    if args.command == "qwen-concurrency-smoke":
+        return _qwen_concurrency_smoke(args)
+    if args.command == "sam3-live-smoke":
+        return _sam3_live_smoke(args)
     if args.command == "service-info":
         print(unconfigured_service_info().model_dump_json())
         return 0

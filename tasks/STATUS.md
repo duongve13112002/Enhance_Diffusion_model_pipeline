@@ -7,7 +7,7 @@ At handoff: release 0.8 contains the implemented and CPU-tested Sprint 1 foundat
 | M0: Clarification, inspection and environment | done | Repository/research/plan plus isolated Python 3.12 `.venv`, project-local cache/temp/wheelhouse and verified foundation dependency lock. |
 | M1: Contracts/configuration/scheduler | done | Real typed contracts, safe parsers, reference/capability gates, artifact ownership, path/secret/resource controls, service API/state/queue and 145-pass CPU suite at 87.83% coverage. |
 | M2: Qwen local | done | Local/external client, AuditPlan, manifests/bootstrap, Windows/Linux runtime paths, lifecycle, CPU/static suite, independent QA, Windows/RTX 5070 live gates and Git delivery are complete. Extended planner quality failed and CI/Linux live evidence remain explicit external gaps. |
-| M3: SAM 3 Transformers | planning | Detailed artifact/API/service/geometry/lifecycle/test plan is proposed in N007; five user decision gates remain before implementation. |
+| M3: SAM 3 Transformers | ready_to_release | Contracts/runtime/services/concurrency/transient lifecycle, documentation, independent review and Windows live gates pass locally. Git delivery and Windows/Ubuntu CI observation remain. |
 | M4: Gemini and local editing | not_started | Real adapters and separately reported live checks. |
 | M5: End-to-end multi-domain flow | not_started | Requirement coverage, preservation, no-op and lifecycle tests. |
 | M6: Acceptance and delivery | not_started | Review, documents/dependencies, CPU/GPU evidence and actual Git delivery. |
@@ -83,3 +83,29 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Proposed a dedicated project-local SAM service environment, Transformers-compatible safetensors-only snapshot, 1008-pixel eager SDPA baseline, BF16-first evaluation, managed/optional external service contract, conservative candidate selection and immediate teardown.
 - Pending decisions: gated-license/account acceptance; candidate environment/version direction; controlled multi-gigabyte download and RTX 5070 smoke; external HTTPS binary/mask transport scope; all-candidates-plus-review selection policy.
 - No dependency installation, model download, credential access, GPU use, service launch or cloud call occurred. Evidence and risks are in [N007](../docs/note/N007-sprint3-sam3-transformers-planning.md).
+
+## 2026-09-12 Sprint 3 implementation start
+
+- User confirmed gated `facebook/sam3` access and authorized controlled model/wheel acquisition plus bounded RTX 5070 live tests with immediate teardown.
+- Reuse the root `.venv` unless exact dependency/ABI evidence proves a conflict; keep SAM-specific requirement and platform wheel manifests to avoid hidden drift without duplicating packages.
+- External SAM support is in scope. Multiple calls must be handled concurrently: compatible dynamic micro-batching on one GPU and configurable parallel workers across multiple GPUs, with bounded queue/backpressure/deadlines.
+- Conservative all-candidate output plus trusted ROI/identity selection/review is approved. Generate ignored ordinary and edge-case image fixtures with the built-in image-generation tool.
+- Fix the GitHub Actions Node 20 warning using verified Node 24 action releases pinned to full SHAs and observe Windows/Ubuntu CI.
+- Project state moved from `PLANNING` to `IMPLEMENTING`. No implementation package/model/token/GPU action had occurred at this checkpoint.
+
+## 2026-09-12 Sprint 3 functional gate and lifecycle remediation
+
+- Installed the verified SAM dependency profile into the shared project `.venv` with project-local wheel/cache/temp storage. Hash-verified the exact gated `facebook/sam3` Transformers snapshot without exposing credential contents; ordinary bootstrap verification is offline and did not reload a token.
+- Implemented strict SAM contracts, mask/edit-support geometry, real Transformers adapter, managed/external service boundary, ASGI multipart interoperability, bounded micro-batching and the Qwen shared-lease/parallel-slot retrofit.
+- Generated four ignored non-private fixtures. The first Windows/RTX 5070 live run passed text, positive box, text plus negative box, multi-instance, no-detection, occlusion and compatible two-request batch-size-two cases; the CLI process exited and observed board memory returned to its 0 MiB baseline.
+- Independent lifecycle review rejected `worker_count == 0` as sufficient release evidence: in-process RSS remained approximately 3.85 GB after logical close and a stuck CUDA call cannot be forcibly stopped in-process. A transient cross-platform compute child/supervisor is now the P0 release blocker; Sprint remains `IMPLEMENTING`.
+
+## 2026-09-12 Sprint 3 local acceptance
+
+- Replaced the rejected logical-unload path with transient process-backed compute. Windows Job Object tests cover ownership/enumeration/kill-on-close and actual child allocation; Linux parent-death/process-group support remains a CI/live-separated claim.
+- Final process-isolated SAM smoke passed six semantic cases and a two-request micro-batch. Seven of seven generations exited/reaped; after close parent RSS was approximately 61 MB, child RSS/process count and scheduler work were zero, and board memory returned to the 0 MiB baseline.
+- Cached/uncached mask parity passed at minimum binary IoU 0.999703. Qwen two-slot concurrency passed with 4.659 seconds request overlap and final shared-server stop.
+- Final release review repairs bound multipart admission and one absolute upload-to-inference deadline. Aggregate response budgeting now prevents whole-collection mask conversion, partial candidate prefixes and oversized result frames by returning explicit `resource_limited` query outcomes.
+- Final local CPU suite passed 569 tests with 2 platform skips and 85.48% coverage. Ruff/format, strict mypy across 36 source modules, Flake8, compileall and `pip check` passed. CI is pending.
+- Project state moved to `REVIEWING` for documentation, manifest, Git delivery and dual-platform CI observation.
+- Independent final review found no remaining implementation or release-integrity blocker after the ingress and response-budget repairs. Documentation and the release manifest were reconciled; state moved to `READY TO RELEASE` for normal commit/push and observed Windows/Ubuntu CI.

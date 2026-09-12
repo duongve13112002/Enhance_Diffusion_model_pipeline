@@ -1,0 +1,127 @@
+"""Bounded encoded-image header validation without pixel decoding."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import warnings
+from dataclasses import dataclass
+from typing import Literal
+
+from PIL import Image
+
+MAX_EXIF_BYTES = 262_144
+
+
+@dataclass(frozen=True, slots=True)
+class EncodedImageHeader:
+    """Lazy encoded-image identity needed before transient-child decoding."""
+
+    media_type: str
+    width: int
+    height: int
+
+
+def validate_encoded_image_header(
+    data: bytes,
+    *,
+    expected_sha256: str,
+    expected_width: int,
+    expected_height: int,
+    expected_media_type: str,
+    max_image_pixels: int,
+) -> None:
+    """Validate identity, lazy container metadata and oriented dimensions."""
+
+    if not data or hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("image digest is invalid")
+    if expected_media_type not in {"image/png", "image/jpeg", "image/webp"}:
+        raise ValueError("image media type is unsupported")
+    header = read_encoded_image_header(data, max_image_pixels=max_image_pixels)
+    if header.media_type != expected_media_type:
+        raise ValueError("image media type does not match its bytes")
+    if (header.width, header.height) != (expected_width, expected_height):
+        raise ValueError("image dimensions do not match metadata")
+
+
+def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedImageHeader:
+    """Read bounded format, pixel count and oriented dimensions without ``load()``."""
+
+    if not data:
+        raise ValueError("image could not be decoded")
+    if type(max_image_pixels) is not int or max_image_pixels < 1:
+        raise ValueError("image pixel bound is invalid")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as opened:
+                image_format = opened.format
+                size = opened.size
+                exif_payload = opened.info.get("exif")
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        OSError,
+        ValueError,
+    ) as error:
+        raise ValueError("image could not be decoded") from error
+    if size[0] * size[1] > max_image_pixels:
+        raise ValueError("image pixel count exceeds its configured bound")
+    media_type = {
+        "PNG": "image/png",
+        "JPEG": "image/jpeg",
+        "WEBP": "image/webp",
+    }.get(image_format or "")
+    if media_type is None:
+        raise ValueError("image media type is unsupported")
+    orientation = _read_exif_orientation(exif_payload)
+    if orientation in {5, 6, 7, 8}:
+        size = (size[1], size[0])
+    return EncodedImageHeader(media_type=media_type, width=size[0], height=size[1])
+
+
+def _read_exif_orientation(payload: object) -> int:
+    """Read TIFF IFD0 orientation from bounded EXIF bytes without loading pixels."""
+
+    if payload is None:
+        return 1
+    if not isinstance(payload, bytes) or not payload or len(payload) > MAX_EXIF_BYTES:
+        raise ValueError("image EXIF metadata is invalid")
+    view = memoryview(payload)
+    if bytes(view[:6]) == b"Exif\x00\x00":
+        view = view[6:]
+    if len(view) < 8:
+        raise ValueError("image EXIF metadata is invalid")
+    byte_order = bytes(view[:2])
+    if byte_order == b"II":
+        order: Literal["little", "big"] = "little"
+    elif byte_order == b"MM":
+        order = "big"
+    else:
+        raise ValueError("image EXIF byte order is invalid")
+
+    def unsigned(offset: int, width: int) -> int:
+        end = offset + width
+        if offset < 0 or end > len(view):
+            raise ValueError("image EXIF offset is invalid")
+        return int.from_bytes(view[offset:end], byteorder=order, signed=False)
+
+    if unsigned(2, 2) != 42:
+        raise ValueError("image EXIF TIFF marker is invalid")
+    directory_offset = unsigned(4, 4)
+    entry_count = unsigned(directory_offset, 2)
+    directory_end = directory_offset + 2 + entry_count * 12
+    if directory_offset < 8 or directory_end > len(view):
+        raise ValueError("image EXIF directory is invalid")
+
+    orientation: int | None = None
+    for index in range(entry_count):
+        entry = directory_offset + 2 + index * 12
+        if unsigned(entry, 2) != 274:
+            continue
+        if orientation is not None or unsigned(entry + 2, 2) != 3 or unsigned(entry + 4, 4) != 1:
+            raise ValueError("image EXIF orientation is invalid")
+        orientation = unsigned(entry + 8, 2)
+        if orientation not in range(1, 9):
+            raise ValueError("image EXIF orientation is invalid")
+    return orientation or 1

@@ -4,11 +4,14 @@ import os
 import stat
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from image_correction.paths import ProjectPaths
 from image_correction.secrets import SecretLoader, SecretLoadError
+
+_READ_WINDOWS_SECURITY = SecretLoader._read_windows_security
 
 
 @pytest.fixture(autouse=True)
@@ -97,6 +100,29 @@ def test_windows_acl_parser_requires_an_explicit_principal_allowlist() -> None:
     )
     assert not SecretLoader._windows_sddl_is_restricted(
         f"O:{current_sid}G:SYD:NO_ACCESS_CONTROL",
+        current_sid,
+    )
+
+
+def test_windows_acl_probe_passes_only_the_path_through_stdin(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = project_tmp / "dummy.token"
+    current_sid = "S-1-5-21-1000"
+
+    def run(command: list[str], **kwargs: object) -> object:
+        assert str(path) not in command
+        assert kwargs["input"] == str(path) + "\n"
+        return SimpleNamespace(
+            returncode=0,
+            stdout=f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})\n{current_sid}\n",
+        )
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    assert _READ_WINDOWS_SECURITY(path) == (
+        f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})",
         current_sid,
     )
 

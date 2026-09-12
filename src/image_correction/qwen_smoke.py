@@ -5,11 +5,14 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
 import subprocess
+import threading
 import time
+from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -76,6 +79,259 @@ class QwenAuditSmokeResult:
     recommendation: str
     requirement_count: int
     service_stopped: bool
+
+
+class QwenConcurrencyObservation(BaseModel):
+    """Small strict result schema for arbitrary fixture-bearing concurrency calls."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    image_reviewed: Literal[True]
+    visual_summary: str = Field(min_length=1, max_length=256)
+
+
+@dataclass(frozen=True, slots=True)
+class QwenConcurrencySmokeResult:
+    """Evidence that two independently owned Qwen calls overlapped in request time."""
+
+    evidence_path: Path
+    passed: bool
+    overlap_seconds: float
+    concurrent_wall_seconds: float
+    parallel_slots: int
+    service_stopped: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _ConcurrentCallResult:
+    """Private in-memory timing and provenance for one concurrency smoke call."""
+
+    owner_run_id: str
+    started: float
+    ended: float
+    result: QwenConcurrencyObservation
+    raw_responses: tuple[dict[str, object], ...]
+    bound: bool
+
+
+_CONCURRENCY_STARTUP_OVERHEAD_SECONDS = 5.0
+
+
+def _concurrency_timeout_bounds(vision: object) -> tuple[float, float, float]:
+    """Derive bounded startup, request-gate and join waits from validated config."""
+
+    startup = getattr(vision, "startup_timeout_seconds", None)
+    request = getattr(vision, "request_timeout_seconds", None)
+    if (
+        isinstance(startup, bool)
+        or not isinstance(startup, (int, float))
+        or isinstance(request, bool)
+        or not isinstance(request, (int, float))
+        or not math.isfinite(startup)
+        or not math.isfinite(request)
+        or startup <= 0
+        or request <= 0
+    ):
+        raise ValueError("Qwen concurrency timeout settings are invalid")
+    startup_wait = float(startup) + _CONCURRENCY_STARTUP_OVERHEAD_SECONDS
+    request_wait = float(request)
+    return startup_wait, request_wait, startup_wait + request_wait
+
+
+def run_qwen_concurrency_smoke(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    first_image: str | Path,
+    second_image: str | Path,
+    output_directory: str | Path,
+) -> QwenConcurrencySmokeResult:
+    """Run two leased image-bearing calls and require overlapping request lifetimes."""
+
+    if resolved.settings.vision.deployment_mode != "managed_local":
+        raise QwenLiveSmokeError("concurrency smoke requires a managed local Qwen profile")
+    output = resolve_project_path(
+        resolved.project_paths.root,
+        output_directory,
+        approved_directories={"runs"},
+    )
+    output.mkdir(parents=True, exist_ok=True)
+    attachments = (
+        _image_attachment(resolved, first_image, "concurrency-image-1"),
+        _image_attachment(resolved, second_image, "concurrency-image-2"),
+    )
+    server_config = managed_qwen_server_config(resolved)
+    if server_config.parallel_slots < 2:
+        raise QwenLiveSmokeError("concurrency smoke requires at least two Qwen parallel slots")
+    supervisor = QwenServerSupervisor(resolved.project_paths, server_config)
+    startup_wait, request_wait, join_wait = _concurrency_timeout_bounds(resolved.settings.vision)
+    lease_barrier = threading.Barrier(3)
+    request_gate = threading.Event()
+    results: list[_ConcurrentCallResult | None] = [None, None]
+    errors: list[BaseException] = []
+    resource_samples = [_resource_sample(None, resolved.settings.execution.gpu_ids)]
+    pair_started = 0.0
+    max_active_leases = 0
+    server_pid_observed = False
+    startup_started = time.perf_counter()
+    startup_to_both_leases_seconds: float | None = None
+
+    def invoke(index: int, attachment: LocalImageAttachment) -> None:
+        owner_run_id = f"qwen-concurrency-smoke-{index + 1}"
+        try:
+            with supervisor.lease():
+                lease_barrier.wait(timeout=startup_wait)
+                if not request_gate.wait(timeout=request_wait):
+                    raise QwenLiveSmokeError("Qwen concurrency request gate did not open")
+                started = time.perf_counter()
+                prompt = _concurrency_prompt(attachment.manifest)
+                with qwen_client_from_settings(resolved) as client:
+                    validated = client.request_validated(
+                        prompt=prompt,
+                        images=(attachment,),
+                        owner_run_id=owner_run_id,
+                        validator=QwenConcurrencyObservation.model_validate,
+                        expected_schema=QwenConcurrencyObservation.model_json_schema(),
+                    )
+                ended = time.perf_counter()
+                raw = tuple(
+                    {
+                        "stage": item.stage,
+                        "sha256": item.sha256,
+                        "utf8_bytes": item.utf8_bytes,
+                        "model": item.model,
+                        "finish_reason": item.finish_reason,
+                    }
+                    for item in validated.raw_responses
+                )
+                results[index] = _ConcurrentCallResult(
+                    owner_run_id=owner_run_id,
+                    started=started,
+                    ended=ended,
+                    result=validated.value,
+                    raw_responses=raw,
+                    bound=bool(validated.raw_responses)
+                    and all(item.owner_run_id == owner_run_id for item in validated.raw_responses),
+                )
+        except BaseException as error:
+            errors.append(error)
+            lease_barrier.abort()
+
+    callers = [
+        threading.Thread(target=invoke, args=(index, attachment), name=f"qwen-concurrency-{index}")
+        for index, attachment in enumerate(attachments)
+    ]
+    try:
+        for caller in callers:
+            caller.start()
+        lease_barrier.wait(timeout=startup_wait)
+        pair_started = time.perf_counter()
+        startup_to_both_leases_seconds = pair_started - startup_started
+        max_active_leases = supervisor.active_leases
+        server_pid_observed = supervisor.owned_pid is not None
+        resource_samples.append(
+            _resource_sample(supervisor.owned_pid, resolved.settings.execution.gpu_ids)
+        )
+        request_gate.set()
+        for caller in callers:
+            caller.join(timeout=join_wait)
+            if caller.is_alive():
+                raise QwenLiveSmokeError(
+                    "Qwen concurrency calls did not finish before their deadline"
+                )
+        if errors:
+            raise QwenLiveSmokeError("Qwen concurrency call failed") from errors[0]
+        if any(item is None for item in results):
+            raise QwenLiveSmokeError("Qwen concurrency calls returned incomplete evidence")
+    except BaseException as error:
+        lease_barrier.abort()
+        request_gate.set()
+        for caller in callers:
+            caller.join(timeout=join_wait)
+        _stop_qwen_supervisor(supervisor)
+        resource_samples.append(_resource_sample(None, resolved.settings.execution.gpu_ids))
+        _write_new_evidence(
+            output / "qwen-concurrency-smoke-failure.json",
+            {
+                "evidence_type": "gpu_live",
+                "test": "qwen_concurrency",
+                "passed": False,
+                "error_type": type(error).__name__,
+                "parallel_slots": server_config.parallel_slots,
+                "max_active_leases": max_active_leases,
+                "startup_to_both_leases_seconds": startup_to_both_leases_seconds,
+                "service_stopped": not supervisor.running,
+                "resource_samples": resource_samples,
+                "cloud_called": False,
+                "credential_loaded": False,
+            },
+        )
+        if isinstance(error, QwenLiveSmokeError):
+            raise
+        raise QwenLiveSmokeError("Qwen concurrency smoke failed") from error
+    finally:
+        _stop_qwen_supervisor(supervisor)
+
+    completed = tuple(item for item in results if item is not None)
+    first, second = completed
+    concurrent_wall_seconds = max(first.ended, second.ended) - pair_started
+    overlap_seconds = max(0.0, min(first.ended, second.ended) - max(first.started, second.started))
+    service_stopped = not supervisor.running
+    resource_samples.append(_resource_sample(None, resolved.settings.execution.gpu_ids))
+    duration_sum = sum(item.ended - item.started for item in completed)
+    request_overlap_observed = overlap_seconds > 0
+    passed = (
+        server_config.parallel_slots >= 2
+        and max_active_leases >= 2
+        and request_overlap_observed
+        and all(item.bound for item in completed)
+        and service_stopped
+    )
+    evidence = {
+        "evidence_type": "gpu_live",
+        "test": "qwen_concurrency",
+        "passed": passed,
+        "profile": resolved.settings.profile,
+        "parallel_slots": server_config.parallel_slots,
+        "server_pid_observed": server_pid_observed,
+        "max_active_leases": max_active_leases,
+        "startup_to_both_leases_seconds": round(startup_to_both_leases_seconds or 0.0, 6),
+        "startup_wait_seconds": startup_wait,
+        "request_wait_seconds": request_wait,
+        "join_wait_seconds": join_wait,
+        "calls": [
+            {
+                "owner_run_id": item.owner_run_id,
+                "start_perf_counter": round(item.started, 6),
+                "end_perf_counter": round(item.ended, 6),
+                "duration_seconds": round(item.ended - item.started, 6),
+                "result_bound": item.bound,
+                "response_hashes": item.raw_responses,
+            }
+            for item in completed
+        ],
+        "overlap_seconds": round(overlap_seconds, 6),
+        "request_time_overlap_observed": request_overlap_observed,
+        "concurrent_wall_seconds": round(concurrent_wall_seconds, 6),
+        "sum_call_durations_seconds": round(duration_sum, 6),
+        "wall_less_than_sum_durations": concurrent_wall_seconds < duration_sum,
+        "gpu_kernel_concurrency_claimed": False,
+        "service_stopped": service_stopped,
+        "resource_samples": resource_samples,
+        "peak_process_rss_bytes": _maximum_sample(resource_samples, "process_rss_bytes"),
+        "peak_board_gpu_used_mib": _maximum_gpu_sample(resource_samples),
+        "cloud_called": False,
+        "credential_loaded": False,
+    }
+    evidence_path = output / "qwen-concurrency-smoke.json"
+    _write_new_evidence(evidence_path, evidence)
+    return QwenConcurrencySmokeResult(
+        evidence_path=evidence_path,
+        passed=passed,
+        overlap_seconds=overlap_seconds,
+        concurrent_wall_seconds=concurrent_wall_seconds,
+        parallel_slots=server_config.parallel_slots,
+        service_stopped=service_stopped,
+    )
 
 
 def run_qwen_image_dependence_smoke(
@@ -403,6 +659,32 @@ def _smoke_prompt(image: ImageManifestEntry) -> RenderedVlmPrompt:
     )
 
 
+def _concurrency_prompt(image: ImageManifestEntry) -> RenderedVlmPrompt:
+    """Request a small fixture-agnostic schema while retaining the image binding."""
+
+    system = (
+        "Inspect the supplied image. Return exactly one JSON object and no prose. "
+        "Set image_reviewed to true and give a concise visible visual_summary."
+    )
+    user = "Confirm the supplied image was reviewed. Required keys: image_reviewed, visual_summary."
+    return RenderedVlmPrompt(
+        stage="vision_concurrency_smoke",
+        system_text=system,
+        user_text=user,
+        images=(image,),
+        templates=(),
+        system_utf8_bytes=len(system.encode("utf-8")),
+        user_utf8_bytes=len(user.encode("utf-8")),
+    )
+
+
+def _stop_qwen_supervisor(supervisor: QwenServerSupervisor) -> None:
+    """Stop only when all shared leases have released their owned server."""
+
+    if supervisor.active_leases == 0:
+        supervisor.stop()
+
+
 def _write_new_evidence(path: Path, payload: dict[str, object]) -> None:
     encoded = json.dumps(payload, sort_keys=True, indent=2).encode("utf-8") + b"\n"
     try:
@@ -442,8 +724,8 @@ def _process_rss_bytes(pid: int | None) -> int | None:
 
     class ProcessMemoryCounters(ctypes.Structure):
         _fields_ = [
-            ("cb", ctypes.c_ulong),
-            ("PageFaultCount", ctypes.c_ulong),
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
             ("PeakWorkingSetSize", ctypes.c_size_t),
             ("WorkingSetSize", ctypes.c_size_t),
             ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
@@ -457,15 +739,31 @@ def _process_rss_bytes(pid: int | None) -> int | None:
     windows_loader = getattr(ctypes, "windll", None)
     if windows_loader is None:
         return None
-    kernel32 = windows_loader.kernel32
-    psapi = windows_loader.psapi
-    handle = kernel32.OpenProcess(0x0400 | 0x0010, False, pid)
+    try:
+        kernel32 = windows_loader.kernel32
+        psapi = windows_loader.psapi
+        open_process = kernel32.OpenProcess
+        get_process_memory_info = psapi.GetProcessMemoryInfo
+        close_handle = kernel32.CloseHandle
+        open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        open_process.restype = wintypes.HANDLE
+        get_process_memory_info.argtypes = (
+            wintypes.HANDLE,
+            ctypes.POINTER(ProcessMemoryCounters),
+            wintypes.DWORD,
+        )
+        get_process_memory_info.restype = wintypes.BOOL
+        close_handle.argtypes = (wintypes.HANDLE,)
+        close_handle.restype = wintypes.BOOL
+    except (AttributeError, TypeError):
+        return None
+    handle = open_process(0x0400 | 0x0010, False, pid)
     if not handle:
         return None
     counters = ProcessMemoryCounters()
     counters.cb = ctypes.sizeof(counters)
     try:
-        if not psapi.GetProcessMemoryInfo(
+        if not get_process_memory_info(
             handle,
             ctypes.byref(counters),
             counters.cb,
@@ -473,7 +771,7 @@ def _process_rss_bytes(pid: int | None) -> int | None:
             return None
         return int(counters.WorkingSetSize)
     finally:
-        kernel32.CloseHandle(handle)
+        close_handle(handle)
 
 
 def _gpu_memory_snapshot(gpu_ids: tuple[int, ...]) -> list[dict[str, object]]:

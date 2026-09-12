@@ -2,11 +2,11 @@
 
 This document carries forward the API guidance from v0.5. Verify every symbol against the selected library release and write the outcome in [research notes](note/README.md) before implementation. Source IDs refer to [the source register](sources.md).
 
-## Sprint 3 planning verification
+## Sprint 3 verified implementation
 
 Official Transformers 5.17.0 documentation and tagged source were inspected on 2026-09-12. They confirm `Sam3Model`, `Sam3Processor`, text prompts, positive/negative pixel-XYXY box inputs, `post_process_instance_segmentation`, `get_vision_features` and `vision_embeds`. The processor returns original sizes for postprocessing, while model-forward box tensors are processor-normalized internally. The cached vision value is a structured `Sam3VisionEncoderOutput`, not one interchangeable tensor.
 
-The manually gated `facebook/sam3` repository reported planning-time revision `3c879f39826c281e95690f02c7821c4de09afae7` and a roughly 3.44 GB Transformers `model.safetensors`. Sprint 3 proposes excluding the duplicate native `sam3.pt`, using a dedicated project-local service environment and evaluating Transformers 5.17.0 with PyTorch 2.14.0/TorchVision 0.29.0. These are proposed candidates, not installed or live-tested pins. See [N007](note/N007-sprint3-sam3-transformers-planning.md).
+The manually gated `facebook/sam3` snapshot is pinned at revision `3c879f39826c281e95690f02c7821c4de09afae7` with exact hashes for all 10 Transformers files. The duplicate native `sam3.pt` is excluded. The shared project `.venv` has verified Transformers 5.17.0, PyTorch 2.14.0+cu130 and TorchVision 0.29.0+cu130. Windows/RTX 5070 live text/box/combined/multi/no-detection/occlusion, micro-batch, parity and transient-process lifecycle gates pass. See [N007](note/N007-sprint3-sam3-transformers-planning.md) and the [Sprint 3 report](../tests/SPRINT3_TEST_REPORT.md).
 
 ## Required integration path
 
@@ -36,7 +36,7 @@ Resolve the configured local Hugging Face snapshot, normally under `<project_roo
 
 Downloads, when supported and authorized, belong to the project setup/bootstrap stage and project model root. Normal inference resolves a completed local snapshot and does not silently download missing pieces. See [model storage](model-storage.md).
 
-Use an isolated virtual environment. Verify the Transformers release, PyTorch build and actual GPU driver/runtime together. Do not copy the native repository's Python/CUDA prerequisites as if they were automatically the minimum for Transformers. Missing compatibility must be resolved or reported, not hidden by falling back to SAM 2 or the native API.
+Use the isolated project `.venv`. The service-specific requirement/lock profiles preserve dependency ownership without duplicating the compatible environment. Verify the Transformers release, PyTorch build and actual GPU driver/runtime together. Do not copy the native repository's Python/CUDA prerequisites as if they were automatically the minimum for Transformers. Missing compatibility must be resolved or reported, not hidden by falling back to SAM 2 or the native API.
 
 ## Coordinates and postprocessing
 
@@ -52,4 +52,8 @@ For multiple concepts on one unchanged source, reuse vision features when the se
 
 If the pinned version has no valid cache path, use correct uncached inference and record the performance limitation. Micro-batching queries is optional and memory-limited. Independent images can be distributed through the dynamic GPU worker pool; masks participating in one coupled edit are not separate scene-edit jobs.
 
-For CPU-only agent testing, test adapter contracts and coordinate logic without pretending live inference occurred. Provide a real GPU smoke entrypoint and, when explicitly feasible, a bounded CPU live test. Do not automatically run a large checkpoint in the default suite. The 8GB profile should isolate the SAM worker and measure peak memory rather than promise it fits by parameter count alone.
+For CPU-only agent testing, test adapter contracts and coordinate logic without pretending live inference occurred. Real GPU commands remain explicit and never run in the default suite. Managed inference keeps its parent lightweight and launches Torch/SAM in a transient child per compatible batch. IPC is bounded JSON framing, never pickle. Every child uses project-local offline cache/temp/JIT paths and must exit/reap before the batch returns; Windows uses a kill-on-close Job Object and Linux uses parent-death/process-group ownership. The final 8 GB run observed a 3.77 GB peak child working set and 2,994 MiB peak board VRAM, then zero child residency. Logical reference deletion or allocator cache clearing alone is not accepted as teardown evidence.
+
+The managed worker also has a distinct aggregate response budget, no larger than its frame bound. It sizes results against canonical JSON framing while candidates are constructed, retains only a budgeted top set of raw PNGs and processes mask tensors one index at a time rather than materializing an entire mask collection. If a complete candidate set cannot fit, its query returns the explicit `resource_limited` status with no candidates; it never emits a partial prefix or converts an otherwise valid model result into an opaque IPC failure.
+
+The lightweight API parent and external client validate compressed inputs without pixel decoding. `max_image_pixels` defaults to 16,777,216 and is enforced by ASGI, direct managed-service admission, the external client and live smoke; Pillow decompression-bomb signals and larger declared/container dimensions are rejected. Format, size and a bounded EXIF orientation field are read through one shared lazy-header validator, validation runs off the API event loop inside the same absolute request deadline, and full pixel loading remains isolated to the transient child or explicit external service.

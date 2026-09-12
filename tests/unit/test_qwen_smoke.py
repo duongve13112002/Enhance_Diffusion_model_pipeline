@@ -4,6 +4,10 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
+import sys
+import threading
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -19,6 +23,7 @@ from image_correction.qwen_client import OwnedRawResponse, QwenClientError, Qwen
 from image_correction.qwen_smoke import (
     QwenLiveSmokeError,
     run_qwen_audit_smoke,
+    run_qwen_concurrency_smoke,
     run_qwen_image_dependence_smoke,
 )
 
@@ -88,6 +93,89 @@ class FakeClient:
             )
         value = kwargs["validator"](json.loads(content))
         return QwenValidatedResult(value=value, raw_responses=(raw,), repaired=False)
+
+
+class ConcurrentFakeSupervisor:
+    instances: ClassVar[list[ConcurrentFakeSupervisor]] = []
+
+    def __init__(self, *_args: Any, **_kwargs: Any) -> None:
+        self._lock = threading.Lock()
+        self.active_leases = 0
+        self.running = False
+        self.owned_pid: int | None = None
+        self.launches = 0
+        self.stops = 0
+        self.instances.append(self)
+
+    @contextmanager
+    def lease(self) -> Any:
+        with self._lock:
+            if self.active_leases == 0:
+                self.running = True
+                self.owned_pid = 321
+                self.launches += 1
+            self.active_leases += 1
+        try:
+            yield self
+        finally:
+            with self._lock:
+                self.active_leases -= 1
+                if self.active_leases == 0:
+                    self.running = False
+                    self.owned_pid = None
+                    self.stops += 1
+
+    def stop(self) -> None:
+        assert self.active_leases == 0
+        if self.running:
+            self.running = False
+            self.owned_pid = None
+            self.stops += 1
+
+
+class DelayedStartupSupervisor(ConcurrentFakeSupervisor):
+    release_startup = threading.Event()
+    startup_entered = threading.Event()
+
+    @contextmanager
+    def lease(self) -> Any:
+        self.startup_entered.set()
+        assert self.release_startup.wait(timeout=2)
+        with super().lease() as supervisor:
+            yield supervisor
+
+
+class ConcurrentFakeClient:
+    def __init__(self, entered: threading.Barrier, *, fail: bool = False) -> None:
+        self._entered = entered
+        self._fail = fail
+        self.closed = False
+
+    def __enter__(self) -> ConcurrentFakeClient:
+        return self
+
+    def __exit__(self, *_args: object) -> None:
+        self.closed = True
+
+    def request_validated(self, **kwargs: Any) -> QwenValidatedResult[Any]:
+        assert kwargs["images"]
+        self._entered.wait(timeout=2)
+        content = json.dumps({"image_reviewed": True, "visual_summary": "fixture image"})
+        raw = OwnedRawResponse(
+            owner_run_id=kwargs["owner_run_id"],
+            stage="vision_concurrency_smoke",
+            content=content,
+            sha256=hashlib.sha256(content.encode()).hexdigest(),
+            utf8_bytes=len(content),
+            response_id="fixture",
+            model="qwen35-2b",
+            finish_reason="stop",
+        )
+        if self._fail:
+            raise QwenClientError("service_unavailable", "redacted", raw_responses=(raw,))
+        return QwenValidatedResult(
+            value=kwargs["validator"](json.loads(content)), raw_responses=(raw,), repaired=False
+        )
 
 
 def _prepare(
@@ -161,6 +249,173 @@ def test_image_dependence_failure_retains_raw_response_and_stops(
     assert evidence["responses"][0]["content"]
     assert evidence["service_stopped"] is True
     assert not FakeSupervisor.instances[0].running
+
+
+def test_concurrency_smoke_proves_shared_leases_request_overlap_and_cleanup(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved = _resolved(project_tmp)
+    image_dir = resolved.project_paths.root / "runs" / "inputs"
+    image_dir.mkdir(parents=True)
+    (image_dir / "first.png").write_bytes(_png())
+    (image_dir / "second.png").write_bytes(_png())
+    ConcurrentFakeSupervisor.instances.clear()
+    request_barrier = threading.Barrier(2)
+    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", ConcurrentFakeSupervisor)
+    monkeypatch.setattr(
+        smoke_module,
+        "managed_qwen_server_config",
+        lambda _resolved: SimpleNamespace(parallel_slots=2),
+    )
+    monkeypatch.setattr(
+        smoke_module,
+        "qwen_client_from_settings",
+        lambda _resolved: ConcurrentFakeClient(request_barrier),
+    )
+    monkeypatch.setattr(
+        smoke_module,
+        "_resource_sample",
+        lambda pid, _gpus: {
+            "process_running": pid is not None,
+            "process_rss_bytes": 10 if pid is not None else None,
+            "board_gpu_memory": [],
+        },
+    )
+
+    result = run_qwen_concurrency_smoke(
+        resolved,
+        first_image="runs/inputs/first.png",
+        second_image="runs/inputs/second.png",
+        output_directory="runs/concurrency-output",
+    )
+
+    assert result.passed
+    assert result.parallel_slots == 2
+    assert result.overlap_seconds > 0
+    assert result.service_stopped
+    supervisor = ConcurrentFakeSupervisor.instances[0]
+    assert supervisor.launches == 1
+    assert supervisor.stops == 1
+    evidence = json.loads(result.evidence_path.read_text())
+    assert evidence["max_active_leases"] == 2
+    assert evidence["request_time_overlap_observed"] is True
+    assert evidence["gpu_kernel_concurrency_claimed"] is False
+    assert all(call["result_bound"] for call in evidence["calls"])
+    assert "fixture image" not in result.evidence_path.read_text()
+
+
+def test_concurrency_smoke_failure_aborts_waiters_and_stops_shared_server(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolved = _resolved(project_tmp)
+    image_dir = resolved.project_paths.root / "runs" / "inputs"
+    image_dir.mkdir(parents=True)
+    (image_dir / "first.png").write_bytes(_png())
+    (image_dir / "second.png").write_bytes(_png())
+    ConcurrentFakeSupervisor.instances.clear()
+    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", ConcurrentFakeSupervisor)
+    monkeypatch.setattr(
+        smoke_module,
+        "managed_qwen_server_config",
+        lambda _resolved: SimpleNamespace(parallel_slots=2),
+    )
+    monkeypatch.setattr(
+        smoke_module,
+        "qwen_client_from_settings",
+        lambda _resolved: ConcurrentFakeClient(threading.Barrier(2), fail=True),
+    )
+    monkeypatch.setattr(smoke_module, "_resource_sample", lambda _pid, _gpus: {})
+
+    with pytest.raises(QwenLiveSmokeError, match="concurrency call failed"):
+        run_qwen_concurrency_smoke(
+            resolved,
+            first_image="runs/inputs/first.png",
+            second_image="runs/inputs/second.png",
+            output_directory="runs/concurrency-failure",
+        )
+
+    assert not ConcurrentFakeSupervisor.instances[0].running
+    evidence = json.loads(
+        (
+            resolved.project_paths.root
+            / "runs/concurrency-failure/qwen-concurrency-smoke-failure.json"
+        ).read_text()
+    )
+    assert evidence["service_stopped"] is True
+
+
+def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = project_tmp / f"qwen-delayed-startup-{uuid4().hex}"
+    root.mkdir()
+    settings = RuntimeSettings.model_validate(
+        {
+            "profile": "delayed-startup",
+            "vision": {"startup_timeout_seconds": 31.0, "request_timeout_seconds": 2.0},
+        }
+    )
+    resolved = resolve_runtime_settings(settings, root)
+    image_dir = resolved.project_paths.root / "runs" / "inputs"
+    image_dir.mkdir(parents=True)
+    (image_dir / "first.png").write_bytes(_png())
+    (image_dir / "second.png").write_bytes(_png())
+    DelayedStartupSupervisor.instances.clear()
+    DelayedStartupSupervisor.release_startup.clear()
+    DelayedStartupSupervisor.startup_entered.clear()
+    observed_timeouts: list[float] = []
+    real_barrier = threading.Barrier
+
+    class RecordingBarrier:
+        def __init__(self, parties: int) -> None:
+            self._barrier = real_barrier(parties)
+
+        def wait(self, timeout: float | None = None) -> int:
+            assert timeout is not None
+            observed_timeouts.append(timeout)
+            return self._barrier.wait(timeout=timeout)
+
+        def abort(self) -> None:
+            self._barrier.abort()
+
+    request_barrier = real_barrier(2)
+    monkeypatch.setattr(smoke_module, "QwenServerSupervisor", DelayedStartupSupervisor)
+    monkeypatch.setattr(
+        smoke_module,
+        "managed_qwen_server_config",
+        lambda _resolved: SimpleNamespace(parallel_slots=2),
+    )
+    monkeypatch.setattr(
+        smoke_module,
+        "qwen_client_from_settings",
+        lambda _resolved: ConcurrentFakeClient(request_barrier),
+    )
+    monkeypatch.setattr(smoke_module.threading, "Barrier", RecordingBarrier)
+    monkeypatch.setattr(smoke_module, "_resource_sample", lambda _pid, _gpus: {})
+    outcome: list[object] = []
+
+    runner = threading.Thread(
+        target=lambda: outcome.append(
+            run_qwen_concurrency_smoke(
+                resolved,
+                first_image="runs/inputs/first.png",
+                second_image="runs/inputs/second.png",
+                output_directory="runs/concurrency-output",
+            )
+        )
+    )
+    runner.start()
+    assert DelayedStartupSupervisor.startup_entered.wait(timeout=2)
+    DelayedStartupSupervisor.release_startup.set()
+    runner.join(timeout=5)
+
+    assert not runner.is_alive()
+    assert len(outcome) == 1
+    assert all(timeout == 36.0 for timeout in observed_timeouts)
+    assert smoke_module._concurrency_timeout_bounds(settings.vision) == (36.0, 2.0, 38.0)
 
 
 def _audit_plan(invocation: Any) -> AuditPlan:
@@ -333,3 +588,45 @@ def test_process_rss_returns_none_when_windows_loader_is_unavailable(
     monkeypatch.delattr(smoke_module.ctypes, "windll", raising=False)
 
     assert smoke_module._process_rss_bytes(os.getpid()) is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows process API regression test")
+def test_windows_rss_sampler_observes_committed_child_allocation() -> None:
+    child_code = "\n".join(
+        (
+            "import sys",
+            "print('ready', flush=True)",
+            "sys.stdin.readline()",
+            "payload = bytearray(32 * 1024 * 1024)",
+            "for index in range(0, len(payload), 4096): payload[index] = 1",
+            "print('allocated', flush=True)",
+            "sys.stdin.readline()",
+        )
+    )
+    child_executable = getattr(sys, "_base_executable", sys.executable)
+    child = subprocess.Popen(
+        (child_executable, "-c", child_code),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdin is not None
+        assert child.stdout.readline().strip() == "ready"
+        before = smoke_module._process_rss_bytes(child.pid)
+        assert before is not None
+        child.stdin.write("allocate\n")
+        child.stdin.flush()
+        assert child.stdout.readline().strip() == "allocated"
+        after = smoke_module._process_rss_bytes(child.pid)
+        assert after is not None
+        assert after >= before + (16 * 1024 * 1024)
+        child.stdin.write("exit\n")
+        child.stdin.flush()
+        assert child.wait(timeout=5) == 0
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)

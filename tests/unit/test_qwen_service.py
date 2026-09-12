@@ -9,7 +9,7 @@ import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from threading import Thread
+from threading import Barrier, Thread
 from types import SimpleNamespace
 
 import pytest
@@ -208,7 +208,8 @@ def test_second_wait_timeout_preserves_owned_handle(project_tmp: Path) -> None:
     [
         {"host": "0.0.0.0"},
         {"port": True},
-        {"parallel_slots": 2},
+        {"parallel_slots": 1},
+        {"parallel_slots": 17},
         {"context_size": 512},
         {"mmproj_offload": 1},
     ],
@@ -221,6 +222,19 @@ def test_config_rejects_unsafe_or_coerced_settings(
     values.update(override)
     with pytest.raises(ValueError):
         QwenServerConfig(**values).validate(project_paths(base))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("parallel_slots", (2, 16))
+def test_config_accepts_bounded_parallel_slots(project_tmp: Path, parallel_slots: int) -> None:
+    base = service_config(project_tmp)
+    values = {field: getattr(base, field) for field in base.__dataclass_fields__}
+    candidate = QwenServerConfig(  # type: ignore[arg-type]
+        **(values | {"parallel_slots": parallel_slots})
+    )
+    config = candidate.validate(project_paths(base))
+
+    command = config.command()
+    assert command[command.index("--parallel") + 1] == str(parallel_slots)
 
 
 def test_managed_factory_selects_current_windows_runtime(
@@ -380,3 +394,63 @@ def test_default_readiness_probe_checks_health_and_model_identity() -> None:
         thread.join(timeout=2)
 
     assert not service_module._default_readiness_probe(base_url, "qwen35-2b", 0.1)
+
+
+def test_concurrent_leases_share_server_and_stop_after_last_caller(project_tmp: Path) -> None:
+    config = service_config(project_tmp)
+    fake = FakeProcess()
+    launches: list[tuple[str, ...]] = []
+    entered = Barrier(3)
+    release = Barrier(3)
+    observed: list[tuple[int, bool]] = []
+
+    def factory(command: tuple[str, ...], **_: object) -> FakeProcess:
+        launches.append(command)
+        return fake
+
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=factory,  # type: ignore[arg-type]
+        readiness_probe=lambda *_args: True,
+    )
+
+    def caller() -> None:
+        with supervisor.lease():
+            entered.wait(timeout=2)
+            observed.append((supervisor.active_leases, supervisor.running))
+            release.wait(timeout=2)
+
+    workers = [Thread(target=caller) for _ in range(2)]
+    for worker in workers:
+        worker.start()
+    entered.wait(timeout=2)
+    assert supervisor.active_leases == 2
+    assert supervisor.running
+    assert len(launches) == 1
+    release.wait(timeout=2)
+    for worker in workers:
+        worker.join(timeout=2)
+
+    assert observed == [(2, True), (2, True)]
+    assert not supervisor.running
+    assert supervisor.active_leases == 0
+    assert fake.events == ["terminate", "wait:0.5"]
+
+
+def test_stop_cannot_interrupt_an_active_lease(project_tmp: Path) -> None:
+    config = service_config(project_tmp)
+    fake = FakeProcess()
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=lambda *_args, **_kwargs: fake,  # type: ignore[arg-type]
+        readiness_probe=lambda *_args: True,
+    )
+
+    with supervisor.lease():
+        with pytest.raises(RuntimeError, match="active request"):
+            supervisor.stop()
+        assert supervisor.running
+
+    assert not supervisor.running

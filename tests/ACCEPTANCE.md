@@ -1,6 +1,6 @@
 # Acceptance Criteria and Release Gates
 
-These are cumulative release gates. Sprint 2 passes the Qwen image-bearing transport and one minimal no-op AuditPlan gate; the remaining multi-domain/editor/end-to-end cases are future work. Use [CPU/GPU test policy](CPU_GPU_TEST_PLAN.md), [Sprint 2 evidence](SPRINT2_TEST_REPORT.md) and [the report template](TEST_REPORT_TEMPLATE.md).
+These are cumulative release gates. Sprint 2 passes the Qwen image-bearing transport and one minimal no-op AuditPlan gate. Sprint 3 passes SAM text/box/combined/no-detection/multiple/occlusion, concurrent batching, cached parity and transient-process teardown on Windows. The remaining multi-domain editor/end-to-end cases are future work. Use [CPU/GPU test policy](CPU_GPU_TEST_PLAN.md), [Sprint 2 evidence](SPRINT2_TEST_REPORT.md), [Sprint 3 evidence](SPRINT3_TEST_REPORT.md) and [the report template](TEST_REPORT_TEMPLATE.md).
 
 ## Required functional and capability gates
 

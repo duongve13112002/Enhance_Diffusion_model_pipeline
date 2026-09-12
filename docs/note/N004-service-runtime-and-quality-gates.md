@@ -1,12 +1,12 @@
 # N004: Project-Local Service Runtime and Quality Gates
 
-Status: research complete; architecture proposal, not implemented. Owner: project PM. Created and accessed: 2026-09-11. Supersedes no earlier note.
+Status: architecture baseline with Sprint 2/3 implementation and Windows live evidence; later services remain evaluation work. Owner: project PM. Created: 2026-09-11. Updated and accessed: 2026-09-12. Supersedes no earlier note.
 
 ## Question and purpose
 
-How should the Qwen VLM, SAM 3, embedding and local image-edit workloads be deployed as separate services while every project-managed model, environment, cache, temporary file, build artifact and output remains under this repository root? Which runtimes are credible candidates, and what evidence is required before a backend is accepted?
+How should the Qwen VLM, SAM 3, embedding and image-edit workloads interoperate as managed or external services while every client-side and project-managed artifact remains under this repository root? Which runtimes are credible candidates, and what evidence is required before any compatible backend is accepted?
 
-The user confirmed that “separate services” means separate processes/services in the same project-managed monorepo boundary. It does not create an exception for artifacts outside the project root.
+The user first described separate project-managed microservices, then clarified that any stage may call a compatible externally deployed service and self-deployment is optional. The project-root rule applies to every client-side or project-managed artifact; it does not imply ownership or relocation of an external service's independently managed infrastructure.
 
 ## Sources and evidence
 
@@ -37,10 +37,14 @@ Correction Orchestrator
   |-- Embedding service    TEI or vLLM, selected after benchmark
   `-- Editor service       local runtime/checkpoint selected after A/B evaluation
 
-All code, environments and artifacts remain under <project_root>.
+All client-side and project-managed code, environments and artifacts remain under <project_root>; compatible external infrastructure stays externally owned.
 ```
 
 Provider-neutral adapters isolate application logic from runtime-specific APIs. Separate services may use different ports, processes, environments and lifecycle policies, but no service may write to the user home, system temporary directory, global cache or another project.
+
+The pipeline may call any compatible managed or external service for every stage; self-deployment and localhost are never architectural requirements. Interoperability depends on the same versioned request/response contract, capability and concurrency discovery, deadlines, bounded payloads, authentication and truthful provenance. External services must not rely on this project's filesystem paths, and the project must not claim ownership of their remote models, caches or runtime artifacts. All client-side request artifacts, caches, temporary files and outputs remain project-local. A configured service is authoritative for that stage; there is no silent provider or public-cloud fallback.
+
+Service isolation does not automatically require duplicated virtual environments. The user-approved default is the shared project root `.venv` when exact dependency resolution and native ABI checks pass. Preserve service-specific requirement profiles, model/cache/temp/build/run ownership and subprocess boundaries. Split to `services/<name>/.venv` only when a demonstrated dependency/ABI conflict, independently deployable package or security boundary requires it; record the evidence rather than pre-emptively duplicating packages.
 
 ### Proposed monorepo layout
 
@@ -67,8 +71,8 @@ All configurable project paths must be normalized, resolved and checked for cont
 
 | Workload | Baseline candidate | Decision state | Reason |
 |---|---|---|---|
-| Qwen3.5-2B 2-bit GGUF VLM | `llama-server` | Proposed baseline | GGUF and separate multimodal projector are first-class concepts. The exact quantization, publisher, hashes, projector and chat template remain unselected. |
-| SAM 3 | Dedicated Python/Transformers service | Required direction | The project explicitly requires `Sam3Model` and `Sam3Processor`; this is not a vLLM or llama.cpp workload. |
+| Qwen3.5-2B 2-bit GGUF VLM | `llama-server` | Implemented; planner quality limited | Exact model/projector/runtime pins, managed/external transport and two-slot concurrency are verified on Windows; it is not the sole production requirement planner. |
+| SAM 3 | Dedicated Python/Transformers service | Implemented | Exact `Sam3Model`/`Sam3Processor` snapshot, managed/external contract, batching and transient cleanup are verified on Windows. |
 | Text embeddings | TEI or vLLM | Evaluate | Both are service options. Model quality, multilingual behavior, dimension, normalization, throughput and 8GB compatibility must be benchmarked. |
 | Multimodal embeddings | vLLM or a dedicated HF service | Evaluate only if needed | Image retrieval may help identity/viewpoint search, but it adds model residency and index cost. |
 | Local image editor | vLLM-Omni or stable-diffusion.cpp candidate | Not selected | Runtime API presence does not establish image quality, reference behavior, hard-mask execution or pixel preservation. |
@@ -109,6 +113,19 @@ Each service should expose liveness, readiness and capability discovery separate
 ```
 
 Do not expose absolute paths, credentials, environment dumps or private image data. Requests should include `request_id`, `run_id`, stage, idempotency key, deadline, expected logical model/revision and required capabilities. Send image bytes or a validated project-owned blob ID/hash; do not send an arbitrary client filesystem path.
+
+### Mandatory multi-request concurrency
+
+Every VLM, segmentation, embedding and editor service must admit multiple bounded concurrent requests and prove that eligible independent work does not always execute strictly one-by-one. Acceptable execution evidence is compatible dynamic micro-batching on one GPU, overlapping backend requests with separate safe slots, and/or dynamically assigned parallel workers. Queue acceptance by itself is not concurrency.
+
+Expose at least admission limit, active requests, queue depth, maximum/current batch size, batch window, worker/device ownership, overload/backpressure result and effective concurrency mode. Deadlines and cancellation remain request-scoped. One request completing, failing or being cancelled must not stop a process/model still leased by other in-flight work. Stop/unload after the final in-flight/runnable item drains; a small bounded batch-formation window is active scheduling, not idle warm residency.
+
+Concurrency strategy by service:
+
+- Qwen/llama.cpp: verified `--parallel` slots plus concurrent HTTP calls and a shared reference-counted supervisor lease. The current delivered profile is not compliant because `server_parallel_slots=1`, `max_concurrent_requests=1` and per-request stop behavior have no overlap evidence; Sprint 3 must retrofit and test it.
+- SAM 3: concurrent admission with compatible image/query micro-batches on one GPU and dynamic per-device workers when multiple GPUs exist. Job-scoped vision features may be reused but not retained idle.
+- Embeddings: dynamic text/image batching is expected; service acceptance requires observed batch/throughput evidence rather than a nominal async endpoint.
+- Editors: parallel independent workers/calls only within measured memory/provider limits and idempotency guarantees. A backend that cannot batch/overlap must advertise its lower capacity or unsupported concurrency rather than silently serializing.
 
 Domain responses need enough evidence for replay:
 
@@ -157,7 +174,7 @@ Pin the embedding model revision, dimension, normalization, tokenizer, taxonomy 
 
 ### Windows 11 development machine
 
-Confirmed hardware is 32 GB system RAM and one RTX 5070 with 8 GB VRAM. Use a single GPU lease and avoid keeping Qwen, SAM and the editor resident simultaneously. Separate service processes do not automatically release VRAM; the orchestrator needs explicit lifecycle or managed-process control. Qwen may run on CPU or GPU only after a live benchmark. Heavy stages execute sequentially unless measured memory evidence supports overlap.
+Confirmed hardware is 32 GB system RAM and one RTX 5070 with 8 GB VRAM. Avoid keeping incompatible Qwen, SAM and editor models resident simultaneously. This stage-residency limit does not permit an active service to process all independent client calls strictly sequentially: use bounded micro-batching/parallel slots within the resident service and switch heavy stages only when dependencies require it. Separate service processes do not automatically release VRAM; the orchestrator needs explicit lifecycle or managed-process control.
 
 ### Single H200 deployment
 
@@ -182,6 +199,8 @@ Avoid `huggingface_hub.login()` for this workflow because its documented purpose
 ### Stop-on-idle resource ownership
 
 Every project service must expose or participate in a lifecycle that starts/loads on demand and unloads/stops when its owned queue has no runnable or in-flight task. Cleanup covers CPU workers, RAM-heavy objects, shared/pinned memory, GPU allocations, file handles and subprocesses after success, failure, timeout, cancellation and tests. A warm pool is disabled by default and requires a user-approved profile with explicit resource budgets and an idle timeout.
+
+For Python/CUDA backends whose native allocators or kernels cannot be reliably reclaimed or interrupted inside a persistent process, managed mode isolates heavy inference in a transient supervised child. Logical model-reference deletion, garbage collection, allocator cache clearing and scheduler-thread exit are not process-release evidence. The control plane may remain lightweight; each compute generation must exit and be reaped after its batch/drain, with bounded forced termination for timeout/OOM/corrupt IPC and OS ownership guards that prevent orphaned workers on Windows and Linux. External infrastructure remains externally owned and its teardown is `external_unverified` unless the provider contract supplies independently validated lifecycle evidence.
 
 ## Local editor evaluation plan
 

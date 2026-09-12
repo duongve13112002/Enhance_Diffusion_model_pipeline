@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.9. Updated: 2026-09-12.
+Documentation release: 0.10. Updated: 2026-09-12.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -77,6 +77,8 @@ Provide simple, documented GPU smoke scripts for user-run server validation. The
 Every GPU-capable script must support Single-GPU and Multi-GPU operation where the assigned workload admits it, with automatic discovery and/or explicit configuration of GPU IDs, GPU count, worker count, and execution strategy. The user must not have to edit source code to change the number of GPUs.
 
 For independent workloads such as preprocessing, embedding, caching, segmentation across images, and batch inference, prefer a dynamic task queue and worker pool instead of static dataset slicing. Workers acquire compatible tasks as resources become available. Respect task dependencies, per-device memory limits, model residency, output ownership, and bounded retries. Do not split a coupled scene-edit operation into independent masks merely to occupy more GPUs. Multi-GPU throughput does not guarantee lower latency for a single edit.
+
+Every project service must accept multiple concurrent requests and demonstrate non-sequential execution through safe overlap, compatible dynamic micro-batching, and/or parallel workers. A bounded queue that always executes eligible independent requests one-by-one is not sufficient. On one constrained GPU, concurrent admission plus measured micro-batching is acceptable; on multiple GPUs, independent batches should be assigned dynamically to parallel device workers. Concurrency remains bounded by validated memory, deadlines and backpressure, and must not create simultaneous incompatible heavy-model residency. If a backend cannot safely overlap or batch a requested workload, expose the real capacity/unsupported result rather than silently serializing it. CPU tests and live service evidence must verify concurrency behavior separately from request acceptance.
 
 For training, when training is in scope, support DDP and/or FSDP as appropriate. If the model or training state cannot fit on one GPU, use DeepSpeed or an equivalent supported sharding approach. Do not present DDP replication as model sharding. Validate compatibility rather than blindly combining strategies. Large-model inference must likewise use a supported sharding/offload strategy or report a clear capability limit; an independent worker pool does not shard one oversized model.
 

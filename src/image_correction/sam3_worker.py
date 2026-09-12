@@ -1,0 +1,120 @@
+"""Private fixed-entrypoint compute child: one batch, one result, then process exit."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from contextlib import suppress
+from pathlib import Path
+from typing import BinaryIO
+
+from .sam3_process_ownership import establish_linux_parent_death
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--parent-pid", type=int, required=True)
+    parser.add_argument("--generation", type=int, required=True)
+    parser.add_argument("--launch", required=True)
+    arguments = parser.parse_args()
+    if sys.platform == "linux":
+        establish_linux_parent_death(arguments.parent_pid)
+    elif sys.platform != "win32":
+        return 2
+
+    # Reserve a private binary channel before any runtime import. Native and Python
+    # stdout thereafter both point at the owned log rather than corrupting IPC.
+    wire_fd = os.dup(sys.stdout.fileno())
+    os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    with os.fdopen(wire_fd, "wb", buffering=0) as wire:
+        return _run_generation(arguments.launch, arguments.generation, sys.stdin.buffer, wire)
+
+
+def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: BinaryIO) -> int:
+    """Execute one framed generation; streams are injectable only for CPU contract tests."""
+
+    from .sam3_worker_protocol import (
+        bounded_responses,
+        envelope,
+        parse_batch,
+        read_frame,
+        write_frame,
+    )
+
+    adapter = None
+    frame_limit = 128 * 1024 * 1024
+    try:
+        launch = json.loads(launch_json)
+        if set(launch) != {
+            "project_root",
+            "adapter",
+            "max_image_bytes",
+            "max_frame_bytes",
+            "max_response_bytes",
+            "cpu_threads",
+        }:
+            raise ValueError("invalid trusted worker launch")
+        root = Path(launch["project_root"]).resolve(strict=True)
+        if (
+            Path(sys.prefix).resolve() != (root / ".venv").resolve()
+            or sys.prefix == sys.base_prefix
+        ):
+            raise ValueError("worker interpreter is not the project virtual environment")
+        from .sam3_adapter import Sam3Adapter, Sam3AdapterConfig
+        from .sam3_process import Sam3ProcessConfig, project_python
+
+        project_python(root)
+        raw_adapter = launch["adapter"]
+        if raw_adapter.get("max_response_bytes") != launch["max_response_bytes"]:
+            raise ValueError("worker adapter and IPC response budgets differ")
+        raw_adapter["snapshot_path"] = Path(raw_adapter["snapshot_path"])
+        config = Sam3ProcessConfig(
+            project_root=root,
+            adapter=Sam3AdapterConfig(**raw_adapter),
+            max_image_bytes=launch["max_image_bytes"],
+            max_frame_bytes=launch["max_frame_bytes"],
+            max_response_bytes=launch["max_response_bytes"],
+            cpu_threads=launch["cpu_threads"],
+        )
+        frame_limit = config.max_frame_bytes
+        # Windows job assignment precedes this frame. EOF here exits before Torch.
+        payload = read_frame(source, frame_limit)
+        items = parse_batch(payload, generation, config.max_image_bytes)
+        import torch
+
+        torch.set_num_threads(config.cpu_threads)
+        torch.set_num_interop_threads(config.cpu_threads)
+        adapter = Sam3Adapter(config.adapter)
+        response_budget = config.max_response_bytes
+        if response_budget is None:
+            raise RuntimeError("worker response budget was not normalized")
+        responses = bounded_responses(
+            adapter.process_batch(items),
+            generation=generation,
+            max_response_bytes=response_budget,
+        )
+        result = envelope(
+            generation,
+            "result",
+            responses=[response.model_dump(mode="json") for response in responses],
+        )
+        write_frame(wire, result, frame_limit)
+        return 0
+    except Exception as error:
+        code = getattr(error, "code", "runtime_failed")
+        if isinstance(error, MemoryError):
+            code = "out_of_memory"
+        if code not in {"setup_required", "out_of_memory"}:
+            code = "runtime_failed"
+        with suppress(OSError, RuntimeError, ValueError):
+            write_frame(wire, envelope(generation, "error", code=code), frame_limit)
+        return 1
+    finally:
+        if adapter is not None:
+            adapter.unload()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

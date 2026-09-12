@@ -1,5 +1,21 @@
 # Changelog
 
+## Documentation release 0.10: Sprint 3 SAM 3 segmentation
+
+Implemented strict SAM request/result contracts, original-canvas lossless masks, conservative instance selection and deterministic visible/host/placement/global/protected edit-support geometry. Added the real pinned Transformers `Sam3Model`/`Sam3Processor` adapter with text, positive/negative box and combined prompts, official postprocessing and configurable cached vision features.
+
+Added one provider-neutral contract for managed and arbitrary compatible external SAM services: bounded binary multipart requests, strict JSON/mask responses, explicit HTTPS credentials, non-serial ASGI dispatch, no shared filesystem assumption and no silent provider fallback. Added a shared compatible batching/backpressure/deadline scheduler. Retrofitted Qwen with two or more llama.cpp parallel slots and reference-counted leases so one request cannot stop another.
+
+Independent release review added bounded admission before multipart body consumption and one absolute upload-to-response deadline, preventing authenticated slow clients from bypassing concurrency and timeout limits. The lightweight parent now checks lazy image headers, a configurable 16,777,216-pixel default cap and bounded EXIF orientation without loading/copying pixels; full decode remains in the transient child. Aggregate response budgeting is enforced while candidates are constructed: masks are converted one at a time, no partial candidate prefix is returned, and an indivisible query that cannot fit reports `resource_limited` before IPC encoding.
+
+Replaced logical in-process SAM unload after independent lifecycle review showed native RAM remained allocated. Managed inference now uses transient compute children with bounded JSON framing, project-local offline runtime paths, Windows kill-on-close Job Objects, Linux parent-death/process-group guards and finite graceful/terminate/kill/reap escalation. Tests cover hangs, OOM, crashes, corrupt IPC, recovery, cleanup-handle retention, launch/close races and real Windows child allocation/reaping.
+
+Installed and hash-verified the exact gated `facebook/sam3` Transformers snapshot and the compatible Windows CUDA dependency profile inside the shared project `.venv`; native `sam3.pt` was excluded. Generated four non-private edge fixtures. The final Windows/RTX 5070 run passed six semantic cases and one batch-size-two concurrent case, measured a 3.77 GB peak child working set and 2,994 MiB peak board VRAM, reaped all seven generations and returned board use to zero. Cached/uncached masks reached 0.999703 minimum binary IoU. Qwen's live two-request gate observed 4.659 seconds of overlap and stopped after the final lease.
+
+The final local CPU gate passes 569 tests with 2 platform skips and 85.48% branch-aware coverage. Ruff, formatting, strict mypy across 36 source modules, Flake8, compileall and dependency integrity pass. Windows/Ubuntu CI remains the delivery gate and installs a narrow Torch 2.14.0 CPU profile for real adapter tests. Updated checkout/setup-python actions to commit-pinned Node 24 releases.
+
+Linux/H200 live behavior, external live endpoints, embeddings, Gemini/local editing and end-to-end correction remain pending and are not implied by this release.
+
 ## Documentation release 0.9: Sprint 2 Qwen vision audit
 
 Implemented strict context-bound AuditPlan validation, deterministic V06 audit/schema-repair rendering, bounded OpenAI-compatible multimodal transport, managed-local and external HTTPS Qwen deployment modes, private raw-response ownership and owned llama.cpp lifecycle.

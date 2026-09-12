@@ -1,0 +1,284 @@
+"""Bounded, burst-scoped concurrency for project-managed inference services."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable, Hashable, Sequence
+from concurrent.futures import Future, TimeoutError
+from dataclasses import dataclass
+from math import isfinite
+
+
+class ServiceBusyError(RuntimeError):
+    """Raised when bounded service admission cannot accept another request."""
+
+
+class ServiceDeadlineError(TimeoutError):
+    """Raised when a request expires before a result is available."""
+
+
+@dataclass(frozen=True, slots=True)
+class ConcurrencySnapshot:
+    """Non-sensitive scheduling evidence suitable for health and test reports."""
+
+    admitted: int
+    completed: int
+    rejected: int
+    active_batches: int
+    queue_depth: int
+    worker_count: int
+    max_active_batches: int
+    max_batch_size: int
+
+
+@dataclass(slots=True)
+class _Pending[InputT, OutputT, KeyT: Hashable]:
+    item: InputT
+    key: KeyT
+    admitted_at: float
+    deadline: float
+    future: Future[OutputT]
+
+
+type BatchProcessor[InputT, OutputT] = Callable[[tuple[InputT, ...]], Sequence[OutputT]]
+
+
+class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
+    """Coalesce compatible concurrent calls and release workers after each burst."""
+
+    def __init__(
+        self,
+        processor: BatchProcessor[InputT, OutputT],
+        *,
+        max_queue_size: int,
+        max_batch_size: int,
+        batch_window_seconds: float,
+        worker_count: int = 1,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        for value in (max_queue_size, max_batch_size, worker_count):
+            if type(value) is not int or value < 1:
+                raise ValueError("scheduler integer settings must be positive")
+        if max_batch_size > max_queue_size:
+            raise ValueError("batch size cannot exceed queue capacity")
+        if (
+            not isinstance(batch_window_seconds, (int, float))
+            or isinstance(batch_window_seconds, bool)
+            or not 0 <= batch_window_seconds <= 1
+        ):
+            raise ValueError("batch window must be between zero and one second")
+        self._processor = processor
+        self._max_queue_size = max_queue_size
+        self._max_batch_size = max_batch_size
+        self._batch_window_seconds = float(batch_window_seconds)
+        self._configured_workers = worker_count
+        self._clock = clock
+        self._condition = threading.Condition(threading.RLock())
+        self._pending: list[_Pending[InputT, OutputT, KeyT]] = []
+        self._workers: set[threading.Thread] = set()
+        self._closed = False
+        self._admitted = 0
+        self._completed = 0
+        self._rejected = 0
+        self._active_batches = 0
+        self._max_active_batches = 0
+        self._max_batch_size_seen = 0
+
+    def submit(self, item: InputT, *, key: KeyT, timeout_seconds: float) -> OutputT:
+        """Submit one request and block only that caller until completion or deadline."""
+
+        if (
+            not isinstance(timeout_seconds, (int, float))
+            or isinstance(timeout_seconds, bool)
+            or not isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("request timeout must be positive")
+        admitted_at = self._clock()
+        deadline = admitted_at + float(timeout_seconds)
+        future: Future[OutputT] = Future()
+        pending = _Pending(item, key, admitted_at, deadline, future)
+        with self._condition:
+            self._prune_workers_locked()
+            self._discard_unrunnable_locked(admitted_at)
+            if self._closed:
+                raise ServiceBusyError("service scheduler is closed")
+            if len(self._pending) >= self._max_queue_size:
+                self._rejected += 1
+                raise ServiceBusyError("service queue capacity is exhausted")
+            self._pending.append(pending)
+            self._admitted += 1
+            self._ensure_workers_locked()
+            self._condition.notify_all()
+        remaining = max(0.0, deadline - self._clock())
+        try:
+            return future.result(timeout=remaining)
+        except TimeoutError as error:
+            cancelled = future.cancel()
+            with self._condition:
+                if cancelled:
+                    self._discard_unrunnable_locked(self._clock())
+                self._condition.notify_all()
+            raise ServiceDeadlineError("service request exceeded its deadline") from error
+
+    def snapshot(self) -> ConcurrencySnapshot:
+        """Return current and high-water scheduling counters."""
+
+        with self._condition:
+            self._prune_workers_locked()
+            return ConcurrencySnapshot(
+                admitted=self._admitted,
+                completed=self._completed,
+                rejected=self._rejected,
+                active_batches=self._active_batches,
+                queue_depth=len(self._pending),
+                worker_count=len(self._workers),
+                max_active_batches=self._max_active_batches,
+                max_batch_size=self._max_batch_size_seen,
+            )
+
+    def wait_until_idle(self, timeout_seconds: float) -> bool:
+        """Wait for the queue, active batches and burst workers to reach zero."""
+
+        if (
+            not isinstance(timeout_seconds, (int, float))
+            or isinstance(timeout_seconds, bool)
+            or not isfinite(timeout_seconds)
+            or timeout_seconds < 0
+        ):
+            raise ValueError("idle wait timeout must be finite and non-negative")
+        deadline = self._clock() + timeout_seconds
+        with self._condition:
+            while self._pending or self._active_batches or self._workers:
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(timeout=remaining)
+                self._prune_workers_locked()
+            return True
+
+    def close(self, *, timeout_seconds: float = 5.0) -> None:
+        """Reject new work, cancel queued calls and join all owned workers."""
+
+        if (
+            not isinstance(timeout_seconds, (int, float))
+            or isinstance(timeout_seconds, bool)
+            or not isfinite(timeout_seconds)
+            or timeout_seconds < 0
+        ):
+            raise ValueError("close timeout must be finite and non-negative")
+        with self._condition:
+            self._closed = True
+            pending, self._pending = self._pending, []
+            for request in pending:
+                request.future.cancel()
+            workers = tuple(self._workers)
+            self._condition.notify_all()
+        deadline = self._clock() + timeout_seconds
+        for worker in workers:
+            worker.join(timeout=max(0.0, deadline - self._clock()))
+        with self._condition:
+            self._prune_workers_locked()
+            if self._workers:
+                raise RuntimeError("service workers did not stop before the deadline")
+
+    def _ensure_workers_locked(self) -> None:
+        missing = self._configured_workers - len(self._workers)
+        for index in range(missing):
+            worker = threading.Thread(
+                target=self._worker,
+                name=f"inference-batch-{index}",
+                daemon=False,
+            )
+            self._workers.add(worker)
+            worker.start()
+
+    def _prune_workers_locked(self) -> None:
+        self._workers = {worker for worker in self._workers if worker.is_alive()}
+
+    def _worker(self) -> None:
+        current = threading.current_thread()
+        try:
+            while True:
+                with self._condition:
+                    batch = self._take_batch_locked()
+                    if not batch:
+                        return
+                    self._active_batches += 1
+                    self._max_active_batches = max(
+                        self._max_active_batches,
+                        self._active_batches,
+                    )
+                    self._max_batch_size_seen = max(self._max_batch_size_seen, len(batch))
+                try:
+                    self._process_batch(batch)
+                finally:
+                    with self._condition:
+                        self._active_batches -= 1
+                        self._condition.notify_all()
+        finally:
+            with self._condition:
+                self._workers.discard(current)
+                if self._pending and not self._closed:
+                    self._ensure_workers_locked()
+                self._condition.notify_all()
+
+    def _take_batch_locked(self) -> list[_Pending[InputT, OutputT, KeyT]]:
+        while True:
+            now = self._clock()
+            self._discard_unrunnable_locked(now)
+            if self._closed or not self._pending:
+                return []
+            first = self._pending[0]
+            batch_deadline = min(
+                first.admitted_at + self._batch_window_seconds,
+                first.deadline,
+            )
+            if now < batch_deadline:
+                self._condition.wait(timeout=batch_deadline - now)
+                continue
+            selected: list[_Pending[InputT, OutputT, KeyT]] = []
+            remaining = []
+            for request in self._pending:
+                if request.key == first.key and len(selected) < self._max_batch_size:
+                    selected.append(request)
+                else:
+                    remaining.append(request)
+            self._pending = remaining
+            return selected
+
+    def _discard_unrunnable_locked(self, now: float) -> None:
+        """Drop cancelled or expired queued work while holding ``_condition``."""
+
+        retained: list[_Pending[InputT, OutputT, KeyT]] = []
+        for request in self._pending:
+            if request.future.cancelled():
+                continue
+            if request.deadline <= now:
+                request.future.set_exception(
+                    ServiceDeadlineError("service request expired before execution")
+                )
+                self._rejected += 1
+                continue
+            retained.append(request)
+        self._pending = retained
+
+    def _process_batch(self, batch: list[_Pending[InputT, OutputT, KeyT]]) -> None:
+        active = [request for request in batch if not request.future.cancelled()]
+        if not active:
+            return
+        try:
+            results = tuple(self._processor(tuple(request.item for request in active)))
+            if len(results) != len(active):
+                raise RuntimeError("batch processor returned the wrong result count")
+        except Exception as error:
+            for request in active:
+                if not request.future.done():
+                    request.future.set_exception(error)
+            return
+        for request, result in zip(active, results, strict=True):
+            if request.future.set_running_or_notify_cancel():
+                request.future.set_result(result)
+                with self._condition:
+                    self._completed += 1
