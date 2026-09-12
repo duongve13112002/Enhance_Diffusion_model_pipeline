@@ -25,6 +25,7 @@ This checklist maps the latest user requirements to active English documents and
 | Original prompt and generated image required; enhanced prompt optional | Architecture, upstream integration, wire contract and project snapshot; enhanced text cannot add mandatory requirements. |
 | Natural language, tags, JSON, XML and other caption forms | Architecture, upstream integration and N003 prompt envelope; preserve raw input and use safe non-executing parsers. |
 | VLM, embedding and editor as separate project-managed services | N004 and architecture; provider-neutral contracts, project-local service environments/artifacts and explicit GPU lifecycle. A service may run on another backend through the same explicit protocol. |
+| SDXL starts as a concurrent editor service without locking out Qwen Image Edit or FLUX.2 | Agent rules section 10, Sprint 4 plan and N008; orchestration depends on a versioned capability contract while backend-specific adapters own vendor/model arguments. |
 | Microservices are not localhost-only | Architecture, Qwen/config/upstream docs and external profile; managed-local is loopback, while external Qwen requires explicit HTTPS and an opaque credential without public fallback. |
 | Reference hierarchy/context requires deep research | N003/N004 and retrieval design; typed graph edges, applicability facets, provenance, rights, bindings and QA metrics. |
 | User-selectable `pixel_exact` preservation | Configuration, data model, N003/N004 and verification rules; unsupported strict behavior fails honestly without hidden compositing. |
@@ -38,5 +39,6 @@ This checklist maps the latest user requirements to active English documents and
 | Push code after completion | Agent rules section 11; confirmed authorized remote/branch, commit and actual push reporting. |
 | No Co-Authored-By commit trailers | Agent rules section 11; delivery checklist, without false identity or legal-notice removal. |
 | Other agents may review the work | Self-review and evidence obligations; no invented external-review claim. |
+| GPT-5.6 Luna subagent may simulate the VLM in full-flow evaluation | Agent rules section 10, Sprint 4 plan and N008; its artifacts are labeled replay/evaluation evidence and are not represented as a production API or service. |
 
 All rule sections are included in both [AGENTS.md](../AGENTS.md) and [CLAUDE.md](../CLAUDE.md), not merely referenced by one of them. Both files must stay synchronized as the project evolves.

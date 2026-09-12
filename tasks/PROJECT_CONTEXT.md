@@ -20,7 +20,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Qwen target: pinned Qwen3.5-2B `UD-Q2_K_XL` GGUF and same-revision F16 projector behind official llama.cpp b10883.
 - VLM, SAM, embedding and editor are separate provider-neutral service boundaries. Each may be project-managed or an explicitly configured compatible external deployment.
 - Every client-side and project-managed environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root. External infrastructure stays externally owned and is accessed only through the versioned protocol.
-- The local editor is not selected; it must be evaluated before a decision.
+- Sprint 4 local editor decision: SDXL Inpainting 0.1 is the initial backend, delivered as a concurrent provider-neutral managed/external service. Orchestration must allow future Qwen Image Edit and FLUX.2 adapters without contract changes.
 - Further sprint implementation starts only after an explicit user command.
 - The PM handles simple, bounded, low-risk work directly. Agent delegation is used only when specialization, independent QA or meaningful parallel execution justifies its context and usage cost.
 - Sprint 1, Foundation and Contracts, is implemented and CPU-tested.
@@ -49,6 +49,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 - Sprint 1, Sprint 2 and Sprint 3 are delivered. Sprint 3 contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency, transient compute-process isolation, Windows live gates and Windows/Ubuntu CI pass.
 - Sprint 4 is proposed as a deliberately broader dual-editor, verification and executable correction slice. It awaits four user decisions and is not approved for implementation yet; see N008 and the implementation plan.
+- The user expanded Sprint 4 to detailed C01-C14 full-flow evaluation and authorized one GPT-5.6 Luna Codex subagent to simulate VLM audit/verification when Qwen is ineffective. Luna artifacts are non-production reviewed/replay evidence, not a deployed service.
 - No model service or GPU allocation is currently running.
 
 ## Confirmed decisions and research direction
@@ -77,7 +78,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - The `facebook/sam3` repository remains manually gated for future clean-host acquisition; the user accepted access and the current exact snapshot is verified locally.
 - SAM's Windows BF16 profile fits the 8 GB development GPU in the tested matrix, but this bounded result does not establish production capacity or Linux/H200 performance.
 - External SAM HTTPS multipart/JSON transport is approved and contract-tested; no live remote endpoint has been called.
-- Sprint 4 open gates: exact local editor/checkpoint, permission for project-local acquisition and RTX testing, permission for up to three free-tier Gemini synthetic calls, and reviewed-plan versus stronger-planner scope.
+- Sprint 4 resolved gates: SDXL service baseline, project-local acquisition/RTX test and expanded Luna-assisted full-flow scope are approved. Remaining gates are the intended Gemini Flash Lite versus Flash model and a proposed six-call paid ceiling.
 
 ## Relevant files
 
@@ -100,11 +101,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current task
 
-Obtain the user's Sprint 4 decisions, then mark the selected scope approved before implementation. Do not repeat delivered Sprint 3 work.
+Resolve the two Gemini clarifications, then mark the expanded Sprint 4 scope approved before implementation. Do not repeat delivered Sprint 3 work.
 
 ## Handoff note
 
-- **Current status:** overall project `PLANNING`; Sprint 3 is `DONE`, and the broader Sprint 4 proposal awaits four decisions.
+- **Current status:** overall project `PLANNING`; Sprint 3 is `DONE`; expanded Sprint 4 awaits only Gemini model/call-cap clarification.
 - **What was already done:** Exact SAM artifact/dependencies, provider-neutral services, masks/support, cached parity, concurrent Qwen/SAM work, transient cleanup, cross-platform mypy and portable CI tests are verified and delivered.
-- **What the next agent must do:** Record the local-editor, acquisition/live, Gemini-call and plan-authority decisions; then approve or revise Sprint 4 before coding.
-- **What must not be repeated:** Do not reacquire Qwen/SAM models, inspect secrets, regenerate Sprint 3 fixtures, restore in-process heavy SAM residency or claim editor/end-to-end/Linux-H200 evidence.
+- **What the next agent must do:** Confirm Flash Lite versus Flash and the six-call ceiling, then verify exact SDK/model artifacts and begin only after the explicit implementation command implied by that confirmation.
+- **What must not be repeated:** Do not reacquire Qwen/SAM models, inspect secrets, regenerate Sprint 3 fixtures, expose Luna simulation as production, restore in-process heavy residency or claim editor/end-to-end/Linux-H200 evidence.

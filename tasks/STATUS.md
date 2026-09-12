@@ -23,6 +23,8 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Recorded four implementation gates: local editor selection, local acquisition/RTX authorization, bounded free-tier Gemini authorization and reviewed-plan versus stronger-planner scope.
 - Added usage-aware PM operation: small bounded low-risk work is handled directly; agents are reserved for materially useful specialization, independent QA or parallel execution.
 - Evidence: repository/code/contract inspection and current official-documentation research recorded in N008. No dependency install, model download, secret access, provider call, image edit, GPU run or implementation code change occurred.
+- User follow-up approved SDXL Inpainting 0.1 as a concurrent service baseline, future-proof editor adapters, project-local acquisition/RTX testing and an expanded C01-C14 full-flow matrix. A GPT-5.6 Luna Codex subagent may simulate the VLM when Qwen is ineffective; its artifacts must remain labeled non-production replay evidence.
+- Current official documentation confirms Flash Lite Image supports 1K editing at a lower listed price than Flash Image, and confirms GPT-5.6 Luna accepts image input. No provider/model call occurred. Gemini model wording and the proposed six-call ceiling remain open before implementation.
 
 ## 2026-09-11 discovery update
 

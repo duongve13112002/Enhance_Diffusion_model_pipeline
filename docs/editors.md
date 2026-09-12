@@ -6,6 +6,8 @@ Both providers implement the same application EditRequest concept, not identical
 
 Use the Google GenAI SDK and the currently verified image-editing endpoint. The v0.5 source register described Interactions and the example model ID `gemini-3.1-flash-image`; treat this as an inherited candidate to verify against the user's account, not a permanent default hardcoded in source. [S12][S13][S14] See [sources](sources.md).
 
+Sprint 4 research also identifies configurable `gemini-3.1-flash-lite-image`. Current official documentation says it supports image-plus-text editing and 1K output only, while Flash Image supports additional resolutions. Neither model documents a native hard-mask field. Current pricing lists no free API tier for either image model and lists Lite at a lower 1K output price; verify account availability and current pricing at execution time rather than embedding prices in code. The selected model and a hard call ceiling remain configuration/policy inputs. See [N008](note/N008-sprint4-editor-and-correction-planning.md).
+
 Label SOURCE clearly. Label each reference with identity/design/illustration role, target assignment and do-not-transfer fields. An optional REGION_GUIDE is a separate spatial hint, not an overlay painted into SOURCE and not content to render in the result.
 
 The inherited Gemini documentation describes semantic masking through instructions. An uploaded binary guide is not proof of native hard-mask enforcement. A/B test instruction-only and visual-guide modes. Strict pixel-exact requirements without compositing are unsupported unless actual capability evidence establishes otherwise.

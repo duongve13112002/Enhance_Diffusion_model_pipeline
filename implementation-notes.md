@@ -184,6 +184,14 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Unapproved gates:** The user must decide the local backend, local artifact/RTX authorization, permission for at most three free-tier Gemini synthetic calls and whether editing requires a reviewed plan or Sprint 4 must also add a stronger planner service. No dependencies, artifacts, secrets, cloud calls, GPU work or implementation code were used for this proposal.
 
+## 2026-09-12: Expanded Sprint 4 and Luna evaluation simulation
+
+**User decisions:** Approve SDXL Inpainting 0.1 as a concurrent service baseline, authorize controlled project-local model/dependency acquisition and bounded RTX 5070 testing, provide a paid Gemini key while limiting calls, and expand Sprint 4 to detailed full-flow testing. Local editor orchestration must remain backend-neutral so Qwen Image Edit and FLUX.2 adapters can be added later. The user clarified that GPT-5.6 Luna means a Codex subagent simulating the VLM during the flow, not an OpenAI API integration.
+
+**Evidence and interpretation:** Current official Google documentation shows `gemini-3.1-flash-lite-image` supports image editing at 1K only and lists a lower price than `gemini-3.1-flash-image`; neither image model has a free API tier. Official OpenAI documentation confirms GPT-5.6 Luna can accept image input, but that API fact does not turn a Codex subagent into a deployable project service. Current FLUX.2 documentation supports a backend-neutral future-adapter design. See [N008](docs/note/N008-sprint4-editor-and-correction-planning.md).
+
+**Decision:** Use one context-preserving Luna subagent only when fixture/candidate images exist. It emits validated, prompt/image-hash-bound AuditPlan or verification artifacts for the reviewed/replay boundary and is labeled `luna_agent_simulation`. Compare it with live Qwen on the same C01-C14 matrix. Do not spawn an agent per case and do not advertise a Luna production endpoint. The remaining pre-code gate is the contradictory Gemini wording plus approval of the proposed six-call ceiling. No implementation, model acquisition, secret access or provider call occurred.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

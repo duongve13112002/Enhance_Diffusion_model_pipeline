@@ -13,7 +13,7 @@
   "model_inference_scope": "bounded Qwen3.5-2B GGUF vision/audit/concurrency and SAM 3 segmentation/concurrency/lifecycle/parity gates on Windows/RTX 5070",
   "validation": {
     "markdown_files": 63,
-    "local_links_checked": 229,
+    "local_links_checked": 231,
     "json_files_parsed": 3,
     "json_examples_parsed": 6,
     "yaml_files_parsed": 5,
@@ -77,8 +77,8 @@
     },
     {
       "path": "AGENTS.md",
-      "bytes": 24040,
-      "sha256": "7da9e443d42c8a44801e66af9f6637e539546f84df792d8adc62cde929d0dc15"
+      "bytes": 24661,
+      "sha256": "e966929c0aa73f0c0c073022aa1237210b57b07ae54149451f4c2bac0c8818d6"
     },
     {
       "path": "CHANGELOG.md",
@@ -87,13 +87,13 @@
     },
     {
       "path": "CLAUDE.md",
-      "bytes": 24040,
-      "sha256": "7da9e443d42c8a44801e66af9f6637e539546f84df792d8adc62cde929d0dc15"
+      "bytes": 24661,
+      "sha256": "e966929c0aa73f0c0c073022aa1237210b57b07ae54149451f4c2bac0c8818d6"
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 6309,
-      "sha256": "a9d1217b6f85992b508ad3a786367afb8adb7d1056c423961faab59fedfae290"
+      "bytes": 6362,
+      "sha256": "f4b37c94acb4b97062ff6e56f16f9d505af535f3296af082adeeb36fa5c0ed1e"
     },
     {
       "path": "README.md",
@@ -177,8 +177,8 @@
     },
     {
       "path": "docs/editors.md",
-      "bytes": 4493,
-      "sha256": "bf4476f4037508ffe45bcd7035efaf6bd9fd97dfbf04d0f9f6cfb79707daabf3"
+      "bytes": 5118,
+      "sha256": "932d320fd529e5607c4e564adc3672e5d6a652991de669db4ec07c41ab298b6b"
     },
     {
       "path": "docs/errors-and-security.md",
@@ -242,8 +242,8 @@
     },
     {
       "path": "docs/note/N008-sprint4-editor-and-correction-planning.md",
-      "bytes": 8313,
-      "sha256": "14a6f2916d11a68f0e4f1384c034d92ed175eefabf13ec7d9e8505a0b6de7a6f"
+      "bytes": 12157,
+      "sha256": "f12cbbe0f026037a983d61c2b3902693f9a1d9b6046c8b156ba4667e825b9ade"
     },
     {
       "path": "docs/note/NOTE_TEMPLATE.md",
@@ -297,8 +297,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 30742,
-      "sha256": "b4dac47706bef6cd09700dd73806fc0fc095fa6369422f1805016d255bed6918"
+      "bytes": 32447,
+      "sha256": "ead8bb2d7b59102adc4262bd140afb8c331a27747f23463fcc10c11e51d6346f"
     },
     {
       "path": "models/README.md",
@@ -587,23 +587,23 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 64458,
-      "sha256": "8189cc98e4972e00b43717f922e86f86450faa1e05b387867a1b9da19aca8199"
+      "bytes": 68963,
+      "sha256": "8d44051718d2ae797866ec1828cf86ffee6ec45666294420243a088f92f10cf7"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 12361,
-      "sha256": "a51b1b4b8a26b53fe0403cda68f83f34cc2136fb741d6f4368b49384c26f7b2e"
+      "bytes": 12921,
+      "sha256": "8b0611831ab0b97dcc21682d5036535b0853e8351189ff8e4f98917fa69dd5f3"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 19591,
-      "sha256": "4393590589cdd4d0c14ac555396af83f9cd1bd31817c763e3ca40daf3d0e8d19"
+      "bytes": 20215,
+      "sha256": "88cb27e907261f2a68212a05d9b5d2498696cb9701e7842461a36e0e5cbd55e1"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
-      "bytes": 5806,
-      "sha256": "42d191658f21f2a5d2e9c6221915a8c7b502ed590cf41faae85e9f79d1296ca0"
+      "bytes": 6296,
+      "sha256": "580a82f26e64098987a9d00b730afad0f6f70028004d353d836f211d0565c4f0"
     },
     {
       "path": "tests/ACCEPTANCE.md",
