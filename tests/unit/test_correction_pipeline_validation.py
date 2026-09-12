@@ -15,6 +15,7 @@ from test_correction_pipeline import (
     no_op_plan_payload,
     pipeline_input,
     reviewed_plan,
+    technical_report,
 )
 
 from image_correction.correction_pipeline import (
@@ -36,7 +37,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import EditorResultStatus
-from image_correction.result_gate import FinalResultStatus
+from image_correction.result_gate import FinalResultDecision, FinalResultStatus
 from image_correction.verification_contracts import FrozenRequirement
 
 
@@ -300,3 +301,81 @@ def test_replay_hit_requires_exact_key() -> None:
     assert _replay_hit(record, another_job) is None
     assert _replay_hit(record, result.replay_key).replay_disposition is ReplayDisposition.HIT
     assert result.terminal_stage is PipelineStage.PLAN
+
+
+def test_pipeline_result_rejects_cross_candidate_and_unverified_final_decisions() -> None:
+    _, result = no_op_result()
+    candidate = editor_result()
+    mismatched_technical = technical_report().model_copy(update={"candidate_sha256": "f" * 64})
+    with pytest.raises(ValidationError, match="another candidate"):
+        CorrectionPipelineResult(
+            **{
+                **result_values(result),
+                "editor_result": candidate,
+                "technical_report": mismatched_technical,
+            }
+        )
+    decision = FinalResultDecision(
+        status=FinalResultStatus.FAILED,
+        reason_codes=("injected_failure",),
+        candidate_retained_sha256=None,
+        independent_visual_evidence=False,
+    )
+    with pytest.raises(ValidationError, match="requires technical evidence"):
+        CorrectionPipelineResult(**{**result_values(result), "final_decision": decision})
+
+
+def test_pipeline_maps_preflight_compile_and_editor_exceptions_without_leaking() -> None:
+    work = pipeline_input()
+
+    def raise_private(*_: object) -> object:
+        raise RuntimeError("private provider detail")
+
+    common = {
+        "technical_verifier": raise_private,
+        "visual_verifier": raise_private,
+    }
+    preflight = CorrectionPipeline(
+        editor=raise_private,  # type: ignore[arg-type]
+        capability_preflight=raise_private,  # type: ignore[arg-type]
+        **common,  # type: ignore[arg-type]
+    ).run(work)
+    assert preflight.reason_codes == ("capability_preflight_failed",)
+    assert preflight.terminal_stage is PipelineStage.PREFLIGHT
+
+    compile_failure = CorrectionPipeline(
+        editor=raise_private,  # type: ignore[arg-type]
+        compiler=raise_private,  # type: ignore[arg-type]
+        capability_preflight=lambda _: (),
+        **common,  # type: ignore[arg-type]
+    ).run(work)
+    assert compile_failure.reason_codes == ("instruction_compile_failed",)
+    assert compile_failure.terminal_stage is PipelineStage.COMPILE
+
+    editor_failure = CorrectionPipeline(
+        editor=raise_private,  # type: ignore[arg-type]
+        capability_preflight=lambda _: (),
+        **common,  # type: ignore[arg-type]
+    ).run(work)
+    assert editor_failure.reason_codes == ("editor_execution_failed",)
+    assert editor_failure.terminal_stage is PipelineStage.EDIT
+    assert "private" not in " ".join(editor_failure.reason_codes)
+
+    invalid_output = CorrectionPipeline(
+        editor=lambda *_: object(),  # type: ignore[arg-type,return-value]
+        capability_preflight=lambda _: (),
+        **common,  # type: ignore[arg-type]
+    ).run(work)
+    assert invalid_output.reason_codes == ("editor_result_invalid",)
+    assert invalid_output.terminal_stage is PipelineStage.EDIT
+
+    wrong_identity = editor_result(EditorResultStatus.FAILED).model_copy(
+        update={"request_id": "another-request"}
+    )
+    mismatched_output = CorrectionPipeline(
+        editor=lambda *_: wrong_identity,
+        capability_preflight=lambda _: (),
+        **common,  # type: ignore[arg-type]
+    ).run(work)
+    assert mismatched_output.reason_codes == ("editor_result_request_mismatch",)
+    assert mismatched_output.terminal_stage is PipelineStage.EDIT

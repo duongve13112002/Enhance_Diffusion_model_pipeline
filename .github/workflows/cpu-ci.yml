@@ -86,7 +86,7 @@ jobs:
           $env:TMP = $env:TEMP
           $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
-          & $python -m pytest -q --cov=image_correction --cov-report=term-missing
+          & $python -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=85
           exit $LASTEXITCODE
       - name: Compile Python sources
         shell: pwsh

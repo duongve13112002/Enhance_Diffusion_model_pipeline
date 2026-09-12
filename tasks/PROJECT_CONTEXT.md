@@ -58,6 +58,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - No model service or GPU allocation is currently running. Observed project board memory and owned heavy-process count returned to zero after every live run.
 - Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` is pushed. First Actions run `34705053989` passed install/lint/mypy on both operating systems, then exposed test-only clean-host assumptions. Local remediation removes ignored fixture dependence, gives the normal child fixture bounded cold-start slack and creates the correct platform virtualenv layout; 32 focused tests pass before rerun.
 - Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made the complete Ubuntu job green in run `34705507553`. Windows passed install/lint/mypy and 1,019 tests, with only an isolated import-safety subprocess timing out at its ten-second test bound. The local follow-up raises only that harness bound to 30 seconds; production deadlines remain unchanged.
+- Import-check commit `9381416ac20a7715b39837286b66913084bdef92` passed 1,020 Windows tests at 85.01% and 1,016 Ubuntu tests, but Ubuntu's report was 84.95%. The action appeared green because pytest-cov lacked an explicit CLI failure threshold. The local hotfix adds meaningful cross-candidate/final-decision/error/identity tests and explicit `--cov-fail-under=85`; a fresh enforced matrix must pass before `DONE`.
 
 ## Confirmed decisions and research direction
 
@@ -116,5 +117,5 @@ Deliver the reviewed Sprint 4 change set and observe fresh Windows/Ubuntu CI wit
 
 - **Current status:** overall project `READY TO RELEASE`; Sprint 3 is `DONE`; Sprint 4 implementation, authorized live checks, 85% coverage gate and independent review are complete.
 - **What was already done:** Provider-neutral dual editors, support composition, one-round pipeline/API, technical/visual gates, C01-C14 evaluation, SDXL live/concurrency/teardown, multi-GPU scheduler contracts and conservative Qwen/Luna/Gemini outcomes are recorded.
-- **What the next agent must do:** Commit and push the evidence-backed clean-CI fixture repairs, then observe the fresh Windows/Ubuntu matrix and reconcile final delivery state.
+- **What the next agent must do:** Commit and push explicit CI coverage enforcement plus its platform-neutral regression buffer, then require both Windows and Ubuntu to exceed 85% before reconciling final delivery state.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, repeat failed Gemini calls, tune Luna to hidden answers, expose Luna as production, restore in-process heavy residency or claim Linux/H200/physical multi-GPU evidence.
