@@ -16,6 +16,8 @@ The minimum two-call Gemini A/B live run reached the provider with 1.797 seconds
 
 Final CPU coverage, independent release review, Git delivery and Windows/Ubuntu CI status are recorded in [the Sprint 4 report](tests/SPRINT4_TEST_REPORT.md) and [handoff](HANDOFF_STATUS.md).
 
+Final release commit `afce027740763d68d9672816480311abcde92fbd` passed Actions run `34706328867` with an explicit `--cov-fail-under=85` gate. Windows passed 1,022 tests/one skip at 85.08%; Ubuntu passed 1,018 tests/five skips at 85.02%. Both jobs passed install, Flake8, Ruff, strict mypy, compileall and synchronized-rule checks with Node 24 actions.
+
 ## Documentation release 0.10: Sprint 3 SAM 3 segmentation
 
 Implemented strict SAM request/result contracts, original-canvas lossless masks, conservative instance selection and deterministic visible/host/placement/global/protected edit-support geometry. Added the real pinned Transformers `Sam3Model`/`Sam3Processor` adapter with text, positive/negative box and combined prompts, official postprocessing and configurable cached vision features.

@@ -258,6 +258,10 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Coverage-enforcement finding:** Import-check commit `9381416ac20a7715b39837286b66913084bdef92` made the action appear green: Windows passed 1,020 tests with one skip at 85.01%, while Ubuntu passed 1,016 with five platform skips but its coverage report was 84.95%. Pytest-cov did not convert the configured report threshold into a failing exit without the explicit command option. Treat the Ubuntu result as false-green. Add `--cov-fail-under=85` to the workflow and add platform-neutral regressions for cross-candidate technical evidence, final decisions without technical evidence, redacted preflight/compiler/editor failures, invalid editor outputs and response-identity mismatches. This adds meaningful coverage buffer without lowering the threshold or excluding source. The focused pipeline set passes 31 tests and reports 95% for `correction_pipeline.py`; fresh CI is the authoritative aggregate gate.
 
+## 2026-09-12: Sprint 4 final delivery
+
+**Delivery:** Coverage-enforcement commit `afce027740763d68d9672816480311abcde92fbd` was pushed normally to `origin/main`. Actions run `34706328867` passed all enforced Windows and Ubuntu steps. Windows passed 1,022 tests with one platform skip at 85.08%; Ubuntu passed 1,018 tests with five platform skips at 85.02%. Both jobs also passed dependency integrity, Flake8, Ruff, strict mypy, compileall and synchronized AGENTS/CLAUDE checks. Node 24 actions ran without the deprecated Node 20 warning. Sprint 4 moved to `DONE`; Linux/H200, physical multi-GPU, successful Gemini output, autonomous C01-C14 edit quality and embeddings remain separate future evidence or milestone work.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

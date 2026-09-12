@@ -331,7 +331,7 @@ These are proposals, not tested pins. User approval and installed/live evidence 
 
 ## Proposed Sprint 4: Dual Editors, Verification and Executable Correction Slice
 
-Status: `READY TO RELEASE`; approved on 2026-09-12. Implementation, authorized live checks, local acceptance and independent review are complete. Normal Git delivery and fresh Windows/Ubuntu CI remain. SDXL service/acquisition, the Luna-assisted C01-C14 evaluation, `gemini-3.1-flash-lite-image` as the default and a hard six-call Gemini ceiling are confirmed. Flash Image requires separate permission. No automatic Gemini edit retry is allowed.
+Status: `DONE`; approved and delivered on 2026-09-12. Implementation, authorized live checks, local acceptance, independent review, normal Git delivery and explicitly enforced Windows/Ubuntu CI are complete. Release commit `afce027740763d68d9672816480311abcde92fbd` passed Actions run `34706328867`. SDXL service/acquisition, the Luna-assisted C01-C14 evaluation, `gemini-3.1-flash-lite-image` as the default and a hard six-call Gemini ceiling are confirmed. Flash Image requires separate permission. No automatic Gemini edit retry is allowed.
 
 ### Sprint objective
 
@@ -472,9 +472,9 @@ Qwen receives every C01-C14 request first. Only cases still invalid, unanswered 
 
 ### Sprint 4 handoff contract
 
-- **Current status:** `READY TO RELEASE`; approved implementation, bounded live checks, CPU coverage and independent review are complete.
+- **Current status:** `DONE`; approved implementation, bounded live checks, CPU coverage, independent review, Git delivery and enforced Windows/Ubuntu CI are complete.
 - **What was already done:** The dual-editor contract/adapters, managed/external service, support/compiler, correction composition/API, technical/visual verification, replay/evaluation, concurrency and transient lifecycle are implemented. SDXL live and C01-C14 Qwen/Luna/Gemini evidence are recorded conservatively.
-- **What the next agent must do:** Complete the manifest/staging audit, push normally and observe the Windows/Ubuntu CI matrix; repair only evidence-backed failures.
+- **What the next agent must do:** Await an explicit user command and plan the next milestone from the authoritative project snapshot.
 - **What must not be repeated:** Do not rebuild Qwen/SAM, reacquire models, inspect secrets, repeat the failed Gemini calls, tune Luna to hidden answers, infer `pixel_exact`, expose Luna simulation as a runtime service or hide sequential/local capability limits.
 
 ## M0: Understand, inspect and prepare

@@ -1,6 +1,6 @@
 # Implementation Status
 
-At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are delivered. Sprint 4 dual-editor/verification/correction-slice implementation, authorized live checks, local acceptance and independent review are complete; the overall project is `READY TO RELEASE` before Git delivery and CI.
+At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and Sprint 4 Dual Editors and Executable Correction are delivered. The current milestone is `DONE`.
 
 | Milestone | Current status | Evidence required from implementation |
 |---|---|---|
@@ -10,7 +10,7 @@ At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 S
 | M3: SAM 3 Transformers | done | Contracts/runtime/services/concurrency/transient lifecycle, documentation, independent review, Windows live gates, Git delivery and Windows/Ubuntu CPU CI are complete. |
 | M4: Gemini and local editing | done_with_external_limit | Both real adapters are implemented; SDXL live passes and Gemini's two-call provider run failed without candidates and was not retried. |
 | M5: End-to-end multi-domain flow | done_with_quality_limit | Production composition/API and CPU edit path pass; real C01-C14 planner flow truthfully stops at no-op/review because no edit plan passed the semantic gate. |
-| M6: Acceptance and delivery | in_progress | Local acceptance and independent review pass; manifest, Git delivery and fresh Windows/Ubuntu CI remain. |
+| M6: Acceptance and delivery | done | Local acceptance, independent review, manifest/staging audit, Git delivery and explicitly enforced Windows/Ubuntu CI pass. |
 
 Documentation packaging status is reported separately in [HANDOFF_STATUS.md](../HANDOFF_STATUS.md). Do not change an implementation row to done because Markdown exists.
 
@@ -36,6 +36,7 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` was pushed normally. Actions run `34705053989` passed install/lint/mypy on Windows and Ubuntu, then exposed three test-fixture defects: ignored-image dependence, an inadequate one-second process cold-start allowance and a Windows-only fake virtualenv layout. The clean-fixture/cross-platform repairs pass 32 focused tests locally; a fresh matrix rerun is pending.
 - Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made every Ubuntu step green in run `34705507553`. Windows passed 1,019 tests but one isolated import-safety subprocess exceeded its test-only ten-second allowance under full load. That bounded harness allowance is now 30 seconds; production deadlines are unchanged and another matrix is pending.
 - Import-check commit `9381416ac20a7715b39837286b66913084bdef92` produced 1,020 Windows passes/one skip at 85.01% and 1,016 Ubuntu passes/five skips. Ubuntu reported 84.95%, revealing that pytest-cov did not enforce the configured report threshold without an explicit CLI option. CI now passes `--cov-fail-under=85`; two meaningful platform-neutral pipeline regression groups add coverage buffer instead of lowering or omitting the gate. Fresh enforced CI remains pending.
+- Coverage-enforcement commit `afce027740763d68d9672816480311abcde92fbd` was pushed normally. Actions run `34706328867` passed every step: Windows 1,022 tests/one skip at 85.08%, Ubuntu 1,018 tests/five skips at 85.02%, plus install, Flake8, Ruff, strict mypy, compileall and rule synchronization. Sprint 4 and M6 moved to `DONE`.
 
 ## 2026-09-11 discovery update
 

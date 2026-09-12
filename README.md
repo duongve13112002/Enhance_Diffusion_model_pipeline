@@ -2,7 +2,7 @@
 
 Documentation release **0.11 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-12**.
 
-This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit and Sprint 3 SAM 3 segmentation service, plus the active Sprint 4 editor/verification/correction slice. Sprint 4 adds one provider-neutral editor contract, real Gemini Flash Lite and SDXL Inpainting adapters, managed/external editor transport, reviewed-plan support assembly, technical and visual verification, result gating, a concurrent correction API, and bounded C01-C14 evaluation. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed. Semantic embedding/retrieval remains a later milestone.
+This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM 3 segmentation service and Sprint 4 editor/verification/correction slice. Sprint 4 adds one provider-neutral editor contract, real Gemini Flash Lite and SDXL Inpainting adapters, managed/external editor transport, reviewed-plan support assembly, technical and visual verification, result gating, a concurrent correction API, and bounded C01-C14 evaluation. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed. Semantic embedding/retrieval remains a later milestone.
 
 ## Start here
 
@@ -165,6 +165,8 @@ The correction slice now imports only context-validated, explicitly reviewed and
 Real Windows/RTX 5070 evidence qualifies the SDXL runtime and a two-request service micro-batch while proving transient child teardown. Qwen-first C01-C14 evaluation exposed the intended quality boundary: every case received a response, but no plan covered the full trusted semantic ledger. The Luna simulation produced valid V06 shapes, but no edit route passed the hidden semantic gate after one answer-key-blind self-review; simulation remains non-production replay evidence. A minimum two-call Gemini A/B run reached the provider concurrently but returned two bounded failures without candidates and was not retried. Linux/H200 and physical multi-GPU evidence remain separate gates.
 
 All offline/self-hosted GPU services must use every explicitly selected compatible GPU. Qwen supports replica-per-GPU throughput and validated llama.cpp sharding modes; SAM and SDXL dynamically dispatch across one worker per selected GPU and micro-batch within each worker. CPU tests simulate multi-device overlap, but do not certify physical multi-GPU inference.
+
+Release commit `afce027740763d68d9672816480311abcde92fbd` passed the explicitly enforced 85% coverage gate in Actions run `34706328867`: Windows passed 1,022 tests with one platform skip at 85.08%, and Ubuntu passed 1,018 tests with five platform skips at 85.02%. Both jobs also passed install, Flake8, Ruff, strict mypy, compileall and synchronized-rule checks.
 
 ### Previous release 0.10
 

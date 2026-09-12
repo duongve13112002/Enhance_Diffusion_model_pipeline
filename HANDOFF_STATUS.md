@@ -2,7 +2,7 @@
 
 Documentation release: 0.11 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
 
-Sprint 1 Foundation, Sprint 2 Qwen Vision Audit and Sprint 3 SAM 3 Segmentation are delivered. Sprint 4 Dual Editors and Executable Correction is locally accepted and independently reviewed; normal Git delivery and fresh Windows/Ubuntu CI are the remaining release steps. Linux/H200 and physical multi-GPU live validation remain separate evidence gates.
+Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and Sprint 4 Dual Editors and Executable Correction are delivered. Local acceptance, independent review and explicitly enforced Windows/Ubuntu CI pass. Linux/H200 and physical multi-GPU live validation remain separate evidence gates.
 
 ## Implemented Sprint 4 scope
 
@@ -31,7 +31,8 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 ## Known limits
 
 - First Sprint 4 Actions run `34705053989` exposed test-only clean-host assumptions. Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made every Ubuntu step green in rerun `34705507553`; Windows passed 1,019 tests but one isolated import-safety subprocess exceeded its ten-second test allowance under full load. Its finite test-only allowance is now 30 seconds; production deadlines are unchanged and another matrix is pending.
-- Import-check commit `9381416ac20a7715b39837286b66913084bdef92` passed 1,020 Windows tests at 85.01% and 1,016 Ubuntu tests, but Ubuntu reported only 84.95%. The job was false-green because the workflow did not pass pytest-cov an explicit threshold. The pending fix enforces `--cov-fail-under=85` and adds meaningful platform-neutral pipeline evidence/error tests for coverage buffer; no threshold or source omission is used.
+- Import-check commit `9381416ac20a7715b39837286b66913084bdef92` passed 1,020 Windows tests at 85.01% and 1,016 Ubuntu tests, but Ubuntu reported only 84.95%. The job was false-green because the workflow did not pass pytest-cov an explicit threshold. The subsequent fix enforces `--cov-fail-under=85` and adds meaningful platform-neutral pipeline evidence/error tests for coverage buffer; no threshold reduction or source omission is used.
+- Coverage-enforcement commit `afce027740763d68d9672816480311abcde92fbd` passed Actions run `34706328867`: Windows 1,022 tests/one skip at 85.08%, Ubuntu 1,018 tests/five skips at 85.02%, and all install/static/compile/rule-sync steps.
 - A post-format local full-suite repeat was blocked at collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; the formatting-only changes retained a focused 10-test pass. This host-policy event is separate from the earlier complete pass.
 - Linux/H200 local-editor, Qwen, SAM, lifecycle and performance live evidence is not run.
 - Physical multi-GPU inference is not run; current evidence covers validated topology rules and simulated dynamic scheduling only.
@@ -42,12 +43,12 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 
 ## Current state and handoff
 
-- State: overall project and Sprint 4 are `READY TO RELEASE`; Sprint 1-3 are `DONE`.
-- **Current status:** implementation, authorized live checks, local acceptance and independent review are complete.
+- State: Sprint 1-4 are `DONE`.
+- **Current status:** implementation, authorized live checks, local acceptance, independent review, Git delivery and enforced Windows/Ubuntu CI are complete.
 - **What was already done:** dual editors, concurrent managed/external service, multi-GPU topology contracts, support/compiler, correction composition/API, technical/visual gates, C01-C14 evaluation and truthful SDXL/Qwen/Luna/Gemini evidence.
-- **What the next agent must do:** regenerate and audit the release manifest, commit and push to `origin/main`, observe the Windows/Ubuntu Actions matrix and repair only evidence-backed failures.
+- **What the next agent must do:** await an explicit user command and plan the next milestone from the authoritative project snapshot.
 - **What must not be repeated:** do not reacquire models, inspect secrets, repeat failed Gemini calls, tune Luna to hidden answers, represent Luna as production, restore idle heavy residency or claim Linux/H200/physical multi-GPU/product-quality evidence.
 
 ## Git delivery
 
-Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962`, clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` and import-check commit `9381416ac20a7715b39837286b66913084bdef92` were pushed normally to `origin/main`. Runs [`34705053989`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705053989), [`34705507553`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705507553) and [`34705819900`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705819900) preserve the clean-fixture, timing and false-green coverage findings. The latest fully enforced green implementation baseline remains Sprint 3 until the next matrix passes.
+Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962`, clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c`, import-check commit `9381416ac20a7715b39837286b66913084bdef92` and final release commit `afce027740763d68d9672816480311abcde92fbd` were pushed normally to `origin/main`. Runs [`34705053989`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705053989), [`34705507553`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705507553), [`34705819900`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705819900) and final enforced run [`34706328867`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34706328867) preserve the complete remediation and delivery history.

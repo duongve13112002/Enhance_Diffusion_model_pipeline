@@ -1,6 +1,6 @@
 # Sprint 4 Test Report
 
-Date: 2026-09-12. Status: local acceptance and independent review passed; Git delivery and fresh CI pending. Evidence categories remain separate.
+Date: 2026-09-12. Status: delivered; local acceptance, independent review and enforced Windows/Ubuntu CI passed. Evidence categories remain separate.
 
 ## Scope
 
@@ -28,6 +28,7 @@ This report covers the Sprint 4 provider-neutral editor contract, Gemini Flash L
 - First Sprint 4 Actions run `34705053989` passed dependency installation, Flake8, Ruff and mypy on both operating systems, then exposed three clean-run fixture defects: strict-live evaluation tests depended on ignored development images, an editor child cold-start allowance was only one second, and a test virtualenv helper created only the Windows interpreter layout. Tests now generate exact synthetic PNG assets below their isolated project root, use a five-second normal child fixture while preserving the explicit 0.3-second hang deadline, and select the virtualenv executable layout by platform. The focused remediation set passes 32 tests; a fresh matrix rerun remains required.
 - Rerun `34705507553` passed every Ubuntu step with 1,016 tests and five platform skips. Windows passed install/lint/mypy and 1,019 tests with one platform skip, but one isolated import-safety subprocess exceeded its test-only ten-second allowance under full runner load. Its production assertion remained unexecuted rather than failed. The test retains a finite bound raised to 30 seconds; no service deadline or runtime timeout changed.
 - Run `34705819900` passed 1,020 Windows tests with one skip at 85.01% and passed 1,016 Ubuntu tests with five skips. Ubuntu reported 84.95%, but the workflow had not passed pytest-cov an explicit failure threshold, so that job was false-green despite the report. The workflow now enforces `--cov-fail-under=85`, and two platform-neutral pipeline regressions cover cross-candidate evidence, unverified final decisions, redacted stage exceptions, invalid editor outputs and response-identity mismatches. The focused pipeline set passes 31 tests with 95% module coverage; only a fresh enforced matrix can close the gate.
+- Enforced release run `34706328867` passed all Windows and Ubuntu steps. Windows: 1,022 passed, one platform skip and 85.08% coverage. Ubuntu: 1,018 passed, five platform skips and 85.02% coverage. Both values exceeded the explicit CLI threshold; install, Flake8, Ruff, strict mypy, compileall and byte-identical AGENTS/CLAUDE checks also passed.
 
 ## SDXL Windows GPU evidence
 
