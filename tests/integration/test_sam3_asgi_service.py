@@ -777,7 +777,7 @@ async def test_simultaneous_slow_upload_is_backpressured_and_slot_is_released() 
 
 @pytest.mark.asyncio
 async def test_stalled_upload_times_out_and_does_not_leak_admission() -> None:
-    service = _single_admission_service(FakeAdapter(), 0.05)
+    service = _single_admission_service(FakeAdapter(), 0.5)
     app = create_sam3_app(service)
     receive_calls = 0
     messages: list[dict[str, Any]] = []
@@ -798,7 +798,7 @@ async def test_stalled_upload_times_out_and_does_not_leak_admission() -> None:
             stalled_receive,
             send,
         ),
-        timeout=0.5,
+        timeout=1.0,
     )
     status = next(
         message["status"] for message in messages if message["type"] == "http.response.start"
@@ -810,7 +810,7 @@ async def test_stalled_upload_times_out_and_does_not_leak_admission() -> None:
     ) as client:
         recovered = await client.post("/v1/segment", files=multipart(request(10)))
     service.close()
-    assert recovered.status_code == 200
+    assert recovered.status_code == 200, recovered.text
 
 
 @pytest.mark.asyncio

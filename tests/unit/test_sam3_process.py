@@ -425,7 +425,7 @@ def test_windows_invalid_hidden_window_capability_fails_closed(
     if flag is None:
         monkeypatch.delattr(process_module.subprocess, "CREATE_NO_WINDOW", raising=False)
     else:
-        monkeypatch.setattr(process_module.subprocess, "CREATE_NO_WINDOW", flag)
+        monkeypatch.setattr(process_module.subprocess, "CREATE_NO_WINDOW", flag, raising=False)
     with pytest.raises(process_module.ProcessOwnershipError, match="hidden-child"):
         process_module._worker_creation_flags()
 

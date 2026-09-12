@@ -45,6 +45,13 @@ Date: 2026-09-12. State at this report: `READY TO RELEASE`; local Windows gates 
 - The remediation permits only a missing top-level `transformers` import in mypy; installed Transformers types continue to be checked. Windows-only APIs now use explicit capability lookup. A missing hidden-window flag fails closed on Windows, preserving the requirement that managed children remain hidden; Linux uses zero creation flags. Missing Windows last-error support reports a generic ownership-enumeration failure rather than guessing an error code.
 - Local post-fix evidence: focused SAM adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No live model or GPU evidence was rerun. The delivery owner must observe the matrix rerun before treating this as cross-platform CI proof.
 
+## CI test and NumPy remediation
+
+- Actions run `34690562687` passed mypy on both platforms, then exposed two test issues: Ubuntu could not add a synthetic Windows-only `CREATE_NO_WINDOW` attribute without `raising=False`; Windows occasionally exhausted a 0.05-second fixture deadline before the stalled-upload test's recovery request completed. The latter was timing slack in the test fixture, not a production deadline change.
+- The portability fixture now explicitly creates the synthetic attribute. The isolated stalled-upload service uses a 0.5-second finite deadline and a one-second outer bound, while its recovery assertion includes response detail. Twelve consecutive local stalled-upload invocations passed.
+- `requirements-dev.txt` now pins `numpy==2.5.3`, so the CPU adapter test environment can initialize Torch without the observed missing-NumPy warning. It is installed through normal PyPI after the workflow's dedicated Torch CPU index; the Sprint 2 foundation `requirements.lock` remains unchanged by this later CI-only test dependency.
+- Final local rerun: 572 passed, 2 expected platform skips, 85.48% branch-aware coverage in 25.07 seconds. Ruff check/format, Flake8, strict mypy, compileall and `pip check` passed. A new matrix run remains required to establish cross-platform CI and warning evidence.
+
 ## Windows/RTX 5070 live evidence
 
 ### Final process-isolated SAM smoke

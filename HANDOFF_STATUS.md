@@ -41,12 +41,12 @@ Full evidence: [Sprint 2 report](tests/SPRINT2_TEST_REPORT.md), [Sprint 3 report
 
 ## Current state and handoff
 
-- State: `READY TO RELEASE`; the implementation commit is pushed and the observed cross-platform mypy hotfix passes local review, tests and static gates.
-- **Current status:** Sprint 3 implementation is on `origin/main`; the first matrix run exposed only clean-environment typing gaps, and the bounded hotfix is ready to commit.
-- **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures, Windows live gates and cross-platform mypy remediation.
-- **What the next agent must do:** Commit/push the typing hotfix, observe both CI matrix jobs, then move the project to `DONE` or report an exact CI blocker.
+- State: `READY TO RELEASE`; the implementation and cross-platform typing commits are pushed, and the final test/NumPy remediation passes local review and gates.
+- **Current status:** The second matrix passed mypy on both operating systems, then exposed two test-only portability/timing issues. Their bounded remediation is ready to commit.
+- **What was already done:** Exact artifacts/dependencies, contracts, managed/external services, concurrency, masks/edit support, transient lifecycle, generated fixtures, Windows live gates, cross-platform mypy remediation and final CI-test stabilization.
+- **What the next agent must do:** Commit/push the test/NumPy remediation, observe both CI matrix jobs, then move the project to `DONE` or report an exact CI blocker.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, regenerate fixtures, restore in-process heavy SAM residency, weaken concurrency/teardown gates or claim Linux/H200/editor/end-to-end evidence.
 
 ## Git delivery
 
-Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally to `origin/main`. Actions run `34689874418` installed the CPU Torch profile and used the Node 24 action revisions without the prior warning, but both jobs stopped at strict mypy: both lacked the optional Transformers runtime, and Ubuntu additionally exposed Windows-only stub assumptions. The locally passing remediation is pending its own commit/push/rerun.
+Sprint 3 implementation commit `10952a4310d4c4971da66f6fe1e9d52598cecf6f` was pushed normally to `origin/main`. Actions run `34689874418` installed the CPU Torch profile and used the Node 24 action revisions without the prior warning, but both jobs stopped at strict mypy. Cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` was then pushed normally. Run `34690562687` passed mypy on Windows and Ubuntu, but Windows hit the timing-sensitive stalled-upload recovery fixture and Ubuntu hit a synthetic Windows-attribute monkeypatch error; the locally passing test/NumPy remediation awaits its own commit/push/rerun.

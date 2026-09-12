@@ -164,6 +164,14 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Evidence:** Focused adapter/process/ownership tests, strict mypy across 36 source modules, Ruff check/format and Flake8 passed. No model, GPU, credential, network or provider operation was used. The matrix rerun and final Git delivery state remain pending release-owner observation.
 
+## 2026-09-12: Sprint 3 CI test and NumPy remediation
+
+**Observed failure:** Cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` was pushed normally. Actions run `34690562687` passed mypy on both operating systems but failed tests. Ubuntu's `subprocess` module intentionally lacks the Windows-only hidden-window flag, making the regression fixture's ordinary monkeypatch assignment invalid. On Windows, the stalled-upload regression used a 0.05-second service deadline; its later valid recovery request returned 422 under full CI scheduling. Repeated isolation implicated inadequate fixture timing slack, but the status code alone is not proof of a production timeout. Both were test defects, not a reason to weaken runtime behavior.
+
+**Decision:** Use `raising=False` when the test creates a synthetic Windows-only subprocess attribute. Keep the test's endpoint timeout finite, but raise that isolated fixture's deadline to 0.5 seconds and retain an outer one-second bound; include the recovery response body in a failed assertion. Pin `numpy==2.5.3` in `requirements-dev.txt` so the Torch CPU adapter path initializes without its missing-NumPy warning. The workflow still installs Torch only from its dedicated CPU index, then installs development requirements through normal PyPI; no extra index is introduced. `requirements.lock` remains the separately documented Sprint 2 foundation snapshot.
+
+**Evidence:** The stalled-upload test passed 12 consecutive local invocations. The ASGI/process focused set passed, and the complete CPU suite passed 572 tests with 2 expected platform skips at 85.48% branch-aware coverage in 25.07 seconds. Ruff check/format, Flake8, strict mypy, compileall and `pip check` passed; local NumPy reports 2.5.3. No model, GPU, credential, network or provider operation was used. A fresh matrix remains required evidence for warning-free cross-platform CI.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.
