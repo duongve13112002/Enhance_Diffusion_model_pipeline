@@ -57,6 +57,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - The minimum two-call Gemini A/B attempt overlapped at the provider and closed both clients, but both calls returned bounded failures with no candidate. It was not retried and does not mint a capability.
 - No model service or GPU allocation is currently running. Observed project board memory and owned heavy-process count returned to zero after every live run.
 - Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` is pushed. First Actions run `34705053989` passed install/lint/mypy on both operating systems, then exposed test-only clean-host assumptions. Local remediation removes ignored fixture dependence, gives the normal child fixture bounded cold-start slack and creates the correct platform virtualenv layout; 32 focused tests pass before rerun.
+- Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made the complete Ubuntu job green in run `34705507553`. Windows passed install/lint/mypy and 1,019 tests, with only an isolated import-safety subprocess timing out at its ten-second test bound. The local follow-up raises only that harness bound to 30 seconds; production deadlines remain unchanged.
 
 ## Confirmed decisions and research direction
 

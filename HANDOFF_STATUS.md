@@ -30,7 +30,7 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 
 ## Known limits
 
-- First Sprint 4 Actions run `34705053989` passed install/lint/mypy on both operating systems, then failed test-only clean-host assumptions. Local fixes remove ignored development-image dependence, provide bounded normal child cold-start slack and create the correct platform virtualenv layout; the 32-test focused set passes and a fresh matrix is pending.
+- First Sprint 4 Actions run `34705053989` exposed test-only clean-host assumptions. Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made every Ubuntu step green in rerun `34705507553`; Windows passed 1,019 tests but one isolated import-safety subprocess exceeded its ten-second test allowance under full load. Its finite test-only allowance is now 30 seconds; production deadlines are unchanged and another matrix is pending.
 - A post-format local full-suite repeat was blocked at collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; the formatting-only changes retained a focused 10-test pass. This host-policy event is separate from the earlier complete pass.
 - Linux/H200 local-editor, Qwen, SAM, lifecycle and performance live evidence is not run.
 - Physical multi-GPU inference is not run; current evidence covers validated topology rules and simulated dynamic scheduling only.
@@ -49,4 +49,4 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 
 ## Git delivery
 
-Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` was pushed normally to `origin/main`. Its first Actions run [`34705053989`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705053989) passed install/lint/mypy on Windows and Ubuntu, then exposed the test-fixture defects recorded above. The local repair is awaiting commit, push and rerun. The latest fully green implementation baseline remains Sprint 3 commit `ce576bf9484c18397e85b8cda1055f7b6c371300`.
+Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` and clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` were pushed normally to `origin/main`. Run [`34705053989`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705053989) exposed the clean-fixture defects; rerun [`34705507553`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705507553) is fully green on Ubuntu and has the one bounded Windows harness timeout recorded above. The latest fully green implementation baseline remains Sprint 3 commit `ce576bf9484c18397e85b8cda1055f7b6c371300` until the next matrix passes.

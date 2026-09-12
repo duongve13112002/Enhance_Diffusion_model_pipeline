@@ -254,6 +254,8 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 
 **Decision and evidence:** Strict-live tests now generate one deterministic PNG and complete hash/header metadata for every source/reference asset below their isolated test project. The normal transient child fixture has five seconds for cold start while the explicit hang case retains its 0.3-second deadline. The fake virtualenv helper chooses `Scripts/python.exe` on Windows and `bin/python` elsewhere. The focused evaluation/process/platform set passes 32 tests locally; Ruff, format, Flake8 and strict mypy remain clean. A fresh Windows/Ubuntu matrix is required before release completion.
 
+**Second run:** Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made every Ubuntu step green in run `34705507553`: 1,016 tests passed, five platform skips retained coverage, and compile/rule-sync completed. Windows passed install/lint/mypy and 1,019 tests with one platform skip, but a separate subprocess used only ten seconds to import the lightweight SAM service and prove Torch/Transformers were absent; under the full runner load it timed out before its assertion. Raise only that finite test-harness allowance to 30 seconds. This does not change a production request, shutdown or kill deadline.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

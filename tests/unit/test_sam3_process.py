@@ -446,7 +446,7 @@ def test_fixed_production_command_binds_root_venv_and_no_user_metadata(project_r
         env=project_worker_environment(adapter.config),
         cwd=project_root,
         capture_output=True,
-        timeout=10,
+        timeout=30,
         check=False,
         creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
     )

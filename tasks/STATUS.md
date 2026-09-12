@@ -34,6 +34,7 @@ Each update must include status, date, changed files, actual evidence and blocke
 - Full functional tests pass: 1018 passed, 3 platform skips and 85.03% branch-aware coverage. The threshold remained 85 with no coverage omit rule. Ruff check/format, Flake8, strict mypy across 61 source modules, compileall and `pip check` pass.
 - Independent release review found no P0/P1 blocker after bounded concurrency, ownership, replay/provenance and verification repairs. The final formatting-only changes retained a focused 10-test pass. A subsequent full local repeat was blocked during collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; clean CPU CI remains the final cross-platform gate.
 - Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` was pushed normally. Actions run `34705053989` passed install/lint/mypy on Windows and Ubuntu, then exposed three test-fixture defects: ignored-image dependence, an inadequate one-second process cold-start allowance and a Windows-only fake virtualenv layout. The clean-fixture/cross-platform repairs pass 32 focused tests locally; a fresh matrix rerun is pending.
+- Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made every Ubuntu step green in run `34705507553`. Windows passed 1,019 tests but one isolated import-safety subprocess exceeded its test-only ten-second allowance under full load. That bounded harness allowance is now 30 seconds; production deadlines are unchanged and another matrix is pending.
 
 ## 2026-09-11 discovery update
 
