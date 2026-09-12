@@ -56,6 +56,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Qwen-first C01-C14 produced no full semantic-ledger pass. Luna v3/v4 each validated structurally, but only safe-stop C08 and C09 plans passed PM review; no edit plan was frozen. Production composition returned no-op/review without an editor call.
 - The minimum two-call Gemini A/B attempt overlapped at the provider and closed both clients, but both calls returned bounded failures with no candidate. It was not retried and does not mint a capability.
 - No model service or GPU allocation is currently running. Observed project board memory and owned heavy-process count returned to zero after every live run.
+- Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` is pushed. First Actions run `34705053989` passed install/lint/mypy on both operating systems, then exposed test-only clean-host assumptions. Local remediation removes ignored fixture dependence, gives the normal child fixture bounded cold-start slack and creates the correct platform virtualenv layout; 32 focused tests pass before rerun.
 
 ## Confirmed decisions and research direction
 
@@ -114,5 +115,5 @@ Deliver the reviewed Sprint 4 change set and observe fresh Windows/Ubuntu CI wit
 
 - **Current status:** overall project `READY TO RELEASE`; Sprint 3 is `DONE`; Sprint 4 implementation, authorized live checks, 85% coverage gate and independent review are complete.
 - **What was already done:** Provider-neutral dual editors, support composition, one-round pipeline/API, technical/visual gates, C01-C14 evaluation, SDXL live/concurrency/teardown, multi-GPU scheduler contracts and conservative Qwen/Luna/Gemini outcomes are recorded.
-- **What the next agent must do:** Regenerate and audit the release manifest, commit and push normally, then observe and repair Windows/Ubuntu CI if needed.
+- **What the next agent must do:** Commit and push the evidence-backed clean-CI fixture repairs, then observe the fresh Windows/Ubuntu matrix and reconcile final delivery state.
 - **What must not be repeated:** Do not reacquire models, inspect secrets, repeat failed Gemini calls, tune Luna to hidden answers, expose Luna as production, restore in-process heavy residency or claim Linux/H200/physical multi-GPU evidence.

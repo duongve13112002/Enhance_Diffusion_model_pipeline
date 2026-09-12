@@ -33,6 +33,7 @@ Each update must include status, date, changed files, actual evidence and blocke
 - All offline/self-hosted GPU services must use every explicitly selected compatible GPU. Qwen supports replicated or backend-sharded topology; SAM/editor configurations require one worker per selected GPU and enough admission to use them. CPU multi-worker tests do not certify physical multi-GPU inference.
 - Full functional tests pass: 1018 passed, 3 platform skips and 85.03% branch-aware coverage. The threshold remained 85 with no coverage omit rule. Ruff check/format, Flake8, strict mypy across 61 source modules, compileall and `pip check` pass.
 - Independent release review found no P0/P1 blocker after bounded concurrency, ownership, replay/provenance and verification repairs. The final formatting-only changes retained a focused 10-test pass. A subsequent full local repeat was blocked during collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; clean CPU CI remains the final cross-platform gate.
+- Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` was pushed normally. Actions run `34705053989` passed install/lint/mypy on Windows and Ubuntu, then exposed three test-fixture defects: ignored-image dependence, an inadequate one-second process cold-start allowance and a Windows-only fake virtualenv layout. The clean-fixture/cross-platform repairs pass 32 focused tests locally; a fresh matrix rerun is pending.
 
 ## 2026-09-11 discovery update
 

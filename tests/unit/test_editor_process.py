@@ -78,7 +78,7 @@ class FixtureProcess(EditorProcessAdapter):
                 max_frame_bytes=1_048_576,
                 max_output_bytes=100_000,
                 max_batch_size=2,
-                request_timeout_seconds=1.0,
+                request_timeout_seconds=5.0,
                 shutdown_seconds=0.1,
                 kill_seconds=0.5,
                 cpu_threads=1,

@@ -30,7 +30,7 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 
 ## Known limits
 
-- Fresh Windows/Ubuntu CPU CI for the Sprint 4 commit is pending.
+- First Sprint 4 Actions run `34705053989` passed install/lint/mypy on both operating systems, then failed test-only clean-host assumptions. Local fixes remove ignored development-image dependence, provide bounded normal child cold-start slack and create the correct platform virtualenv layout; the 32-test focused set passes and a fresh matrix is pending.
 - A post-format local full-suite repeat was blocked at collection by Windows Smart App Control rejecting the unchanged CUDA Torch DLL; the formatting-only changes retained a focused 10-test pass. This host-policy event is separate from the earlier complete pass.
 - Linux/H200 local-editor, Qwen, SAM, lifecycle and performance live evidence is not run.
 - Physical multi-GPU inference is not run; current evidence covers validated topology rules and simulated dynamic scheduling only.
@@ -49,4 +49,4 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 
 ## Git delivery
 
-Sprint 4 implementation is not yet committed or pushed at this checkpoint. The latest delivered planning baseline is `52129a6`; the latest green implementation baseline is Sprint 3 commit `ce576bf9484c18397e85b8cda1055f7b6c371300`. Actions run [`34691018333`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34691018333) passed the Windows and Ubuntu matrix with Node 24 actions.
+Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` was pushed normally to `origin/main`. Its first Actions run [`34705053989`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/34705053989) passed install/lint/mypy on Windows and Ubuntu, then exposed the test-fixture defects recorded above. The local repair is awaiting commit, push and rerun. The latest fully green implementation baseline remains Sprint 3 commit `ce576bf9484c18397e85b8cda1055f7b6c371300`.

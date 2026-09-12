@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import math
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -721,7 +722,9 @@ def test_platform_creation_flags_fail_closed_when_windows_flag_is_missing(
 
 
 def fake_project_venv(root: Path) -> Path:
-    executable = root / ".venv" / "Scripts" / "python.exe"
+    executable = (
+        root / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    )
     executable.parent.mkdir(parents=True, exist_ok=True)
     executable.write_bytes(b"test executable placeholder")
     (root / ".venv" / "pyvenv.cfg").write_text(

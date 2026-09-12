@@ -42,8 +42,8 @@
     "sam3_ingress_pixel_cap_enforced": true,
     "windows_sam_live_passed": true,
     "windows_qwen_concurrency_live_passed": true,
-    "windows_ubuntu_cpu_ci_status": "pending_sprint4_push",
-    "windows_ubuntu_cpu_ci_run": null,
+    "windows_ubuntu_cpu_ci_status": "failed_run_fix_pending",
+    "windows_ubuntu_cpu_ci_run": 34705053989,
     "delivered_sprint3_commit": "ce576bf9484c18397e85b8cda1055f7b6c371300",
     "linux_h200_live_status": "not_run",
     "editor_windows_locked_packages": 71,
@@ -56,7 +56,7 @@
     "c01_c14_autonomous_quality_status": "not_passed_safe_stop_only",
     "independent_release_review": "passed_no_p0_p1",
     "physical_multi_gpu_live_status": "not_run",
-    "delivered_sprint4_commit": null
+    "delivered_sprint4_commit": "2004ee0bf420d644435d2520202840fb35a31962"
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
   "ignored_artifact_policy": "Virtual environments, real secrets, caches, temporary files, wheels, models, runs and private data are excluded.",
@@ -103,8 +103,8 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 6446,
-      "sha256": "a396be0b95b255309cb5a82c2660f2dfe86dbaee4cb3825ee279e1b49486a310"
+      "bytes": 6838,
+      "sha256": "1e98a5dbfd3d5087c8cf94cfc0c7204ab1bebd5855fcac76311bf9d370f171f7"
     },
     {
       "path": "README.md",
@@ -323,8 +323,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 46252,
-      "sha256": "953d747d825407112d812a89649cf6bd82296ee8eab8bd5f01cda197affbf2fb"
+      "bytes": 47642,
+      "sha256": "5ff1d9d79db66ad9fc704afa044edb00059bc263ab562e284ce6ec032733e99a"
     },
     {
       "path": "models/README.md",
@@ -753,13 +753,13 @@
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 14698,
-      "sha256": "6d6c845177931e53f0172b55bfbc5e2ec414ef9ecc2d4ddf2de9b609eedec175"
+      "bytes": 15135,
+      "sha256": "a462b92ae630f723a4b4f49658f7686971868e088877a7c24b1cff055fe425b5"
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 22887,
-      "sha256": "3c497cf1082bbd091aee432c15e025c8796666fb1005a4d004e53fce49c9a1d4"
+      "bytes": 23327,
+      "sha256": "6ecb842ae2c6f753530f794f521a113cf9eb3c2f2316523ce7d4dcb0791e486b"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -793,8 +793,8 @@
     },
     {
       "path": "tests/SPRINT4_TEST_REPORT.md",
-      "bytes": 8221,
-      "sha256": "7bdc277defa8cdb93f8631299c1eae30e186436c4be6a544b81e3f1590ace399"
+      "bytes": 8909,
+      "sha256": "d9ddeaf3ad42318c597235b9e54280ab09027ac88aeccf1ba0ea9709462bf27b"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
@@ -904,7 +904,7 @@
     {
       "path": "tests/unit/test_editor_process.py",
       "bytes": 7445,
-      "sha256": "b429b2551bb4dd57b72f35b61588e1ab45af9b6039ac373f93e33a84982b6578"
+      "sha256": "f4e018a3b7a6677e0f0d303c7019c498d2a685faaea37ef6c912d45298d07198"
     },
     {
       "path": "tests/unit/test_editor_service.py",
@@ -933,8 +933,8 @@
     },
     {
       "path": "tests/unit/test_evaluation_cases.py",
-      "bytes": 10720,
-      "sha256": "ccf0c0676a3e99ec159a2053b3301a04b61e67cd591369611d4e8b7aaec7efd5"
+      "bytes": 12333,
+      "sha256": "c0ff9a0be394d81f96c0a9c7997f8c1b26852b667b6f5ff3b0cd8e80ec64766e"
     },
     {
       "path": "tests/unit/test_evaluation_replay.py",
@@ -1088,8 +1088,8 @@
     },
     {
       "path": "tests/unit/test_sprint4_failure_contracts.py",
-      "bytes": 43002,
-      "sha256": "fc6ad349890d9ac6d9b2c2b96f15ef790e15df9d2ad3638a0f942ac0fe3b65e9"
+      "bytes": 43072,
+      "sha256": "d5933c1e8f78257260ddd22d437e70e4f101924a1f26d1a66cf92c16f54d03f3"
     },
     {
       "path": "tests/unit/test_support_assembly.py",

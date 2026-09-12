@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 
 import pytest
 import yaml
+from PIL import Image
 from pydantic import ValidationError
 
 from image_correction.evaluation_cases import (
@@ -32,6 +35,46 @@ def write_manifest(project_tmp: Path, payload: object) -> Path:
 
 def suite_payload(project_root: Path) -> dict[str, object]:
     return production_suite(project_root).model_dump(mode="json")
+
+
+def write_strict_fixture_suite(
+    project_root: Path,
+    project_tmp: Path,
+) -> tuple[dict[str, object], Path, str]:
+    payload = suite_payload(project_root)
+    encoded = BytesIO()
+    Image.new("RGB", (2, 3), color=(23, 45, 67)).save(encoded, format="PNG")
+    image_bytes = encoded.getvalue()
+    digest = hashlib.sha256(image_bytes).hexdigest()
+    cases = payload["cases"]
+    assert isinstance(cases, list)
+    for case in cases:
+        assert isinstance(case, dict)
+        source = case["source"]
+        references = case["references"]
+        assert isinstance(source, dict) and isinstance(references, list)
+        assets = [source]
+        for reference in references:
+            assert isinstance(reference, dict)
+            asset = reference["asset"]
+            assert isinstance(asset, dict)
+            assets.append(asset)
+        for asset in assets:
+            asset_id = str(asset["asset_id"])
+            relative = f"outputs/sprint4/fixtures/{asset_id}.png"
+            asset.update(
+                {
+                    "path": relative,
+                    "sha256": digest,
+                    "width": 2,
+                    "height": 3,
+                    "media_type": "image/png",
+                }
+            )
+            destination = project_tmp / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(image_bytes)
+    return payload, write_manifest(project_tmp, payload), digest
 
 
 def test_manifest_contains_exact_ordered_c01_c14_and_all_prompt_formats(
@@ -88,13 +131,15 @@ def test_metadata_only_load_does_not_require_ignored_image_files(
         load_evaluation_suite(project_root, manifest, strict_live=True)
 
 
-def test_strict_live_load_verifies_all_actual_hashes_and_headers(project_root: Path) -> None:
-    suite = load_evaluation_suite(project_root, strict_live=True)
+def test_strict_live_load_verifies_all_actual_hashes_and_headers(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    _, manifest, digest = write_strict_fixture_suite(project_root, project_tmp)
+    suite = load_evaluation_suite(project_tmp, manifest, strict_live=True)
 
-    assert suite.case("C01").source.sha256 == (
-        "2e7b26579d24f2d636e89bfe0f4a529db12a7bed73abab5642ad18c433a8f8c3"
-    )
-    assert (suite.case("C01").source.width, suite.case("C01").source.height) == (1024, 1536)
+    assert suite.case("C01").source.sha256 == digest
+    assert (suite.case("C01").source.width, suite.case("C01").source.height) == (2, 3)
 
 
 @pytest.mark.parametrize("mutation", ["hash", "width", "media_type"])
@@ -103,7 +148,7 @@ def test_strict_live_rejects_hash_and_header_metadata_mismatch(
     project_tmp: Path,
     mutation: str,
 ) -> None:
-    payload = suite_payload(project_root)
+    payload, _, _ = write_strict_fixture_suite(project_root, project_tmp)
     source = payload["cases"][6]["source"]  # type: ignore[index]
     if mutation == "hash":
         source["sha256"] = "f" * 64
@@ -114,7 +159,7 @@ def test_strict_live_rejects_hash_and_header_metadata_mismatch(
     manifest = write_manifest(project_tmp, payload)
 
     with pytest.raises(ValueError, match=r"digest|dimensions|media type"):
-        load_evaluation_suite(project_root, manifest, strict_live=True)
+        load_evaluation_suite(project_tmp, manifest, strict_live=True)
 
 
 @pytest.mark.parametrize("mode", ["missing", "duplicate", "out_of_order"])
