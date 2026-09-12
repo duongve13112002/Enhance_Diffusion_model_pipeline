@@ -22,7 +22,7 @@ Stop Qwen before loading SAM on the shared 8 GB GPU. The tested SAM profile uses
 
 ## Gemini development profile
 
-Gemini editing remains cloud-gated and does not justify keeping local GPU services resident. The minimum two-call A/B run reached the provider concurrently but returned no image candidates and was not retried, so no Gemini capability was minted. If a later measured profile requires local Qwen at the same time, Qwen can move the projector or model layers to CPU, but that is an explicit fallback rather than silent adaptation.
+Gemini editing remains cloud-gated and does not justify keeping local GPU services resident. The minimum two-logical-call A/B run reached the provider concurrently but returned no image candidates. No further application call occurred, while N009 shows that SDK-internal retry attempts were not observed; no Gemini capability was minted. If a later measured profile requires local Qwen at the same time, Qwen can move the projector or model layers to CPU, but that is an explicit fallback rather than silent adaptation.
 
 ## Fully local development profile
 

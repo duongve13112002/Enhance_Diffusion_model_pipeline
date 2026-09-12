@@ -73,9 +73,9 @@ The successful run is `runs/sprint4-evaluation/qwen-live-20260912-02/`.
 ## Gemini evidence
 
 - Adapter and qualification harness: implemented and CPU-tested with fake transport only.
-- The harness accepts a reviewed 2–6-call subset, starts the first two calls concurrently, optionally binds an instruction-only/soft-guide A/B pair, records cumulative budget and never retries.
+- The harness accepts a reviewed 2–6-call subset, starts the first two calls concurrently, optionally binds an instruction-only/soft-guide A/B pair and records cumulative logical-call budget. It does not resubmit at the application layer. Later exact SDK inspection in N009 found that transport retry attempts were not instrumented and the configured value can translate to one internal retry.
 - The first attempt stopped before SDK-client creation because the Windows secret ACL inherited broad read principals; it used zero calls. The exact file ACL was restricted without inspecting its contents.
-- The second create-only run executed exactly two concurrent A/B calls. Provider intervals overlapped by 1.797 seconds and both clients closed, but both returned the bounded `gemini_request_failed` outcome with no candidate. No retry or third call occurred. This failed report does not mint Gemini concurrency or quality capability.
+- The second create-only run executed exactly two concurrent logical A/B calls. Provider intervals overlapped by 1.797 seconds and both clients closed, but both returned the bounded `gemini_request_failed` outcome with no candidate. No third application call occurred. N009 later established that the report did not capture SDK-internal HTTP attempts, so it cannot certify zero transport retries. This failed report does not mint Gemini concurrency or quality capability.
 
 ## Not run and limitations
 

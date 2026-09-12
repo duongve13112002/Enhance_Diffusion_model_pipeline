@@ -23,7 +23,7 @@ Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and
 - Exact 18-file SDXL snapshot revision `115134f363124c53c7d878647567d04daf26e41e` totals 6,941,218,469 bytes under the project root.
 - Windows/RTX 5070 SDXL evidence produced five raw candidates and a real two-request service micro-batch. Peak board allocation was 7,254 MiB of 8,151 MiB; transient children were reaped and board allocation returned to zero. Visible face changes prevent naturalness or `pixel_exact` certification.
 - Qwen processed all C01-C14 cases first. Nine plans were structurally valid, five failed, and none covered the complete trusted semantic ledger. Luna v3/v4 artifacts were structurally valid, but only C08 and C09 safe-stop plans passed hidden PM review; production composition returned no-op/review without an editor call.
-- The minimum two-call Gemini A/B run overlapped by 1.797 seconds and closed both clients, but both calls failed without candidates. It was not retried and does not mint provider capability or quality evidence.
+- The minimum two-call Gemini A/B run overlapped by 1.797 seconds and closed both clients, but both calls failed without candidates. The application made no further logical calls; N009 shows that provider status and SDK-internal retry attempts were not observed correctly. The run does not mint provider capability or quality evidence.
 - Every started model service, worker and GPU allocation was stopped after live work; no owned heavy process remains resident.
 
 Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and [N008](docs/note/N008-sprint4-editor-and-correction-planning.md). Earlier evidence remains in the Sprint 1-3 reports.
@@ -41,13 +41,17 @@ Full Sprint 4 evidence is in [the test report](tests/SPRINT4_TEST_REPORT.md) and
 - The correction API has no built-in authentication and must remain behind an authenticated internal gateway. Direct use of the immutable SDXL adapter core bypasses the service ingress pixel budget; production callers must use the guarded service boundary.
 - Generative candidates do not support a `pixel_exact` claim without separate exact evidence.
 
+## Sprint 5 planning checkpoint
+
+Sprint 5 planning is recorded in [N009](docs/note/N009-sprint5-recovery-planning.md), [N010](docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md) and the [implementation plan](tasks/IMPLEMENTATION_PLAN.md). Qwen remains the main VLM; the user approved five Gemini image-edit calls, at most three sparse Flash-Lite planner calls, the GGUF FLUX Q4_K_M plus Qwen3-4B Q5_K_M profile, FLUX.2 native-mask as the primary local backend and SDXL as an optional explicit service setting. Product decisions are complete. No Sprint 5 code, install, model download or provider call has occurred.
+
 ## Current state and handoff
 
-- State: Sprint 1-4 are `DONE`.
-- **Current status:** implementation, authorized live checks, local acceptance, independent review, Git delivery and enforced Windows/Ubuntu CI are complete.
-- **What was already done:** dual editors, concurrent managed/external service, multi-GPU topology contracts, support/compiler, correction composition/API, technical/visual gates, C01-C14 evaluation and truthful SDXL/Qwen/Luna/Gemini evidence.
-- **What the next agent must do:** await an explicit user command and plan the next milestone from the authoritative project snapshot.
-- **What must not be repeated:** do not reacquire models, inspect secrets, repeat failed Gemini calls, tune Luna to hidden answers, represent Luna as production, restore idle heavy residency or claim Linux/H200/physical multi-GPU/product-quality evidence.
+- State: Sprint 1-4 are `DONE`; Sprint 5 is `PLANNING`.
+- **Current status:** Sprint 4 implementation, authorized live checks, local acceptance, independent review, Git delivery and enforced Windows/Ubuntu CI are complete. Sprint 5 remains planning-only.
+- **What was already done:** Sprint 4 dual editors/concurrent services and correction evidence are delivered; Sprint 5 research and the approved Qwen/Gemini budgets, GGUF artifacts, FLUX native-mask primary direction and optional SDXL selector are recorded.
+- **What the next agent must do:** await an explicit Sprint 5 implementation command, then execute the recorded work packages.
+- **What must not be repeated:** do not reacquire existing models, inspect secrets, call Gemini, install/download WeeLLM/FLUX, treat upstream resource claims as local evidence, tune Luna to hidden answers, represent Luna as production, restore idle heavy residency or claim Linux/H200/physical multi-GPU/product-quality evidence.
 
 ## Git delivery
 

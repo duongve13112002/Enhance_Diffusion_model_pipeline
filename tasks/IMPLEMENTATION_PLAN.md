@@ -477,6 +477,131 @@ Qwen receives every C01-C14 request first. Only cases still invalid, unanswered 
 - **What the next agent must do:** Await an explicit user command and plan the next milestone from the authoritative project snapshot.
 - **What must not be repeated:** Do not rebuild Qwen/SAM, reacquire models, inspect secrets, repeat the failed Gemini calls, tune Luna to hidden answers, infer `pixel_exact`, expose Luna simulation as a runtime service or hide sequential/local capability limits.
 
+## Sprint 5: Trusted Requirement Ledger and Editor Quality Recovery
+
+Planning date: 2026-09-13. State: `PLANNING`. Product choices are confirmed; implementation remains unauthorized until a separate explicit user command. Research and diagnosis are recorded in [N009](../docs/note/N009-sprint5-recovery-planning.md) and [N010](../docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md).
+
+### Objective and outcome boundary
+
+Recover one real, quality-qualified correction path without weakening the existing fail-closed behavior. Sprint 5 fixes the Gemini Interactions exception/retry boundary, adds a trusted requirement-ledger service so Qwen observations cannot omit prompt obligations silently, retains Qwen3.5-2B as the main VLM with a sparse Gemini Flash-Lite fallback, implements the selected GGUF WeeLLM/FLUX.2 Klein native-mask path as the primary local editor, and retains SDXL as an optional configured backend. It then executes representative live flows through audit, support, editor, verification and result gating.
+
+Sprint 5 is successful only when at least one reviewed automatic edit reaches a retained candidate and passes the declared requirement/preservation checks with human-visible evidence. HTTP success, schema validity, a generated image or a safe no-op alone is insufficient. A provider-side Gemini failure remains a visible blocked live gate even if its status is now diagnosed correctly.
+
+### Confirmed starting evidence
+
+- Sprint 4 contracts, SAM support assembly, editor gateway, one-round composition, verification, concurrency and lifecycle are delivered and must be reused rather than rebuilt.
+- The paid Gemini key remains an opaque project-local secret. The user confirmed paid usage; no agent may inspect the file or infer account state from its contents.
+- Exact installed-source inspection found that Google GenAI 2.23.0 Interactions raises a NextGen compatibility `APIError` distinct from `google.genai.errors.APIError`. Current classification therefore loses provider status.
+- The same SDK bridge translates `HttpRetryOptions(attempts=1)` to `max_retries=1`; application-level call counts do not prove zero HTTP retries.
+- The Gemini request model accepts the existing text/image blocks, inline JPEG `1K` response format and minimal thinking offline. No payload-shape defect is currently evidenced.
+- SDXL live evidence proves runtime identity, native-mask polarity, batching and teardown, but the generic prompt, large rectangular mask and `strength=0.99` visibly changed identity and did not pass naturalness or `pixel_exact` preservation.
+- Qwen3.5-2B remains the preferred visual observer, but it did not reconstruct the complete mandatory requirement ledger for any C01-C14 case. Luna remains evaluation-only and cannot become a production service implicitly.
+- The user approved five logical Gemini image-edit qualification calls. Calls remain durable-budgeted, zero-automatic-retry and stop-on-first-diagnostic-failure; unused capacity is not a target to spend.
+- The user confirmed Qwen remains the main VLM. `gemini-3.1-flash-lite` may be an infrequent production fallback planner after the bounded Qwen sequence; Luna may simulate that role only for reviewed evaluation replay.
+- The user approved at most three logical Flash-Lite planner fallback calls in addition to the five image-edit calls. Both ceilings share one crash-safe provider accounting ledger, and each admitted case receives at most one planner fallback call.
+- The user selected the GGUF storage-first FLUX Q4_K_M plus Qwen3-4B Q5_K_M artifact profile and requires FLUX.2 native-mask editing as the primary local backend. SDXL remains an optional explicit service configuration.
+- WeeLLM revision `0a60b4d1335d4d79f11bc56d6c17d36be068dc5a` contains a real FLUX.2 layer-streaming path, but its 2 GB VRAM/61-second claim is upstream self-report without tests, CI or raw benchmark artifacts. Its ordinary FLUX.2 path has no native mask/strength contract and silently filters unsupported kwargs.
+
+### Work packages and agent assignment
+
+Role and model labels describe planned ownership after authorization. The PM performs short documentation/configuration and obvious bounded fixes directly. GPT-5.6 Sol is reserved for the hard SDK and semantic-boundary work; Terra handles bounded implementation/QA; no GPT-6 Astra task is planned.
+
+| Work package | Planned owner | Required output |
+|---|---|---|
+| S5-00 decision closure and exact evidence | PM | User decisions, cloud ceiling, model/provider boundaries, selected live cases and exact acceptance criteria recorded before code or provider calls. |
+| S5-01 Gemini Interactions repair | Developer/AI Engineer, GPT-5.6 Sol | Correct error-family handling, status-only redaction, actual zero-retry configuration, transport-attempt evidence and version-drift failure. |
+| S5-02 durable paid-call and live qualification | Developer + QA, GPT-5.6 Terra | Crash-safe run-scoped call ledger, one diagnostic-first sequence, optional concurrent A/B only after success, retained redacted evidence and closed clients. |
+| S5-03 trusted requirement-ledger and fallback service | BA/AI Engineer, GPT-5.6 Sol | Provider-neutral managed/external contract, provenance, multi-format requirement extraction, Qwen-first ordering, bounded Flash-Lite fallback and explicit incomplete/review behavior. |
+| S5-04 Qwen observation binding and reconciliation | AI Engineer/Developer, GPT-5.6 Sol | Qwen evaluates pre-existing requirement IDs, deterministic omission/disagreement checks and no edit authorization from incomplete evidence. |
+| S5-05 optional SDXL profile | AI Engineer, GPT-5.6 Terra | Keep the delivered native-mask backend selectable through service configuration, qualify tight SAM/host/placement masks and bounded strength profiles, and narrow failed capabilities. |
+| S5-05B WeeLLM/FLUX.2 native-mask backend | AI Engineer/Developer, GPT-5.6 Sol | Pinned project-local GGUF runtime, audited native-inpaint extension, strict mask/strength semantics, transient concurrent service workers and bounded 8 GB quality qualification. This is a required Sprint 5 workstream. |
+| S5-06 correction-flow integration | Developer, GPT-5.6 Terra | Requirement ledger through observation, support, selected editor, raw candidate, verification, final gate, replay and redacted API receipt. |
+| S5-07 adversarial and live QA | QA, GPT-5.6 Terra | Unit/contract/concurrency suite plus representative Windows GPU/cloud live matrix; separate functional, quality and resource evidence. |
+| S5-08 independent review and delivery | PM + independent QA, GPT-5.6 Sol only if risk warrants it | Diff/security review, synchronized documentation, manifests, Windows/Ubuntu CI, normal commit/push and truthful handoff. |
+
+Every delegated task must use the project handoff format and must not receive secret contents, full history or hidden evaluation answers.
+
+### Planned interfaces and affected modules
+
+- Repair `gemini_editor.py` and `gemini_smoke.py`; extend their tests to classify both installed Interactions and legacy public error families without importing or persisting sensitive provider data. A pinned SDK change must fail closed until the new error/retry behavior is inspected.
+- Replace in-memory-only paid qualification accounting with an atomic project-local run ledger. The ledger records logical reservations and observed transport attempts, survives a process restart, rejects duplicate idempotency keys and never stores prompt, image, credential or provider error text.
+- Add a versioned requirement-ledger contract/service boundary. Managed and external modes use the same bounded request/response protocol, accept concurrent work and expose truthful capacity. External mode uses explicit HTTPS and an opaque service credential; it never relies on shared filesystem paths.
+- Add deterministic parsers only for explicitly structured evidence they can preserve safely. Natural-language completeness uses Qwen first, with at most one bounded Qwen repair/re-evaluation. Only a response failure, schema/domain failure or incomplete trusted-ledger coverage may invoke an explicitly enabled `gemini-3.1-flash-lite` fallback once per admitted case. Otherwise return `needs_review`; rule-based guessing must not be labeled complete.
+- Implement Flash-Lite through the official async SDK behind the same provider-neutral planner contract. It accepts prompt plus image and returns schema-constrained text/JSON, never image output. The planner and image editor use distinct model roles but share one crash-safe Gemini project accounting ledger because quota is project-scoped.
+- Retain GPT-5.6 Luna as answer-key-blind evaluation simulation only. Luna artifacts are labeled, hash-bound, manually reviewed/frozen and replayed; they cannot appear in production provider discovery or authorize an editor directly.
+- Change the Qwen audit boundary so the trusted ledger defines the mandatory obligation set. Qwen supplies observations, geometry, evidence and edit proposals bound to those IDs. Missing, duplicate, contradictory or ungrounded bindings stop before editor selection.
+- Extend editor-service configuration with an explicit local backend selector. `flux2_klein_native_mask` is the Sprint 5 primary direction and `sdxl_inpainting` is optional. Selection is configuration-owned, never model-authored or a silent fallback; one service instance loads only its selected heavy backend.
+- Preserve SDXL strength and supported-operation validation for the optional backend. Use tight support masks and retain the exact raw candidate; do not paste references or source pixels into the output to manufacture preservation.
+- Add a `weellm_flux2_klein_native_mask` adapter behind the existing editor request/result/capability contract. Pin the inspected upstream revision and approved GGUF artifacts, prohibit runtime downloads and remote code, and reject every unsupported argument before compute.
+- Because the inspected WeeLLM wrapper does not expose native mask/strength, implement an audited project adapter/extension around the exact installed `Flux2KleinInpaintPipeline` capability or another source-verified equivalent. If native mask cannot be implemented without semantic loss or silent kwarg filtering, report the workstream blocked; do not relabel instruction-only editing as inpainting.
+- Run WeeLLM only in transient project-owned compute children with explicit device assignment. Do not share its mutable pipeline across simultaneous requests. A capacity-one runner may be used only for internal correctness qualification; the provider remains disabled/unsupported unless safe isolated-worker overlap or compatible batching proves non-sequential execution. Future multi-GPU mode dynamically assigns independent requests to one isolated worker per selected device.
+- Resolve the absent WeeLLM repository license text before vendoring, redistribution or release-ready status. Its metadata says MIT and FLUX.2 Klein 4B weights are Apache-2.0, but metadata is not a substitute for the missing upstream license file.
+- Reuse `correction_pipeline.py`, `correction_composition.py`, `support_assembly.py`, the editor service, technical/visual verification and result gate. Add only the new ledger/reconciliation stages and required provenance; do not rebuild delivered scheduling or process ownership.
+- Update configuration for planner deployment mode, HTTPS endpoint/credential, concurrency, deadlines and model identity. All managed caches, temporary files, models and outputs remain project-local; shared `.venv` remains the default unless a verified dependency conflict requires a separate service environment.
+
+### Sprint 5 control flow
+
+1. Validate the original prompt, optional non-authoritative enhanced prompt, generated image, policy and explicit references.
+2. Build a trusted requirement ledger from lossless structured parsing and the Qwen-first planner sequence. Preserve source spans. After one normal Qwen call and at most one bounded repair/re-evaluation, invoke Flash-Lite once only when its explicit fallback trigger and budget permit; otherwise return review when completeness is not established.
+3. Ask Qwen to observe the source and bind every observation/proposal to an existing ledger requirement. Qwen may not delete, merge or invent mandatory obligations. Preserve all failed Qwen evidence when a fallback is used.
+4. Reconcile ledger and visual evidence deterministically. Missing evidence, disagreement, ambiguity, negation/version uncertainty or unsupported precision stops at review.
+5. Return a verified no-op without starting SAM/editor work when every requirement is satisfied.
+6. Assemble tight existing/host/placement/global support through the delivered SAM boundary and validate protected regions.
+7. Discover capabilities and select the explicitly configured editor. FLUX.2 Klein native-mask is the primary local direction, SDXL Inpainting is optional through configuration, and Gemini is the bounded cloud semantic/reference editor. `pixel_exact`, unsupported references or unsupported global/relationship work stops before provider/GPU cost.
+8. Compile the frozen edit instruction, reserve the durable budget where Gemini is selected, and execute through concurrent managed/external service boundaries.
+9. Retain the unmodified raw candidate, run deterministic technical checks, then bounded visual verification against the complete ledger and assigned references.
+10. Apply mandatory-failure dominance, persist hash-bound evidence, and stop/reap every project-owned process and allocation after queue drain.
+
+### Test and evidence matrix
+
+- **Gemini CPU/transport:** correct status mapping for 400/401/403/404/408/409/422/429/5xx, connection, timeout and response-schema failures; no provider text retained; zero retry at the real bridge; exact logical/transport attempt accounting; crash/resume and concurrent budget exhaustion.
+- **Requirement ledger:** natural language, tags, JSON, XML and opaque captions; enhanced prompt cannot create obligations; negation, counts, identity, attributes, relations, events, global context and version/applicability; duplicate/omitted/conflicting requirements; prompt-injection-shaped content; external-service response spoofing.
+- **Planner fallback:** Qwen always first; one bounded repair maximum; Flash-Lite invoked only for the declared failure categories and at most once per admitted case; same-key project quota accounted centrally; invalid/safety/timeout/429 responses stop at review/failure; Luna artifacts rejected outside evaluation replay.
+- **Qwen reconciliation:** every mandatory ID addressed exactly once, image evidence bound to canonical geometry, missing observation becomes review, no schema repair changes semantics, and an incorrect Qwen route cannot override the trusted ledger.
+- **Local editor quality:** empty/full controls remain technical only; product cases use tight SAM-derived or reviewed placement support. Evaluate multiple bounded operation-specific strength profiles without retaining the model between jobs. Record inside/outside change, face/identity preservation, source canvas, naturalness and teardown separately.
+- **Gemini live, only after implementation authorization:** the first image-edit call is diagnostic and known-good. Stop immediately on failure. After success, spend no more than four remaining image-edit calls on a predeclared instruction/soft-guide concurrency and representative-quality matrix. Every logical and transport attempt is accounted for; there is no requirement to consume all five.
+- **WeeLLM/FLUX.2 native mask:** source-signature and forbidden-download tests precede the approved selective GGUF acquisition. Run empty/full/tight/soft masks, white-means-edit polarity, strength bounds, mismatched geometry, one/four references, protected-region leakage, source-canvas checks, RAM/VRAM/disk/latency capture, two-request non-sequential execution and full process/GPU teardown on the RTX 5070. A semantic or concurrency failure blocks the FLUX workstream rather than silently switching to SDXL.
+- **Configured local backend:** the same service contract runs separately with `flux2_klein_native_mask` and `sdxl_inpainting`; discovery reports the selected backend and exact capability. Invalid selectors, unavailable artifacts and attempts to keep both heavy backends resident fail before compute.
+- **Representative full flow:** at minimum one local attribute/host edit, one Gemini semantic/reference edit, one no-op, one ambiguity/version review and one strict `pixel_exact` unsupported case. Each starts from the required upstream prompt plus generated image and uses optional enhanced prompt/reference data only where declared.
+- **Concurrency and lifecycle:** concurrent planner/Qwen/SAM/editor requests, bounded queues, failure isolation, compatible micro-batching/dynamic device assignment and zero idle project-owned workers/RAM/VRAM. Physical multi-GPU remains separately not run on the one-GPU host.
+- **Release:** complete focused and full CPU suites, Ruff, Flake8, strict mypy, compileall, `pip check`, synchronized AGENTS/CLAUDE, manifest/link checks and enforced Windows/Ubuntu CI.
+
+### Acceptance criteria
+
+- Gemini errors return a specific bounded reason derived from status/category without exposing the provider body, key, prompt or image. The generic fallback remains only for genuinely unknown non-provider exceptions.
+- One logical Gemini call results in no more than one observed HTTP attempt. The durable ceiling cannot be reset by restart or exceeded by concurrent callers.
+- A user-approved Gemini live run either retains one real image candidate or stops with the exact safe status category. Gemini capability and quality remain unadvertised until a candidate passes the corresponding gates.
+- Qwen is attempted first for every unstructured planner case. Flash-Lite is sparse, explicitly triggered and fully audited; Luna remains non-production replay evidence. No fallback hides Qwen failure or expands the trusted ledger silently.
+- Every automatic edit is authorized by a complete trusted requirement ledger and Qwen evidence bound to every mandatory ID. Incomplete natural-language planning returns review rather than pretending Qwen completeness.
+- At least one real edit reaches the final result gate and passes its declared automated checks plus human-visible naturalness/preservation review. No-op/review evidence does not satisfy this criterion.
+- SDXL remains explicitly selectable and advertises only operations that pass its quality matrix. It is never selected silently after FLUX failure.
+- FLUX.2 native-mask capability requires the approved pinned GGUF runtime, exact white-means-edit and strength behavior, retained raw candidate, protected-region and naturalness evidence, non-sequential concurrent execution and complete teardown. Merely loading WeeLLM or producing an image is insufficient. If this gate fails, Sprint 5 is blocked or the user must explicitly revise scope.
+- All project services preserve concurrent request behavior, Windows/Linux contracts, managed/external deployment, project-local artifacts and stop-on-idle cleanup.
+- Documentation and status distinguish Sprint 5 functional completion from later full retrieval, C01-C14 quality and production-host certification.
+
+### Explicitly out of Sprint 5
+
+- A populated production reference corpus, semantic embedding/index service, curator UI and rights-management workflow; these remain Sprint 6 work.
+- Full autonomous acceptance of every C01-C14 case, unbounded repair loops or automatic model fallback.
+- Downloading or integrating the large Qwen Image Edit snapshot, acquiring complete multi-quantization GGUF repositories, silently falling back from FLUX to SDXL, or claiming `pixel_exact` from either generative backend.
+- Vendoring or redistributing WeeLLM before its missing repository license text is resolved. A source-verified project adapter and private qualification remain planning scope; release status must respect the license gate.
+- Linux/H200 live performance, physical multi-GPU certification, production load/SLA and public-facing authentication; these remain Sprint 7 certification work.
+- Claiming generative `pixel_exact` support without direct evidence or copying source pixels back to hide leakage.
+
+### Confirmed user decisions and start gate
+
+1. Confirmed: no more than three `gemini-3.1-flash-lite` planner fallback calls across Sprint 5, in addition to five Gemini image-edit calls, all recorded in one crash-safe provider ledger. Each admitted case receives at most one fallback call and no automatic retry.
+2. Confirmed: the initial FLUX profile uses the Q4_K_M transformer plus Qwen3-4B Q5_K_M text encoder, approximately 5.49 GB before the required VAE and small components. Only exact selected artifacts are acquired.
+3. Confirmed: FLUX.2 Klein native-mask is the primary local backend direction. SDXL Inpainting remains an optional backend selected explicitly in editor-service configuration.
+4. Start gate: the plan is complete, but no implementation, dependency installation, model acquisition, secret access, provider call or GPU execution is authorized until the user issues a separate implementation command.
+
+### Sprint 5 handoff contract
+
+- **Current status:** `PLANNING`; Qwen-first, Gemini ceilings, the GGUF artifact profile, FLUX native mask and optional SDXL configuration are confirmed. Only the explicit implementation command remains pending.
+- **What was already done:** Sprint 1-4 infrastructure is delivered; exact Gemini error-class/retry defects, Flash-Lite fallback boundary, Luna evaluation boundary, WeeLLM source behavior, artifact sizes and native-mask gap are identified.
+- **What the next agent must do:** Wait for the user's explicit implementation command, then execute the recorded work packages with focused tests and concise role handoffs.
+- **What must not be repeated:** Do not inspect secrets, redownload Qwen/SAM/SDXL, install/download FLUX early, use unpinned/global Hugging Face downloads, treat WeeLLM's README benchmark as local evidence, silently drop mask/strength, fall back to SDXL without explicit configuration, use Luna as a production service or claim flow completion from safe stopping alone.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.
