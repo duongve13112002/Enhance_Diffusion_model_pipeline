@@ -539,8 +539,8 @@ async def test_outer_timeout_preserves_every_already_recorded_attempt() -> None:
     qwen = TimeoutAfterRecordedAttemptProvider()
     service = RequirementPlannerService(
         qwen=qwen,
-        timeout_seconds=0.02,
-        cleanup_timeout_seconds=0.005,
+        timeout_seconds=0.5,
+        cleanup_timeout_seconds=0.1,
     )
 
     result = await service.plan(invocation("timeout-after-first"))

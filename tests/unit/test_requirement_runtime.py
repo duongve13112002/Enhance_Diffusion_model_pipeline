@@ -106,6 +106,7 @@ def test_non_default_planner_response_limit_reaches_runtime(project_tmp: Path) -
     runtime = requirement_audit_runtime_from_settings(
         _resolved(project_tmp, planner_response_bytes=257),
         qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
     )
 
     assert runtime.planner.max_response_bytes == 257
@@ -205,6 +206,7 @@ def test_fallback_construction_does_not_read_the_shared_gemini_credential(
     runtime = requirement_audit_runtime_from_settings(
         _resolved(project_tmp, fallback=True),
         qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
         secret_loader=cast(SecretLoader, loader),
     )
 
@@ -319,7 +321,11 @@ def test_runtime_rejects_disabled_planner_and_missing_fallback_credentials(
         ),
     )
     with pytest.raises(ValueError, match="requires configured editor credentials"):
-        requirement_audit_runtime_from_settings(no_gemini, qwen_client_context=_unused_qwen_context)
+        requirement_audit_runtime_from_settings(
+            no_gemini,
+            qwen_client_context=_unused_qwen_context,
+            qwen_planner_client_context=_unused_async_qwen_context,
+        )
 
 
 def test_external_qwen_context_constructs_client_only_when_entered(
