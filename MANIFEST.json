@@ -1,6 +1,6 @@
 {
   "kind": "project_release_manifest",
-  "documentation_release": "0.11",
+  "documentation_release": "0.14",
   "foundation_package_version": "0.1.0",
   "wire_schema_version": "0.5",
   "runtime_prompt_revision": "V06",
@@ -52,7 +52,7 @@
     "sdxl_artifact_bytes": 6941218469,
     "windows_sdxl_live_status": "passed_technical_not_quality",
     "windows_sdxl_service_concurrency_live_passed": true,
-    "gemini_live_status": "failed_two_calls_no_retry",
+    "gemini_live_status": "passed_transport_candidate_not_quality",
     "c01_c14_autonomous_quality_status": "not_passed_safe_stop_only",
     "independent_release_review": "passed_no_p0_p1_p2_runtime_findings",
     "physical_multi_gpu_live_status": "not_run",
@@ -68,7 +68,15 @@
     "ubuntu_coverage_percent": 85.02,
     "managed_resource_envelope_cpu_status": "passed_live_hardware_not_run",
     "openai_protocol_contract_status": "passed_live_provider_not_run",
-    "sprint5_windows_ubuntu_cpu_ci_status": "pending_delivery",
+    "sprint5_windows_ubuntu_cpu_ci_status": "passed_enforced",
+    "sprint5_windows_ubuntu_cpu_ci_run": 35444662362,
+    "delivered_sprint5_commit": "5209eca01cd37445749a5af9ead06272c53df60e",
+    "sprint5_windows_cpu_tests_passed": 1533,
+    "sprint5_windows_cpu_tests_skipped": 1,
+    "sprint5_windows_coverage_percent": 85.05,
+    "sprint5_ubuntu_cpu_tests_passed": 1529,
+    "sprint5_ubuntu_cpu_tests_skipped": 5,
+    "sprint5_ubuntu_coverage_percent": 85.02,
     "container_gpu_visibility_mapping_status": "unsupported_fail_closed"
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
@@ -106,8 +114,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 17467,
-      "sha256": "959b4318823a6e5b48ee409aa936ca84a390dcd1d45c490bcd504c788fc343d6"
+      "bytes": 17660,
+      "sha256": "906320560f50a1dd17a416eec3c634512ca738fffddf45f3c86c5987cb99518c"
     },
     {
       "path": "CLAUDE.md",
@@ -371,13 +379,13 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 10492,
-      "sha256": "87fbd10d592b14f91bcb596f14b72c9ef4668e3f1435326f3c5d5e8387d95a6d"
+      "bytes": 11015,
+      "sha256": "fe6404aaac22be5a72ea8598da5d0bc89cba095c9dea2235c870f24ab7452b6a"
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 74882,
-      "sha256": "bf0ad642a05ab5dcc693717a502464a3b14675eef5400e5711270e878da3f25f"
+      "bytes": 75174,
+      "sha256": "2a57d8db877bcbc7bd2bbde4a366813f6e700500c59a23a25b768e9b9a9238dc"
     },
     {
       "path": "models/README.md",
@@ -921,8 +929,8 @@
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 23393,
-      "sha256": "1abf46da051ca7310c1d4d58494e6e3967ef57eaba6246e14748ad5b00db4597"
+      "bytes": 23553,
+      "sha256": "a2aecf5f1202d2f14ea1b3e7770c48cc435baca2d8f69d34788a02793eb79293"
     },
     {
       "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
@@ -946,8 +954,8 @@
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 39533,
-      "sha256": "f9c91be9bbe26d97079af3588aeb478d528aa068b1d333197f71e9d7c6fb2118"
+      "bytes": 39720,
+      "sha256": "3f62736c4eea69028212bf0fcba7eb413e7f0ad2ee2b10578e6038a818b2317b"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -1011,8 +1019,8 @@
     },
     {
       "path": "tests/SPRINT5_TEST_REPORT.md",
-      "bytes": 9340,
-      "sha256": "1748a31045d9a03fc9e77cf9ed6b4fc1b53bea1521a4f2b788959670b9420917"
+      "bytes": 9415,
+      "sha256": "6d5aa7299ba55ec5af4948ad34b397981e349132c90b284d9e4ef0bf3be93503"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
