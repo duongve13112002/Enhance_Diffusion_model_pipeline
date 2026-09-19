@@ -1,6 +1,6 @@
 # Implementation Status
 
-At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and the bounded Sprint 4 editor/correction release are delivered. Sprint 5 implementation and bounded live qualification are active. The project state is `TESTING`; Gemini produced candidates, the corrected FLUX backend passed private native-mask/microbatch and independent service-request qualification, and the managed resource/OpenAI protocol expansion passed independent adversarial CPU review. Qwen audit quality, WeeLLM licensing and the reviewed end-to-end edit remain open gates.
+At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and the bounded Sprint 4 editor/correction release are delivered. Sprint 5 remains `TESTING` because the reviewed C06 attempt produced no candidate that passed both deterministic and human quality gates. Sprint 6 Production Knowledge and Retrieval is also `TESTING`: its contracts, immutable store, managed/external embedding boundaries, hybrid retrieval, frozen bundles, knowledge API, curator SPA and correction bindings are implemented, while the reviewed 300–800-record corpus, retrieval benchmark and live embedding certification remain open. WeeLLM/FLUX is explicitly development-only rather than a production or Sprint 6 release capability.
 
 | Milestone | Current status | Evidence required from implementation |
 |---|---|---|
@@ -15,6 +15,26 @@ At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segm
 | M8: Sprint 5 configuration audit | done | Runtime choices are traced through validated schema, explicit profiles and non-default override/failure tests. Queue wait, startup, provider work, retry/fallback suppression and cleanup now share the configured admitted deadline. Any new unclassified runtime literal reopens this gate. |
 | M9: Managed resource envelope and external OpenAI protocols | done_with_external_limit | S5-13/S5-14 are implemented, configuration-audited and CPU-reviewed. Option A fails below configured minima; external protocol adapters are bounded and concurrent. Physical probes and live remote providers remain `not_run`. |
 | M10: Independent adversarial QA | done_with_external_limit | S5-15 systematically explored every changed contract/state surface beyond developer examples. All reproduced P0-P2 findings were repaired; live provider/hardware/performance/quality claims remain separate. |
+| M11: Sprint 6 knowledge platform | testing | Versioned knowledge/store/API, rights/provenance, managed/external embedding core, hybrid retrieval, frozen bundles, curator SPA and correction bindings pass CPU/contract checks. The active reviewed corpus, quality benchmark and live managed/external embedding evidence remain release blockers. |
+
+## 2026-09-19 Sprint 6 implementation start
+
+- The user approved the complete Sprint 5 closure and Sprint 6 plan. Independent Sprint 6 work may proceed while the pre-registered C06 quality gate remains `TESTING`.
+- FLUX/WeeLLM is a private development backend only. Its license-file/preservation limits remain documented but do not block Sprint 6; future production diffusion, VLM and embedding deployments are expected to use compatible external services such as SGLang or vLLM-Omni.
+- Sprint 5 closure uses Qwen first, explicit SDXL first and at most one separately accounted Gemini image call if the SDXL candidate fails. `pixel_exact` remains unsupported and no threshold may be weakened after output review.
+- Sprint 6 targets 300-800 source-bound records across controlled Vietnamese-uniform and Hanoi-landmark domains, managed Qwen3-Embedding-0.6B plus external OpenAI-compatible embeddings, exact hybrid retrieval, immutable bundles, schema 0.6 compatibility and a React/TypeScript/Vite curator SPA.
+- Runtime work is blocked until its task brief copies the Sprint 6 Configuration impact. Every handoff requires the row-by-row audit and non-default/failure evidence.
+- Linux/H200, physical multi-GPU, public authentication, live external providers and production SLA remain Sprint 7 evidence gates.
+
+## 2026-09-19 Sprint 5 closure result and Sprint 6 test checkpoint
+
+- The pre-registered C06 run completed without weakening its gates. Qwen normal and repair outputs failed schema validation, and the final allowed Flash-Lite planner call returned a redacted provider failure. The planner ledger is now 3/3.
+- The configured SDXL candidate retained the 1536x1024 canvas but materially replaced the house, mountains and composition, so human semantic preservation failed. One separately authorized zero-retry Gemini image call produced a natural scene-preserving twilight candidate but changed the canvas to 1264x843, so deterministic verification failed. Both raw candidates remain unmodified under ignored run storage, every owned resource was released and Sprint 5 stays `TESTING`. Image-call usage is 4/5; the last allowance is not automatically spendable.
+- Sprint 6 now implements ten immutable knowledge record kinds, secure JSONL/asset-bundle validation, a project-local SQLite WAL store, rights/provenance/applicability gates, managed Qwen embedding artifacts/backend/scheduler, external OpenAI-compatible embedding transport, atomic FTS5/exact-cosine snapshots, frozen reference bundles, schema 0.6 evidence identities, a bounded `knowledge-v1` API, a loopback store-backed service command and the React curator SPA.
+- Public index/retrieval/bundle, asset-region and conflict mutations remain disabled in checked-in runtime configuration until their durable production composition and data gates are present; the API fails closed instead of returning success-shaped mocks. The store/review/audit curator surface is runnable now.
+- Frontend validation passes TypeScript, ESLint, 40 Vitest tests, production build and five Playwright workflows on system Chrome, including the mocked import-to-freeze path. These routes are deterministic browser contract evidence, not a live Python/API cross-stack qualification.
+- The final local Python gate passes 1,778 tests with seven expected Windows platform skips at 85.05% branch-aware coverage. Flake8, Ruff check/format, strict mypy across 94 source files, compileall, `pip check`, synchronized rules and `git diff --check` pass. Independent final review reports no remaining P0/P1/P2 after admission-scheduled embedding deadlines and blocking physical lifecycle ownership were verified.
+- No pilot record is marked production-active. The 300–800 source-bound corpus and Vietnamese/English retrieval benchmark cannot be truthfully completed without curator review and remain Sprint 6 release gates. No managed embedding checkpoint/GPU or external embedding endpoint was invoked during CPU implementation.
 
 ## 2026-09-19 continuation checkpoint
 

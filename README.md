@@ -1,12 +1,12 @@
 # Generative Image Correction: Agent Handoff Repository
 
-Documentation release **0.14 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-19**.
+Documentation release **0.15 (English)**. Foundation package **0.1.0**. Application wire schemas **0.5 and additive 0.6**. Runtime prompt revision **V06**. Updated **2026-09-19**.
 
-This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM 3 segmentation service and Sprint 4 editor/verification/correction slice. Sprint 5 implementation is in progress: it adds a Qwen-first trusted requirement ledger, sparse Gemini Flash-Lite planner fallback, crash-safe shared Gemini call accounting, a provider-neutral pre-editor gate, a GGUF WeeLLM/FLUX.2 native-mask private-evaluation path, fail-closed managed-editor RAM/VRAM admission, and bounded OpenAI Embeddings and Images Edit transports while retaining SDXL as an explicitly selected optional backend. Qwen, SAM, SDXL and FLUX accept configurable project-local artifact destinations and verify pinned identity before use; external services remain endpoint/protocol based. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed. The external embedding transport exists, while production corpus indexing and ranking remain a later milestone.
+This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM 3 segmentation service and Sprint 4 editor/verification/correction slice. Sprint 5 remains in quality testing after the pre-registered C06 closure produced no candidate that passed both automated and human review. Sprint 6 implements immutable knowledge/import/store contracts, managed and external embedding boundaries, exact hybrid retrieval, frozen reference bundles, schema 0.6 evidence binding, a bounded `knowledge-v1` curator API and a full React/TypeScript curator SPA. Its checked-in development service truthfully enables only the store/review/audit surface: the 300–800 record human-curated corpus, Vietnamese retrieval benchmark, production retrieval adapter and remaining durable region/conflict workflows are still release gates. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed.
 
 ## Start here
 
-Read [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) first; both contain the same complete working rules. Then inspect the actual target codebase, read the [design index](docs/README.md), [contracts](contracts/README.md), and [prompt registry](prompts/README.md), and prepare the detailed [implementation plan](tasks/IMPLEMENTATION_PLAN.md). Runtime tasks use the blocking [agent task template](tasks/AGENT_TASK_TEMPLATE.md) and must reconcile their settings against the current [configuration audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md).
+Read [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) first; both contain the same complete working rules. Then inspect the actual target codebase, read the [design index](docs/README.md), [contracts](contracts/README.md), and [prompt registry](prompts/README.md), and prepare the detailed [implementation plan](tasks/IMPLEMENTATION_PLAN.md). Runtime tasks use the blocking [agent task template](tasks/AGENT_TASK_TEMPLATE.md) and must reconcile their settings against the applicable [Sprint 5](tasks/SPRINT5_CONFIGURATION_AUDIT.md) or [Sprint 6](tasks/SPRINT6_CONFIGURATION_AUDIT.md) configuration audit.
 
 All repository-authored content is English. The agent's conversational replies follow the user's current chat language, as specified in AGENTS.md and CLAUDE.md. Original multilingual inputs remain valid application data.
 
@@ -70,6 +70,17 @@ image-correction-agent-repo/
     resource_envelope.py
     openai_embeddings.py
     openai_images_editor.py
+    knowledge_contracts.py
+    knowledge_import.py
+    knowledge_store.py
+    managed_embeddings.py
+    qwen_embedding_backend.py
+    knowledge_index.py
+    reference_retrieval.py
+    reference_bundles.py
+    reference_pipeline.py
+    knowledge_api.py
+    knowledge_server.py
     external_openai_services.py
     correction_pipeline.py
     correction_api.py
@@ -116,6 +127,7 @@ image-correction-agent-repo/
     external-sam3.example.yaml
     external-editor.example.yaml
     artifacts/
+  frontend/
   examples/
   tasks/
   tests/
@@ -154,13 +166,22 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | Mask generation and composition | [SAM 3](docs/sam3-transformers.md), [masking](docs/masking.md) |
 | VLM and editor adapters | [Qwen](docs/qwen-vlm.md), [editors](docs/editors.md) |
 | Configuration and model setup | [Configuration](configs/README.md), [model storage](docs/model-storage.md) |
+| Sprint 6 knowledge/retrieval/curator | [Knowledge platform](docs/knowledge-platform.md), [retrieval](docs/retrieval.md) |
 | Isolated dependencies | [Environment policy](docs/dependencies-and-environments.md) |
 | CPU/GPU execution | [Development resources](docs/dev-8gb.md), [GPU execution](docs/gpu-execution.md) |
 | Research and decisions | [Note index](docs/note/README.md), [implementation notes](implementation-notes.md) |
 | Acceptance and reporting | [Acceptance](tests/ACCEPTANCE.md), [CPU/GPU tests](tests/CPU_GPU_TEST_PLAN.md) |
-| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [configuration audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
+| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Sprint 5 audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md), [Sprint 6 audit](tasks/SPRINT6_CONFIGURATION_AUDIT.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
 
-## What changed in release 0.14
+## What changed in release 0.15
+
+Sprint 6 adds immutable typed knowledge, secure JSONL/asset-bundle import, a project-local SQLite WAL store, managed and external embedding boundaries, atomic FTS5/exact-cosine retrieval snapshots, deterministic applicability/provenance/rights gates and frozen editor/cloud/verifier reference bundles. Additive application schema 0.6 binds redacted prompt evidence and an optional bundle identity without changing schema 0.5 behavior.
+
+The new `knowledge-v1` curator API and loopback service expose only implemented capabilities, enforce bounded concurrency/deadlines/payloads, ETags and idempotency, and require an injected authorizer for trusted-gateway deployment. The React/TypeScript/Vite curator uses a same-origin public runtime document, project-local pnpm/cache/temp/browser/build paths and no browser secrets. See [the knowledge platform guide](docs/knowledge-platform.md) and [Sprint 6 test report](tests/SPRINT6_TEST_REPORT.md).
+
+Sprint 6 remains `TESTING`: no record is production-active until a curator approves it, and the 300–800-record pilot, retrieval metric thresholds and live managed/external embedding evidence remain open. Sprint 5 also remains `TESTING` because the C06 SDXL candidate failed semantic preservation and the more natural Gemini candidate failed the mandatory canvas contract.
+
+### Previous release 0.14
 
 Sprint 5 removes implicit editor and requirement-planner activation from `RuntimeSettings`: active planner, fallback, Gemini and managed/external editor profiles must declare their complete settings, and external editor identity is bound by reviewed request/response capabilities instead of an ignored local backend field. The blocking configuration gate requires every runtime task to record configuration impact, non-default override/failure evidence and retained-literal classification. The current audit is persisted in `tasks/SPRINT5_CONFIGURATION_AUDIT.md`.
 
@@ -198,12 +219,12 @@ The public application wire schema remains 0.5 and runtime prompt IDs remain V06
 
 Use Python 3.12 and the project `.venv`. Before creating/installing, set process `TEMP`, `TMP` and `PIP_CACHE_DIR` to `.tmp` and `.cache/pip` below the project root. Install `requirements-dev.txt`, then install the package with `.venv\Scripts\python.exe -m pip install --no-build-isolation -e .`; always invoke pip through the project interpreter. `requirements.lock` preserves the Sprint 2 foundation snapshot and intentionally does not absorb later CPU-CI-only pins such as NumPy. `requirements-sam3-windows-cu130.lock` records the tested extended Windows SAM runtime in the same compatible `.venv`. Ignored wheelhouses contain this machine's staged wheels and are not portable Linux evidence.
 
-Run the read-only checks with `.venv\Scripts\python.exe -m image_correction doctor --project-root . --config configs/dev.yaml`, verify already-present artifacts with the `qwen-bootstrap`, `sam3-bootstrap` and `editor-bootstrap` commands, then run `.venv\Scripts\python.exe -m pytest`. `sam3-live-smoke`, `qwen-concurrency-smoke`, `editor-live-smoke` and `python -m image_correction.sam3_parity` are explicit live gates whose image/output paths must remain below `runs/`. Gemini qualification is an application-injected reviewed request set rather than a generic CLI that could spend calls accidentally. Add `--download` only for an explicitly permitted acquisition and `--use-hf-token` only when authentication is actually required. Linux uses `.venv/bin/python` with `configs/linux-h200.yaml`. See [scripts](scripts/README.md) and the [dependency policy](docs/dependencies-and-environments.md).
+Run the read-only checks with `.venv\Scripts\python.exe -m image_correction doctor --project-root . --config configs/dev.yaml`, verify already-present artifacts with the `qwen-bootstrap`, `sam3-bootstrap` and `editor-bootstrap` commands, then run `.venv\Scripts\python.exe -m pytest`. The loopback store-backed curator can be started with `.venv\Scripts\python.exe -m image_correction knowledge-serve --project-root . --config configs/dev.yaml`; it loads no embedding/editor model and advertises unavailable Sprint 6 features as disabled. `sam3-live-smoke`, `qwen-concurrency-smoke`, `editor-live-smoke` and `python -m image_correction.sam3_parity` are explicit live gates whose image/output paths must remain below `runs/`. Gemini qualification is an application-injected reviewed request set rather than a generic CLI that could spend calls accidentally. Add `--download` only for an explicitly permitted acquisition and `--use-hf-token` only when authentication is actually required. Linux uses `.venv/bin/python` with `configs/linux-h200.yaml`. See [scripts](scripts/README.md) and the [dependency policy](docs/dependencies-and-environments.md).
 
 ## Remaining decisions
 
-Actual generator response details, embedding model, approved production reference data and rights, per-deployment edit permissions and production performance targets still need confirmation when they block a later operation. Linux/H200, a quality-accepted hosted Gemini correction and physical multi-GPU validation also remain outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM/SDXL/Gemini directions, provider-neutral service contracts or the requirement for both editor backends.
+Actual generator response details, approved production reference records/rights, per-deployment edit permissions and production performance targets still need confirmation when they block a later operation. The managed embedding candidate is pinned, but its real Vietnamese quality benchmark remains open. Linux/H200, a quality-accepted hosted Gemini correction and physical multi-GPU validation also remain outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM/SDXL/Gemini directions, provider-neutral service contracts or the requirement for both editor backends.
 
 ## Evidence boundaries
 
-Release 0.14 retains the delivered CPU foundation, bounded Windows/RTX 5070 Qwen and SAM gates, and the SDXL runtime/micro-batch/lifecycle evidence. Sprint 5 adds successful bounded Gemini image-edit evidence, a corrected private FLUX native-mask/backend and independent service-request micro-batch run, negative Qwen end-to-end evidence, fail-closed semantic atomization, bounded planner work/cleanup deadlines, fail-closed managed RAM/VRAM admission and concurrent OpenAI Embeddings/Images Edit contracts. The local suite passes 1,530 tests with four platform skips at 85.09% branch-aware coverage. A reviewed accepted end-to-end edit, complex-domain Qwen accuracy, live external provider compatibility, Linux/H200 behavior, physical multi-GPU execution and production throughput remain unvalidated. See the [Sprint 5 test report](tests/SPRINT5_TEST_REPORT.md), [N009](docs/note/N009-sprint5-recovery-planning.md), [N010](docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md), [N011](docs/note/N011-multi-format-editor-model-loading.md), [N012](docs/note/N012-resource-envelope-and-openai-compatible-services.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
+Release 0.15 retains the delivered CPU foundation and bounded Windows/RTX 5070 Qwen, SAM, SDXL and private-FLUX evidence while adding CPU/browser-verified Sprint 6 contracts. These results do not certify a reviewed corpus, Vietnamese embedding/retrieval quality, a real managed embedding checkpoint, a live external provider, Linux/H200, physical multi-GPU execution or production load/SLA. See the [Sprint 5 report](tests/SPRINT5_TEST_REPORT.md), [Sprint 6 report](tests/SPRINT6_TEST_REPORT.md), [knowledge platform guide](docs/knowledge-platform.md), [N014](docs/note/N014-sprint6-knowledge-and-embedding-sources.md), [N015](docs/note/N015-qwen3-embedding-managed-backend.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).

@@ -18,7 +18,11 @@ from google.genai import types
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
-from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
+from image_correction.requirement_ledger import (
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+    RequirementPlannerPayload,
+)
 from image_correction.requirement_planner import (
     MAX_PLANNER_RESPONSE_BYTES,
     PlannerDeploymentMode,
@@ -152,9 +156,16 @@ class GeminiFlashLitePlannerProvider:
                     config=types.GenerateContentConfig(
                         system_instruction=prompt.system_text,
                         response_mime_type="application/json",
-                        response_json_schema=prompt.response_schema,
+                        # The pinned SDK normalizes Pydantic literals, nullable fields and
+                        # local references into the provider's supported Schema dialect.
+                        # Passing model_json_schema() through response_json_schema leaves
+                        # JSON Schema keywords unconverted and the provider may reject it.
+                        response_schema=RequirementPlannerPayload,
                         candidate_count=1,
                         temperature=0.0,
+                        automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                            disable=True
+                        ),
                         http_options=http_options,
                     ),
                 ),

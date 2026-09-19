@@ -1,12 +1,14 @@
 # Project Context Snapshot
 
-Updated: 2026-09-19. Owner: project PM. Project state: `TESTING` Sprint 5.
+Updated: 2026-09-19. Owner: project PM. Project state: Sprint 5 `TESTING`; Sprint 6 `TESTING`.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
 ## Current objective
 
 Build a production correction stage after an existing prompt-enhancement and image-generation service. The correction stage audits the generated image against the original request, resolves applicable references, plans minimal changes, edits through Gemini or a validated local backend and verifies correctness, naturalness and preservation.
+
+The active Sprint 6 objective is a production-oriented knowledge/reference platform: immutable source/provenance/rights records, managed and external embedding service modes, requirement-level hybrid retrieval, frozen reference bundles, a versioned knowledge API, a React curator SPA and a controlled 300-800-record pilot across Vietnamese-uniform and Hanoi-landmark domains.
 
 ## Confirmed context
 
@@ -56,6 +58,13 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current work state
 
+- Sprint 6 component implementation is integrated and has moved from `IMPLEMENTING` to `TESTING`. Immutable knowledge/store/import, managed and external embedding boundaries, hybrid retrieval/index projection, frozen bundles, schema 0.6 binding, `knowledge-v1`, the store-backed curator service and the React curator SPA are present. Public index/retrieval/bundle, asset-region and conflict mutation flags remain disabled until their durable adapters and data gates are satisfied.
+- The managed embedding backend verifies the exact Qwen3-Embedding-0.6B snapshot, separates query/document instruction semantics, uses last-token pooling plus Matryoshka truncation/L2 normalization and runs behind lazy per-device workers with bounded micro-batching and unload-on-idle. CPU doubles do not certify the real checkpoint, GPU memory or Vietnamese retrieval quality.
+- The knowledge index reads one immutable store snapshot, admits only active and curator-approved records with explicit indexing rights, constructs complete source/provenance/applicability/transfer joins, embeds corpus text in document mode and atomically activates an FTS5/exact-cosine snapshot. Similarity never overrides deterministic conflicts.
+- The checked-in curator runtime exposes store, record/version, rights/review, graph, import and append-only audit workflows. Retrieval/bundle routes require an injected production service and return fail-closed unavailable results when absent. The SPA consumes only a same-origin public config and never accepts a browser secret or build-time API endpoint.
+- C06 closure is complete as negative evidence. SDXL preserved canvas but failed semantic/naturalness preservation; Gemini preserved the scene more naturally but failed the required canvas. Qwen plus repair failed schema and the final planner fallback failed provider transport. Planner usage is 3/3 and image-edit usage is 4/5; every model/client/process/GPU allocation was released. Sprint 5 remains `TESTING`.
+- The 300–800-record pilot has not been fabricated. No record is production-active, and the retrieval benchmark, managed embedding GPU live evidence and external endpoint live evidence remain open Sprint 6 gates.
+- Final local Sprint 6 verification passes 1,778 Python tests/seven platform skips at 85.05% coverage, repository static/type/package checks, 40 Vitest tests, the production frontend build and five mocked-route Playwright workflows. Independent final review found no remaining P0/P1/P2 after prompt embedding deadlines and physical worker ownership were repaired. GitHub delivery/dual-platform CI observation is the active bounded task.
 - Sprint 5 core implementation is in `TESTING`. The FLUX backend defect is corrected; private native-mask/microbatch and independent service-request evidence pass; multi-format package preflight and the configuration audit are complete. The reviewed real end-to-end acceptance criterion remains active.
 - Independent review closed the S5-11 semantic-atomization, S5-12 Qwen deadline/cancellation, S5-13 resource-envelope and S5-14 external-protocol findings. Systematic S5-15 adversarial QA found no remaining P0-P2 runtime defect in the reviewed CPU surface.
 - Exact Google GenAI 2.23.0 inspection found that the Interactions NextGen `APIError` is not the public `google.genai.errors.APIError` caught by the adapter. The historical status was lost to the generic handler. The installed retry bridge also maps `attempts=1` to one retry, so prior zero-retry evidence is insufficient. No cloud request or secret inspection occurred during this diagnosis.
@@ -96,8 +105,8 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 - Linux/H200 llama.cpp source build and live inference are not yet run; the current Windows result cannot certify them.
 - Qwen extended quality failed the production planner gate: the 2-bit model omitted negation/missing-object obligations, collapsed multi-obligation prompts and looped to truncation. A trusted requirement-ledger stage or higher-quantization evaluation requires user decision; no silent substitution is allowed.
-- Embedding model remains unselected. The local editor checkpoint/runtime is selected and technically qualified, while product-quality thresholds remain open.
-- Authoritative reference corpus, rights policy, curator workflow and labelled evaluation set do not exist yet.
+- The managed embedding candidate is pinned to `Qwen/Qwen3-Embedding-0.6B@97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`; its real checkpoint/GPU execution and Vietnamese quality threshold remain unqualified.
+- The knowledge contracts, curator workflow and rights/provenance enforcement exist. The authoritative reviewed corpus and labelled retrieval evaluation set do not yet exist.
 - Strict `pixel_exact` may be unsupported by generative editor candidates.
 - Production concurrency/performance on one H200 still requires target-host measurements; the Windows 8 GB profile is measured.
 - Resolved Sprint 3 P0: rejected logical in-process unload was replaced by transient supervised compute children; Windows live evidence proves exit/reaping and resource return. Linux/H200 live proof remains separate.
@@ -121,10 +130,13 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `docs/note/N008-sprint4-editor-and-correction-planning.md`
 - `docs/note/N009-sprint5-recovery-planning.md`
 - `docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md`
+- `docs/note/N014-sprint6-knowledge-and-embedding-sources.md`
+- `docs/note/N015-qwen3-embedding-managed-backend.md`
 - `tests/SPRINT2_TEST_REPORT.md`
 - `tests/SPRINT3_TEST_REPORT.md`
 - `tests/SPRINT4_TEST_REPORT.md`
 - `tests/SPRINT5_TEST_REPORT.md`
+- `tests/SPRINT6_TEST_REPORT.md`
 - `src/image_correction/`
 - `tests/SPRINT1_TEST_REPORT.md`
 - `docs/architecture.md`
@@ -133,15 +145,18 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `tasks/IMPLEMENTATION_PLAN.md`
 - `tasks/STATUS.md`
 - `tasks/SPRINT5_CONFIGURATION_AUDIT.md`
+- `tasks/SPRINT6_CONFIGURATION_AUDIT.md`
+- `docs/knowledge-platform.md`
+- `frontend/`
 - `implementation-notes.md`
 
 ## Current task
 
-Finish full static/CPU verification and document the completed S5-09 configuration audit, S5-05C package preflight and FLUX private service-overlap evidence. Retain both failed and corrected live evidence, and do not move beyond `TESTING` unless a reviewed real edit passes the final gate or the user explicitly revises the Sprint acceptance criterion.
+Finish Sprint 6 manifest/status handoff and GitHub/CI delivery. Local CPU/static/frontend verification and independent read-only review pass. Do not mark Sprint 5 complete from either failed C06 candidate. Do not mark Sprint 6 complete without a curator-reviewed active corpus, benchmark thresholds and the required live embedding evidence.
 
 ## Handoff note
 
-- **Current status:** Sprint 1-4 are delivered; Sprint 5 is in `TESTING` with package-preflight, configuration audit and FLUX service-overlap complete, while Qwen quality and end-to-end gates remain active.
-- **What was already done:** Gemini accounting/transport, trusted planning/reconciliation/gate, local-first paths, exact FLUX artifacts/runtime adapter and bounded live checks are complete. The corrected FLUX backend passes native-mask and two-item microbatch qualification and releases all resources.
-- **What the next agent must do:** Include `Configuration impact`, preserve the completed audit/package/service evidence, complete the reviewed full flow and then run the remaining release gates.
-- **What must not be repeated:** Do not spend the remaining Gemini calls without a predeclared case, reacquire existing models, inspect secrets, hide earlier FLUX/Qwen failures, infer support from file extensions, silently select SDXL, or claim end-to-end completion from backend-only candidates.
+- **Current status:** Sprint 1-4 are delivered. Sprint 5 and Sprint 6 are both `TESTING`: C06 failed honestly, while Sprint 6 component contracts are implemented but corpus/quality/live certification remains open.
+- **What was already done:** Sprint 5 retains all negative C06 evidence and teardown. Sprint 6 implements immutable store/import, rights/provenance/applicability, managed/external embedding boundaries, hybrid snapshots, frozen bundles, knowledge API/service, schema 0.6 correction binding and curator SPA with CPU/browser tests.
+- **What the next agent must do:** Preserve the configuration audit, finish GitHub/CI observation, then coordinate curator-reviewed corpus production and benchmark/live certification without promoting drafts to active.
+- **What must not be repeated:** Do not rerun C06 or spend the final image allowance automatically, fabricate corpus records/review decisions, use draft records to improve metrics, enable unavailable API features, inspect secrets, reacquire models or infer Linux/H200/physical multi-GPU quality from CPU doubles.

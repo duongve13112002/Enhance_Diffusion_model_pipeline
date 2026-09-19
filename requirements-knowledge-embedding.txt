@@ -1,0 +1,7 @@
+-r requirements.txt
+
+# Install after the selected platform Torch profile. These versions were API-inspected
+# in the shared project environment; live Qwen embedding inference is still unqualified.
+accelerate==1.15.0
+safetensors==0.8.0
+transformers==5.17.0

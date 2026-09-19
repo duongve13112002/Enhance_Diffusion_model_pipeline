@@ -1,0 +1,45 @@
+{
+  "name": "image-correction-curator",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@11.19.0",
+  "engines": {
+    "node": ">=24 <27",
+    "pnpm": "11.19.0"
+  },
+  "scripts": {
+    "dev": "node scripts/local-tool.mjs vite",
+    "build": "node scripts/local-tool.mjs tsc -b && node scripts/local-tool.mjs vite build",
+    "lint": "node scripts/local-tool.mjs eslint . --max-warnings=0",
+    "typecheck": "node scripts/local-tool.mjs tsc -b --pretty false",
+    "test": "node scripts/local-tool.mjs vitest run",
+    "test:watch": "node scripts/local-tool.mjs vitest",
+    "e2e": "node scripts/local-tool.mjs playwright test"
+  },
+  "dependencies": {
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "react-router-dom": "6.30.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "4.3.4",
+    "@eslint/js": "9.19.0",
+    "@playwright/test": "1.51.1",
+    "@testing-library/jest-dom": "6.6.3",
+    "@testing-library/react": "16.2.0",
+    "@testing-library/user-event": "14.6.1",
+    "@types/node": "22.13.1",
+    "@types/react": "19.0.8",
+    "@types/react-dom": "19.0.3",
+    "eslint": "9.19.0",
+    "eslint-plugin-react-hooks": "5.0.0",
+    "eslint-plugin-react-refresh": "0.4.18",
+    "globals": "15.14.0",
+    "jsdom": "26.0.0",
+    "typescript": "5.7.3",
+    "typescript-eslint": "8.22.0",
+    "vite": "6.1.0",
+    "vitest": "3.0.5"
+  }
+}

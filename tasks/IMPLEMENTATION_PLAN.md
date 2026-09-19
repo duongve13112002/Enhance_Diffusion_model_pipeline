@@ -664,6 +664,71 @@ Configuration impact for the active repairs:
 - **Configuration audit:** Changed numeric values are test-only scheduler margins in one regression. The Linux runner label is a CI-bound explicit platform selector documented in N013 and tested by the next Actions matrix. Runtime configuration paths and application profiles are not applicable. Any runtime diff reopens the full configuration-audit gate.
 - **Risks:** Hosted-runner scheduling is nondeterministic. A pass proves the bounded harness is stable in the observed matrix, not a real Qwen latency or shutdown SLA.
 
+## Approved Sprint 5 closure and Sprint 6: Production Knowledge and Retrieval
+
+Approval status: explicitly authorized by the user on 2026-09-19. Execution status: Sprint 5 `TESTING`; Sprint 6 `TESTING`. The C06 closure was attempted and neither raw candidate passed every declared gate. Sprint 6 component implementation is integrated, while corpus, benchmark and live embedding certification remain open.
+
+### Sprint 5 closure gate
+
+- Pre-register one daylight-to-twilight landscape case with no people, tiny text or identity-sensitive content. The original prompt and generated source are mandatory, preservation is explicitly `semantic`, the source canvas must remain unchanged and global lighting permission is enabled.
+- Preserve Qwen-first ordering and at most one Qwen schema repair/re-evaluation. Use one remaining Flash-Lite planner call only on an existing declared fallback trigger. Luna remains replay-only.
+- Run the explicitly selected SDXL route first. If its retained raw candidate fails the declared automated or human-visible criteria, one separately accounted Gemini image-edit call is authorized; no retry or implicit fallback is permitted and the final image-call reservation remains unused.
+- Acceptance requires complete mandatory requirement and preservation coverage, valid canvas/hash/provider provenance, semantic preservation of the landscape structure, no critical seam/distortion/extra-object/lighting defect, explicit human review and zero owned model/process/GPU residency after completion. A failed candidate leaves Sprint 5 in `TESTING`; thresholds may not be weakened after seeing the output.
+- WeeLLM/FLUX is an experimental development capability only. Its private evidence remains visible, but missing license-file evidence and unqualified preservation do not block Sprint 6 and may not be represented as a production capability. `pixel_exact` remains unsupported without direct evidence.
+- Linux/H200, physical multi-GPU, public authentication, production load/security and SLA certification remain Sprint 7 gates.
+
+### Sprint 6 objective and work packages
+
+Build a versioned knowledge/reference platform with immutable provenance, rights and review state; a project-local managed development embedding service and compatible external OpenAI Embeddings mode; hybrid requirement-level retrieval; frozen reference bundles; a knowledge API; a React/TypeScript curator SPA; and correction-pipeline integration. Curate 300-800 non-dummy versioned records across reviewed Vietnamese-uniform and Hanoi-landmark pilot domains. Only human-reviewed active records may authorize correction behavior.
+
+| Work package | Responsible role | Required output |
+|---|---|---|
+| S6-00 plan, state and configuration gate | PM | This approved plan, task briefs, configuration impact, state transition and review checklist before runtime edits. |
+| S6-01 knowledge contracts and immutable store | Developer/BA, GPT-5.6 Sol | Versioned records, SQLite WAL store, audit trail, import validation, immutable revisions and focused tests. |
+| S6-02 managed/external embeddings | AI Engineer, GPT-5.6 Sol | Pinned Qwen3-Embedding-0.6B managed development service, unchanged external OpenAI transport compatibility, batching/concurrency/lifecycle evidence and project-local artifact rules. |
+| S6-03 hybrid retrieval and frozen bundles | AI Engineer/Developer, GPT-5.6 Sol | FTS5 plus exact-cosine retrieval, deterministic rights/applicability decisions, atomic snapshots, editor/verifier projections and requirement-level integration. |
+| S6-04 knowledge API and schema 0.6 adapter | Developer, GPT-5.6 Terra | `knowledge-v1` API, idempotent/ETag mutations, v0.5 compatibility and additive v0.6 bundle/prompt-evidence boundary. |
+| S6-05 curator SPA | Frontend Developer, GPT-5.6 Terra | React/TypeScript/Vite SPA, same-origin runtime configuration, review/index/retrieval/bundle/audit workflows and frontend tests. |
+| S6-06 corpus and evaluation set | BA/QA, GPT-5.6 Terra | 300-800 source-bound records, explicit lifecycle counts, bilingual/multi-format queries and hard negatives; no unreviewed record described as production-active. |
+| S6-07 integration, adversarial QA and delivery | PM + independent QA | Pipeline integration, configuration audit, Windows/Linux CI, live evidence boundaries, docs, manifest, commit and push. |
+
+### Interfaces and behavior
+
+- Extend internal reference contracts with source documents, publishers, provenance activities, faceted applicability, immutable revision chains and review states while preserving the existing reference roles and default-deny transfer policy.
+- Store metadata and audit events in project-local SQLite WAL files. Store assets below a validated project-local blob root. Every mutation creates a new version; optimistic concurrency and idempotency keys prevent lost/duplicate changes.
+- Import only versioned JSONL plus bounded asset bundles. Reject path traversal, junction/symlink escape, archive expansion abuse, unsupported media, duplicate identity, hash mismatch, graph cycles, invalid revision chains and arbitrary network locators.
+- Managed development embeddings use `Qwen/Qwen3-Embedding-0.6B` at immutable revision `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`. The service implements the same OpenAI-compatible `/v1/embeddings` request/response contract as external mode, supports configured CPU/CUDA devices, selected GPUs, dynamic compatible micro-batching, bounded overlap/backpressure and stop-on-idle teardown. Production may select an external SGLang/vLLM-Omni-compatible endpoint without changing retrieval orchestration.
+- Use SQLite FTS5 for lexical candidates and exact float32 cosine search for the 300-800-record pilot. Query per requirement, never once for the entire prompt. Similarity proposes candidates only; deterministic provenance, lifecycle, applicability, negation, identity, version and rights gates decide eligibility.
+- Build an immutable staging index and atomically activate it. Cache embeddings by model/revision/dimension/instruction-template/text hashes. Concurrent queries retain their original snapshot.
+- Freeze decisions into a hash-bound `ReferenceBundle` with accepted/rejected/review candidates, matched/conflicting/unknown facts, scores, reason codes, index/model/template revisions and distinct editor-visible versus verification/context projections. Missing cloud rights prevents cloud projection.
+- Add a separate `knowledge-v1` API for imports, versioned records/assets, reviews/rights, index build/status, retrieval, bundles and audit events. Add an explicit schema 0.6 adapter without changing v0.5 semantics; legacy requests never enable retrieval silently.
+- Add a React/TypeScript/Vite SPA for dashboard, graph, source/assertion editing, asset/region inspection, rights matrix, review queue, conflict/supersession, index status, retrieval playground, bundle inspection and audit history. Serve safe runtime settings from same origin; never compile endpoints or credentials into the bundle.
+
+### Configuration impact
+
+- Add validated knowledge settings for database/blob/index/audit paths; import, archive, record, asset, transaction, API body and result bounds; write/read concurrency; request/build/cleanup deadlines; bind/origin/gateway policy; lexical/dense/fusion/per-requirement/bundle limits; and index lifecycle.
+- Extend retrieval settings with explicit managed/external provider selection, embedding artifact identity/path/download policy, model/revision/dimensions/query instruction, CPU/CUDA and selected GPU topology, dtype, batch/microbatch/workers/concurrency, RAM/VRAM budgets, provider deadline, idle lifecycle and cache/temp paths. External profiles continue to reject local model/device claims.
+- Add explicit development, Linux/H200 and external-embedding examples. Every active field must be declared. All paths resolve inside the project root. No environment variable, machine path, frontend endpoint, model selector or quality threshold is embedded in source.
+- Frontend uses a pinned package manager and lockfile. `node_modules`, pnpm/npm/Playwright caches, temporary trees and build output stay below the project root and remain ignored. CI pins Node 24; the supported engine range also permits the current Node 26 host.
+- Every runtime assignment copies this section and returns a row-by-row configuration audit with a non-default override or failure test. Missing rows, ignored settings or unclassified literals block S6-07.
+
+### Acceptance and evidence
+
+- Ingest 300-800 non-dummy, source/version/provenance-bound records across both domains and report `active`, `draft`, `rejected`, `superseded` and `withdrawn` counts separately. Only active human-reviewed records enter production retrieval metrics.
+- The bilingual/multi-format evaluation set must achieve candidate Recall@20 of at least 95% and all-mandatory-covered@20 of at least 90%. Unsafe automatic acceptance of wrong-version, denied-rights, negated or wrong-identity candidates must be zero; mandatory unknown facts return review.
+- At least two embedding requests and two retrieval requests demonstrate real overlap or compatible micro-batching. Concurrent index activation is atomic. Overload, timeout, cancellation, worker failure and shutdown are bounded, and managed model/worker/GPU residency returns to zero after queue drain.
+- Unit/property/security tests cover record/version/graph/rights/import boundaries, prompt-injection-shaped data, poisoned graphs, hostile collections, path containment, stale ETags, idempotency, snapshot races and every changed configuration value. Windows/Linux CPU CI must pass without inferring unavailable live hardware.
+- Vitest/React Testing Library and Playwright cover import -> review -> activate -> index -> retrieve -> freeze, stale edits, rejected rights, gateway failure, keyboard navigation and secret non-disclosure. All frontend caches and browser artifacts remain project-local.
+- End-to-end integration covers an accepted binding standard, context-only evidence, a wrong-variant review, cloud-rights denial, explicit-reference bypass of search without bypassing gates and a no-reference flow.
+- Finish with the full Python suite at the existing branch-coverage gate, Ruff, Flake8, strict mypy, compileall, `pip check`, frontend lint/type/test/build/e2e, synchronized rules, link/manifest/staging audit and enforced Windows plus Ubuntu 24.04 CI. Live managed-embedding GPU evidence and external endpoint evidence are reported separately and never inferred from doubles.
+
+### Handoff contract
+
+- **Current status:** Sprint 5 and Sprint 6 are both `TESTING`; C06 failed honestly, and Sprint 6 component code is under final verification from the clean `7eb579d` baseline.
+- **What was already done:** Sprint 1-4 are delivered. Sprint 6 implements immutable knowledge/store/import, embedding boundaries, retrieval/index, frozen bundles, schema 0.6 integration, the curator API/service and SPA. No corpus record was auto-approved.
+- **What the next agent must do:** Finish final gates and delivery, then produce the reviewed corpus/evaluation set and run the quality/live certification without changing accepted thresholds.
+- **What must not be repeated:** Do not inspect secrets, reacquire existing Qwen/SAM/SDXL/FLUX artifacts, rerun C06 automatically, represent WeeLLM as production, silently enable retrieval/fallback, activate unreviewed corpus data, write outside the project root or infer Linux/H200/physical multi-GPU evidence.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.

@@ -1,0 +1,65 @@
+# Sprint 6 Test Report
+
+Date: 2026-09-19. Status: `TESTING`.
+
+Sprint 6 component implementation and bounded CPU/browser verification pass. This report does not certify the requested production corpus, retrieval quality, a live managed or external embedding provider, a real cross-stack browser/API workflow, Linux/H200, physical multi-GPU execution, production security/load or SLA.
+
+## Scope and environment
+
+- Windows 11, Python 3.12.10 in the project-owned `.venv`.
+- Node 26.5.0 and pnpm 11.19.0 with dependency store, caches, temporary files, browsers and build output below `frontend/`.
+- No real credential was opened, displayed or copied. No paid provider call, model download, model load or GPU allocation was made during Sprint 6 verification.
+- The checked-in development curator service is store/review/audit capable. Public index, retrieval, bundle, asset-region and conflict mutation features remain disabled until their durable production adapters and data gates exist.
+
+## Executed verification
+
+| Category | Command or scope | Outcome | Evidence boundary |
+|---|---|---|---|
+| Full Python CPU/coverage | `.venv\Scripts\python.exe -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=85` | **1,778 passed, 7 skipped, 85.05% coverage** | Platform skips cover unavailable Windows symlink creation and POSIX permission behavior. One upstream Starlette/AnyIO deprecation warning remains. |
+| Focused knowledge/reference integration | Knowledge, retrieval, bundle and pipeline suites | **311 passed, 2 skipped** | Exercises deterministic gates, immutable snapshots, rights projection and schema 0.6 binding without a real embedding checkpoint. |
+| Python static/type/package | Flake8; Ruff check; Ruff format check; strict mypy; compileall; `pip check`; synchronized AGENTS/CLAUDE; `git diff --check` | **passed** | Mypy checked 94 source files; Ruff reports 202 files formatted; the environment reports no broken requirements. |
+| Frontend type/lint/unit/build | `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` through project-local wrappers | **passed; 40 Vitest tests** | Validates state, mapping, error and accessibility contracts plus the production bundle. |
+| Frontend Playwright | `pnpm e2e` using the configured project test server and system Chrome | **5 passed** | Routes are deliberately mocked inside the test harness. This proves the browser workflow and client boundary, not a real Python/API/database cross-stack deployment. |
+| Independent adversarial QA | Typed graph closure, media/parser hardening, bundle/rights leakage and final lifecycle/deadline review | **passed after repairs; no remaining P0/P1/P2** | Review verified prompt caller deadlines plus physical load/inference/release ownership. No result is promoted to corpus or model-quality evidence. |
+
+## Acceptance matrix
+
+| Gate | Status | Notes |
+|---|---|---|
+| Immutable typed records, revisions and audit | passed | New content versions replace no row in place; graph identity, domain, currentness and cycle constraints fail closed. |
+| JSONL/asset-bundle import security | passed, bounded CPU evidence | Traversal, link escape, archive expansion, digest mismatch, malformed media, duplicate/non-finite/deep JSON and unreviewed activation fail closed. |
+| SQLite WAL store and atomic index activation | passed | Readers retain a complete old snapshot while a new snapshot is built and activated. |
+| Managed/external embedding contracts | passed, contract evidence | OpenAI-compatible roles, exact usage, concurrency, micro-batching, topology and lifecycle are tested with doubles. Admission-scheduled request expiry and blocking-thread load/inference/release cases prove prompt caller deadlines without same-device overlap or early unload. The real Qwen checkpoint/GPU and external HTTPS provider remain `not_run`. |
+| Hybrid retrieval deterministic gates | passed, synthetic evidence | Similarity cannot override lifecycle, provenance, applicability, identity, negation, version or rights conflicts. |
+| Retrieval quality thresholds | **not run** | No curator-reviewed active pilot or labelled Vietnamese/English hard-negative evaluation set exists; Recall@20 and all-mandatory-covered@20 are not claimed. |
+| Frozen `ReferenceBundle` and cloud isolation | passed | Accepted/rejected/review decisions, hashes, scores, facts, rights evidence and TTL are frozen. Cloud projections exclude references without transfer permission. |
+| Application schema 0.5/0.6 compatibility | passed | Schema 0.6 adds prompt evidence and bundle identity; 0.5 does not silently enable retrieval. |
+| Curator API/service | passed, bounded CPU evidence | Import, version, review, rights, audit and public runtime contracts use ETag/idempotency, admission and deadlines. Unsupported production capabilities remain disabled. |
+| Curator SPA | passed, mocked-route browser evidence | Dashboard, graph, provenance, asset/rights/review/conflict/index/retrieval/bundle/audit flows render and handle declared error states. Real cross-stack E2E remains open. |
+| Concurrent retrieval/embedding | passed with CPU doubles | At least two requests overlap or micro-batch; overload, cancellation, timeout, crash and shutdown stay bounded. |
+| Corpus production pilot | **not done** | Zero records are represented as curator-approved production-active. The required 300–800 sourced records remain human curation work. |
+| Windows managed embedding GPU live | **not run** | The checkpoint was not acquired or loaded for this sprint verification. |
+| Linux/H200, physical multi-GPU and production load/security | **not run** | These remain Sprint 7 certification gates. |
+
+## Configuration audit
+
+The row-by-row operational-value audit is [Sprint 6 Configuration Audit](../tasks/SPRINT6_CONFIGURATION_AUDIT.md). It covers paths, import/store limits, provider and model identity, topology, RAM/VRAM, batching/concurrency, timeouts/lifecycle, retrieval fusion and budgets, bundle limits, API/gateway policy, public SPA projection and retained-literal classification. Non-default propagation or failure evidence exists for every implemented operational value.
+
+## Sprint 5 closure carried into this report
+
+C06 remains negative evidence. SDXL preserved the 1536x1024 canvas but replaced core composition; Gemini was visually more natural and scene-preserving but returned 1264x843. Neither raw candidate passed every deterministic and human gate. Planner usage is 3/3, image-edit usage is 4/5 and all owned processes/resources were released. Sprint 5 remains `TESTING`.
+
+## Open release gates
+
+- Curate and human-review the 300–800-record Vietnamese-uniform and Hanoi-landmark pilot, with lifecycle counts reported separately.
+- Build the labelled bilingual/multi-format hard-negative set and meet the declared retrieval thresholds using active records only.
+- Qualify the pinned managed embedding checkpoint on Windows GPU and a configured external HTTPS provider without inferring remote resource ownership.
+- Add a real Python API/database/browser cross-stack test before describing the SPA path as full end-to-end deployment evidence.
+- Complete Linux/H200, physical multi-GPU, public authentication, production security/load and SLA certification in Sprint 7.
+
+## Handoff
+
+- **Current status:** Sprint 6 component code is in `TESTING`; bounded CPU/static/frontend gates pass, while corpus, quality and live-service gates remain open.
+- **What was already done:** Immutable knowledge/import/store, managed/external embedding boundaries, hybrid retrieval, frozen bundles, schema 0.6 pipeline binding, curator API/service and SPA are implemented and configuration-audited.
+- **What the next agent must do:** Produce reviewed corpus and benchmark evidence, then run live managed/external and real cross-stack qualification without weakening deterministic gates.
+- **What must not be repeated:** Do not fabricate active records, infer quality from synthetic vectors, expose rights-denied evidence, enable unavailable feature flags, rerun paid C06 calls or represent mocked browser routes as a production E2E pass.

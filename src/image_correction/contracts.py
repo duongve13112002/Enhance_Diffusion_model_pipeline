@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -24,6 +25,7 @@ from pydantic import (
 from image_correction.immutables import deep_freeze, deep_thaw
 
 WIRE_SCHEMA_VERSION: Literal["0.5"] = "0.5"
+WIRE_SCHEMA_VERSION_V06: Literal["0.6"] = "0.6"
 _SAFE_RUN_SEGMENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WINDOWS_RESERVED_NAMES = {
     "CON",
@@ -111,15 +113,62 @@ class GeneratedImageRegistryMetadata(ContractModel):
         return value
 
 
-class CorrectionRequest(ContractModel):
-    """Wire-schema 0.5 correction request.
+class PromptEvidenceIdentity(ContractModel):
+    """Redacted identity of one safely parsed prompt envelope."""
+
+    prompt_id: RegistryId
+    role: Literal["original", "enhanced"]
+    sha256: Sha256Digest
+    content_type: str = Field(min_length=1, max_length=256)
+    declared_format: Literal["natural_language", "tags", "json", "xml", "opaque"]
+    detected_format: Literal["natural_language", "tags", "json", "xml", "opaque"]
+    parse_status: Literal["parsed", "opaque", "needs_review"]
+    parser_name: str = Field(min_length=1, max_length=256)
+    parser_revision: str = Field(min_length=1, max_length=128)
+    source_locator_count: StrictInt = Field(ge=0, le=100_000)
+    diagnostic_codes: tuple[RegistryId, ...] = ()
+
+    @field_validator("diagnostic_codes")
+    @classmethod
+    def reject_duplicate_diagnostics(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("prompt diagnostic codes must be unique")
+        return value
+
+
+class PromptEvidenceEnvelopeIdentity(ContractModel):
+    """Prompt evidence bound to a wire request without repeating private prompt text."""
+
+    original: PromptEvidenceIdentity
+    enhanced: PromptEvidenceIdentity | None = None
+
+    @model_validator(mode="after")
+    def validate_roles(self) -> PromptEvidenceEnvelopeIdentity:
+        if self.original.role != "original":
+            raise ValueError("original prompt evidence must use the original role")
+        if self.enhanced is not None and self.enhanced.role != "enhanced":
+            raise ValueError("enhanced prompt evidence must use the enhanced role")
+        return self
+
+
+class ReferenceBundleIdentity(ContractModel):
+    """Immutable knowledge snapshot identity consumed by schema 0.6 clients."""
+
+    bundle_id: RegistryId
+    snapshot_id: RegistryId
+    sha256: Sha256Digest
+    knowledge_contract: Literal["knowledge-v1"] = "knowledge-v1"
+    frozen: Literal[True] = True
+
+
+class _CorrectionRequestBase(ContractModel):
+    """Fields and invariants shared by correction wire-schema versions.
 
     Prompt strings are validated without trimming or normalization. The source
     image is addressed only by application-controlled registry metadata; this
     contract does not accept an image path or URL from model output.
     """
 
-    schema_version: Literal["0.5"] = WIRE_SCHEMA_VERSION
     request_id: RegistryId
     original_prompt: str = Field(min_length=1, max_length=65_536, repr=False)
     enhanced_prompt: str | None = Field(
@@ -160,7 +209,7 @@ class CorrectionRequest(ContractModel):
         return value
 
     @model_validator(mode="after")
-    def enforce_reference_budget(self) -> CorrectionRequest:
+    def enforce_reference_budget(self) -> Self:
         if len(self.explicit_reference_ids) > self.policy.max_reference_images:
             raise ValueError("explicit references exceed policy.max_reference_images")
         return self
@@ -200,3 +249,34 @@ class CorrectionRequest(ContractModel):
         """Make the wire contract's authority boundary explicit to callers."""
 
         return False
+
+
+class CorrectionRequest(_CorrectionRequestBase):
+    """Wire-schema 0.5 correction request with its original semantics unchanged."""
+
+    schema_version: Literal["0.5"] = WIRE_SCHEMA_VERSION
+
+
+class CorrectionRequestV06(_CorrectionRequestBase):
+    """Additive wire-schema 0.6 request with frozen knowledge evidence identities."""
+
+    schema_version: Literal["0.6"] = WIRE_SCHEMA_VERSION_V06
+    prompt_evidence: PromptEvidenceEnvelopeIdentity
+    reference_bundle: ReferenceBundleIdentity | None = None
+
+    @model_validator(mode="after")
+    def bind_prompt_evidence(self) -> Self:
+        original_digest = hashlib.sha256(self.original_prompt.encode("utf-8")).hexdigest()
+        if self.prompt_evidence.original.sha256 != original_digest:
+            raise ValueError("original prompt evidence hash does not match original_prompt")
+        if self.enhanced_prompt is None:
+            if self.prompt_evidence.enhanced is not None:
+                raise ValueError("enhanced prompt evidence requires enhanced_prompt")
+            return self
+        enhanced = self.prompt_evidence.enhanced
+        if enhanced is None:
+            raise ValueError("enhanced_prompt requires enhanced prompt evidence")
+        enhanced_digest = hashlib.sha256(self.enhanced_prompt.encode("utf-8")).hexdigest()
+        if enhanced.sha256 != enhanced_digest:
+            raise ValueError("enhanced prompt evidence hash does not match enhanced_prompt")
+        return self

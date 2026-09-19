@@ -29,6 +29,9 @@ from .paths import ProjectPathError, ProjectPaths
 
 MAX_CONFIG_BYTES = 262_144
 MAX_QWEN_GPU_DEVICES = 16
+KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
+    {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
+)
 WORKER_BATCH_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_ENVELOPE_OVERHEAD_BYTES = 1_024
 WORKER_RESPONSE_BYTES_PER_QUERY = 512
@@ -1176,6 +1179,394 @@ class RequirementPlannerSettings(FrozenConfigModel):
         return self
 
 
+class KnowledgeImportSettings(FrozenConfigModel):
+    max_jsonl_bytes: StrictInt = Field(gt=0, le=268_435_456)
+    max_line_bytes: StrictInt = Field(gt=0, le=16_777_216)
+    max_records: StrictInt = Field(gt=0, le=100_000)
+    max_archive_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
+    max_archive_members: StrictInt = Field(gt=0, le=100_000)
+    max_archive_uncompressed_bytes: StrictInt = Field(gt=0, le=4_294_967_296)
+    max_asset_bytes: StrictInt = Field(gt=0, le=268_435_456)
+    max_total_asset_bytes: StrictInt = Field(gt=0, le=4_294_967_296)
+    max_compression_ratio: StrictFloat = Field(ge=1.0, le=10_000.0)
+    max_image_pixels: StrictInt = Field(gt=0, le=67_108_864)
+    allowed_media_types: tuple[str, ...] = Field(min_length=1, max_length=32)
+
+    @field_validator("allowed_media_types")
+    @classmethod
+    def validate_media_types(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("knowledge import media types must be unique")
+        if set(value).difference(KNOWLEDGE_IMPORT_MEDIA_TYPES):
+            raise ValueError(
+                "knowledge import media types require an implemented structural validator"
+            )
+        return value
+
+
+class KnowledgeStoreSettings(FrozenConfigModel):
+    database_path: str
+    blob_root: str
+    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    max_records_per_transaction: StrictInt = Field(gt=0, le=100_000)
+    max_read_records: StrictInt = Field(gt=0, le=100_000)
+    max_read_connections: StrictInt = Field(ge=2, le=1_024)
+    max_write_connections: StrictInt = Field(ge=1, le=128)
+    failed_import_blob_policy: Literal["retain_content_addressed"]
+
+
+class KnowledgeEmbeddingSettings(FrozenConfigModel):
+    provider: Literal["managed_local", "openai_embeddings"]
+    model: str
+    dimensions: StrictInt = Field(ge=1, le=65_536)
+    instruction: str = Field(min_length=1, max_length=4_096)
+    max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    max_queue_requests: StrictInt = Field(ge=2, le=4_096)
+    max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
+    max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    revision: str | None
+    snapshot_path: str | None
+    allow_download: StrictBool | None
+    device_ids: tuple[str, ...] | None
+    dtype: Literal["float32", "float16", "bfloat16"] | None
+    attention_implementation: Literal["eager", "sdpa", "flash_attention_2"] | None
+    max_length_tokens: StrictInt | None = Field(default=None, ge=1, le=32_768)
+    worker_count: StrictInt | None = Field(default=None, ge=1, le=64)
+    backend_close_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
+    batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
+    idle_timeout_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=600.0)
+    max_ram_bytes: StrictInt | None = Field(default=None, ge=1)
+    max_vram_bytes_per_worker: StrictInt | None = Field(default=None, ge=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=60.0)
+    cache_path: str | None
+    temp_path: str | None
+    unload_when_idle: StrictBool | None
+    protocol_revision: Literal["openai-3.13.0"] | None
+    backend_revision: str | None
+    endpoint_route: Literal["/embeddings"] | None
+    base_url: str | None
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
+    capability_evidence_path: str | None
+    capability_evidence_sha256: str | None
+    encoding_format: Literal["float"] | None
+    max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
+    transport_retries: Literal[0] | None
+    backend_extension_policy: Literal["forbid"] | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields) - set(value)
+        if missing:
+            raise ValueError("knowledge embedding profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_provider(self) -> KnowledgeEmbeddingSettings:
+        managed = (
+            self.revision,
+            self.snapshot_path,
+            self.allow_download,
+            self.device_ids,
+            self.dtype,
+            self.attention_implementation,
+            self.max_length_tokens,
+            self.worker_count,
+            self.backend_close_timeout_seconds,
+            self.batch_window_seconds,
+            self.idle_timeout_seconds,
+            self.max_ram_bytes,
+            self.max_vram_bytes_per_worker,
+            self.resource_probe_timeout_seconds,
+            self.cache_path,
+            self.temp_path,
+            self.unload_when_idle,
+        )
+        external = (
+            self.protocol_revision,
+            self.backend_revision,
+            self.endpoint_route,
+            self.base_url,
+            self.service_api_key_file,
+            self.capability_evidence_path,
+            self.capability_evidence_sha256,
+            self.encoding_format,
+            self.max_response_bytes,
+            self.transport_retries,
+            self.backend_extension_policy,
+        )
+        for name in (
+            "request_timeout_seconds",
+            "close_timeout_seconds",
+            "backend_close_timeout_seconds",
+            "batch_window_seconds",
+            "idle_timeout_seconds",
+            "resource_probe_timeout_seconds",
+        ):
+            value = getattr(self, name)
+            if value is not None and not math.isfinite(value):
+                raise ValueError(f"knowledge embedding {name} must be finite")
+        if self.max_total_characters < self.max_input_characters:
+            raise ValueError("embedding total character budget cannot be smaller than one input")
+        if self.provider == "managed_local":
+            if self.model != "Qwen/Qwen3-Embedding-0.6B" or self.revision != (
+                "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+            ):
+                raise ValueError("managed embedding identity must match the approved artifact")
+            if any(value is None for value in managed):
+                raise ValueError("managed embedding requires every local setting")
+            if any(value is not None for value in external) or self.allow_remote_endpoint:
+                raise ValueError("managed embedding cannot claim an external endpoint")
+            if self.allow_download is not False or self.unload_when_idle is not True:
+                raise ValueError("managed embedding must be offline and unload when idle")
+            assert self.device_ids is not None
+            assert self.worker_count is not None
+            if len(self.device_ids) != len(set(self.device_ids)):
+                raise ValueError("managed embedding device IDs must be unique")
+            if self.worker_count != len(self.device_ids):
+                raise ValueError("managed embedding workers must equal selected devices")
+            return self
+        from image_correction.qwen_client import validate_base_url
+
+        if any(value is not None for value in managed):
+            raise ValueError("external embedding cannot claim managed model resources")
+        if any(value is None for value in external):
+            raise ValueError("external embedding requires every protocol setting")
+        if not self.allow_remote_endpoint:
+            raise ValueError("external embedding requires remote endpoint approval")
+        assert self.base_url is not None
+        validate_base_url(self.base_url, allow_remote_endpoint=True)
+        validate_openai_model_identifier(self.model)
+        assert self.backend_revision is not None
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.backend_revision):
+            raise ValueError("external embedding backend revision must be explicit and bounded")
+        assert self.capability_evidence_sha256 is not None
+        if not re.fullmatch(r"[0-9a-f]{64}", self.capability_evidence_sha256):
+            raise ValueError("embedding capability evidence SHA-256 is invalid")
+        return self
+
+
+class KnowledgeIndexSettings(FrozenConfigModel):
+    snapshot_path: str
+    lexical_backend: Literal["sqlite_fts5"]
+    dense_backend: Literal["exact_cosine"]
+    fusion_algorithm: Literal["weighted_sum_v1"]
+    lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    candidate_limit: StrictInt = Field(ge=20, le=10_000)
+    per_requirement_limit: StrictInt = Field(ge=1, le=1_000)
+    max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
+    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+
+    @model_validator(mode="after")
+    def validate_limits(self) -> KnowledgeIndexSettings:
+        if not math.isfinite(self.lexical_weight + self.dense_weight):
+            raise ValueError("knowledge index weights must be finite")
+        if self.lexical_weight + self.dense_weight <= 0.0:
+            raise ValueError("at least one knowledge index weight must be positive")
+        if self.per_requirement_limit > self.candidate_limit:
+            raise ValueError("per-requirement limit cannot exceed candidate limit")
+        return self
+
+
+class KnowledgeBundleSettings(FrozenConfigModel):
+    contract_version: Literal["reference_bundle_v1"]
+    max_entries: StrictInt = Field(ge=1, le=10_000)
+    max_entries_per_requirement: StrictInt = Field(ge=1, le=1_000)
+    cloud_projection_enabled: StrictBool
+    require_cloud_retention_permission: StrictBool
+    max_age_seconds: StrictInt = Field(ge=1, le=31_536_000)
+
+
+class ManagedEmbeddingApiSettings(FrozenConfigModel):
+    """Explicit HTTP boundary for the in-process managed embedding scheduler."""
+
+    enabled: StrictBool
+    bind_host: str | None = Field(default=None, min_length=1, max_length=253)
+    port: StrictInt | None = Field(default=None, ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    default_input_kind: Literal["query", "document"] | None
+    max_request_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
+    max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
+    max_concurrent_requests: StrictInt | None = Field(default=None, ge=2, le=1_024)
+    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=3_600.0)
+    cleanup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=600.0)
+    server_workers: Literal[1] | None
+    server_backlog: StrictInt | None = Field(default=None, ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1, le=300)
+    server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1, le=600)
+    access_log_enabled: StrictBool | None
+    proxy_headers_enabled: Literal[False] | None
+    server_header_enabled: StrictBool | None
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields) - set(value)
+        if missing:
+            raise ValueError("managed embedding API profile must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> ManagedEmbeddingApiSettings:
+        operational = (
+            self.bind_host,
+            self.port,
+            self.default_input_kind,
+            self.max_request_bytes,
+            self.max_response_bytes,
+            self.max_concurrent_requests,
+            self.request_timeout_seconds,
+            self.cleanup_timeout_seconds,
+            self.server_workers,
+            self.server_backlog,
+            self.keep_alive_timeout_seconds,
+            self.server_graceful_shutdown_seconds,
+            self.access_log_enabled,
+            self.proxy_headers_enabled,
+            self.server_header_enabled,
+        )
+        if not self.enabled:
+            if any(value is not None for value in operational) or self.allow_remote_bind:
+                raise ValueError("disabled managed embedding API cannot claim server resources")
+            return self
+        if any(value is None for value in operational):
+            raise ValueError("enabled managed embedding API requires every server setting")
+        assert self.bind_host is not None
+        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
+            raise ValueError("non-loopback embedding API bind requires explicit approval")
+        assert self.request_timeout_seconds is not None
+        assert self.cleanup_timeout_seconds is not None
+        assert self.server_graceful_shutdown_seconds is not None
+        if not math.isfinite(self.request_timeout_seconds) or not math.isfinite(
+            self.cleanup_timeout_seconds
+        ):
+            raise ValueError("managed embedding API deadlines must be finite")
+        if self.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("embedding API cleanup deadline must be smaller than request deadline")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("embedding server shutdown must cover its cleanup deadline")
+        return self
+
+
+class KnowledgeApiSettings(FrozenConfigModel):
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    allowed_origins: tuple[str, ...] = Field(max_length=32)
+    trusted_gateway_required: StrictBool
+    development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
+    max_request_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
+    max_response_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: Literal[False]
+    server_header_enabled: StrictBool
+    record_scan_limit: StrictInt = Field(ge=1, le=1_000_000)
+    public_max_payload_bytes: StrictInt = Field(ge=1_024, le=16_777_216)
+    public_request_timeout_ms: StrictInt = Field(ge=100, le=120_000)
+    public_page_size: StrictInt = Field(ge=1, le=100)
+    public_retrieval_default_limit: StrictInt = Field(ge=1, le=100)
+    public_retrieval_max_limit: StrictInt = Field(ge=1, le=100)
+    enable_asset_regions: StrictBool
+    enable_conflicts: StrictBool
+    enable_index: StrictBool
+    enable_retrieval: StrictBool
+    enable_bundles: StrictBool
+    enable_audit_history: StrictBool
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> KnowledgeApiSettings:
+        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
+            raise ValueError("non-loopback knowledge API bind requires explicit approval")
+        if self.trusted_gateway_required and self.development_actor_id is not None:
+            raise ValueError("trusted-gateway mode cannot mint a development curator identity")
+        if self.development_actor_id is not None:
+            if self.bind_host not in {"127.0.0.1", "::1"}:
+                raise ValueError("development curator identity requires loopback bind")
+            if (
+                re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.development_actor_id)
+                is None
+            ):
+                raise ValueError("development curator identity is invalid")
+        if len(self.allowed_origins) != len(set(self.allowed_origins)):
+            raise ValueError("knowledge API origins must be unique")
+        if self.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("knowledge API cleanup timeout must be smaller than its deadline")
+        if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("server shutdown must cover the API cleanup deadline")
+        if self.public_max_payload_bytes > min(self.max_request_bytes, self.max_response_bytes):
+            raise ValueError("public payload limit exceeds the API transport boundary")
+        if self.public_request_timeout_ms > self.request_timeout_seconds * 1_000:
+            raise ValueError("public request timeout exceeds the API request deadline")
+        if self.public_page_size > self.record_scan_limit:
+            raise ValueError("public page size exceeds the configured record scan limit")
+        if self.public_retrieval_default_limit > self.public_retrieval_max_limit:
+            raise ValueError("public retrieval default exceeds its maximum")
+        if len({self.enable_index, self.enable_retrieval, self.enable_bundles}) != 1:
+            raise ValueError("index, retrieval and bundle capabilities must be enabled together")
+        return self
+
+
+class KnowledgeSettings(FrozenConfigModel):
+    enabled: StrictBool
+    store: KnowledgeStoreSettings
+    import_limits: KnowledgeImportSettings
+    embedding: KnowledgeEmbeddingSettings
+    embedding_service: ManagedEmbeddingApiSettings
+    index: KnowledgeIndexSettings
+    bundle: KnowledgeBundleSettings
+    api: KnowledgeApiSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields) - set(value)
+        if missing:
+            raise ValueError("knowledge profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def validate_cross_component_limits(self) -> KnowledgeSettings:
+        if self.import_limits.max_records > self.store.max_records_per_transaction:
+            raise ValueError("knowledge import record limit exceeds one atomic store transaction")
+        if self.api.record_scan_limit > self.store.max_read_records:
+            raise ValueError("knowledge API scan limit exceeds the store read limit")
+        if self.api.public_retrieval_max_limit > self.index.per_requirement_limit:
+            raise ValueError("public retrieval maximum exceeds the index result limit")
+        service = self.embedding_service
+        if self.embedding.provider == "managed_local":
+            if not service.enabled:
+                raise ValueError("managed embedding provider requires its HTTP service")
+            assert service.max_concurrent_requests is not None
+            assert service.request_timeout_seconds is not None
+            if service.max_concurrent_requests > self.embedding.max_concurrent_requests:
+                raise ValueError("embedding HTTP admission exceeds scheduler concurrency")
+            if service.request_timeout_seconds < self.embedding.request_timeout_seconds:
+                raise ValueError("embedding HTTP deadline cannot undercut inference deadline")
+            if service.bind_host == self.api.bind_host and service.port == self.api.port:
+                raise ValueError("embedding and curator services cannot share one bind address")
+        elif service.enabled:
+            raise ValueError("external embedding provider cannot enable the managed HTTP service")
+        return self
+
+
 class RetrievalSettings(FrozenConfigModel):
     backend: Literal["local_semantic_index", "openai_embeddings"] = "local_semantic_index"
     device: Literal["cpu", "cuda"] | None = "cpu"
@@ -1319,6 +1710,7 @@ class RuntimeSettings(FrozenConfigModel):
     segmentation: SegmentationSettings = SegmentationSettings()
     editor: EditorSettings = EditorSettings()
     requirement_planner: RequirementPlannerSettings | None = None
+    knowledge: KnowledgeSettings | None = None
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings()
     execution: ExecutionSettings = ExecutionSettings()
@@ -1432,6 +1824,46 @@ def resolve_runtime_settings(
             approved_directories={"data"},
         )
     }
+    if settings.knowledge is not None:
+        components.update(
+            knowledge_database=project_paths.resolve(
+                settings.knowledge.store.database_path,
+                approved_directories={"data"},
+            ),
+            knowledge_blob_root=project_paths.resolve(
+                settings.knowledge.store.blob_root,
+                approved_directories={"data"},
+            ),
+            knowledge_index=project_paths.resolve(
+                settings.knowledge.index.snapshot_path,
+                approved_directories={"data"},
+            ),
+        )
+        embedding = settings.knowledge.embedding
+        if embedding.provider == "managed_local":
+            assert embedding.snapshot_path is not None
+            assert embedding.cache_path is not None
+            assert embedding.temp_path is not None
+            components.update(
+                knowledge_embedding_snapshot=project_paths.resolve(
+                    embedding.snapshot_path,
+                    approved_directories={"models"},
+                ),
+                knowledge_embedding_cache=project_paths.resolve(
+                    embedding.cache_path,
+                    approved_directories={".cache"},
+                ),
+                knowledge_embedding_temp=project_paths.resolve(
+                    embedding.temp_path,
+                    approved_directories={".tmp"},
+                ),
+            )
+        else:
+            assert embedding.capability_evidence_path is not None
+            components["knowledge_embedding_capability_evidence"] = project_paths.resolve(
+                embedding.capability_evidence_path,
+                approved_directories={"configs", "runs"},
+            )
     if settings.requirement_planner is not None:
         components["gemini_call_ledger"] = project_paths.resolve(
             settings.requirement_planner.gemini_call_ledger_path,
@@ -1525,6 +1957,15 @@ def resolve_runtime_settings(
         credentials["embedding_service"] = _resolve_direct_secret(
             project_paths,
             settings.retrieval.service_api_key_file,
+        )
+    if (
+        settings.knowledge is not None
+        and settings.knowledge.embedding.provider == "openai_embeddings"
+    ):
+        assert settings.knowledge.embedding.service_api_key_file is not None
+        credentials["knowledge_embedding_service"] = _resolve_direct_secret(
+            project_paths,
+            settings.knowledge.embedding.service_api_key_file,
         )
     return ResolvedRuntimeSettings(
         settings=settings,

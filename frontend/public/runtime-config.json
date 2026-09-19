@@ -1,0 +1,18 @@
+{
+  "schemaVersion": "curator-runtime-v1",
+  "apiBasePath": "/knowledge-v1",
+  "gatewayRequired": false,
+  "maxPayloadBytes": 16777216,
+  "requestTimeoutMs": 120000,
+  "pageSize": 25,
+  "retrievalDefaultLimit": 20,
+  "retrievalMaxLimit": 20,
+  "features": {
+    "assetRegions": false,
+    "conflicts": false,
+    "index": false,
+    "retrieval": false,
+    "bundles": false,
+    "auditHistory": true
+  }
+}

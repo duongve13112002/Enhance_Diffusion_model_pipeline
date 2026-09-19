@@ -1,0 +1,523 @@
+"""Immutable FTS5 and exact-cosine retrieval snapshots for reference bindings."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import threading
+import uuid
+from collections.abc import Mapping, Set
+from contextlib import suppress
+from datetime import datetime
+from enum import Enum
+from pathlib import Path
+from typing import Literal, Protocol
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.openai_transport_safety import validate_openai_model_identifier
+from image_correction.references import (
+    ApplicabilityGate,
+    GateName,
+    GateState,
+    ReferenceBinding,
+    ReferenceBindingCandidate,
+    RightsPolicy,
+    evaluate_reference_binding,
+)
+from image_correction.requirement_ledger import LedgerRequirement
+
+_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+class HybridRetrievalError(RuntimeError):
+    """A bounded snapshot creation or query failure."""
+
+
+class HybridRetrievalSettings(BaseModel):
+    """Injected exact-retrieval and snapshot limits."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    project_root: Path
+    snapshot_path: Path
+    embedding_model: str
+    embedding_revision: str
+    dimensions: StrictInt = Field(ge=1, le=65_536)
+    lexical_backend: Literal["sqlite_fts5"]
+    dense_backend: Literal["exact_cosine"]
+    fusion_algorithm: Literal["weighted_sum_v1"]
+    lexical_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    dense_weight: StrictFloat = Field(ge=0.0, le=1.0)
+    candidate_limit: StrictInt = Field(ge=1, le=10_000)
+    per_requirement_limit: StrictInt = Field(ge=1, le=1_000)
+    max_query_characters: StrictInt = Field(ge=1, le=1_048_576)
+    sqlite_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+
+    @field_validator("embedding_model")
+    @classmethod
+    def validate_embedding_model(cls, value: str) -> str:
+        return validate_openai_model_identifier(value)
+
+    @field_validator("embedding_revision")
+    @classmethod
+    def validate_embedding_revision(cls, value: str) -> str:
+        return _validate_revision(value)
+
+    @model_validator(mode="after")
+    def validate_settings(self) -> HybridRetrievalSettings:
+        root = self.project_root.resolve()
+        if not root.is_dir():
+            raise ValueError("project_root must identify an existing directory")
+        if not self.snapshot_path.resolve().is_relative_to(root):
+            raise ValueError("snapshot_path must remain inside project_root")
+        if not math.isfinite(self.lexical_weight + self.dense_weight):
+            raise ValueError("fusion weights must be finite")
+        if self.lexical_weight + self.dense_weight <= 0.0:
+            raise ValueError("at least one fusion weight must be positive")
+        if self.per_requirement_limit > self.candidate_limit:
+            raise ValueError("per_requirement_limit cannot exceed candidate_limit")
+        if not math.isfinite(self.sqlite_timeout_seconds):
+            raise ValueError("sqlite_timeout_seconds must be finite")
+        return self
+
+
+class RetrievalRecord(BaseModel):
+    """One immutable dense/lexical record and its authoritative gate inputs."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    record_id: str = Field(min_length=1, max_length=256)
+    searchable_text: str = Field(min_length=1, max_length=1_048_576)
+    vector: tuple[float, ...] = Field(min_length=1, max_length=65_536)
+    candidate: ReferenceBindingCandidate
+    rights_policy: RightsPolicy
+
+    @model_validator(mode="after")
+    def validate_record(self) -> RetrievalRecord:
+        if self.candidate.rights_policy_id != self.rights_policy.policy_id:
+            raise ValueError("record rights policy does not match its binding candidate")
+        if any(not math.isfinite(item) for item in self.vector):
+            raise ValueError("record vector values must be finite")
+        if math.sqrt(sum(item * item for item in self.vector)) == 0.0:
+            raise ValueError("record vector must have non-zero magnitude")
+        return self
+
+
+class RetrievalSnapshotDescriptor(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    snapshot_id: str = Field(min_length=1, max_length=128)
+    database_path: Path
+    database_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    records_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    embedding_model: str
+    embedding_revision: str
+    dimensions: StrictInt
+    record_count: StrictInt
+
+    @field_validator("embedding_model")
+    @classmethod
+    def validate_embedding_model(cls, value: str) -> str:
+        return validate_openai_model_identifier(value)
+
+    @field_validator("embedding_revision")
+    @classmethod
+    def validate_embedding_revision(cls, value: str) -> str:
+        return _validate_revision(value)
+
+
+class RetrievalSnapshot(BaseModel):
+    """Frozen query state; database bytes prevent later file mutation from changing reads."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        frozen=True,
+        hide_input_in_errors=True,
+        arbitrary_types_allowed=True,
+    )
+
+    descriptor: RetrievalSnapshotDescriptor
+    records: tuple[RetrievalRecord, ...]
+    database_bytes: bytes = Field(repr=False)
+
+
+class RetrievedReference(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    record_id: str
+    candidate: ReferenceBindingCandidate
+    rights_policy: RightsPolicy
+    binding: ReferenceBinding
+    lexical_score: StrictFloat = Field(ge=0.0, le=1.0)
+    dense_score: StrictFloat = Field(ge=0.0, le=1.0)
+    fusion_score: StrictFloat = Field(ge=0.0, le=1.0)
+
+
+class RequirementRetrievalResult(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    snapshot_id: str
+    requirement_id: str
+    query_text: str
+    candidates: tuple[RetrievedReference, ...]
+
+
+class RequirementCandidateEvaluator(Protocol):
+    """Application-owned derivation of gates for one exact requirement and record."""
+
+    def __call__(
+        self,
+        requirement: LedgerRequirement,
+        record: RetrievalRecord,
+    ) -> ReferenceBindingCandidate: ...
+
+
+def build_retrieval_snapshot(
+    settings: HybridRetrievalSettings,
+    records: tuple[RetrievalRecord, ...],
+) -> RetrievalSnapshot:
+    """Create and atomically publish a complete bounded SQLite FTS5 snapshot."""
+
+    if not records:
+        raise HybridRetrievalError("a retrieval snapshot requires at least one record")
+    record_ids = [record.record_id for record in records]
+    if len(record_ids) != len(set(record_ids)):
+        raise HybridRetrievalError("retrieval record IDs must be unique")
+    if any(len(record.vector) != settings.dimensions for record in records):
+        raise HybridRetrievalError("retrieval record dimensions do not match settings")
+
+    destination = settings.snapshot_path.resolve()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.tmp")
+    connection: sqlite3.Connection | None = None
+    try:
+        connection = sqlite3.connect(temporary, timeout=settings.sqlite_timeout_seconds)
+        connection.execute("PRAGMA journal_mode=DELETE")
+        connection.execute("PRAGMA synchronous=FULL")
+        connection.execute(
+            "CREATE TABLE metadata (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE TABLE record_manifest ("
+            "record_id TEXT PRIMARY KEY NOT NULL, manifest_sha256 TEXT NOT NULL)"
+        )
+        connection.execute(
+            "CREATE VIRTUAL TABLE search_index USING fts5("
+            "record_id UNINDEXED, searchable_text, tokenize='unicode61')"
+        )
+        manifests = tuple((record.record_id, _record_sha256(record)) for record in records)
+        records_sha256 = _records_sha256(manifests)
+        metadata = {
+            "embedding_model": settings.embedding_model,
+            "embedding_revision": settings.embedding_revision,
+            "dimensions": str(settings.dimensions),
+            "record_count": str(len(records)),
+            "records_sha256": records_sha256,
+        }
+        connection.executemany(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            tuple(sorted(metadata.items())),
+        )
+        connection.executemany(
+            "INSERT INTO record_manifest(record_id, manifest_sha256) VALUES (?, ?)",
+            manifests,
+        )
+        connection.executemany(
+            "INSERT INTO search_index(record_id, searchable_text) VALUES (?, ?)",
+            tuple((record.record_id, record.searchable_text) for record in records),
+        )
+        connection.commit()
+        connection.close()
+        connection = None
+        database_bytes = temporary.read_bytes()
+        database_sha256 = hashlib.sha256(database_bytes).hexdigest()
+        os.replace(temporary, destination)
+    except Exception as error:
+        if connection is not None:
+            connection.close()
+        with suppress(FileNotFoundError):
+            temporary.unlink()
+        if isinstance(error, HybridRetrievalError):
+            raise
+        raise HybridRetrievalError("retrieval snapshot could not be created") from None
+
+    descriptor = RetrievalSnapshotDescriptor(
+        snapshot_id=f"snapshot-{database_sha256[:24]}",
+        database_path=destination,
+        database_sha256=database_sha256,
+        records_sha256=records_sha256,
+        embedding_model=settings.embedding_model,
+        embedding_revision=settings.embedding_revision,
+        dimensions=settings.dimensions,
+        record_count=len(records),
+    )
+    return RetrievalSnapshot(
+        descriptor=descriptor,
+        records=records,
+        database_bytes=database_bytes,
+    )
+
+
+class HybridReferenceRetriever:
+    """Atomically swap immutable snapshots and return requirement-level decisions."""
+
+    def __init__(
+        self,
+        settings: HybridRetrievalSettings,
+        candidate_evaluator: RequirementCandidateEvaluator | None = None,
+    ) -> None:
+        self._settings = settings
+        self._candidate_evaluator = candidate_evaluator
+        self._lock = threading.Lock()
+        self._snapshot: RetrievalSnapshot | None = None
+
+    def activate(self, snapshot: RetrievalSnapshot) -> None:
+        descriptor = snapshot.descriptor
+        if descriptor.embedding_model != self._settings.embedding_model:
+            raise HybridRetrievalError("snapshot embedding model does not match settings")
+        if descriptor.embedding_revision != self._settings.embedding_revision:
+            raise HybridRetrievalError("snapshot embedding revision does not match settings")
+        if descriptor.dimensions != self._settings.dimensions:
+            raise HybridRetrievalError("snapshot dimensions do not match settings")
+        if descriptor.record_count != len(snapshot.records):
+            raise HybridRetrievalError("snapshot record count is inconsistent")
+        manifests = tuple((record.record_id, _record_sha256(record)) for record in snapshot.records)
+        if _records_sha256(manifests) != descriptor.records_sha256:
+            raise HybridRetrievalError("snapshot record manifest is invalid")
+        if hashlib.sha256(snapshot.database_bytes).hexdigest() != descriptor.database_sha256:
+            raise HybridRetrievalError("snapshot database digest is invalid")
+        with self._lock:
+            self._snapshot = snapshot
+
+    def active_snapshot_id(self) -> str | None:
+        with self._lock:
+            snapshot = self._snapshot
+        return None if snapshot is None else snapshot.descriptor.snapshot_id
+
+    def retrieve(
+        self,
+        requirement: LedgerRequirement,
+        query_vector: tuple[float, ...],
+    ) -> RequirementRetrievalResult:
+        with self._lock:
+            snapshot = self._snapshot
+        if snapshot is None:
+            raise HybridRetrievalError("no retrieval snapshot is active")
+        if len(requirement.text) > self._settings.max_query_characters:
+            raise HybridRetrievalError("retrieval query exceeds its configured character bound")
+        vector = _validated_query_vector(query_vector, self._settings.dimensions)
+
+        lexical_scores = self._lexical_scores(snapshot, requirement.text)
+        dense_scores = {
+            record.record_id: _normalized_cosine(vector, record.vector)
+            for record in snapshot.records
+        }
+        weights = self._settings.lexical_weight + self._settings.dense_weight
+        record_by_id = {record.record_id: record for record in snapshot.records}
+        ranked = sorted(
+            record_by_id,
+            key=lambda record_id: (
+                -(
+                    self._settings.lexical_weight * lexical_scores.get(record_id, 0.0)
+                    + self._settings.dense_weight * dense_scores[record_id]
+                )
+                / weights,
+                record_id,
+            ),
+        )[: self._settings.candidate_limit]
+
+        retrieved: list[RetrievedReference] = []
+        for record_id in ranked[: self._settings.per_requirement_limit]:
+            record = record_by_id[record_id]
+            lexical = lexical_scores.get(record_id, 0.0)
+            dense = dense_scores[record_id]
+            fusion = (
+                self._settings.lexical_weight * lexical + self._settings.dense_weight * dense
+            ) / weights
+            if self._candidate_evaluator is None:
+                candidate = _fail_closed_candidate(requirement, record)
+            else:
+                try:
+                    candidate = self._candidate_evaluator(requirement, record)
+                except Exception:
+                    raise HybridRetrievalError(
+                        "requirement-specific candidate evaluation failed"
+                    ) from None
+                _validate_evaluated_candidate(requirement, record, candidate)
+            candidate_payload = candidate.model_dump(mode="python")
+            candidate_payload["retrieval_scores"] = {
+                "lexical": lexical,
+                "dense": dense,
+                "fusion": fusion,
+            }
+            candidate = ReferenceBindingCandidate.model_validate(candidate_payload)
+            binding = evaluate_reference_binding(candidate, record.rights_policy)
+            retrieved.append(
+                RetrievedReference(
+                    record_id=record_id,
+                    candidate=candidate,
+                    rights_policy=record.rights_policy,
+                    binding=binding,
+                    lexical_score=lexical,
+                    dense_score=dense,
+                    fusion_score=fusion,
+                )
+            )
+        return RequirementRetrievalResult(
+            snapshot_id=snapshot.descriptor.snapshot_id,
+            requirement_id=requirement.id,
+            query_text=requirement.text,
+            candidates=tuple(retrieved),
+        )
+
+    def _lexical_scores(
+        self,
+        snapshot: RetrievalSnapshot,
+        query_text: str,
+    ) -> dict[str, float]:
+        tokens = tuple(dict.fromkeys(item.casefold() for item in _TOKEN.findall(query_text)))
+        if not tokens:
+            return {}
+        expression = " OR ".join(f'"{token}"' for token in tokens)
+        connection = sqlite3.connect(":memory:", timeout=self._settings.sqlite_timeout_seconds)
+        try:
+            connection.deserialize(snapshot.database_bytes)
+            rows = connection.execute(
+                "SELECT record_id FROM search_index WHERE search_index MATCH ? "
+                "ORDER BY bm25(search_index), record_id LIMIT ?",
+                (expression, self._settings.candidate_limit),
+            ).fetchall()
+        except sqlite3.Error:
+            raise HybridRetrievalError("lexical snapshot query failed") from None
+        finally:
+            connection.close()
+        return {str(row[0]): 1.0 / rank for rank, row in enumerate(rows, start=1)}
+
+
+def _validated_query_vector(vector: tuple[float, ...], dimensions: int) -> tuple[float, ...]:
+    if len(vector) != dimensions or any(not math.isfinite(item) for item in vector):
+        raise HybridRetrievalError("query vector is invalid")
+    magnitude = math.sqrt(sum(item * item for item in vector))
+    if magnitude == 0.0:
+        raise HybridRetrievalError("query vector must have non-zero magnitude")
+    return vector
+
+
+def _normalized_cosine(left: tuple[float, ...], right: tuple[float, ...]) -> float:
+    numerator = sum(a * b for a, b in zip(left, right, strict=True))
+    left_norm = math.sqrt(sum(item * item for item in left))
+    right_norm = math.sqrt(sum(item * item for item in right))
+    cosine = max(-1.0, min(1.0, numerator / (left_norm * right_norm)))
+    return (cosine + 1.0) / 2.0
+
+
+def _record_sha256(record: RetrievalRecord) -> str:
+    payload = _canonical_value(record.model_dump(mode="python"))
+    encoded = json.dumps(
+        payload,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _records_sha256(manifests: tuple[tuple[str, str], ...]) -> str:
+    encoded = json.dumps(
+        sorted(manifests),
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _canonical_value(value: object) -> object:
+    if isinstance(value, Mapping):
+        return {
+            str(key): _canonical_value(item)
+            for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+        }
+    if isinstance(value, Set) and not isinstance(value, (str, bytes, bytearray)):
+        normalized = [_canonical_value(item) for item in value]
+        return sorted(
+            normalized,
+            key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":")),
+        )
+    if isinstance(value, (tuple, list)):
+        return [_canonical_value(item) for item in value]
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, Path):
+        return value.as_posix()
+    if isinstance(value, datetime):
+        return value.isoformat()
+    return value
+
+
+def _validate_revision(value: str) -> str:
+    if (
+        not value
+        or len(value) > 256
+        or any(character.isspace() or not character.isprintable() for character in value)
+    ):
+        raise ValueError("embedding revision must be an explicit bounded identifier")
+    return value
+
+
+def _fail_closed_candidate(
+    requirement: LedgerRequirement,
+    record: RetrievalRecord,
+) -> ReferenceBindingCandidate:
+    payload = record.candidate.model_dump(mode="python")
+    payload["requirement_id"] = requirement.id
+    payload["applicability_gates"] = tuple(
+        ApplicabilityGate(
+            name=name,
+            state=GateState.UNKNOWN,
+            reason_code="requirement_specific_evaluation_missing",
+        )
+        for name in GateName
+    )
+    payload["unknown_facts"] = tuple(
+        dict.fromkeys((*record.candidate.unknown_facts, "requirement_specific_applicability"))
+    )
+    return ReferenceBindingCandidate.model_validate(payload)
+
+
+def _validate_evaluated_candidate(
+    requirement: LedgerRequirement,
+    record: RetrievalRecord,
+    candidate: ReferenceBindingCandidate,
+) -> None:
+    expected = (
+        requirement.id,
+        record.candidate.reference_asset_id,
+        record.candidate.reference_version_id,
+        record.candidate.reference_sha256,
+        record.candidate.rights_policy_id,
+    )
+    observed = (
+        candidate.requirement_id,
+        candidate.reference_asset_id,
+        candidate.reference_version_id,
+        candidate.reference_sha256,
+        candidate.rights_policy_id,
+    )
+    if observed != expected:
+        raise HybridRetrievalError(
+            "requirement-specific evaluation changed immutable record identity"
+        )

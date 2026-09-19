@@ -38,6 +38,58 @@ def test_service_info_is_truthfully_unconfigured(
     assert payload["models"] == []
 
 
+def test_knowledge_serve_uses_configured_runtime_without_opening_a_real_port(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[object] = []
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "serve_curator_service",
+        lambda resolved: observed.append(resolved),
+    )
+
+    result = main(
+        [
+            "knowledge-serve",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+        ]
+    )
+
+    assert result == 0
+    assert len(observed) == 1
+
+
+def test_embedding_serve_uses_configured_runtime_without_opening_a_real_port(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[object] = []
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "serve_managed_embedding_service",
+        lambda resolved: observed.append(resolved),
+    )
+
+    result = main(
+        [
+            "embedding-serve",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+        ]
+    )
+
+    assert result == 0
+    assert len(observed) == 1
+
+
 def test_qwen_bootstrap_rejects_external_profile_without_loading_credentials(
     project_root: Path,
     capsys: pytest.CaptureFixture[str],

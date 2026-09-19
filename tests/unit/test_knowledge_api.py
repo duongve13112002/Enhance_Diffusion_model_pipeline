@@ -1,0 +1,1194 @@
+"""Bounded ASGI contract tests for the Sprint 6 knowledge curator API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from starlette.types import Message, Receive, Scope, Send
+
+from image_correction.config import KnowledgeApiSettings
+from image_correction.knowledge_api import (
+    GatewayAuthContext,
+    GatewayPrincipal,
+    IndexStatus,
+    KnowledgeProductionService,
+    KnowledgePublicRuntimeConfig,
+    RuntimeFeatures,
+    _KnowledgeBoundaryMiddleware,
+    _record_title,
+    create_knowledge_app,
+)
+from image_correction.knowledge_contracts import (
+    ApplicabilityPayload,
+    AssertionPayload,
+    AssetPayload,
+    ConceptPayload,
+    EdgePayload,
+    KnowledgeDomain,
+    KnowledgeLifecycleState,
+    KnowledgeRecord,
+    ProvenanceActivityPayload,
+    PublisherPayload,
+    ReviewDecision,
+    ReviewState,
+    RightsPolicyPayload,
+    SourceDocumentPayload,
+    TransferPolicyPayload,
+    knowledge_payload_sha256,
+)
+from image_correction.knowledge_import import KnowledgeImportLimits
+from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreLimits
+from image_correction.reference_bundles import BundleStatus, FrozenReferenceBundle
+from image_correction.reference_retrieval import RequirementRetrievalResult
+from image_correction.references import RightsDecision, RightsPolicy
+
+NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
+
+
+class FixedAuthorizer:
+    def __init__(self, principal: GatewayPrincipal | None) -> None:
+        self.principal = principal
+        self.contexts: list[GatewayAuthContext] = []
+
+    async def authorize(self, context: GatewayAuthContext) -> GatewayPrincipal | None:
+        self.contexts.append(context)
+        return self.principal
+
+
+def _api_settings(**overrides: object) -> KnowledgeApiSettings:
+    values: dict[str, object] = {
+        "bind_host": "127.0.0.1",
+        "port": 18_092,
+        "allow_remote_bind": False,
+        "allowed_origins": ["http://127.0.0.1:5173"],
+        "trusted_gateway_required": True,
+        "development_actor_id": None,
+        "max_request_bytes": 8_192,
+        "max_response_bytes": 32_768,
+        "max_concurrent_requests": 3,
+        "request_timeout_seconds": 7.0,
+        "cleanup_timeout_seconds": 1.0,
+        "server_workers": 1,
+        "server_backlog": 64,
+        "keep_alive_timeout_seconds": 3,
+        "server_graceful_shutdown_seconds": 2,
+        "access_log_enabled": False,
+        "proxy_headers_enabled": False,
+        "server_header_enabled": False,
+        "record_scan_limit": 100,
+        "public_max_payload_bytes": 4_096,
+        "public_request_timeout_ms": 5_000,
+        "public_page_size": 25,
+        "public_retrieval_default_limit": 10,
+        "public_retrieval_max_limit": 20,
+        "enable_asset_regions": False,
+        "enable_conflicts": False,
+        "enable_index": False,
+        "enable_retrieval": False,
+        "enable_bundles": False,
+        "enable_audit_history": True,
+    }
+    values.update(overrides)
+    return KnowledgeApiSettings.model_validate(values)
+
+
+def _public_runtime(
+    *,
+    gateway_required: bool = True,
+    production_enabled: bool = False,
+    audit_history: bool = True,
+) -> KnowledgePublicRuntimeConfig:
+    return KnowledgePublicRuntimeConfig(
+        schema_version="curator-runtime-v1",
+        api_base_path="/knowledge-v1",
+        gateway_required=gateway_required,
+        max_payload_bytes=4_096,
+        request_timeout_ms=7_000,
+        page_size=7,
+        retrieval_default_limit=3,
+        retrieval_max_limit=9,
+        features=RuntimeFeatures(
+            asset_regions=False,
+            conflicts=False,
+            index=production_enabled,
+            retrieval=production_enabled,
+            bundles=production_enabled,
+            audit_history=audit_history,
+        ),
+    )
+
+
+def _import_limits() -> KnowledgeImportLimits:
+    return KnowledgeImportLimits(
+        max_jsonl_bytes=4_096,
+        max_line_bytes=2_048,
+        max_records=9,
+        max_archive_bytes=4_096,
+        max_archive_members=9,
+        max_archive_uncompressed_bytes=8_192,
+        max_asset_bytes=2_048,
+        max_total_asset_bytes=4_096,
+        max_compression_ratio=10.0,
+        max_image_pixels=1_024,
+        allowed_media_types=("application/json", "image/png"),
+    )
+
+
+def _store(project_root: Path, project_tmp: Path) -> KnowledgeStore:
+    return KnowledgeStore(
+        project_root,
+        project_tmp / "knowledge-api.sqlite3",
+        project_tmp / "knowledge-api-blobs",
+        KnowledgeStoreLimits(
+            busy_timeout_ms=1_111,
+            max_records_per_transaction=9,
+            max_read_records=17,
+            max_read_connections=3,
+            max_write_connections=2,
+            failed_import_blob_policy="retain_content_addressed",
+        ),
+    )
+
+
+def _record(
+    record_id: str,
+    *,
+    name: str,
+    version_id: str | None = None,
+    lifecycle: KnowledgeLifecycleState = KnowledgeLifecycleState.DRAFT,
+    review: ReviewDecision | None = None,
+) -> KnowledgeRecord:
+    payload = PublisherPayload(
+        publisher_id=record_id,
+        name=name,
+        authority_tier="official",
+        jurisdiction="VN",
+    )
+    active_review = review or ReviewDecision(state=ReviewState.DRAFT)
+    return KnowledgeRecord(
+        record_id=record_id,
+        version_id=version_id or f"{record_id}-v1",
+        domain=KnowledgeDomain.OTHER,
+        revision_number=1,
+        revision_of=None,
+        created_at=NOW,
+        created_by="seed-curator",
+        lifecycle_state=lifecycle,
+        review=active_review,
+        payload_sha256=knowledge_payload_sha256(payload),
+        payload=payload,
+    )
+
+
+def _rights_record(record_id: str, *, state: ReviewState = ReviewState.DRAFT) -> KnowledgeRecord:
+    payload = RightsPolicyPayload(
+        rights_policy=RightsPolicy(
+            policy_id=record_id,
+            version_id=f"{record_id}-policy-v1",
+            permissions={"send_to_cloud": RightsDecision.DENIED},
+            rights_holder="Original holder",
+        )
+    )
+    return KnowledgeRecord(
+        record_id=record_id,
+        version_id=f"{record_id}-v1",
+        domain=KnowledgeDomain.OTHER,
+        revision_number=1,
+        revision_of=None,
+        created_at=NOW,
+        created_by="seed-curator",
+        lifecycle_state=KnowledgeLifecycleState.DRAFT,
+        review=ReviewDecision(state=state),
+        payload_sha256=knowledge_payload_sha256(payload),
+        payload=payload,
+    )
+
+
+def _client(
+    store: KnowledgeStore,
+    *,
+    authorizer: FixedAuthorizer | None = None,
+    api_settings: KnowledgeApiSettings | None = None,
+    production_service: KnowledgeProductionService | None = None,
+) -> TestClient:
+    settings = api_settings or _api_settings()
+    app = create_knowledge_app(
+        store=store,
+        import_limits=_import_limits(),
+        api_settings=settings,
+        public_runtime=_public_runtime(
+            gateway_required=settings.trusted_gateway_required,
+            production_enabled=production_service is not None,
+            audit_history=settings.enable_audit_history,
+        ),
+        record_scan_limit=17,
+        authorizer=authorizer or FixedAuthorizer(GatewayPrincipal("curator-7")),
+        production_service=production_service,
+    )
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _seed(store: KnowledgeStore, record: KnowledgeRecord, key: str) -> None:
+    store.create_version(
+        record,
+        actor_id="seed-curator",
+        idempotency_key=key,
+        expected_version_id=None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected"),
+    (
+        (PublisherPayload.model_construct(name="Publisher"), "Publisher"),
+        (SourceDocumentPayload.model_construct(title="Source title"), "Source title"),
+        (
+            ConceptPayload.model_construct(
+                concept=SimpleNamespace(preferred_label="Concept label")
+            ),
+            "Concept label",
+        ),
+        (
+            AssertionPayload.model_construct(assertion=SimpleNamespace(predicate="has_component")),
+            "has_component",
+        ),
+        (
+            RightsPolicyPayload.model_construct(
+                rights_policy=SimpleNamespace(rights_holder=None, policy_id="rights-1")
+            ),
+            "rights-1",
+        ),
+        (AssetPayload.model_construct(asset=SimpleNamespace(asset_id="asset-1")), "asset-1"),
+        (
+            EdgePayload.model_construct(
+                edge=SimpleNamespace(relationship=SimpleNamespace(value="located_in"))
+            ),
+            "located_in",
+        ),
+        (ApplicabilityPayload.model_construct(subject_id="subject-1"), "subject-1"),
+        (ProvenanceActivityPayload.model_construct(method="manual review"), "manual review"),
+        (TransferPolicyPayload.model_construct(subject_id="subject-2"), "subject-2"),
+    ),
+)
+def test_record_title_maps_every_typed_payload(payload: object, expected: str) -> None:
+    record = KnowledgeRecord.model_construct(record_id="fallback-id", payload=payload)
+
+    assert _record_title(record) == expected
+
+
+def test_record_title_falls_back_for_forward_compatible_payload() -> None:
+    record = KnowledgeRecord.model_construct(record_id="fallback-id", payload=object())
+
+    assert _record_title(record) == "fallback-id"
+
+
+def test_runtime_config_is_public_exact_and_contains_no_secret(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    authorizer = FixedAuthorizer(None)
+    client = _client(_store(project_root, project_tmp), authorizer=authorizer)
+
+    response = client.get("/runtime-config.json", headers={"Authorization": "forged"})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "schemaVersion": "curator-runtime-v1",
+        "apiBasePath": "/knowledge-v1",
+        "gatewayRequired": True,
+        "maxPayloadBytes": 4_096,
+        "requestTimeoutMs": 7_000,
+        "pageSize": 7,
+        "retrievalDefaultLimit": 3,
+        "retrievalMaxLimit": 9,
+        "features": {
+            "assetRegions": False,
+            "conflicts": False,
+            "index": False,
+            "retrieval": False,
+            "bundles": False,
+            "auditHistory": True,
+        },
+    }
+    lowered = response.text.lower()
+    assert "secret" not in lowered
+    assert "token" not in lowered
+    assert "credential" not in lowered
+    assert authorizer.contexts == []
+
+    preflight = client.options(
+        "/knowledge-v1/dashboard",
+        headers={
+            "Origin": "http://127.0.0.1:5173",
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+    assert preflight.status_code == 200
+    assert preflight.headers["access-control-allow-origin"] == "http://127.0.0.1:5173"
+
+
+def test_public_payload_limit_cannot_exceed_server_response_boundary(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    with pytest.raises(ValueError, match="public payload limit"):
+        create_knowledge_app(
+            store=_store(project_root, project_tmp),
+            import_limits=_import_limits(),
+            api_settings=_api_settings(max_response_bytes=1_024),
+            public_runtime=_public_runtime(),
+            record_scan_limit=17,
+            authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+        )
+
+
+def test_public_features_fail_closed_when_backend_capability_is_unavailable(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    unavailable = _public_runtime().model_copy(
+        update={
+            "features": RuntimeFeatures(
+                asset_regions=True,
+                conflicts=False,
+                index=False,
+                retrieval=False,
+                bundles=False,
+                audit_history=True,
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="unavailable durable"):
+        create_knowledge_app(
+            store=_store(project_root, project_tmp),
+            import_limits=_import_limits(),
+            api_settings=_api_settings(),
+            public_runtime=unavailable,
+            record_scan_limit=17,
+            authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+        )
+
+    mismatched_production = _public_runtime(production_enabled=True)
+    with pytest.raises(ValueError, match="must match"):
+        create_knowledge_app(
+            store=_store(project_root, project_tmp),
+            import_limits=_import_limits(),
+            api_settings=_api_settings(),
+            public_runtime=mismatched_production,
+            record_scan_limit=17,
+            authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+        )
+
+
+def test_disabled_audit_capability_is_not_exposed(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    with pytest.raises(ValueError, match="audit feature"):
+        create_knowledge_app(
+            store=_store(project_root, project_tmp),
+            import_limits=_import_limits(),
+            api_settings=_api_settings(enable_audit_history=False),
+            public_runtime=_public_runtime(audit_history=True),
+            record_scan_limit=17,
+            authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+        )
+
+    client = _client(
+        _store(project_root, project_tmp),
+        api_settings=_api_settings(enable_audit_history=False),
+    )
+    response = client.get("/knowledge-v1/audit-events")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+def test_trusted_authorizer_ignores_forged_identity_headers(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    authorizer = FixedAuthorizer(None)
+    client = _client(_store(project_root, project_tmp), authorizer=authorizer)
+
+    response = client.get(
+        "/knowledge-v1/dashboard",
+        headers={"X-User": "admin", "Authorization": "Bearer forged"},
+    )
+
+    assert response.status_code == 401
+    assert response.json() == {
+        "error": {
+            "code": "unauthorized",
+            "message": "Trusted gateway authorization failed.",
+        }
+    }
+    assert len(authorizer.contexts) == 1
+    assert not hasattr(authorizer.contexts[0], "headers")
+
+
+def test_record_etag_conflict_and_successful_immutable_revision(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    first = _record("publisher-1", name="Original")
+    _seed(store, first, "seed-publisher")
+    client = _client(store)
+    update = {
+        "mapping_version": "curator-mapping-v1",
+        "payload": {
+            "kind": "publisher",
+            "publisher_id": "publisher-1",
+            "name": "Revised",
+            "authority_tier": "official",
+            "jurisdiction": "VN",
+        },
+    }
+
+    stale = client.put(
+        "/knowledge-v1/records/publisher-1",
+        json=update,
+        headers={"If-Match": '"stale"'},
+    )
+    assert stale.status_code == 412
+    assert stale.json()["error"]["code"] == "etag_mismatch"
+
+    current = client.get("/knowledge-v1/records/publisher-1")
+    etag = current.json()["etag"]
+    revised = client.put(
+        "/knowledge-v1/records/publisher-1",
+        json=update,
+        headers={"If-Match": etag},
+    )
+
+    assert revised.status_code == 200
+    assert revised.headers["etag"] == revised.json()["etag"]
+    assert revised.json()["record"]["revision_number"] == 2
+    assert revised.json()["record"]["payload"]["name"] == "Revised"
+    old = client.get(f"/knowledge-v1/records/publisher-1/versions/{first.version_id}")
+    assert old.status_code == 200
+    assert old.json()["record"]["payload"]["name"] == "Original"
+
+
+def test_import_commit_is_idempotent_and_pages_match_curator_contract(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    record = _record(
+        "publisher-imported",
+        name="Imported",
+    )
+    content = record.model_dump_json() + "\n"
+    client = _client(store)
+
+    validated = client.post("/knowledge-v1/imports/validate", json={"content": content})
+    assert validated.status_code == 200
+    assert validated.json() == {
+        "valid": True,
+        "recordCount": 1,
+        "assetCount": 0,
+        "errors": [],
+    }
+
+    first = client.post(
+        "/knowledge-v1/imports",
+        json={"content": content},
+        headers={"Idempotency-Key": "stable-import"},
+    )
+    replay = client.post(
+        "/knowledge-v1/imports",
+        json={"content": content},
+        headers={"Idempotency-Key": "stable-import"},
+    )
+    assert first.status_code == replay.status_code == 200
+    assert replay.json() == first.json()
+
+    page = client.get(
+        "/knowledge-v1/records",
+        params={"search": "Imported", "state": "draft", "limit": 1},
+    )
+    assert page.status_code == 200
+    assert page.json()["total"] == 1
+    assert page.json()["nextCursor"] is None
+    assert page.json()["items"][0]["contract_version"] == "curator-record-resource-v1"
+
+    audit = client.get("/knowledge-v1/audit-events")
+    assert audit.status_code == 200
+    assert audit.json()["total"] == 2
+    assert [item["action"] for item in audit.json()["items"]] == ["create", "import"]
+
+
+def test_public_import_cannot_claim_review_and_draft_can_reach_review(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    client = _client(store)
+    approved = ReviewDecision(
+        state=ReviewState.APPROVED,
+        reviewed_by="reviewer-1",
+        reviewed_at=NOW,
+    )
+    active = _record(
+        "publisher-active-import",
+        name="Untrusted approval",
+        lifecycle=KnowledgeLifecycleState.ACTIVE,
+        review=approved,
+    )
+    rejected = client.post(
+        "/knowledge-v1/imports/validate",
+        json={"content": active.model_dump_json() + "\n"},
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["valid"] is False
+
+    draft = _record("publisher-reviewable", name="Reviewable")
+    imported = client.post(
+        "/knowledge-v1/imports",
+        json={"content": draft.model_dump_json() + "\n"},
+        headers={"Idempotency-Key": "import-reviewable"},
+    )
+    assert imported.status_code == 200
+    resource = client.get("/knowledge-v1/records/publisher-reviewable")
+    submitted = client.post(
+        "/knowledge-v1/records/publisher-reviewable/submit-review",
+        headers={
+            "If-Match": resource.headers["etag"],
+            "Idempotency-Key": "submit-reviewable",
+        },
+    )
+    assert submitted.status_code == 200
+    assert submitted.json()["record"]["lifecycle_state"] == "draft"
+    assert submitted.json()["record"]["review"]["state"] == "pending_review"
+    edit_while_pending = client.put(
+        "/knowledge-v1/records/publisher-reviewable",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "payload": {
+                "kind": "publisher",
+                "publisher_id": "publisher-reviewable",
+                "name": "Implicit withdrawal attempt",
+                "authority_tier": "official",
+                "jurisdiction": "VN",
+            },
+        },
+        headers={"If-Match": submitted.headers["etag"]},
+    )
+    assert edit_while_pending.status_code == 409
+    assert edit_while_pending.json()["error"]["code"] == "record_not_editable"
+    reviews = client.get("/knowledge-v1/reviews")
+    assert reviews.json()["total"] == 1
+
+
+def test_dashboard_graph_assets_rights_and_reviews_are_real_store_projections(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    pending = _record(
+        "publisher-pending",
+        name="Pending publisher",
+        review=ReviewDecision(state=ReviewState.PENDING_REVIEW),
+    )
+    _seed(store, pending, "seed-pending")
+    client = _client(store)
+
+    dashboard = client.get("/knowledge-v1/dashboard")
+    graph = client.get("/knowledge-v1/graph")
+    assets = client.get("/knowledge-v1/assets")
+    rights = client.get("/knowledge-v1/rights")
+    reviews = client.get("/knowledge-v1/reviews")
+
+    assert dashboard.status_code == 200
+    assert dashboard.json()["recordsByState"]["draft"] == 1
+    assert dashboard.json()["pendingReviews"] == 1
+    assert dashboard.json()["activeIndexRevision"] is None
+    assert graph.json()["nodes"] == [
+        {
+            "recordId": "publisher-pending",
+            "label": "Pending publisher",
+            "reviewState": "pending_review",
+        }
+    ]
+    assert graph.json()["edges"] == []
+    assert assets.json() == {"items": [], "nextCursor": None, "total": 0}
+    assert rights.json() == {"items": [], "nextCursor": None, "total": 0}
+    assert reviews.json()["total"] == 1
+    assert reviews.json()["items"][0]["record"]["version_id"] == pending.version_id
+
+    decided = client.post(
+        f"/knowledge-v1/reviews/{pending.version_id}/decisions",
+        json={"state": "approved", "reason": None},
+        headers={"If-Match": reviews.json()["items"][0]["etag"]},
+    )
+    assert decided.status_code == 200
+    assert decided.json()["record"]["lifecycle_state"] == "active"
+    assert decided.json()["record"]["review"]["state"] == "approved"
+
+
+class IndexOnlyService:
+    def __init__(self, delay_seconds: float = 0.0) -> None:
+        self.delay_seconds = delay_seconds
+
+    async def get_index_status(self) -> IndexStatus:
+        if self.delay_seconds:
+            await asyncio.sleep(self.delay_seconds)
+        return IndexStatus(
+            build_id="build-9",
+            state="ready",
+            active_revision="snapshot-9",
+            candidate_revision=None,
+            indexed_records=37,
+            started_at=NOW,
+            finished_at=NOW,
+            failure_code=None,
+            etag='"index-9"',
+        )
+
+    async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
+        _ = (actor_id, idempotency_key)
+        return await self.get_index_status()
+
+    async def activate_index(
+        self, *, build_id: str, actor_id: str, expected_etag: str
+    ) -> IndexStatus:
+        _ = (build_id, actor_id, expected_etag)
+        return await self.get_index_status()
+
+    async def retrieve(self, request: object) -> object:
+        raise NotImplementedError
+
+    async def freeze_bundle(
+        self,
+        request: object,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+    ) -> object:
+        raise NotImplementedError
+
+    async def get_bundle(self, bundle_id: str) -> None:
+        _ = bundle_id
+        return None
+
+
+class CompleteProductionService(IndexOnlyService):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, object]] = []
+        self.bundle = FrozenReferenceBundle.model_construct(
+            contract_version="reference_bundle_v1",
+            bundle_id="bundle-test",
+            bundle_sha256="a" * 64,
+            snapshot_id="snapshot-9",
+            ledger_id="ledger-1",
+            ledger_sha256="b" * 64,
+            frozen_at=NOW,
+            expires_at=NOW + timedelta(hours=1),
+            cloud_retention_required=True,
+            status=BundleStatus.READY,
+            evaluated_bindings=(),
+            selected_entries=(),
+            editor_projection=(),
+            cloud_editor_projection=(),
+            verifier_projection=(),
+            cloud_verifier_projection=(),
+            unresolved_requirement_ids=(),
+        )
+
+    async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
+        self.calls.append(("build", (actor_id, idempotency_key)))
+        return await self.get_index_status()
+
+    async def activate_index(
+        self, *, build_id: str, actor_id: str, expected_etag: str
+    ) -> IndexStatus:
+        self.calls.append(("activate", (build_id, actor_id, expected_etag)))
+        return await self.get_index_status()
+
+    async def retrieve(self, request: object) -> RequirementRetrievalResult:
+        self.calls.append(("retrieve", request))
+        return RequirementRetrievalResult(
+            snapshot_id="snapshot-9",
+            requirement_id="req-1",
+            query_text="ceremonial tunic",
+            candidates=(),
+        )
+
+    async def freeze_bundle(
+        self,
+        request: object,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+    ) -> FrozenReferenceBundle:
+        self.calls.append(("freeze", (request, actor_id, idempotency_key)))
+        return self.bundle
+
+    async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
+        self.calls.append(("bundle", bundle_id))
+        return self.bundle if bundle_id == "bundle-test" else None
+
+
+def test_injected_index_service_is_used_and_deadline_is_enforced(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    service = IndexOnlyService()
+    ready = _client(store, production_service=service).get("/knowledge-v1/index/status")
+
+    assert ready.status_code == 200
+    assert ready.json()["activeRevision"] == "snapshot-9"
+    assert ready.json()["indexedRecords"] == 37
+
+    slow_settings = _api_settings(
+        request_timeout_seconds=0.11,
+        cleanup_timeout_seconds=0.01,
+        public_request_timeout_ms=100,
+    )
+    timed_out = _client(
+        store,
+        api_settings=slow_settings,
+        production_service=IndexOnlyService(delay_seconds=0.25),
+    ).get("/knowledge-v1/index/status")
+    assert timed_out.status_code == 504
+    assert timed_out.json()["error"]["code"] == "request_timeout"
+
+
+@pytest.mark.asyncio
+async def test_timed_out_thread_work_keeps_admission_capacity_until_completion() -> None:
+    release = threading.Event()
+    both_entered = asyncio.Event()
+    entered = 0
+
+    async def blocking_app(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal entered
+        _ = (scope, receive)
+        entered += 1
+        if entered == 2:
+            both_entered.set()
+        await asyncio.to_thread(release.wait)
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"ok"})
+
+    middleware = _KnowledgeBoundaryMiddleware(
+        blocking_app,
+        settings=_api_settings(
+            max_concurrent_requests=2,
+            request_timeout_seconds=0.11,
+            cleanup_timeout_seconds=0.01,
+            public_request_timeout_ms=100,
+        ),
+    )
+
+    async def call() -> list[Message]:
+        messages: list[Message] = []
+        delivered = False
+
+        async def receive() -> Message:
+            nonlocal delivered
+            if delivered:
+                return {"type": "http.disconnect"}
+            delivered = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message: Message) -> None:
+            messages.append(message)
+
+        scope: Scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": "/blocked",
+            "raw_path": b"/blocked",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [],
+            "client": ("127.0.0.1", 1),
+            "server": ("127.0.0.1", 80),
+            "state": {},
+        }
+        await middleware(scope, receive, send)
+        return messages
+
+    first = asyncio.create_task(call())
+    second = asyncio.create_task(call())
+    await asyncio.wait_for(both_entered.wait(), timeout=1.0)
+    first_messages, second_messages = await asyncio.gather(first, second)
+    assert [messages[0]["status"] for messages in (first_messages, second_messages)] == [
+        504,
+        504,
+    ]
+
+    busy_messages = await call()
+    assert busy_messages[0]["status"] == 503
+
+    release.set()
+    for _ in range(20):
+        if not middleware._draining:
+            break
+        await asyncio.sleep(0.01)
+    recovered_messages = await call()
+    assert recovered_messages[0]["status"] == 200
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_code"),
+    [
+        ({"content": "not-json\n"}, "invalid_import"),
+        ({"content": ""}, "invalid_request"),
+        ({"content": 7}, "invalid_request"),
+        ({"content": "{}\n", "extra": "forbidden"}, "invalid_request"),
+    ],
+)
+def test_import_validation_is_fail_closed_and_structured(
+    project_root: Path,
+    project_tmp: Path,
+    payload: dict[str, object],
+    expected_code: str,
+) -> None:
+    response = _client(_store(project_root, project_tmp)).post(
+        "/knowledge-v1/imports/validate", json=payload
+    )
+
+    assert response.status_code in {200, 422}
+    if response.status_code == 200:
+        assert response.json()["valid"] is False
+        assert response.json()["errors"][0]["code"] == expected_code
+    else:
+        assert response.json()["error"]["code"] == expected_code
+    assert "input" not in response.text.lower()
+
+
+def test_boundary_rejects_oversize_body_before_json_parsing(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    settings = _api_settings(max_request_bytes=4_096)
+    client = _client(_store(project_root, project_tmp), api_settings=settings)
+
+    response = client.post(
+        "/knowledge-v1/imports/validate",
+        content=json.dumps({"content": "x" * 6_000}),
+        headers={"Content-Type": "application/json"},
+    )
+
+    assert response.status_code == 413
+    assert response.json()["error"]["code"] == "request_too_large"
+    assert response.headers["x-request-id"]
+
+
+def test_unconfigured_production_routes_fail_explicitly(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    client = _client(_store(project_root, project_tmp))
+
+    index = client.get("/knowledge-v1/index/status")
+    retrieval = client.post(
+        "/knowledge-v1/retrieval",
+        json={
+            "requirementId": "req-1",
+            "query": "ceremonial tunic",
+            "language": "en",
+            "domain": "vietnamese_uniform",
+            "limit": 3,
+        },
+    )
+    conflict = client.get("/knowledge-v1/conflicts")
+    over_limit = client.post(
+        "/knowledge-v1/retrieval",
+        json={
+            "requirementId": "req-1",
+            "query": "ceremonial tunic",
+            "language": "en",
+            "domain": "vietnamese_uniform",
+            "limit": 10,
+        },
+    )
+
+    assert index.status_code == retrieval.status_code == 503
+    assert index.json()["error"]["code"] == "production_service_unavailable"
+    assert retrieval.json()["error"]["code"] == "production_service_unavailable"
+    assert conflict.status_code == 501
+    assert conflict.json()["error"]["code"] == "conflict_registry_unavailable"
+    assert over_limit.status_code == 422
+    assert over_limit.json()["error"]["code"] == "retrieval_limit_exceeded"
+
+
+def test_malformed_routes_return_redacted_error_envelopes(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    client = _client(_store(project_root, project_tmp))
+
+    missing_header = client.put(
+        "/knowledge-v1/records/missing",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "payload": {
+                "kind": "publisher",
+                "publisher_id": "missing",
+                "name": "Secret-looking but unreflected input",
+                "authority_tier": "official",
+                "jurisdiction": None,
+            },
+        },
+    )
+    missing_route = client.get("/knowledge-v1/does-not-exist")
+
+    assert missing_header.status_code == 422
+    assert missing_header.json() == {
+        "error": {"code": "invalid_request", "message": "Request validation failed."}
+    }
+    assert missing_route.status_code == 404
+    assert missing_route.json()["error"]["code"] == "not_found"
+    assert "secret-looking" not in missing_header.text.lower()
+
+
+def test_record_review_and_disabled_mutation_failure_paths_are_explicit(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    active = _record(
+        "publisher-active",
+        name="Active",
+        lifecycle=KnowledgeLifecycleState.ACTIVE,
+        review=ReviewDecision(
+            state=ReviewState.APPROVED,
+            reviewed_by="reviewer-1",
+            reviewed_at=NOW,
+        ),
+    )
+    pending = _record(
+        "publisher-review",
+        name="Review",
+        review=ReviewDecision(state=ReviewState.PENDING_REVIEW),
+    )
+    editable = _record("publisher-editable", name="Editable")
+    _seed(store, active, "seed-active")
+    _seed(store, pending, "seed-review")
+    _seed(store, editable, "seed-editable")
+    client = _client(store)
+
+    assert client.get("/knowledge-v1/records/missing").status_code == 404
+    assert client.get("/knowledge-v1/records/publisher-active/versions/missing").status_code == 404
+    active_resource = client.get("/knowledge-v1/records/publisher-active").json()
+    active_update = client.put(
+        "/knowledge-v1/records/publisher-active",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "payload": active.payload.model_dump(mode="json"),
+        },
+        headers={"If-Match": active_resource["etag"]},
+    )
+    assert active_update.status_code == 409
+    assert active_update.json()["error"]["code"] == "record_not_editable"
+
+    pending_resource = client.get("/knowledge-v1/records/publisher-review").json()
+    pending_update = client.put(
+        "/knowledge-v1/records/publisher-review",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "payload": pending.payload.model_dump(mode="json"),
+        },
+        headers={"If-Match": pending_resource["etag"]},
+    )
+    assert pending_update.status_code == 409
+    assert pending_update.json()["error"]["code"] == "record_not_editable"
+
+    editable_resource = client.get("/knowledge-v1/records/publisher-editable").json()
+    wrong_kind = client.put(
+        "/knowledge-v1/records/publisher-editable",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "payload": {
+                "kind": "concept",
+                "concept": {
+                    "concept_id": "publisher-editable",
+                    "version_id": "concept-v1",
+                    "kind": "concept",
+                    "preferred_label": "Different kind",
+                    "labels": {},
+                    "lifecycle_state": "active",
+                },
+            },
+        },
+        headers={"If-Match": editable_resource["etag"]},
+    )
+    assert wrong_kind.status_code == 422
+    assert wrong_kind.json()["error"]["code"] == "record_kind_changed"
+
+    missing_review = client.post(
+        "/knowledge-v1/reviews/missing/decisions",
+        json={"state": "approved", "reason": None},
+        headers={"If-Match": pending_resource["etag"]},
+    )
+    rejection_without_reason = client.post(
+        f"/knowledge-v1/reviews/{pending.version_id}/decisions",
+        json={"state": "rejected", "reason": None},
+        headers={"If-Match": pending_resource["etag"]},
+    )
+    assert missing_review.status_code == 404
+    assert rejection_without_reason.status_code == 422
+
+    region = client.post(
+        "/knowledge-v1/assets/asset-1/regions",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "label": "badge",
+            "selector": "xywh=percent:1,2,3,4",
+        },
+        headers={"If-Match": '"asset-etag"'},
+    )
+    conflict = client.post(
+        "/knowledge-v1/conflicts/conflict-1/supersession",
+        json={"supersedingRecordId": "record-1"},
+        headers={"If-Match": '"conflict-etag"'},
+    )
+    assert region.status_code == 501
+    assert conflict.status_code == 501
+
+
+def test_rights_revisions_are_immutable_and_identity_bound(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    rights = _rights_record("rights-1")
+    publisher = _record("publisher-1", name="Publisher")
+    _seed(store, rights, "seed-rights")
+    _seed(store, publisher, "seed-publisher-rights")
+    client = _client(store)
+
+    current = client.get("/knowledge-v1/records/rights-1").json()
+    body = {
+        "mapping_version": "curator-mapping-v1",
+        "kind": "rights_policy",
+        "rights_policy": {
+            "policy_id": "rights-1",
+            "version_id": "rights-1-policy-v2",
+            "permissions": {"send_to_cloud": "granted"},
+            "license_id": None,
+            "rights_holder": "Reviewed holder",
+            "attribution_duties": [],
+            "territories": [],
+            "commercial_use_allowed": None,
+            "expires_at": None,
+            "privacy_or_biometric_restrictions": [],
+            "cloud_retention_allowed": False,
+        },
+    }
+    revised = client.put(
+        "/knowledge-v1/records/rights-1/rights/rights-1",
+        json=body,
+        headers={"If-Match": current["etag"]},
+    )
+    assert revised.status_code == 200
+    assert revised.json()["record"]["revision_number"] == 2
+    assert revised.json()["record"]["payload"]["rights_policy"]["rights_holder"] == (
+        "Reviewed holder"
+    )
+
+    wrong_kind = client.put(
+        "/knowledge-v1/records/publisher-1/rights/publisher-1",
+        json={**body, "rights_policy": {**body["rights_policy"], "policy_id": "publisher-1"}},
+        headers={"If-Match": client.get("/knowledge-v1/records/publisher-1").json()["etag"]},
+    )
+    wrong_identity = client.put(
+        "/knowledge-v1/records/rights-1/rights/rights-other",
+        json={**body, "rights_policy": {**body["rights_policy"], "policy_id": "rights-other"}},
+        headers={"If-Match": revised.json()["etag"]},
+    )
+    assert wrong_kind.status_code == 422
+    assert wrong_kind.json()["error"]["code"] == "wrong_record_kind"
+    assert wrong_identity.status_code == 422
+    assert wrong_identity.json()["error"]["code"] == "rights_identity_changed"
+
+
+def test_pending_review_rights_cannot_be_implicitly_withdrawn(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = _store(project_root, project_tmp)
+    pending = _rights_record("rights-pending", state=ReviewState.PENDING_REVIEW)
+    _seed(store, pending, "seed-pending-rights")
+    client = _client(store)
+    current = client.get("/knowledge-v1/records/rights-pending")
+    body = {
+        "mapping_version": "curator-mapping-v1",
+        "kind": "rights_policy",
+        "rights_policy": {
+            **pending.payload.rights_policy.model_dump(mode="json"),
+            "version_id": "rights-pending-policy-v2",
+            "rights_holder": "Implicit withdrawal attempt",
+        },
+    }
+
+    response = client.put(
+        "/knowledge-v1/records/rights-pending/rights/rights-pending",
+        json=body,
+        headers={"If-Match": current.headers["etag"]},
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "record_not_editable"
+
+
+def test_production_adapter_routes_preserve_identity_and_concurrency_tokens(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    service = CompleteProductionService()
+    client = _client(_store(project_root, project_tmp), production_service=service)
+
+    built = client.post("/knowledge-v1/index/builds", headers={"Idempotency-Key": "build-once"})
+    activated = client.post(
+        "/knowledge-v1/index/builds/build-9/activate", headers={"If-Match": '"index-9"'}
+    )
+    retrieved = client.post(
+        "/knowledge-v1/retrieval",
+        json={
+            "requirementId": "req-1",
+            "query": "ceremonial tunic",
+            "language": "en",
+            "domain": "vietnamese_uniform",
+            "limit": 3,
+        },
+    )
+    frozen = client.post(
+        "/knowledge-v1/bundles",
+        json={
+            "mapping_version": "curator-mapping-v1",
+            "retrieval_result": retrieved.json(),
+            "selected_record_ids": ["record-1"],
+        },
+        headers={"Idempotency-Key": "freeze-once"},
+    )
+    existing = client.get("/knowledge-v1/bundles/bundle-test")
+    missing = client.get("/knowledge-v1/bundles/missing")
+
+    assert built.status_code == activated.status_code == retrieved.status_code == 200
+    assert frozen.status_code == existing.status_code == 200
+    assert frozen.json()["bundle_id"] == "bundle-test"
+    assert missing.status_code == 404
+    assert service.calls[0] == ("build", ("curator-7", "build-once"))
+    assert service.calls[1] == ("activate", ("build-9", "curator-7", '"index-9"'))
+    assert [name for name, _ in service.calls[2:]] == [
+        "retrieve",
+        "freeze",
+        "bundle",
+        "bundle",
+    ]

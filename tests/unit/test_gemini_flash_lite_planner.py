@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -20,7 +21,11 @@ from image_correction.gemini_flash_lite_planner import (
     GeminiFlashLitePlannerSettings,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
-from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
+from image_correction.requirement_ledger import (
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+    RequirementPlannerPayload,
+)
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
     PlannerProviderDescriptor,
@@ -202,7 +207,10 @@ async def test_async_generate_content_uses_inline_source_schema_system_text_and_
     config = call["config"]
     assert config.system_instruction == prompt.system_text
     assert config.response_mime_type == "application/json"
-    assert config.response_json_schema == prompt.response_schema
+    assert config.response_schema is RequirementPlannerPayload
+    assert config.response_json_schema is None
+    assert config.automatic_function_calling is not None
+    assert config.automatic_function_calling.disable is True
     assert config.candidate_count == 1 and config.temperature == 0.0
     assert config.tools is None and config.cached_content is None
     assert config.http_options is not None
@@ -288,6 +296,71 @@ async def test_real_sdk_mock_transport_observes_one_attempt_for_retryable_status
         await client.aio.aclose()
         client.close()
     assert len(attempts) == 1
+
+
+@pytest.mark.asyncio
+async def test_real_sdk_normalizes_pydantic_schema_before_transport() -> None:
+    requests: list[httpx.Request] = []
+
+    async def transport(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [
+                    {
+                        "content": {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "text": (
+                                        '{"contract_version":"1",'
+                                        '"stage":"requirement_planning",'
+                                        '"requirements":[],"coverage_complete":false,'
+                                        '"unresolved_reasons":["fixture"]}'
+                                    )
+                                }
+                            ],
+                        },
+                        "finishReason": "STOP",
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    def factory(*, api_key: str, http_options: types.HttpOptions) -> genai.Client:
+        assert api_key == DUMMY_KEY
+        return genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=http_options.timeout,
+                retry_options=http_options.retry_options,
+                async_client_args={"transport": httpx.MockTransport(transport)},
+            ),
+        )
+
+    work, prompt = fallback_prompt()
+    planner = GeminiFlashLitePlannerProvider(
+        GeminiFlashLitePlannerSettings(),
+        FakeSecretLoader(),  # type: ignore[arg-type]
+        descriptor(),
+        client_factory=factory,  # type: ignore[arg-type]
+    )
+
+    completion = await planner.complete(
+        invocation=work,
+        prompt=prompt,
+        attempt=PlannerAttemptKind.FALLBACK,
+    )
+
+    assert completion.content
+    assert len(requests) == 1
+    body = json.loads(requests[0].content)
+    schema = body["generationConfig"]["responseSchema"]
+    assert schema["properties"]["contract_version"]["enum"] == ["1"]
+    assert "$defs" not in schema and "const" not in json.dumps(schema)
+    assert "responseJsonSchema" not in body["generationConfig"]
 
 
 @pytest.mark.asyncio

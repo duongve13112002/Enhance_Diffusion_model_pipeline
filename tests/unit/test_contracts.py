@@ -2,10 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 from pydantic import ValidationError
 
-from image_correction.contracts import CorrectionPolicy, CorrectionRequest, ImageSize
+from image_correction.contracts import (
+    CorrectionPolicy,
+    CorrectionRequest,
+    CorrectionRequestV06,
+    ImageSize,
+)
 
 SHA = "a" * 64
 
@@ -162,3 +169,68 @@ def test_policy_rejects_type_coercion(field: str, value: object) -> None:
 def test_image_size_rejects_boolean_dimensions() -> None:
     with pytest.raises(ValidationError):
         ImageSize(width=True, height=512)
+
+
+def _prompt_evidence(raw: str, *, role: str, prompt_id: str) -> dict[str, object]:
+    return {
+        "prompt_id": prompt_id,
+        "role": role,
+        "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+        "content_type": "text/plain",
+        "declared_format": "natural_language",
+        "detected_format": "natural_language",
+        "parse_status": "parsed",
+        "parser_name": "image_correction.safe_prompt_parser",
+        "parser_revision": "prompt-envelope-v1",
+        "source_locator_count": 1,
+        "diagnostic_codes": [],
+    }
+
+
+def test_wire_schema_06_binds_redacted_prompt_and_optional_bundle_identity() -> None:
+    original = "Twilight over Hoan Kiem Lake"
+    payload = valid_request(
+        schema_version="0.6",
+        original_prompt=original,
+        prompt_evidence={"original": _prompt_evidence(original, role="original", prompt_id="p-1")},
+        reference_bundle={
+            "bundle_id": "bundle-1",
+            "snapshot_id": "snapshot-1",
+            "sha256": "b" * 64,
+            "knowledge_contract": "knowledge-v1",
+            "frozen": True,
+        },
+    )
+
+    request = CorrectionRequestV06.model_validate(payload)
+
+    assert request.schema_version == "0.6"
+    assert request.reference_bundle is not None
+    assert request.reference_bundle.frozen is True
+
+
+def test_wire_schema_06_rejects_prompt_evidence_mismatch_and_v05_stays_unchanged() -> None:
+    original = "Twilight over Hoan Kiem Lake"
+    payload = valid_request(
+        schema_version="0.6",
+        original_prompt=original,
+        prompt_evidence={"original": _prompt_evidence("wrong", role="original", prompt_id="p-1")},
+    )
+    with pytest.raises(ValidationError, match="hash does not match"):
+        CorrectionRequestV06.model_validate(payload)
+
+    with pytest.raises(ValidationError):
+        CorrectionRequest.model_validate(payload)
+
+
+def test_wire_schema_06_requires_matching_enhanced_prompt_evidence() -> None:
+    original = "lake"
+    enhanced = "lake at twilight"
+    payload = valid_request(
+        schema_version="0.6",
+        original_prompt=original,
+        enhanced_prompt=enhanced,
+        prompt_evidence={"original": _prompt_evidence(original, role="original", prompt_id="p-1")},
+    )
+    with pytest.raises(ValidationError, match="requires enhanced prompt evidence"):
+        CorrectionRequestV06.model_validate(payload)

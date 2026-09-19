@@ -1,0 +1,12 @@
+node_modules/
+.pnpm-store/
+.pnpm-state/
+.pnpm-cache/
+.npm-cache/
+.cache/
+.tmp/
+dist/
+coverage/
+playwright-report/
+test-results/
+*.tsbuildinfo

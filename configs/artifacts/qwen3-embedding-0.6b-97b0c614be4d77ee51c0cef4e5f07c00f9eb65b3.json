@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "source": "hugging_face",
+  "repository": "Qwen/Qwen3-Embedding-0.6B",
+  "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+  "destination": "models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+  "platform": null,
+  "files": [
+    {
+      "role": "model_config",
+      "filename": "1_Pooling/config.json",
+      "sha256": "37bf193fa101f19101bfad9c31d3eb0f786e247b7b1e5cb7f007d730eed1ddbd",
+      "size_bytes": 313
+    },
+    {
+      "role": "documentation",
+      "filename": "README.md",
+      "sha256": "c34d9b7e5a267ad3fdd13227a253686bc90844ff4744a2a6a86c7c905e3d06f3",
+      "size_bytes": 17237
+    },
+    {
+      "role": "model_config",
+      "filename": "config.json",
+      "sha256": "b5bf1f51fc45be473a54718cef92448d90a1be001bf9b9a44b8c7f10a19feaa9",
+      "size_bytes": 727
+    },
+    {
+      "role": "model_config",
+      "filename": "config_sentence_transformers.json",
+      "sha256": "10667c72ddb772627bf1780cb7f86af8e2ae0032b8c243c731172064105c6961",
+      "size_bytes": 215
+    },
+    {
+      "role": "model_config",
+      "filename": "generation_config.json",
+      "sha256": "28396d421a2108acce96383f6a7de78008f7f1b17f807958f3c14c51dbfb65fb",
+      "size_bytes": 117
+    },
+    {
+      "role": "tokenizer",
+      "filename": "merges.txt",
+      "sha256": "8831e4f1a044471340f7c0a83d7bd71306a5b867e95fd870f74d0c5308a904d5",
+      "size_bytes": 1671853
+    },
+    {
+      "role": "model",
+      "filename": "model.safetensors",
+      "sha256": "0437e45c94563b09e13cb7a64478fc406947a93cb34a7e05870fc8dcd48e23fd",
+      "size_bytes": 1191586416
+    },
+    {
+      "role": "model_config",
+      "filename": "modules.json",
+      "sha256": "84e40c8e006c9b1d6c122e02cba9b02458120b5fb0c87b746c41e0207cf642cf",
+      "size_bytes": 349
+    },
+    {
+      "role": "tokenizer",
+      "filename": "tokenizer.json",
+      "sha256": "def76fb086971c7867b829c23a26261e38d9d74e02139253b38aeb9df8b4b50a",
+      "size_bytes": 11423705
+    },
+    {
+      "role": "tokenizer",
+      "filename": "tokenizer_config.json",
+      "sha256": "253153d0738ceb4c668d2eff957714dd2bea0b56de772a9fdccd96cbf517e6a0",
+      "size_bytes": 9706
+    },
+    {
+      "role": "tokenizer",
+      "filename": "vocab.json",
+      "sha256": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910",
+      "size_bytes": 2776833
+    }
+  ],
+  "archives": []
+}

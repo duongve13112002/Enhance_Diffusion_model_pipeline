@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import shutil
@@ -101,6 +102,27 @@ def _clean_test_run_artifacts(project_root: Path, project_tmp: Path) -> Iterator
     )
 
 
+class BarrierInteractions(FakeInteractions):
+    """Hold provider calls until both concurrent requests have entered."""
+
+    def __init__(self, response: object) -> None:
+        super().__init__(response)
+        self._both_entered = asyncio.Event()
+
+    async def create(self, **kwargs: object) -> object:
+        self.calls.append(kwargs)
+        self.active += 1
+        self.peak_active = max(self.peak_active, self.active)
+        if self.active >= 2:
+            self._both_entered.set()
+        try:
+            await asyncio.wait_for(self._both_entered.wait(), timeout=1.0)
+            await asyncio.sleep(0.04)
+            return self.response
+        finally:
+            self.active -= 1
+
+
 @pytest.mark.asyncio
 async def test_single_diagnostic_precedes_concurrency_and_cannot_mint_overlap_evidence(
     project_root: Path,
@@ -167,7 +189,7 @@ async def test_minimum_two_call_subset_retains_overlap_candidates_and_closes_cli
 ) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     output = _output(project_tmp, "gemini-live")
-    interactions = FakeInteractions(interaction(), delay=0.04)
+    interactions = BarrierInteractions(interaction())
     factory = FakeClientFactory(interactions)
     loader = FakeSecretLoader()
 

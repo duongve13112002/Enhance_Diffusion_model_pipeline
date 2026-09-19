@@ -1,8 +1,8 @@
 # Knowledge and Semantic Retrieval
 
-## Current and proposed record roles
+## Implemented record roles
 
-Wire schema 0.5 retains `binding_standard`, `identity_reference` and `illustration`. Release 0.7 research proposes the additional roles below; adopting them requires a reviewed schema migration. The table describes the target semantics, not an already implemented enum.
+Wire schema 0.5 remains unchanged, while the internal Sprint 6 knowledge/reference contracts implement the roles below and freeze them into `reference_bundle_v1`. Additive application schema 0.6 binds the resulting bundle identity without changing schema 0.5 client semantics.
 
 | Class | Role |
 |---|---|
@@ -17,15 +17,19 @@ Wire schema 0.5 retains `binding_standard`, `identity_reference` and `illustrati
 
 Each record needs an ID, immutable version and hash, semantic description, typed relationships, applicability facets, source selectors, provenance, review state, attributes, reference-image registry IDs, roles, default-deny transfer fields and per-action usage rights. Public availability alone is not a usage license. Sample records must be labeled illustrative and must not masquerade as actual uniform/building standards. Use `variant_of`, `part_of` and `located_in` separately; a landmark located in a city is not a subtype of that city.
 
-## Baseline retrieval
+## Hybrid retrieval and deterministic gates
 
-Index semantic descriptions and useful metadata offline with a configured multilingual embedding model, using CPU in the initial profile. Query from the original prompt and meaningful spans/paraphrases; aliases are secondary signals, not the sole mechanism. For multiple targets, support bounded multi-query coverage rather than treating one top-1 result for the whole paragraph as the answer.
+The Sprint 6 implementation indexes approved active knowledge projections with SQLite FTS5 and exact cosine vectors. It queries per trusted requirement rather than treating one top result for a whole prompt as sufficient. Aliases and lexical overlap are secondary signals, not the sole mechanism. Index staging writes a complete immutable snapshot and activates it atomically; requests already holding the prior snapshot continue consistently.
 
 After candidate retrieval, apply deterministic provenance, rights and applicability gates for jurisdiction, organization, identity, version/time, role, rank, season/context and explicit negation. A false mandatory gate rejects the candidate; an unknown mandatory gate requires review. Similarity cannot compensate for a hard conflict. Select the correct identity/configuration before choosing references with a useful viewpoint or visible detail. Do not search for the most similar image to a possibly incorrect generated output and use that resemblance as proof of the standard.
 
 A generic landscape or play activity may need no external reference. A claim that a specific insignia or exact design is correct requires the appropriate approved source; the VLM's remembered knowledge is not a substitute.
 
-## External embedding transport
+## Managed and external embedding boundaries
+
+The managed candidate is exactly `Qwen/Qwen3-Embedding-0.6B` at revision `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`. Its offline artifact verifier rejects missing, extra, linked or hash-mismatched files before optional runtime import. The Transformers adapter uses configured device/dtype/attention/token/memory settings, left padding, last-token pooling, Matryoshka truncation and L2 normalization. A lazy per-device scheduler admits multiple concurrent requests, micro-batches compatible query/document work separately and unloads each backend when its queue drains. These are CPU contract results; the real checkpoint/GPU and Vietnamese quality benchmark remain unrun.
+
+Managed profiles expose both query and document embedding through the OpenAI-compatible `POST /v1/embeddings` route. The OpenAI request body is unchanged; the optional versioned `X-Image-Correction-Input-Kind` header accepts only `query-v1` or `document-v1`, while omission uses the explicitly configured default. Index clients must select `document-v1`; retrieval clients select `query-v1`. The ASGI adapter applies separately configured HTTP byte, admission and deadline bounds, validates the exact model/dimension/float encoding and delegates to the scheduler without a second inference path. Responses include exact tokenizer-derived OpenAI `usage`; unavailable usage fails closed. The server starts without loading a model, closes the scheduler on shutdown and never falls back to the external provider.
 
 The implemented transport can call an independently deployed OpenAI-compatible `/v1/embeddings` endpoint through synchronous or asynchronous clients. The profile declares the exact protocol/SDK revision, HTTPS base URL, opaque project-local credential path, model, optional dimensions, float encoding, batch and active-request limits, provider-transport timeout, input/response bounds and zero retries. The credential is loaded once only when the selected runtime transport is constructed; ambient OpenAI SDK configuration is rejected. External mode cannot claim a local embedding model path or device. The response must match the configured model, contain every input index exactly once and return consistent finite vectors of the configured or observed dimension.
 

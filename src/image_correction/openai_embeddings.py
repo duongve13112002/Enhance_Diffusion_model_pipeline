@@ -98,6 +98,7 @@ class EmbeddingBatchResult:
     dimensions: int
     vectors: tuple[tuple[float, ...], ...]
     response_sha256: str
+    prompt_tokens: int | None = None
 
 
 class EmbeddingProbeEvidence(BaseModel):

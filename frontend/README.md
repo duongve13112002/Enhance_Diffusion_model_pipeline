@@ -1,0 +1,40 @@
+# Curator SPA
+
+React, TypeScript, and Vite frontend for the versioned `knowledge-v1` curator API. The application obtains a public, same-origin runtime profile before rendering and relies on the authenticated gateway for identity. It neither accepts nor stores credentials.
+
+## Local setup
+
+Use Node 24 or 26 and exactly pnpm 11.19.0. Package, temporary, cache, Playwright browser, and build artifacts are constrained to this directory by `.npmrc` and the local wrappers.
+
+```powershell
+node scripts/pnpm-local.mjs install --frozen-lockfile
+pnpm typecheck
+pnpm lint
+pnpm test
+pnpm build
+pnpm e2e
+```
+
+Run package installation only when network use has been authorized. Playwright browser acquisition is also a separate, networked setup step and must use `PLAYWRIGHT_BROWSERS_PATH=frontend/.cache/playwright-browsers`; the scripts already set it for test execution.
+
+## Runtime integration
+
+The HTML meta element selects a same-origin public configuration document, currently `/runtime-config.json`. `public/runtime-config.json` is the deployable example. `apiBasePath` must be a same-origin absolute path; URL origins, queries, fragments, traversal, backslashes, unknown fields, and secret-like keys fail closed. The application sends `credentials: same-origin` and never builds an authorization header.
+
+The gateway must expose the versioned operations implemented by `src/api/client.ts`, preserve structured error bodies, provide ETags for mutable resources, and route SPA paths back to `index.html`. A `412` is treated as a stale edit, rights failures remain visible, and transport failures are retryable by the user. Production responses are never mocked; deterministic fixtures live only in `src/testing`, `tests`, and `e2e`. The checked-in public example matches the loopback store-backed development service and keeps index, retrieval, bundles, asset-region mutation and conflict mutation disabled until their durable backend adapters exist. Record and rights editors also disable mutation while a draft is pending review; the API independently enforces that boundary.
+
+### Knowledge contract mapping
+
+`src/api/types.ts` mirrors the backend `knowledge-v1` record vocabulary: immutable `record_id`/`version_id` revisions, `draft|active|rejected|superseded|withdrawn` lifecycle states, `draft|pending_review|approved|rejected` review states, all ten discriminated payload kinds, and `RightsAction` decisions `granted|denied|unknown`. The gateway wraps each record and its HTTP concurrency token in this explicit resource contract:
+
+```json
+{
+  "contract_version": "curator-record-resource-v1",
+  "record": { "schema_version": "knowledge-v1", "...": "complete KnowledgeRecord" },
+  "etag": "opaque If-Match value"
+}
+```
+
+`src/api/mapping.ts` is the only production translation boundary. It maps every payload discriminator to a human label, maps asset and rights-policy payloads without inventing absent metadata, derives the review queue only from `pending_review` record resources, maps the exact append-only audit fields, preserves `RequirementRetrievalResult` binding decisions and `reference_bundle_v1` projections, displays an omitted rights permission as the backend's conservative `denied` decision, and serializes rights revisions with `curator-mapping-v1`. Mapping tests cover every discriminator, asset fields, all RightsAction rows, conservative omission, review/audit translation, retrieval/bundle translation, and version/schema rejection. Record editing operates on one typed payload and creates a revision; it is not the former aggregate source/assertion DTO.
+
+The API contract and runtime response shapes must be confirmed during S6-01/S6-02 integration. In particular, region mutations require an asset ETag, index activation requires a build concurrency token, and error responses are expected as `{ "error": { "code": string, "message": string } }`.

@@ -8,6 +8,7 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [DATA_MODEL.md](../contracts/DATA_MODEL.md) | Request, policy, requirements, regions, results, capabilities. |
 | [AUDIT_PLAN.md](../contracts/AUDIT_PLAN.md) | AuditPlan wire fields and complete example. |
 | [retrieval.md](retrieval.md) | Semantic candidates, applicability, reference roles and budgets. |
+| [knowledge-platform.md](knowledge-platform.md) | Implemented Sprint 6 schema/store/API/embedding/retrieval/bundle/curator boundaries and honest release gates. |
 | [sam3-transformers.md](sam3-transformers.md) | Transformers-only SAM 3 integration, coordinate and feature paths. |
 | [masking.md](masking.md) | Existing masks, host regions, placements, selection, edit support. |
 | [qwen-vlm.md](qwen-vlm.md) | Implemented local/external GGUF vision serving, prompts, context, CUDA finding and reliability boundaries. |

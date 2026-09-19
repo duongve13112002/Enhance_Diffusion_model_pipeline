@@ -1,8 +1,21 @@
 # Handoff Status
 
-Documentation release: 0.14 English. Foundation package: 0.1.0. Application wire schema: 0.5. Runtime prompts: V06.
+Documentation release: 0.15 English. Foundation package: 0.1.0. Application wire schemas: 0.5 and additive 0.6. Runtime prompts: V06.
 
-Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and Sprint 4 Dual Editors and Executable Correction are delivered. Sprint 5 Planner and Editor Recovery is in `TESTING`: its configuration/package/private-FLUX gates pass, while the reviewed accepted end-to-end edit and production FLUX license gate remain open. Linux/H200 and physical multi-GPU live validation remain separate evidence gates.
+Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and Sprint 4 Dual Editors and Executable Correction are delivered. Sprint 5 Planner and Editor Recovery remains `TESTING`: C06 produced no candidate that passed both deterministic and human review. Sprint 6 Production Knowledge and Retrieval is also `TESTING`: the platform components are implemented, while the curator-reviewed pilot corpus, retrieval benchmark and live embedding certification remain open. Linux/H200 and physical multi-GPU validation remain Sprint 7 evidence gates.
+
+## Sprint 6 implemented scope
+
+- Ten immutable `knowledge-v1` record kinds, version chains, typed graph relationships, applicability, provenance, rights/transfer policy, secure JSONL/asset-bundle import and a project-local SQLite WAL store with append-only audit evidence.
+- Exact Qwen3-Embedding-0.6B managed artifact/backend/scheduler boundary plus a separate evidence-bound HTTPS OpenAI-compatible external embedding client. Managed CPU tests cover query/document separation, micro-batching, multi-worker dispatch, overload/cancellation and unload-on-idle; they are not live checkpoint/GPU evidence.
+- SQLite FTS5 plus exact cosine snapshots, document-mode corpus embedding, atomic activation, per-requirement retrieval, deterministic hard gates and immutable `reference_bundle_v1` editor/cloud/verifier projections.
+- Additive correction schema 0.6 with prompt-evidence and optional frozen-bundle identity; schema 0.5 remains behaviorally unchanged and never enables retrieval implicitly.
+- Bounded `knowledge-v1` curator API, store-backed loopback service, ETags, idempotency, trusted-gateway injection and truthful public feature flags.
+- React/TypeScript/Vite curator with same-origin public configuration, no browser secret, project-local pnpm/cache/temp/browser/build paths and Windows/Ubuntu Node 24 CI.
+
+Final local Sprint 6 gates pass 1,778 Python tests with seven expected Windows platform skips at 85.05% branch-aware coverage, all repository static/type/package checks, 40 Vitest tests, the production frontend build and five mocked-route Playwright workflows. Independent final review found no remaining P0/P1/P2. These results are component evidence, not the missing corpus, retrieval-quality or live-provider certification.
+
+The checked-in development profile enables the durable store/review/audit workflows. Retrieval/bundle, asset-region and conflict mutations remain disabled until their production adapters and data gates exist. The planned 300–800 records were not fabricated or marked active; a human curator must review their sources, currentness and rights before activation.
 
 ## Implemented editor and correction scope
 
@@ -44,15 +57,15 @@ Full Sprint 5 evidence is in [the current test report](tests/SPRINT5_TEST_REPORT
 
 ## Sprint 5 implementation checkpoint
 
-Sprint 5 implementation is recorded in [N009](docs/note/N009-sprint5-recovery-planning.md), [N010](docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md), [N011](docs/note/N011-multi-format-editor-model-loading.md), the [implementation plan](tasks/IMPLEMENTATION_PLAN.md) and the blocking [configuration audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md). Qwen remains the main VLM; one bounded planner fallback call and three of five Gemini image-edit calls were used. The trusted requirement ledger, pre-editor gate, shared call accounting, local-first artifact paths, explicit editor profiles, typed package preflight and private FLUX.2 native-mask adapter are implemented. Private Windows/RTX 5070 FLUX backend and two-request service microbatch evidence pass with complete teardown, but the WeeLLM license ambiguity prevents production enablement.
+Sprint 5 implementation is recorded in [N009](docs/note/N009-sprint5-recovery-planning.md), [N010](docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md), [N011](docs/note/N011-multi-format-editor-model-loading.md), the [implementation plan](tasks/IMPLEMENTATION_PLAN.md) and the blocking [configuration audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md). Qwen remains the main VLM; the planner budget is exhausted at three calls and four of five Gemini image-edit calls were used. The trusted requirement ledger, pre-editor gate, shared call accounting, local-first artifact paths, explicit editor profiles, typed package preflight and private FLUX.2 native-mask adapter are implemented. Private Windows/RTX 5070 FLUX backend and two-request service microbatch evidence pass with complete teardown, but the WeeLLM license ambiguity prevents production enablement.
 
 ## Current state and handoff
 
-- State: Sprint 1-4 are `DONE`; Sprint 5 is `TESTING`.
-- **Current status:** The Sprint 5 configuration audit, semantic/deadline repairs, package preflight, S5-13 resource admission, S5-14 OpenAI protocols, S5-15 independent QA, private FLUX service-overlap gate and enforced Windows/Ubuntu CI are complete. The reviewed accepted end-to-end edit, Qwen requirement quality and licensing gates remain open.
-- **What was already done:** Gemini accounting/transport repair, Qwen-first requirement planning, immutable reconciliation, pre-editor gating, local-first artifact acquisition, exact FLUX key bridge, private live backend/microbatch/service evidence, fail-closed aggregate RAM/per-device VRAM admission, concurrent OpenAI Embeddings/Images Edit transports and systematic adversarial CPU review are complete.
-- **What the next agent must do:** preserve the configuration audit, then run or report the reviewed end-to-end acceptance gate without silently substituting a provider. Real external provider, Linux/H200 and physical multi-GPU qualification remain separate.
-- **What must not be repeated:** do not spend the remaining Gemini calls without a predeclared case, reacquire models, inspect secrets, hide negative Qwen/FLUX evidence, represent Luna or private FLUX as production, restore idle heavy residency or claim Linux/H200/physical multi-GPU/product-quality evidence.
+- State: Sprint 1-4 are `DONE`; Sprint 5 and Sprint 6 are `TESTING`.
+- **Current status:** Sprint 5 C06 closure completed with two rejected raw candidates and complete teardown. Sprint 6 component implementation, local/static/frontend gates and independent review are complete; Git delivery and CI observation are active, while corpus/benchmark/live embedding gates remain open.
+- **What was already done:** Sprint 5 preserves the failed Qwen/planner/SDXL/Gemini evidence and call budgets. Sprint 6 implements immutable knowledge/import/store/audit, managed/external embedding boundaries, hybrid retrieval/index projection, frozen bundles, schema 0.6 correction binding, the curator API/service and the full SPA without enabling unavailable public capabilities.
+- **What the next agent must do:** preserve the configuration audit, observe Windows/Ubuntu CI, then coordinate production corpus curation and quality/live certification. Real external provider, Linux/H200 and physical multi-GPU qualification remain Sprint 7 work.
+- **What must not be repeated:** do not rerun C06 or spend the remaining Gemini image call automatically, fabricate or auto-approve corpus records, use draft data to improve metrics, enable unavailable routes, reacquire models, inspect secrets, represent Luna/private FLUX/CPU doubles as production or claim unmeasured hardware/product quality.
 
 ## Git delivery
 

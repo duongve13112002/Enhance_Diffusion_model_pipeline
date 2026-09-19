@@ -26,9 +26,10 @@ This report covers the Sprint 5 trusted requirement ledger, Qwen-first planning 
 | S5-16 CI stabilization | Actions runs `35444996563` and `35445799752`, focused repetition and explicit runner review | passed | The diagnostic run's Windows job passed 1,532 tests before a separate managed-Qwen fixture exhausted a 10 ms client-close margin. Test-only margins now preserve 210 ms for immediate client close, pass 20 consecutive focused runs and change no runtime default. The enforced rerun passed Windows 1,533/one skip at 85.05% and Ubuntu 24.04 1,529/five skips at 85.02%; the migration annotation was absent. |
 | FLUX backend GPU live | Five-case private qualification: full, partial, empty and two compatible batch members | passed, private only | `runs/sprint5-flux-private-v13/flux2-private-qualification.json`, SHA-256 `a08803a3b637c4f41739fbb1b23641e44b2cb924b3aa80e78fb4c91d17cce2c4`. |
 | FLUX service GPU live | Two independent callers through the actual managed editor service | passed, private only | `runs/sprint5-flux-service-concurrency-v2/flux2-private-service-concurrency.json`, SHA-256 `c9428c5cc8b658b478e76e3cdac115b83f92e64b1ff098bb73718a45ef332fe9`. |
-| Gemini image live | Earlier Sprint 5 diagnostic plus overlapping A/B | passed transport/candidate production; quality not qualified | Three of five allowed image calls used; two remain. No call was made during the final configuration/coverage work. |
+| Gemini image live | Earlier diagnostic/overlapping A/B plus one separately authorized C06 call | passed transport/candidate production; C06 acceptance failed | Four of five allowed image calls are used. The C06 raw output was visually natural and semantically close, but its 1264x843 canvas violated the mandatory 1536x1024 contract. No automatic retry occurred. |
 | Qwen requirement live | Structured-ledger case | failed safely | Contradictory/repetitive truncated audit returned `needs_review`; no SAM/editor started and resources returned. |
-| Reviewed end-to-end quality | Automatic edit through final result gate | not passed | No reviewed real edit satisfies the Sprint 5 acceptance criterion yet. |
+| C06 reviewed real-edit closure | Qwen normal/repair, final Flash-Lite planner attempt, SDXL first, then one separately authorized Gemini image call | not passed | Planner usage is 3/3. SDXL retained the exact canvas but replaced the house, mountains and composition; Gemini preserved the scene naturally but returned the wrong canvas. Both raw candidates and provenance were retained without source-pixel reinsertion. |
+| Reviewed end-to-end quality | Automatic edit through final result gate | not passed | No reviewed real edit satisfies both automated verification and human naturalness/preservation criteria. Sprint 5 remains `TESTING`; thresholds were not lowered. |
 | Linux/H200 and physical multi-GPU live | Target hardware execution | not run | Current Windows single-GPU evidence cannot certify these environments. |
 
 ## FLUX resource and concurrency measurements
@@ -54,6 +55,7 @@ This report covers the Sprint 5 trusted requirement ledger, Qwen-first planning 
 - WeeLLM's pinned repository revision lacks license text, so private FLUX evidence cannot enable or redistribute a production capability.
 - Qwen3.5-2B remains the primary VLM but did not satisfy the trusted mandatory ledger on the live structured case.
 - No reviewed automatic edit has passed the complete correction, preservation and result gate. Sprint 5 therefore remains `TESTING`, not `DONE`.
+- The pre-registered C06 attempt is negative evidence, not a release pass: SDXL passed deterministic canvas checks but failed human semantic preservation; Gemini passed the visual naturalness review but failed the mandatory canvas check. Planner allowance is exhausted and one image-edit call remains unused.
 - Gemini geometry/text fidelity and FLUX unmasked-pixel preservation remain insufficient for a `pixel_exact` claim.
 - Linux/H200, physical multi-GPU, external live endpoints and production load/security/SLA tests remain not run. Container GPU visibility remapping is intentionally unsupported until explicit identity mapping exists.
 

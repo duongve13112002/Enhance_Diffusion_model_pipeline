@@ -1,0 +1,1229 @@
+"""Bounded same-origin curator API for immutable Sprint 6 knowledge records."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import re
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import MappingProxyType
+from typing import Annotated, Literal, Protocol, cast
+from uuid import uuid4
+
+from fastapi import APIRouter, Depends, FastAPI, Header, Query, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from image_correction.config import KnowledgeApiSettings
+from image_correction.knowledge_contracts import (
+    ApplicabilityPayload,
+    AssertionPayload,
+    AssetPayload,
+    ConceptPayload,
+    EdgePayload,
+    KnowledgeContractError,
+    KnowledgeLifecycleState,
+    KnowledgePayload,
+    KnowledgeRecord,
+    ProvenanceActivityPayload,
+    PublisherPayload,
+    ReviewDecision,
+    ReviewState,
+    RightsPolicyPayload,
+    SourceDocumentPayload,
+    TransferPolicyPayload,
+    knowledge_payload_sha256,
+    validate_hierarchy_acyclic,
+    validate_knowledge_links,
+    validate_revision_chains,
+)
+from image_correction.knowledge_import import (
+    KnowledgeImportError,
+    KnowledgeImportLimits,
+    ValidatedKnowledgeImport,
+)
+from image_correction.knowledge_store import (
+    KnowledgeConflictError,
+    KnowledgeStore,
+    KnowledgeStoreError,
+    KnowledgeStoreLimitError,
+)
+from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.reference_retrieval import RequirementRetrievalResult
+from image_correction.references import RightsPolicy
+
+_API_PREFIX = "/knowledge-v1"
+_CURATOR_MAPPING_VERSION = "curator-mapping-v1"
+_RECORD_RESOURCE_VERSION = "curator-record-resource-v1"
+_MAX_PAGE_SIZE = 100
+_MIN_PAGE_SIZE = 1
+_REGISTRY_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+_REGISTRY_RE = re.compile(_REGISTRY_PATTERN)
+
+
+class KnowledgeApiError(RuntimeError):
+    """A safe, structured API failure that may be returned to the curator."""
+
+    def __init__(self, status_code: int, code: str, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.code = code
+        self.message = message
+
+
+class _RequestTooLargeError(RuntimeError):
+    pass
+
+
+class _ResponseTooLargeError(RuntimeError):
+    pass
+
+
+class StrictApiModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+
+class RuntimeFeatures(StrictApiModel):
+    asset_regions: StrictBool = Field(alias="assetRegions")
+    conflicts: StrictBool
+    index: StrictBool
+    retrieval: StrictBool
+    bundles: StrictBool
+    audit_history: StrictBool = Field(alias="auditHistory")
+
+    model_config = ConfigDict(
+        extra="forbid",
+        hide_input_in_errors=True,
+        populate_by_name=True,
+    )
+
+
+class KnowledgePublicRuntimeConfig(StrictApiModel):
+    """Explicit public browser settings; this model intentionally has no secret fields."""
+
+    schema_version: Literal["curator-runtime-v1"] = Field(alias="schemaVersion")
+    api_base_path: Literal["/knowledge-v1"] = Field(alias="apiBasePath")
+    gateway_required: StrictBool = Field(alias="gatewayRequired")
+    max_payload_bytes: StrictInt = Field(alias="maxPayloadBytes", ge=1_024, le=16_777_216)
+    request_timeout_ms: StrictInt = Field(alias="requestTimeoutMs", ge=100, le=120_000)
+    page_size: StrictInt = Field(alias="pageSize", ge=1, le=_MAX_PAGE_SIZE)
+    retrieval_default_limit: StrictInt = Field(
+        alias="retrievalDefaultLimit", ge=1, le=_MAX_PAGE_SIZE
+    )
+    retrieval_max_limit: StrictInt = Field(alias="retrievalMaxLimit", ge=1, le=_MAX_PAGE_SIZE)
+    features: RuntimeFeatures
+
+    model_config = ConfigDict(
+        extra="forbid",
+        hide_input_in_errors=True,
+        populate_by_name=True,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GatewayPrincipal:
+    """Identity asserted by a trusted in-process gateway integration."""
+
+    actor_id: str
+
+    def __post_init__(self) -> None:
+        if _REGISTRY_RE.fullmatch(self.actor_id) is None:
+            raise ValueError("gateway actor identity must be a valid registry identity")
+
+
+@dataclass(frozen=True, slots=True)
+class GatewayAuthContext:
+    """Request metadata that excludes user-controlled HTTP headers."""
+
+    state: Mapping[str, object]
+    client_host: str | None
+
+
+class TrustedGatewayAuthorizer(Protocol):
+    async def authorize(self, context: GatewayAuthContext) -> GatewayPrincipal | None:
+        """Return only identity proven by the trusted gateway integration."""
+
+
+class IndexStatus(StrictApiModel):
+    build_id: str | None = Field(alias="buildId")
+    state: Literal["idle", "building", "ready", "failed"]
+    active_revision: str | None = Field(alias="activeRevision")
+    candidate_revision: str | None = Field(alias="candidateRevision")
+    indexed_records: StrictInt = Field(alias="indexedRecords", ge=0)
+    started_at: datetime | None = Field(alias="startedAt")
+    finished_at: datetime | None = Field(alias="finishedAt")
+    failure_code: str | None = Field(alias="failureCode")
+    etag: str
+
+    model_config = ConfigDict(
+        extra="forbid",
+        hide_input_in_errors=True,
+        populate_by_name=True,
+    )
+
+
+class RetrievalRequest(StrictApiModel):
+    requirement_id: str = Field(alias="requirementId", min_length=1, max_length=128)
+    query: str = Field(min_length=1, max_length=4_096)
+    language: str = Field(min_length=1, max_length=64)
+    domain: Literal["vietnamese_uniform", "hanoi_landmark", "other"]
+    limit: StrictInt = Field(ge=1, le=_MAX_PAGE_SIZE)
+
+    model_config = ConfigDict(
+        extra="forbid",
+        hide_input_in_errors=True,
+        populate_by_name=True,
+    )
+
+
+class BundleFreezeRequest(StrictApiModel):
+    mapping_version: Literal["curator-mapping-v1"]
+    retrieval_result: RequirementRetrievalResult
+    selected_record_ids: tuple[str, ...] = Field(min_length=1, max_length=10_000)
+
+
+class KnowledgeProductionService(Protocol):
+    """Production-owned index, retrieval and bundle operations used by this adapter."""
+
+    async def get_index_status(self) -> IndexStatus:
+        """Return durable index state without starting model work."""
+
+    async def start_index_build(self, *, actor_id: str, idempotency_key: str) -> IndexStatus:
+        """Start or replay one durable index build."""
+
+    async def activate_index(
+        self, *, build_id: str, actor_id: str, expected_etag: str
+    ) -> IndexStatus:
+        """Atomically activate one completed index build."""
+
+    async def retrieve(self, request: RetrievalRequest) -> RequirementRetrievalResult:
+        """Run bounded requirement-specific retrieval."""
+
+    async def freeze_bundle(
+        self,
+        request: BundleFreezeRequest,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+    ) -> FrozenReferenceBundle:
+        """Freeze a reviewed bundle through the production ledger service."""
+
+    async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
+        """Load and integrity-check a durable frozen bundle."""
+
+
+class RecordUpdateBody(StrictApiModel):
+    mapping_version: Literal["curator-mapping-v1"]
+    payload: KnowledgePayload
+
+
+class ImportBody(StrictApiModel):
+    content: str = Field(min_length=1)
+
+
+class ReviewDecisionBody(StrictApiModel):
+    state: Literal["approved", "rejected"]
+    reason: str | None = Field(default=None, min_length=1, max_length=4_096)
+
+    @model_validator(mode="after")
+    def require_rejection_reason(self) -> ReviewDecisionBody:
+        if self.state == "rejected" and self.reason is None:
+            raise ValueError("a rejected review requires a reason")
+        return self
+
+
+class RightsUpdateBody(StrictApiModel):
+    mapping_version: Literal["curator-mapping-v1"]
+    kind: Literal["rights_policy"]
+    rights_policy: RightsPolicy
+
+
+class RegionCreateBody(StrictApiModel):
+    mapping_version: Literal["curator-mapping-v1"]
+    label: str = Field(min_length=1, max_length=1_024)
+    selector: str = Field(min_length=1, max_length=4_096)
+
+
+class SupersessionBody(StrictApiModel):
+    superseding_record_id: str = Field(alias="supersedingRecordId", min_length=1, max_length=128)
+
+    model_config = ConfigDict(
+        extra="forbid",
+        hide_input_in_errors=True,
+        populate_by_name=True,
+    )
+
+
+class JsonlContentValidator:
+    """Validate bounded JSONL request content into the store's immutable import type."""
+
+    def __init__(self, limits: KnowledgeImportLimits) -> None:
+        self._limits = limits
+
+    def validate(self, content: str) -> ValidatedKnowledgeImport:
+        encoded = content.encode("utf-8")
+        if not encoded or len(encoded) > self._limits.max_jsonl_bytes:
+            raise KnowledgeImportError("knowledge JSONL violates the configured byte bound")
+        lines = encoded.splitlines(keepends=True)
+        records: list[KnowledgeRecord] = []
+        digest = hashlib.sha256()
+        for line_number, raw_line in enumerate(lines, start=1):
+            digest.update(raw_line)
+            if len(raw_line) > self._limits.max_line_bytes:
+                raise KnowledgeImportError("knowledge JSONL line exceeds the configured bound")
+            if len(records) >= self._limits.max_records:
+                raise KnowledgeImportError("knowledge JSONL exceeds the configured record bound")
+            if not raw_line.strip():
+                raise KnowledgeImportError("knowledge JSONL may not contain blank lines")
+            try:
+                records.append(KnowledgeRecord.model_validate_json(raw_line))
+            except ValueError as error:
+                raise KnowledgeImportError(
+                    f"knowledge JSONL record {line_number} is invalid"
+                ) from error
+        if not records:
+            raise KnowledgeImportError("knowledge JSONL must contain at least one record")
+        if any(
+            record.lifecycle_state is not KnowledgeLifecycleState.DRAFT
+            or record.review.state is not ReviewState.DRAFT
+            for record in records
+        ):
+            raise KnowledgeImportError(
+                "public imports require draft lifecycle and draft review state"
+            )
+        if any(isinstance(record.payload, AssetPayload) for record in records):
+            raise KnowledgeImportError(
+                "asset records require the project-local ZIP import workflow"
+            )
+        try:
+            validate_revision_chains(records)
+            current = _current_revisions(records)
+            validate_hierarchy_acyclic(current)
+            validate_knowledge_links(current)
+        except KnowledgeContractError as error:
+            raise KnowledgeImportError(str(error)) from error
+        return ValidatedKnowledgeImport(
+            records=tuple(records),
+            assets=MappingProxyType({}),
+            jsonl_sha256=digest.hexdigest(),
+            archive_sha256=None,
+        )
+
+
+class _KnowledgeBoundaryMiddleware:
+    """Bound request, response, concurrency and elapsed work before public transport."""
+
+    def __init__(self, app: ASGIApp, *, settings: KnowledgeApiSettings) -> None:
+        self._app = app
+        self._settings = settings
+        self._active = 0
+        self._active_lock = asyncio.Lock()
+        self._draining: set[asyncio.Task[None]] = set()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self._app(scope, receive, send)
+            return
+        request_id = uuid4().hex
+        if _content_length(scope) > self._settings.max_request_bytes:
+            await _send_error(
+                send, 413, "request_too_large", "Request payload is too large.", request_id
+            )
+            return
+        async with self._active_lock:
+            if self._active >= self._settings.max_concurrent_requests:
+                await _send_error(
+                    send,
+                    503,
+                    "service_busy",
+                    "Knowledge service capacity is exhausted.",
+                    request_id,
+                )
+                return
+            self._active += 1
+        discard_response = asyncio.Event()
+        task = asyncio.create_task(self._serve(scope, receive, send, request_id, discard_response))
+        release_capacity = True
+        try:
+            await asyncio.wait_for(
+                asyncio.shield(task),
+                timeout=self._settings.request_timeout_seconds,
+            )
+        except TimeoutError:
+            discard_response.set()
+            await _send_error(
+                send,
+                504,
+                "request_timeout",
+                "Knowledge service request exceeded its deadline.",
+                request_id,
+            )
+            release_capacity = False
+            drain = asyncio.create_task(self._drain_timed_out_request(task))
+            self._draining.add(drain)
+            drain.add_done_callback(self._draining.discard)
+        except _RequestTooLargeError:
+            await _send_error(
+                send, 413, "request_too_large", "Request payload is too large.", request_id
+            )
+        except _ResponseTooLargeError:
+            await _send_error(
+                send,
+                502,
+                "response_too_large",
+                "Knowledge service response exceeded its configured limit.",
+                request_id,
+            )
+        finally:
+            if release_capacity:
+                await self._release_capacity()
+
+    async def _drain_timed_out_request(self, task: asyncio.Task[None]) -> None:
+        try:
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=self._settings.cleanup_timeout_seconds,
+                )
+            except TimeoutError:
+                await task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+        finally:
+            await self._release_capacity()
+
+    async def _release_capacity(self) -> None:
+        async with self._active_lock:
+            self._active -= 1
+
+    async def _serve(
+        self,
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        request_id: str,
+        discard_response: asyncio.Event,
+    ) -> None:
+        request_messages = await _read_request_messages(receive, self._settings.max_request_bytes)
+        request_index = 0
+
+        async def replay_receive() -> Message:
+            nonlocal request_index
+            if request_index < len(request_messages):
+                message = request_messages[request_index]
+                request_index += 1
+                return message
+            return {"type": "http.disconnect"}
+
+        response_messages: list[Message] = []
+        response_bytes = 0
+
+        async def capture_send(message: Message) -> None:
+            nonlocal response_bytes
+            if message["type"] == "http.response.body":
+                response_bytes += len(message.get("body", b""))
+                if response_bytes > self._settings.max_response_bytes:
+                    raise _ResponseTooLargeError
+            response_messages.append(message)
+
+        state = cast(dict[str, object], scope.setdefault("state", {}))
+        state["knowledge_request_id"] = request_id
+        await self._app(scope, replay_receive, capture_send)
+        if discard_response.is_set():
+            return
+        for message in response_messages:
+            if message["type"] == "http.response.start":
+                headers = list(message.get("headers", []))
+                headers.append((b"x-request-id", request_id.encode("ascii")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+
+def create_knowledge_app(
+    *,
+    store: KnowledgeStore,
+    import_limits: KnowledgeImportLimits,
+    api_settings: KnowledgeApiSettings,
+    public_runtime: KnowledgePublicRuntimeConfig,
+    record_scan_limit: int,
+    authorizer: TrustedGatewayAuthorizer | None,
+    production_service: KnowledgeProductionService | None = None,
+) -> FastAPI:
+    """Compose the bounded API without loading models, networks or credentials."""
+
+    if record_scan_limit < public_runtime.page_size:
+        raise ValueError("record scan limit must cover the public page size")
+    if record_scan_limit <= 0:
+        raise ValueError("record scan limit must be positive")
+    if public_runtime.gateway_required != api_settings.trusted_gateway_required:
+        raise ValueError("public gateway disclosure must match the backend requirement")
+    if public_runtime.api_base_path != _API_PREFIX:
+        raise ValueError("public API path does not match the knowledge-v1 routes")
+    if public_runtime.max_payload_bytes > min(
+        api_settings.max_request_bytes, api_settings.max_response_bytes
+    ):
+        raise ValueError("public payload limit exceeds the server transport boundary")
+    if public_runtime.features.asset_regions or public_runtime.features.conflicts:
+        raise ValueError("public runtime cannot enable unavailable durable curator features")
+    production_enabled = production_service is not None
+    if any(
+        feature is not production_enabled
+        for feature in (
+            public_runtime.features.index,
+            public_runtime.features.retrieval,
+            public_runtime.features.bundles,
+        )
+    ):
+        raise ValueError("public production features must match production service availability")
+    if public_runtime.features.audit_history is not api_settings.enable_audit_history:
+        raise ValueError("public audit feature must match API capability configuration")
+
+    content_validator = JsonlContentValidator(import_limits)
+    app = FastAPI(title="Knowledge Curator API", version="knowledge-v1")
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(api_settings.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT"],
+        allow_headers=["Content-Type", "If-Match", "Idempotency-Key"],
+        expose_headers=["ETag", "X-Request-ID"],
+    )
+    app.add_middleware(_KnowledgeBoundaryMiddleware, settings=api_settings)
+
+    @app.exception_handler(KnowledgeApiError)
+    async def knowledge_api_error(_: Request, error: KnowledgeApiError) -> JSONResponse:
+        return _json_error(error.status_code, error.code, error.message)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
+        return _json_error(422, "invalid_request", "Request validation failed.")
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(_: Request, error: StarletteHTTPException) -> JSONResponse:
+        if error.status_code == 404:
+            return _json_error(404, "not_found", "Requested resource was not found.")
+        return _json_error(error.status_code, "request_failed", "Request failed.")
+
+    @app.exception_handler(KnowledgeConflictError)
+    async def conflict_error(_: Request, __: KnowledgeConflictError) -> JSONResponse:
+        return _json_error(409, "knowledge_conflict", "Knowledge mutation conflicted.")
+
+    @app.exception_handler(KnowledgeStoreLimitError)
+    async def store_limit_error(_: Request, __: KnowledgeStoreLimitError) -> JSONResponse:
+        return _json_error(503, "store_capacity_exhausted", "Knowledge store is busy.")
+
+    @app.exception_handler(KnowledgeStoreError)
+    async def store_error(_: Request, __: KnowledgeStoreError) -> JSONResponse:
+        return _json_error(500, "knowledge_store_failed", "Knowledge storage failed.")
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(_: Request, __: Exception) -> JSONResponse:
+        return _json_error(500, "internal_error", "Knowledge service failed.")
+
+    async def authenticate(request: Request) -> GatewayPrincipal | None:
+        principal: GatewayPrincipal | None = None
+        if authorizer is not None:
+            client_host = None if request.client is None else request.client.host
+            principal = await authorizer.authorize(
+                GatewayAuthContext(
+                    state=MappingProxyType(dict(request.scope.get("state", {}))),
+                    client_host=client_host,
+                )
+            )
+        if api_settings.trusted_gateway_required and principal is None:
+            raise KnowledgeApiError(401, "unauthorized", "Trusted gateway authorization failed.")
+        return principal
+
+    @app.get("/runtime-config.json")
+    async def runtime_config() -> dict[str, object]:
+        return public_runtime.model_dump(mode="json", by_alias=True)
+
+    router = APIRouter(prefix=_API_PREFIX, dependencies=[Depends(authenticate)])
+
+    @router.get("/dashboard")
+    async def dashboard() -> dict[str, object]:
+        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        events = await asyncio.to_thread(store.list_audit_events, record_scan_limit)
+        counts = {state.value: 0 for state in KnowledgeLifecycleState}
+        for record in records:
+            counts[record.lifecycle_state.value] += 1
+        active_revision: str | None = None
+        if production_service is not None:
+            status = await production_service.get_index_status()
+            active_revision = status.active_revision
+        return {
+            "recordsByState": counts,
+            "pendingReviews": sum(
+                record.review.state is ReviewState.PENDING_REVIEW for record in records
+            ),
+            "unresolvedConflicts": 0,
+            "activeIndexRevision": active_revision,
+            "lastAuditAt": None if not events else events[-1].occurred_at.isoformat(),
+        }
+
+    @router.get("/records")
+    async def list_records(
+        search: Annotated[str, Query(max_length=1_024)] = "",
+        state: Annotated[
+            Literal["all", "draft", "active", "rejected", "superseded", "withdrawn"],
+            Query(),
+        ] = "all",
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+        limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
+    ) -> dict[str, object]:
+        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        lowered = search.casefold().strip()
+        filtered = tuple(
+            record
+            for record in records
+            if (state == "all" or record.lifecycle_state.value == state)
+            and (not lowered or lowered in _search_text(record).casefold())
+        )
+        return _page((_resource(record) for record in filtered), cursor, limit)
+
+    @router.get("/records/{record_id}")
+    async def get_record(record_id: str, response: Response) -> dict[str, object]:
+        record = await asyncio.to_thread(store.get_current, record_id)
+        if record is None:
+            raise KnowledgeApiError(404, "record_not_found", "Knowledge record was not found.")
+        response.headers["ETag"] = _opaque_etag(record)
+        return _resource(record)
+
+    @router.get("/records/{record_id}/versions/{version_id}")
+    async def get_record_version(
+        record_id: str, version_id: str, response: Response
+    ) -> dict[str, object]:
+        record = await asyncio.to_thread(store.get_version, version_id)
+        if record is None or record.record_id != record_id:
+            raise KnowledgeApiError(
+                404, "record_version_not_found", "Knowledge version was not found."
+            )
+        response.headers["ETag"] = _opaque_etag(record)
+        return _resource(record)
+
+    @router.put("/records/{record_id}")
+    async def update_record(
+        record_id: str,
+        body: RecordUpdateBody,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor_id = _require_actor(principal)
+        current = await _current_for_write(store, record_id, if_match)
+        if (
+            current.lifecycle_state is not KnowledgeLifecycleState.DRAFT
+            or current.review.state is not ReviewState.DRAFT
+        ):
+            raise KnowledgeApiError(
+                409,
+                "record_not_editable",
+                "Only an unsubmitted draft may be edited.",
+            )
+        if body.payload.kind != current.payload.kind:
+            raise KnowledgeApiError(422, "record_kind_changed", "Record kind may not be changed.")
+        revised = _revised_record(
+            current, body.payload, actor_id, ReviewDecision(state=ReviewState.DRAFT)
+        )
+        result = await asyncio.to_thread(
+            store.create_version,
+            revised,
+            actor_id=actor_id,
+            idempotency_key=_derived_key(
+                "record", actor_id, current.version_id, revised.payload_sha256
+            ),
+            expected_version_id=current.version_id,
+        )
+        record = result.records[-1]
+        response.headers["ETag"] = _opaque_etag(record)
+        return _resource(record)
+
+    @router.post("/imports/validate")
+    async def validate_import(body: ImportBody) -> dict[str, object]:
+        try:
+            batch = await asyncio.to_thread(content_validator.validate, body.content)
+        except KnowledgeImportError as error:
+            return {
+                "valid": False,
+                "recordCount": 0,
+                "assetCount": 0,
+                "errors": [{"line": None, "code": "invalid_import", "message": str(error)}],
+            }
+        return {
+            "valid": True,
+            "recordCount": len(batch.records),
+            "assetCount": len(batch.assets),
+            "errors": [],
+        }
+
+    @router.post("/imports")
+    async def commit_import(
+        body: ImportBody,
+        idempotency_key: Annotated[
+            str,
+            Header(
+                alias="Idempotency-Key",
+                min_length=1,
+                max_length=128,
+                pattern=_REGISTRY_PATTERN,
+            ),
+        ],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor_id = _require_actor(principal)
+        try:
+            batch = await asyncio.to_thread(content_validator.validate, body.content)
+        except KnowledgeImportError as error:
+            raise KnowledgeApiError(422, "invalid_import", str(error)) from error
+        expected_heads: dict[str, str | None] = {}
+        for record in batch.records:
+            expected_heads.setdefault(record.record_id, None)
+        result = await asyncio.to_thread(
+            store.import_validated,
+            batch,
+            actor_id=actor_id,
+            idempotency_key=idempotency_key,
+            expected_heads=expected_heads,
+        )
+        return {
+            "importId": result.audit_event_ids[-1],
+            "createdRecords": len(result.records),
+            "draftRecords": sum(
+                record.lifecycle_state is KnowledgeLifecycleState.DRAFT for record in result.records
+            ),
+        }
+
+    @router.get("/graph")
+    async def graph() -> dict[str, object]:
+        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        return {
+            "nodes": [
+                {
+                    "recordId": record.record_id,
+                    "label": _record_title(record),
+                    "reviewState": record.review.state.value,
+                }
+                for record in records
+            ],
+            "edges": [
+                {
+                    "edgeId": record.payload.edge.edge_id,
+                    "fromRecordId": record.payload.edge.source_id,
+                    "toRecordId": record.payload.edge.target_id,
+                    "relation": record.payload.edge.relationship.value,
+                }
+                for record in records
+                if isinstance(record.payload, EdgePayload)
+            ],
+        }
+
+    @router.get("/assets")
+    async def list_assets() -> dict[str, object]:
+        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        assets = (
+            _resource(record) for record in records if isinstance(record.payload, AssetPayload)
+        )
+        return _page(assets, None, public_runtime.page_size)
+
+    @router.post("/assets/{asset_id}/regions")
+    async def create_region(
+        asset_id: str,
+        body: RegionCreateBody,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> None:
+        _ = (asset_id, body, if_match)
+        _require_actor(principal)
+        raise KnowledgeApiError(
+            501,
+            "asset_regions_unavailable",
+            "The knowledge-v1 asset contract has no mutable region representation.",
+        )
+
+    @router.get("/rights")
+    async def list_rights() -> dict[str, object]:
+        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        rights = (
+            _resource(record)
+            for record in records
+            if isinstance(record.payload, RightsPolicyPayload)
+        )
+        return _page(rights, None, public_runtime.page_size)
+
+    @router.put("/records/{record_id}/rights/{rights_id}")
+    async def update_rights(
+        record_id: str,
+        rights_id: str,
+        body: RightsUpdateBody,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor_id = _require_actor(principal)
+        current = await _current_for_write(store, record_id, if_match)
+        if not isinstance(current.payload, RightsPolicyPayload):
+            raise KnowledgeApiError(422, "wrong_record_kind", "Record is not a rights policy.")
+        if rights_id != record_id or body.rights_policy.policy_id != rights_id:
+            raise KnowledgeApiError(
+                422, "rights_identity_changed", "Rights identity may not be changed."
+            )
+        if (
+            current.lifecycle_state is not KnowledgeLifecycleState.DRAFT
+            or current.review.state is not ReviewState.DRAFT
+        ):
+            raise KnowledgeApiError(
+                409,
+                "record_not_editable",
+                "Only unsubmitted draft rights may be edited.",
+            )
+        payload = RightsPolicyPayload(rights_policy=body.rights_policy)
+        revised = _revised_record(
+            current, payload, actor_id, ReviewDecision(state=ReviewState.DRAFT)
+        )
+        result = await asyncio.to_thread(
+            store.create_version,
+            revised,
+            actor_id=actor_id,
+            idempotency_key=_derived_key(
+                "rights", actor_id, current.version_id, revised.payload_sha256
+            ),
+            expected_version_id=current.version_id,
+        )
+        record = result.records[-1]
+        response.headers["ETag"] = _opaque_etag(record)
+        return _resource(record)
+
+    @router.get("/reviews")
+    async def list_reviews() -> dict[str, object]:
+        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        reviews = (
+            _resource(record)
+            for record in records
+            if record.review.state is ReviewState.PENDING_REVIEW
+        )
+        return _page(reviews, None, public_runtime.page_size)
+
+    @router.post("/records/{record_id}/submit-review")
+    async def submit_review(
+        record_id: str,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        idempotency_key: Annotated[
+            str,
+            Header(
+                alias="Idempotency-Key",
+                min_length=1,
+                max_length=128,
+                pattern=_REGISTRY_PATTERN,
+            ),
+        ],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor_id = _require_actor(principal)
+        current = await _current_for_write(store, record_id, if_match)
+        if (
+            current.lifecycle_state is not KnowledgeLifecycleState.DRAFT
+            or current.review.state is not ReviewState.DRAFT
+        ):
+            raise KnowledgeApiError(
+                409,
+                "review_submission_invalid",
+                "Only an editable draft may be submitted for review.",
+            )
+        revised = _revised_record(
+            current,
+            current.payload,
+            actor_id,
+            ReviewDecision(state=ReviewState.PENDING_REVIEW),
+        )
+        result = await asyncio.to_thread(
+            store.create_version,
+            revised,
+            actor_id=actor_id,
+            idempotency_key=idempotency_key,
+            expected_version_id=current.version_id,
+        )
+        record = result.records[-1]
+        response.headers["ETag"] = _opaque_etag(record)
+        return _resource(record)
+
+    @router.post("/reviews/{review_id}/decisions")
+    async def decide_review(
+        review_id: str,
+        body: ReviewDecisionBody,
+        response: Response,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        actor_id = _require_actor(principal)
+        reviewed = await asyncio.to_thread(store.get_version, review_id)
+        if reviewed is None:
+            raise KnowledgeApiError(404, "review_not_found", "Review item was not found.")
+        current = await _current_for_write(store, reviewed.record_id, if_match)
+        if (
+            current.version_id != review_id
+            or current.review.state is not ReviewState.PENDING_REVIEW
+        ):
+            raise KnowledgeApiError(409, "review_stale", "Review item is no longer current.")
+        now = datetime.now(UTC)
+        review = ReviewDecision(
+            state=ReviewState(body.state),
+            reviewed_by=actor_id,
+            reviewed_at=now,
+            reason=body.reason,
+        )
+        lifecycle = (
+            KnowledgeLifecycleState.ACTIVE
+            if review.state is ReviewState.APPROVED
+            else KnowledgeLifecycleState.REJECTED
+        )
+        revised = _revised_record(current, current.payload, actor_id, review, lifecycle=lifecycle)
+        result = await asyncio.to_thread(
+            store.create_version,
+            revised,
+            actor_id=actor_id,
+            idempotency_key=_derived_key("review", actor_id, current.version_id, body.state),
+            expected_version_id=current.version_id,
+        )
+        record = result.records[-1]
+        response.headers["ETag"] = _opaque_etag(record)
+        return _resource(record)
+
+    @router.get("/conflicts")
+    async def list_conflicts() -> None:
+        raise KnowledgeApiError(
+            501,
+            "conflict_registry_unavailable",
+            "No production conflict registry is configured.",
+        )
+
+    @router.post("/conflicts/{conflict_id}/supersession")
+    async def resolve_conflict(
+        conflict_id: str,
+        body: SupersessionBody,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> None:
+        _ = (conflict_id, body, if_match)
+        _require_actor(principal)
+        raise KnowledgeApiError(
+            501,
+            "conflict_registry_unavailable",
+            "No production conflict registry is configured.",
+        )
+
+    @router.get("/index/status")
+    async def index_status() -> dict[str, object]:
+        service = _require_production_service(production_service)
+        return (await service.get_index_status()).model_dump(mode="json", by_alias=True)
+
+    @router.post("/index/builds")
+    async def start_index_build(
+        idempotency_key: Annotated[
+            str,
+            Header(
+                alias="Idempotency-Key",
+                min_length=1,
+                max_length=128,
+                pattern=_REGISTRY_PATTERN,
+            ),
+        ],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        service = _require_production_service(production_service)
+        result = await service.start_index_build(
+            actor_id=_require_actor(principal), idempotency_key=idempotency_key
+        )
+        return result.model_dump(mode="json", by_alias=True)
+
+    @router.post("/index/builds/{build_id}/activate")
+    async def activate_index(
+        build_id: str,
+        if_match: Annotated[str, Header(alias="If-Match", min_length=3, max_length=256)],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        service = _require_production_service(production_service)
+        result = await service.activate_index(
+            build_id=build_id,
+            actor_id=_require_actor(principal),
+            expected_etag=if_match,
+        )
+        return result.model_dump(mode="json", by_alias=True)
+
+    @router.post("/retrieval")
+    async def retrieve(body: RetrievalRequest) -> dict[str, object]:
+        if body.limit > public_runtime.retrieval_max_limit:
+            raise KnowledgeApiError(
+                422, "retrieval_limit_exceeded", "Retrieval limit exceeds the public profile."
+            )
+        result = await _require_production_service(production_service).retrieve(body)
+        return result.model_dump(mode="json")
+
+    @router.post("/bundles")
+    async def freeze_bundle(
+        body: BundleFreezeRequest,
+        idempotency_key: Annotated[
+            str,
+            Header(
+                alias="Idempotency-Key",
+                min_length=1,
+                max_length=128,
+                pattern=_REGISTRY_PATTERN,
+            ),
+        ],
+        principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
+    ) -> dict[str, object]:
+        result = await _require_production_service(production_service).freeze_bundle(
+            body,
+            actor_id=_require_actor(principal),
+            idempotency_key=idempotency_key,
+        )
+        return result.model_dump(mode="json")
+
+    @router.get("/bundles/{bundle_id}")
+    async def get_bundle(bundle_id: str) -> dict[str, object]:
+        result = await _require_production_service(production_service).get_bundle(bundle_id)
+        if result is None:
+            raise KnowledgeApiError(404, "bundle_not_found", "Reference bundle was not found.")
+        return result.model_dump(mode="json")
+
+    @router.get("/audit-events")
+    async def audit_events(
+        cursor: Annotated[str | None, Query(max_length=32)] = None,
+    ) -> dict[str, object]:
+        if not api_settings.enable_audit_history:
+            raise KnowledgeApiError(404, "not_found", "Requested resource was not found.")
+        events = await asyncio.to_thread(store.list_audit_events, record_scan_limit)
+        return _page(
+            (event.model_dump(mode="json") for event in events),
+            cursor,
+            public_runtime.page_size,
+        )
+
+    app.include_router(router)
+    return app
+
+
+async def _current_for_write(
+    store: KnowledgeStore, record_id: str, if_match: str
+) -> KnowledgeRecord:
+    current = await asyncio.to_thread(store.get_current, record_id)
+    if current is None:
+        raise KnowledgeApiError(404, "record_not_found", "Knowledge record was not found.")
+    if if_match != _opaque_etag(current):
+        raise KnowledgeApiError(412, "etag_mismatch", "The record changed before this mutation.")
+    return current
+
+
+def _revised_record(
+    current: KnowledgeRecord,
+    payload: KnowledgePayload,
+    actor_id: str,
+    review: ReviewDecision,
+    *,
+    lifecycle: KnowledgeLifecycleState = KnowledgeLifecycleState.DRAFT,
+) -> KnowledgeRecord:
+    revision = current.revision_number + 1
+    return KnowledgeRecord(
+        record_id=current.record_id,
+        version_id=f"{current.record_id}-v{revision}-{uuid4().hex[:12]}",
+        domain=current.domain,
+        revision_number=revision,
+        revision_of=current.version_id,
+        created_at=datetime.now(UTC),
+        created_by=actor_id,
+        lifecycle_state=lifecycle,
+        review=review,
+        payload_sha256=knowledge_payload_sha256(payload),
+        payload=payload,
+    )
+
+
+def _resource(record: KnowledgeRecord) -> dict[str, object]:
+    return {
+        "contract_version": _RECORD_RESOURCE_VERSION,
+        "record": record.model_dump(mode="json"),
+        "etag": _opaque_etag(record),
+    }
+
+
+def _opaque_etag(record: KnowledgeRecord) -> str:
+    return f'"{record.etag}"'
+
+
+def _derived_key(operation: str, *values: str) -> str:
+    digest = hashlib.sha256("\x00".join((operation, *values)).encode("utf-8")).hexdigest()
+    return f"api-{operation}-{digest}"
+
+
+def _require_actor(principal: GatewayPrincipal | None) -> str:
+    if principal is None:
+        raise KnowledgeApiError(401, "identity_required", "A trusted curator identity is required.")
+    return principal.actor_id
+
+
+def _require_production_service(
+    service: KnowledgeProductionService | None,
+) -> KnowledgeProductionService:
+    if service is None:
+        raise KnowledgeApiError(
+            503,
+            "production_service_unavailable",
+            "The production index and retrieval service is unavailable.",
+        )
+    return service
+
+
+def _current_revisions(records: Sequence[KnowledgeRecord]) -> tuple[KnowledgeRecord, ...]:
+    latest: dict[str, KnowledgeRecord] = {}
+    for record in records:
+        prior = latest.get(record.record_id)
+        if prior is None or record.revision_number > prior.revision_number:
+            latest[record.record_id] = record
+    return tuple(latest.values())
+
+
+def _record_title(record: KnowledgeRecord) -> str:
+    payload = record.payload
+    if isinstance(payload, PublisherPayload):
+        return payload.name
+    if isinstance(payload, SourceDocumentPayload):
+        return payload.title
+    if isinstance(payload, ConceptPayload):
+        return payload.concept.preferred_label
+    if isinstance(payload, AssertionPayload):
+        return payload.assertion.predicate
+    if isinstance(payload, RightsPolicyPayload):
+        return payload.rights_policy.rights_holder or payload.rights_policy.policy_id
+    if isinstance(payload, AssetPayload):
+        return payload.asset.asset_id
+    if isinstance(payload, EdgePayload):
+        return payload.edge.relationship.value
+    if isinstance(payload, ApplicabilityPayload):
+        return payload.subject_id
+    if isinstance(payload, ProvenanceActivityPayload):
+        return payload.method
+    if isinstance(payload, TransferPolicyPayload):
+        return payload.subject_id
+    return record.record_id
+
+
+def _search_text(record: KnowledgeRecord) -> str:
+    return " ".join(
+        (
+            record.record_id,
+            record.version_id,
+            record.kind.value,
+            record.domain.value,
+            _record_title(record),
+        )
+    )
+
+
+def _page(
+    values: Iterable[object],
+    cursor: str | None,
+    limit: int,
+) -> dict[str, object]:
+    items = list(values)
+    offset = _decode_cursor(cursor)
+    if offset > len(items):
+        raise KnowledgeApiError(422, "invalid_cursor", "Pagination cursor is out of range.")
+    selected = items[offset : offset + limit]
+    next_offset = offset + len(selected)
+    return {
+        "items": selected,
+        "nextCursor": None if next_offset >= len(items) else str(next_offset),
+        "total": len(items),
+    }
+
+
+def _decode_cursor(cursor: str | None) -> int:
+    if cursor is None:
+        return 0
+    if not cursor.isascii() or not cursor.isdecimal():
+        raise KnowledgeApiError(422, "invalid_cursor", "Pagination cursor is invalid.")
+    return int(cursor)
+
+
+def _content_length(scope: Scope) -> int:
+    for name, value in scope.get("headers", []):
+        if name.lower() == b"content-length":
+            try:
+                return int(value.decode("ascii"))
+            except (UnicodeDecodeError, ValueError):
+                return 0
+    return 0
+
+
+async def _read_request_messages(receive: Receive, maximum_bytes: int) -> list[Message]:
+    messages: list[Message] = []
+    total = 0
+    while True:
+        message = await receive()
+        messages.append(message)
+        if message["type"] != "http.request":
+            return messages
+        total += len(message.get("body", b""))
+        if total > maximum_bytes:
+            raise _RequestTooLargeError
+        if not message.get("more_body", False):
+            return messages
+
+
+async def _send_error(
+    send: Send,
+    status_code: int,
+    code: str,
+    message: str,
+    request_id: str,
+) -> None:
+    body = json.dumps(
+        {"error": {"code": code, "message": message}},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status_code,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"x-request-id", request_id.encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body})
+
+
+def _json_error(status_code: int, code: str, message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=status_code,
+        content={"error": {"code": code, "message": message}},
+    )
+
+
+__all__ = [
+    "BundleFreezeRequest",
+    "GatewayAuthContext",
+    "GatewayPrincipal",
+    "IndexStatus",
+    "JsonlContentValidator",
+    "KnowledgeApiError",
+    "KnowledgeProductionService",
+    "KnowledgePublicRuntimeConfig",
+    "RetrievalRequest",
+    "RuntimeFeatures",
+    "TrustedGatewayAuthorizer",
+    "create_knowledge_app",
+]

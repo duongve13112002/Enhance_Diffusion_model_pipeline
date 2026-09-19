@@ -29,12 +29,15 @@ from .editor_artifacts import (
     bootstrap_sdxl_inpaint_snapshot,
     verify_sdxl_inpaint_snapshot,
 )
+from .embedding_server import serve_managed_embedding_service
 from .flux2_artifacts import (
     Flux2ArtifactError,
     bootstrap_flux2_artifact_bundle,
     verify_flux2_artifact_bundle,
 )
 from .flux2_smoke import Flux2PrivateEvaluationError, run_flux2_private_qualification
+from .knowledge_runtime import KnowledgeRuntimeConfigurationError
+from .knowledge_server import serve_curator_service
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
@@ -253,6 +256,20 @@ def _build_parser() -> argparse.ArgumentParser:
     verify_replay.add_argument("--project-root", type=Path, default=Path.cwd())
     verify_replay.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     verify_replay.add_argument("--replay-manifest", type=Path, required=True)
+
+    knowledge_serve = subparsers.add_parser(
+        "knowledge-serve",
+        help="Run the configured project-local knowledge curator API",
+    )
+    knowledge_serve.add_argument("--project-root", type=Path, default=Path.cwd())
+    knowledge_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
+    embedding_serve = subparsers.add_parser(
+        "embedding-serve",
+        help="Run the configured project-local OpenAI-compatible embedding API",
+    )
+    embedding_serve.add_argument("--project-root", type=Path, default=Path.cwd())
+    embedding_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
 
     subparsers.add_parser("service-info", help="Print the truthful unconfigured service contract")
     return parser
@@ -869,6 +886,28 @@ def _verify_replay(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int:
     return 0 if result.passed else 3
 
 
+def _knowledge_serve(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        serve_curator_service(resolved)
+    except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "knowledge_service_setup"}))
+        return 2
+    return 0
+
+
+def _embedding_serve(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        serve_managed_embedding_service(resolved)
+    except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "embedding_service_setup"}))
+        return 2
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -900,6 +939,10 @@ def main(
         return _flux2_private_qualification(args)
     if args.command == "verify-replay":
         return _verify_replay(args, active_hooks)
+    if args.command == "knowledge-serve":
+        return _knowledge_serve(args)
+    if args.command == "embedding-serve":
+        return _embedding_serve(args)
     if args.command == "service-info":
         print(unconfigured_service_info().model_dump_json())
         return 0

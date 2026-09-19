@@ -9,11 +9,19 @@ from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel, ConfigDict
 from starlette.responses import JSONResponse
 
-from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    RegistryId,
+    Sha256Digest,
+)
 from image_correction.service_contracts import ServiceInfo, ServiceStatus, unconfigured_service_info
 
 _PUBLIC_LOCATION_NAMES = frozenset(
-    {"body", "path", "query"} | set(CorrectionRequest.model_fields) | set(ServiceInfo.model_fields)
+    {"body", "path", "query"}
+    | set(CorrectionRequest.model_fields)
+    | set(CorrectionRequestV06.model_fields)
+    | set(ServiceInfo.model_fields)
 )
 
 
@@ -104,6 +112,23 @@ def create_app(*, service_info: ServiceInfo | None = None) -> FastAPI:
             original_prompt_sha256=hashlib.sha256(
                 candidate.original_prompt.encode("utf-8")
             ).hexdigest(),
+            enhanced_prompt_present=candidate.enhanced_prompt is not None,
+        )
+
+    @app.post(
+        "/v1/contracts/correction-request-0.6/validate",
+        response_model=CorrectionRequestReceipt,
+    )
+    def validate_correction_request_v06(
+        candidate: CorrectionRequestV06,
+    ) -> CorrectionRequestReceipt:
+        """Validate additive wire schema 0.6 without changing schema 0.5 semantics."""
+
+        return CorrectionRequestReceipt(
+            request_id=candidate.request_id,
+            schema_version=candidate.schema_version,
+            source_sha256=candidate.source_sha256,
+            original_prompt_sha256=candidate.prompt_evidence.original.sha256,
             enhanced_prompt_present=candidate.enhanced_prompt is not None,
         )
 

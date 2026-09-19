@@ -1,0 +1,688 @@
+"""CPU contract tests for the injected managed embedding scheduler."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from image_correction.managed_embeddings import (
+    QWEN3_EMBEDDING_MODEL,
+    QWEN3_EMBEDDING_REVISION,
+    ManagedEmbeddingBackendResult,
+    ManagedEmbeddingError,
+    ManagedEmbeddingService,
+    ManagedEmbeddingSettings,
+)
+
+
+def settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
+    data: dict[str, object] = {
+        "provider": "managed_local",
+        "model": QWEN3_EMBEDDING_MODEL,
+        "revision": QWEN3_EMBEDDING_REVISION,
+        "project_root": root,
+        "snapshot_path": root / "models/embeddings/qwen3",
+        "allow_download": False,
+        "dimensions": 3,
+        "instruction": "Represent the requirement for exact retrieval.",
+        "device_ids": ("cpu",),
+        "dtype": "float32",
+        "attention_implementation": "eager",
+        "max_length_tokens": 256,
+        "worker_count": 1,
+        "max_batch_inputs": 8,
+        "max_concurrent_requests": 4,
+        "max_queue_requests": 4,
+        "max_input_characters": 128,
+        "max_total_characters": 256,
+        "request_timeout_seconds": 0.5,
+        "close_timeout_seconds": 0.5,
+        "backend_close_timeout_seconds": 0.2,
+        "batch_window_seconds": 0.02,
+        "idle_timeout_seconds": 0.01,
+        "max_ram_bytes": 512_000_000,
+        "max_vram_bytes_per_worker": 0,
+        "resource_probe_timeout_seconds": 0.25,
+        "cache_path": root / ".cache/embeddings",
+        "temp_path": root / ".tmp/embeddings",
+        "unload_when_idle": True,
+    }
+    data.update(overrides)
+    return ManagedEmbeddingSettings.model_validate(data)
+
+
+class Backend:
+    def __init__(
+        self,
+        calls: list[tuple[str, ...]],
+        closed: list[str],
+        device_id: str,
+        gate: asyncio.Event | None = None,
+    ) -> None:
+        self.calls = calls
+        self.closed = closed
+        self.device_id = device_id
+        self.gate = gate
+
+    async def encode(
+        self,
+        input_texts: tuple[str, ...],
+        *,
+        instruction: str | None,
+    ) -> ManagedEmbeddingBackendResult:
+        assert instruction
+        self.calls.append(tuple(input_texts))
+        if self.gate is not None:
+            await self.gate.wait()
+        return ManagedEmbeddingBackendResult(
+            vectors=tuple((float(index + 1), 0.5, -0.5) for index, _ in enumerate(input_texts)),
+            token_counts=tuple(index + 1 for index, _ in enumerate(input_texts)),
+        )
+
+    async def aclose(self) -> None:
+        self.closed.append(self.device_id)
+
+
+class Factory:
+    def __init__(self, gate: asyncio.Event | None = None) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self.closed: list[str] = []
+        self.gate = gate
+
+    async def __call__(
+        self,
+        config: ManagedEmbeddingSettings,
+        *,
+        device_id: str,
+    ) -> Backend:
+        assert config.model == QWEN3_EMBEDDING_MODEL
+        return Backend(self.calls, self.closed, device_id, self.gate)
+
+
+class ExplodingSequence(Sequence[str]):
+    def __len__(self) -> int:
+        raise AssertionError("overloaded input must not be inspected")
+
+    def __getitem__(self, index: int) -> str:
+        raise AssertionError("overloaded input must not be inspected")
+
+    def __iter__(self) -> Iterator[str]:
+        raise AssertionError("overloaded input must not be inspected")
+
+
+def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> None:
+    config = settings(
+        project_tmp,
+        dimensions=7,
+        instruction="Custom retrieval instruction",
+        device_ids=("cuda:2", "cuda:5"),
+        dtype="bfloat16",
+        attention_implementation="sdpa",
+        max_length_tokens=1024,
+        worker_count=2,
+        max_batch_inputs=11,
+        max_concurrent_requests=6,
+        max_queue_requests=9,
+        max_input_characters=321,
+        max_total_characters=654,
+        request_timeout_seconds=1.25,
+        close_timeout_seconds=1.5,
+        backend_close_timeout_seconds=0.75,
+        batch_window_seconds=0.03,
+        idle_timeout_seconds=0.04,
+        max_ram_bytes=999_999,
+        max_vram_bytes_per_worker=888_888,
+        resource_probe_timeout_seconds=0.75,
+        snapshot_path=project_tmp / "models/custom",
+        cache_path=project_tmp / ".cache/custom",
+        temp_path=project_tmp / ".tmp/custom",
+    )
+
+    assert config.dimensions == 7
+    assert config.device_ids == ("cuda:2", "cuda:5")
+    assert config.max_batch_inputs == 11
+    assert config.idle_timeout_seconds == 0.04
+    assert config.max_vram_bytes_per_worker == 888_888
+    assert config.max_length_tokens == 1024
+
+
+@pytest.mark.parametrize(
+    ("override", "message"),
+    [
+        ({"model": "other/model"}, "model"),
+        ({"revision": "main"}, "revision"),
+        ({"allow_download": True}, "allow_download"),
+        ({"snapshot_path": Path("C:/outside/model")}, "snapshot_path"),
+        ({"device_ids": ("cpu", "cpu")}, "unique"),
+        (
+            {"device_ids": ("cpu:0", "cpu:1"), "worker_count": 1},
+            "must equal",
+        ),
+        ({"worker_count": 2}, "device topology"),
+        ({"max_concurrent_requests": 1}, "greater than or equal to 2"),
+        ({"max_total_characters": 12}, "smaller"),
+        ({"unload_when_idle": False}, "unload"),
+    ],
+)
+def test_settings_fail_closed_for_invalid_identity_paths_and_capacity(
+    project_tmp: Path,
+    override: dict[str, object],
+    message: str,
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        settings(project_tmp, **override)
+
+
+@pytest.mark.asyncio
+async def test_compatible_requests_microbatch_and_worker_unloads_on_idle(
+    project_tmp: Path,
+) -> None:
+    factory = Factory()
+    service = ManagedEmbeddingService(settings(project_tmp), factory)
+
+    first, second = await asyncio.gather(service.embed(("alpha",)), service.embed(("beta",)))
+    assert first.vectors == ((1.0, 0.5, -0.5),)
+    assert second.vectors == ((2.0, 0.5, -0.5),)
+    assert first.prompt_tokens == 1
+    assert second.prompt_tokens == 2
+    assert factory.calls == [("alpha", "beta")]
+    assert service.snapshot().max_observed_batch_inputs == 2
+
+    await asyncio.sleep(0.03)
+    assert service.snapshot().worker_count == 0
+    assert factory.closed == ["cpu"]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_query_and_document_requests_are_not_combined(project_tmp: Path) -> None:
+    calls: list[tuple[tuple[str, ...], str | None]] = []
+
+    class KindBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> tuple[tuple[float, ...], ...]:
+            calls.append((input_texts, instruction))
+            return tuple((1.0, 0.0, 0.0) for _text in input_texts)
+
+    class KindFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return KindBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(settings(project_tmp), KindFactory())
+    query, document = await asyncio.gather(
+        service.embed(("query",), input_kind="query"),
+        service.embed(("document",), input_kind="document"),
+    )
+
+    assert query.vectors == ((1.0, 0.0, 0.0),)
+    assert document.vectors == ((1.0, 0.0, 0.0),)
+    assert calls == [
+        (("query",), "Represent the requirement for exact retrieval."),
+        (("document",), None),
+    ]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_independent_requests_overlap_on_each_configured_device_and_unload(
+    project_tmp: Path,
+) -> None:
+    started_devices: list[str] = []
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+
+    class OverlapBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str,
+        ) -> tuple[tuple[float, ...], ...]:
+            started_devices.append(self.device_id)
+            if len(started_devices) == 2:
+                both_started.set()
+            await release.wait()
+            return await super().encode(input_texts, instruction=instruction)
+
+    class OverlapFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return OverlapBackend(self.calls, self.closed, device_id)
+
+    factory = OverlapFactory()
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            device_ids=("cpu:0", "cpu:1"),
+            worker_count=2,
+            max_batch_inputs=1,
+            max_concurrent_requests=2,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.01,
+        ),
+        factory,
+    )
+    first = asyncio.create_task(service.embed(("first",)))
+    second = asyncio.create_task(service.embed(("second",)))
+
+    await asyncio.wait_for(both_started.wait(), timeout=0.25)
+    assert set(started_devices) == {"cpu:0", "cpu:1"}
+    assert not first.done()
+    assert not second.done()
+
+    release.set()
+    await asyncio.gather(first, second)
+    await asyncio.sleep(0.03)
+    assert service.snapshot().worker_count == 0
+    assert sorted(factory.closed) == ["cpu:0", "cpu:1"]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_overload_cancellation_and_close_remain_bounded(project_tmp: Path) -> None:
+    gate = asyncio.Event()
+    factory = Factory(gate)
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            max_concurrent_requests=2,
+            max_queue_requests=2,
+            batch_window_seconds=0.01,
+            idle_timeout_seconds=0.0,
+        ),
+        factory,
+    )
+    first = asyncio.create_task(service.embed(("first",)))
+    second = asyncio.create_task(service.embed(("second",)))
+    await asyncio.sleep(0.03)
+    with pytest.raises(ManagedEmbeddingError, match="capacity") as overloaded:
+        await service.embed(ExplodingSequence())
+    assert overloaded.value.code == "managed_embedding_overloaded"
+
+    first.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    assert service.snapshot().active_requests == 2
+    gate.set()
+    assert (await second).vectors
+    await asyncio.sleep(0)
+    assert service.snapshot().active_requests == 0
+    await service.close()
+    assert service.snapshot().closed
+    with pytest.raises(ManagedEmbeddingError) as closed:
+        await service.embed(("late",))
+    assert closed.value.code == "managed_embedding_closed"
+
+
+@pytest.mark.asyncio
+async def test_invalid_backend_vectors_are_redacted(project_tmp: Path) -> None:
+    class InvalidBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> tuple[tuple[float, ...], ...]:
+            return ((float("nan"), 1.0, 2.0),)
+
+    class InvalidFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return InvalidBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(settings(project_tmp), InvalidFactory())
+    with pytest.raises(ManagedEmbeddingError) as error:
+        await service.embed(("private payload",))
+    assert error.value.code == "managed_embedding_failed"
+    assert "private payload" not in str(error.value)
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_close_deadline_fails_pending_work_without_leaving_callers_waiting(
+    project_tmp: Path,
+) -> None:
+    gate = asyncio.Event()
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            request_timeout_seconds=1.0,
+            close_timeout_seconds=0.02,
+            batch_window_seconds=0.0,
+        ),
+        Factory(gate),
+    )
+    pending = asyncio.create_task(service.embed(("pending",)))
+    await asyncio.sleep(0.01)
+    with pytest.raises(ManagedEmbeddingError) as close_error:
+        await service.close()
+    assert close_error.value.code == "managed_embedding_close_timeout"
+    with pytest.raises(ManagedEmbeddingError) as request_error:
+        await pending
+    assert request_error.value.code == "managed_embedding_close_timeout"
+    assert service.snapshot().active_requests == 0
+    gate.set()
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_timeout_retains_same_device_until_blocking_thread_exits(
+    project_tmp: Path,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[tuple[str, ...]] = []
+    closed: list[str] = []
+
+    class BlockingBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> ManagedEmbeddingBackendResult:
+            calls.append(input_texts)
+            if len(calls) == 1:
+                await asyncio.to_thread(_block_until_released, started, release)
+            return await super().encode(input_texts, instruction=instruction)
+
+    class BlockingFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return BlockingBackend(self.calls, closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            request_timeout_seconds=0.08,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.0,
+        ),
+        BlockingFactory(),
+    )
+    first = asyncio.create_task(service.embed(("first",)))
+    assert await asyncio.to_thread(started.wait, 0.5)
+    with pytest.raises(ManagedEmbeddingError) as timeout:
+        await first
+    assert timeout.value.code == "managed_embedding_timeout"
+
+    second = asyncio.create_task(service.embed(("second",)))
+    await asyncio.sleep(0.04)
+    assert calls == [("first",)]
+    assert not second.done()
+    assert closed == []
+
+    release.set()
+    assert (await asyncio.wait_for(second, timeout=0.5)).vectors
+    await service.close()
+    assert closed == ["cpu"]
+
+
+@pytest.mark.asyncio
+async def test_queued_request_times_out_while_prior_thread_remains_blocked(
+    project_tmp: Path,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    calls: list[tuple[str, ...]] = []
+
+    class BlockingBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> ManagedEmbeddingBackendResult:
+            calls.append(input_texts)
+            if len(calls) == 1:
+                await asyncio.to_thread(_block_until_released, started, release)
+            return await super().encode(input_texts, instruction=instruction)
+
+    class BlockingFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return BlockingBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            request_timeout_seconds=0.08,
+            max_batch_inputs=1,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.0,
+        ),
+        BlockingFactory(),
+    )
+    first = asyncio.create_task(service.embed(("first",)))
+    assert await asyncio.to_thread(started.wait, 0.5)
+    second = asyncio.create_task(service.embed(("second",)))
+
+    with pytest.raises(ManagedEmbeddingError) as second_timeout:
+        await asyncio.wait_for(second, timeout=0.25)
+    assert second_timeout.value.code == "managed_embedding_timeout"
+    assert calls == [("first",)]
+
+    with pytest.raises(ManagedEmbeddingError) as first_timeout:
+        await first
+    assert first_timeout.value.code == "managed_embedding_timeout"
+
+    release.set()
+    await service.close()
+    assert service.snapshot().queue_depth == 0
+
+
+@pytest.mark.asyncio
+async def test_close_timeout_does_not_unload_blocking_thread_backend(
+    project_tmp: Path,
+) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    closed = threading.Event()
+
+    class BlockingBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> ManagedEmbeddingBackendResult:
+            await asyncio.to_thread(_block_until_released, started, release)
+            return await super().encode(input_texts, instruction=instruction)
+
+        async def aclose(self) -> None:
+            closed.set()
+
+    class BlockingFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return BlockingBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            request_timeout_seconds=1.0,
+            close_timeout_seconds=0.02,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.0,
+        ),
+        BlockingFactory(),
+    )
+    pending = asyncio.create_task(service.embed(("blocking",)))
+    assert await asyncio.to_thread(started.wait, 0.5)
+
+    with pytest.raises(ManagedEmbeddingError) as close_error:
+        await service.close()
+    assert close_error.value.code == "managed_embedding_close_timeout"
+    with pytest.raises(ManagedEmbeddingError) as request_error:
+        await pending
+    assert request_error.value.code == "managed_embedding_close_timeout"
+    assert not closed.is_set()
+
+    release.set()
+    for _ in range(100):
+        if closed.is_set() and service.snapshot().worker_count == 0:
+            break
+        await asyncio.sleep(0.005)
+    assert closed.is_set()
+    assert service.snapshot().worker_count == 0
+
+
+@pytest.mark.asyncio
+async def test_blocking_backend_close_retains_device_slot_before_reuse(
+    project_tmp: Path,
+) -> None:
+    close_started = threading.Event()
+    release_close = threading.Event()
+    factory_calls: list[str] = []
+    encode_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    class ClosingBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> ManagedEmbeddingBackendResult:
+            encode_calls.append((self.device_id, input_texts))
+            return await super().encode(input_texts, instruction=instruction)
+
+        async def aclose(self) -> None:
+            if len(factory_calls) == 1:
+                await asyncio.to_thread(
+                    _block_until_released,
+                    close_started,
+                    release_close,
+                )
+
+    class ClosingFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            factory_calls.append(device_id)
+            return ClosingBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.01,
+            backend_close_timeout_seconds=0.02,
+        ),
+        ClosingFactory(),
+    )
+    assert (await service.embed(("first",))).vectors
+    assert await asyncio.to_thread(close_started.wait, 0.5)
+
+    second = asyncio.create_task(service.embed(("second",)))
+    await asyncio.sleep(0.04)
+    assert factory_calls == ["cpu"]
+    assert encode_calls == [("cpu", ("first",))]
+    assert not second.done()
+
+    release_close.set()
+    assert (await asyncio.wait_for(second, timeout=0.5)).vectors
+    assert factory_calls == ["cpu", "cpu"]
+    assert encode_calls == [("cpu", ("first",)), ("cpu", ("second",))]
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_request_deadline_covers_blocking_backend_startup_and_skips_inference(
+    project_tmp: Path,
+) -> None:
+    load_started = threading.Event()
+    release_load = threading.Event()
+    encode_calls: list[tuple[str, ...]] = []
+    close_calls: list[str] = []
+
+    class LoadedBackend(Backend):
+        async def encode(
+            self,
+            input_texts: tuple[str, ...],
+            *,
+            instruction: str | None,
+        ) -> ManagedEmbeddingBackendResult:
+            encode_calls.append(input_texts)
+            return await super().encode(input_texts, instruction=instruction)
+
+    class BlockingLoadFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            await asyncio.to_thread(
+                _block_until_released,
+                load_started,
+                release_load,
+            )
+            return LoadedBackend(self.calls, close_calls, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            request_timeout_seconds=0.02,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.0,
+        ),
+        BlockingLoadFactory(),
+    )
+    pending = asyncio.create_task(service.embed(("startup",)))
+    assert await asyncio.to_thread(load_started.wait, 0.5)
+    with pytest.raises(ManagedEmbeddingError) as timeout:
+        await asyncio.wait_for(pending, timeout=0.25)
+    assert timeout.value.code == "managed_embedding_timeout"
+    assert encode_calls == []
+
+    release_load.set()
+    for _ in range(100):
+        if close_calls:
+            break
+        await asyncio.sleep(0.005)
+    assert encode_calls == []
+    assert close_calls == ["cpu"]
+    await service.close()
+
+
+def _block_until_released(started: threading.Event, release: threading.Event) -> None:
+    started.set()
+    if not release.wait(timeout=2.0):
+        raise AssertionError("blocking backend test was not released")

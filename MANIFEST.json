@@ -1,8 +1,8 @@
 {
   "kind": "project_release_manifest",
-  "documentation_release": "0.14",
+  "documentation_release": "0.15",
   "foundation_package_version": "0.1.0",
-  "wire_schema_version": "0.5",
+  "wire_schema_version": "0.5+0.6",
   "runtime_prompt_revision": "V06",
   "date": "2026-09-19",
   "content_language": "English",
@@ -12,19 +12,19 @@
   "model_inference_tested": true,
   "model_inference_scope": "bounded Qwen3.5-2B GGUF vision/audit/concurrency, SAM 3 segmentation/concurrency/lifecycle/parity, SDXL Inpainting technical/concurrency/lifecycle gates and private FLUX.2 Klein native-mask/concurrency gates on Windows/RTX 5070",
   "validation": {
-    "markdown_files": 75,
-    "local_links_checked": 272,
-    "json_files_parsed": 7,
+    "markdown_files": 91,
+    "local_links_checked": 287,
+    "json_files_parsed": 13,
     "json_examples_parsed": 0,
-    "yaml_files_parsed": 10,
-    "yaml_examples_parsed": 6,
+    "yaml_files_parsed": 6,
+    "yaml_examples_parsed": 7,
     "toml_files_parsed": 1,
-    "cpu_tests_passed": 1530,
-    "cpu_tests_skipped": 4,
-    "coverage_percent": 85.09,
+    "cpu_tests_passed": 1778,
+    "cpu_tests_skipped": 7,
+    "coverage_percent": 85.05,
     "ruff_status": "passed",
     "ruff_format_status": "passed",
-    "mypy_status": "passed_80_source_files",
+    "mypy_status": "passed_94_source_files",
     "flake8_passed": true,
     "compileall_passed": true,
     "pip_check_passed": true,
@@ -54,7 +54,7 @@
     "windows_sdxl_service_concurrency_live_passed": true,
     "gemini_live_status": "passed_transport_candidate_not_quality",
     "c01_c14_autonomous_quality_status": "not_passed_safe_stop_only",
-    "independent_release_review": "passed_no_p0_p1_p2_runtime_findings",
+    "independent_release_review": "passed_no_p0_p1_p2_findings",
     "physical_multi_gpu_live_status": "not_run",
     "delivered_sprint4_commit": "afce027740763d68d9672816480311abcde92fbd",
     "sprint4_ci_repair_commit": "afce027740763d68d9672816480311abcde92fbd",
@@ -78,7 +78,17 @@
     "sprint5_ubuntu_cpu_tests_skipped": 5,
     "sprint5_ubuntu_coverage_percent": 85.02,
     "linux_ci_runner": "ubuntu-24.04",
-    "container_gpu_visibility_mapping_status": "unsupported_fail_closed"
+    "container_gpu_visibility_mapping_status": "unsupported_fail_closed",
+    "sprint5_state": "testing_no_c06_candidate_accepted",
+    "sprint6_state": "testing_external_quality_and_live_gates_open",
+    "sprint6_frontend_vitest_passed": 40,
+    "sprint6_frontend_playwright_passed": 5,
+    "sprint6_frontend_build_status": "passed_mocked_routes_not_cross_stack",
+    "sprint6_managed_embedding_live_status": "not_run_contract_tested",
+    "sprint6_external_embedding_live_status": "not_run_contract_tested",
+    "sprint6_corpus_active_records": 0,
+    "sprint6_retrieval_benchmark_status": "not_run_no_reviewed_active_corpus",
+    "sprint6_git_delivery_status": "pending"
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
   "ignored_artifact_policy": "Virtual environments, real secrets, caches, temporary files, wheels, models, runs and private data are excluded.",
@@ -95,13 +105,13 @@
     },
     {
       "path": ".github/workflows/cpu-ci.yml",
-      "bytes": 4682,
-      "sha256": "19119b8723a5a4e750d1e4a32b08b006fbd874a1124ee730d8274990d66e7c66"
+      "bytes": 6617,
+      "sha256": "1fd60f0f31cd8e07aff77e1f8eca613ea4fa85b344623e106bd7c73845da1a84"
     },
     {
       "path": ".gitignore",
-      "bytes": 359,
-      "sha256": "159e1c8c41467e569972462de8b624c354177efb8c9259d3ff5a73f8c7587899"
+      "bytes": 375,
+      "sha256": "f099d9c6968aa32440b64013444f1fc8a80d9f03509b75bbc0048a882a2800f0"
     },
     {
       "path": ".secrets/README.md",
@@ -115,13 +125,33 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 17997,
-      "sha256": "8d01150fdc995e9ba83d01e041105e6ec1548663000959d634705e6a365c43c6"
+      "bytes": 20636,
+      "sha256": "a3295b0bc38b9652c1b1034437515fea5b8927c60f5692e3c0ebabe33ee13bb6"
     },
     {
       "path": "CLAUDE.md",
       "bytes": 31503,
       "sha256": "bd808bc668548a753b3a7e96d55d1edd7df43475a9e62ce8d4184a4225222784"
+    },
+    {
+      "path": "HANDOFF_STATUS.md",
+      "bytes": 13831,
+      "sha256": "23e5df273a11681d21cac836c3a5af3145e284e4aacb9f373aff609df9216061"
+    },
+    {
+      "path": "README.md",
+      "bytes": 21394,
+      "sha256": "84e1ee64781cb8347e6e0d62f55a65817d89ddc4040aaef027fb065ffd1dd7b0"
+    },
+    {
+      "path": "SOURCE_MAP.json",
+      "bytes": 29813,
+      "sha256": "c79c62453a9d04a7079a3816c6c3e881e89e1f027dee315ba1da2e497cc14eed"
+    },
+    {
+      "path": "configs/README.md",
+      "bytes": 15012,
+      "sha256": "afd1015ec985eb03f4e20c67aab60d9e53d7153cd46b45aff895c88f9ac1f4a5"
     },
     {
       "path": "configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json",
@@ -144,6 +174,11 @@
       "sha256": "6b41eab7df908993490bc5e30f736c088c11315b72036d014ed2ee65fe7518a5"
     },
     {
+      "path": "configs/artifacts/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3.json",
+      "bytes": 2400,
+      "sha256": "6ef7652f86d775a50aad2171782d1d48ad34378b2179618762ffa64ad42f391c"
+    },
+    {
       "path": "configs/artifacts/sam3-facebook-3c879f39826c281e95690f02c7821c4de09afae7.json",
       "bytes": 2154,
       "sha256": "35e5727fab4fd5b70a2dd4eaa3694780511abafaa845718f2e742bb8df020ed7"
@@ -155,8 +190,8 @@
     },
     {
       "path": "configs/dev.yaml",
-      "bytes": 8048,
-      "sha256": "ec47498e73c8dad2e6710cdf14067cb260f7f96da5a1a00a05120f84dfb586c7"
+      "bytes": 12256,
+      "sha256": "d92921b75956b6ee5048e49e1d3f23778991d16bf85f3757a09566d5daf2e6fc"
     },
     {
       "path": "configs/evaluation/sprint4-cases.yaml",
@@ -172,6 +207,11 @@
       "path": "configs/external-embeddings.example.yaml",
       "bytes": 752,
       "sha256": "2ab6ea3f284e913f032d43a34b8d781b4285dd94504cac287c99aae692d1072c"
+    },
+    {
+      "path": "configs/external-knowledge.example.yaml",
+      "bytes": 4330,
+      "sha256": "6a07854e6db8c782d610fcd5cc362da0aa23ea5286882fb99583a828e7d69e23"
     },
     {
       "path": "configs/external-openai-images.example.yaml",
@@ -195,13 +235,8 @@
     },
     {
       "path": "configs/linux-h200.yaml",
-      "bytes": 7585,
-      "sha256": "00551c8170612abba3bf0b910ba82a957f19c8b94e8a0f31b9bedc00c5c4859a"
-    },
-    {
-      "path": "configs/README.md",
-      "bytes": 13250,
-      "sha256": "71ff6fea9928c9d0750dbdb859189c5b1a4417712dc0262041809c3b87d1d3bb"
+      "bytes": 11763,
+      "sha256": "97ef34bebaa5e645bbcae0099f1d06fd37810cb95d5d010ac2e9255445c8b31e"
     },
     {
       "path": "contracts/AUDIT_PLAN.md",
@@ -215,8 +250,13 @@
     },
     {
       "path": "contracts/README.md",
-      "bytes": 978,
-      "sha256": "e4037878709d419aa00ecfedbe145dff2ddbd09cf3756e4306d12002010b2955"
+      "bytes": 1309,
+      "sha256": "9222ea3e6c6e9303c361bacca615ee50f6bc6bf124e23fac92c52b43f16e6a46"
+    },
+    {
+      "path": "docs/README.md",
+      "bytes": 3182,
+      "sha256": "fb11cc3ba2dea9c66691fe41c08c5095f61d5f15fba92d0180862703e4d9c5c7"
     },
     {
       "path": "docs/architecture.md",
@@ -225,8 +265,8 @@
     },
     {
       "path": "docs/dependencies-and-environments.md",
-      "bytes": 7696,
-      "sha256": "b688ab9a9f616fcb6bf555761fe56ce43b6f04c6ddf7920c2e93b2bc429d0d01"
+      "bytes": 8258,
+      "sha256": "905e20eda9ad2bc54f6d4ff6d21d7a63090abcf9c848a42937985f957d1ee5c7"
     },
     {
       "path": "docs/dev-8gb.md",
@@ -247,6 +287,11 @@
       "path": "docs/gpu-execution.md",
       "bytes": 5880,
       "sha256": "836e71f39a1d9b2317893790c1da592d6bcf7a450280acf1c6575912837dd817"
+    },
+    {
+      "path": "docs/knowledge-platform.md",
+      "bytes": 10749,
+      "sha256": "a64373d06c83adf24da5f88993c35e505f385ab858beb989ab4383967cc5c964"
     },
     {
       "path": "docs/masking.md",
@@ -329,14 +374,24 @@
       "sha256": "802cc38169f4f27b6faf216013110086e4ed9151655dd4320a1a9fcb3b88f2a7"
     },
     {
+      "path": "docs/note/N014-sprint6-knowledge-and-embedding-sources.md",
+      "bytes": 5490,
+      "sha256": "f98ec10d3943a00d46c8a5aaaf13d8771c239345b7f587346f2c29ab9993193c"
+    },
+    {
+      "path": "docs/note/N015-qwen3-embedding-managed-backend.md",
+      "bytes": 3963,
+      "sha256": "5c9f76c422b9f40aa9ff7c1fcc20bee57aa92d8ddf5411976b13092a0a3d77d6"
+    },
+    {
       "path": "docs/note/NOTE_TEMPLATE.md",
       "bytes": 1646,
       "sha256": "45deb6e678f96401ad0d5c4d49fbf2efa12b55090686b7f86259aeaa42d79973"
     },
     {
       "path": "docs/note/README.md",
-      "bytes": 7894,
-      "sha256": "4e059aad67fdbdca6b272ba4b8a668ee8ca38b8a72e1337f7c0567ae7567e846"
+      "bytes": 8946,
+      "sha256": "aa9ebb426145d2ffdba4df50c5843c9b822eb3bd2eaab7fa249542e44a0efe5a"
     },
     {
       "path": "docs/qwen-vlm.md",
@@ -344,14 +399,9 @@
       "sha256": "36ca2889d60309d1714b6227f7795c49cd3bc79cf501065b0a4240043a1dac53"
     },
     {
-      "path": "docs/README.md",
-      "bytes": 3019,
-      "sha256": "b7fa0e2cfaf554ecdfbaf5f8ea03146375d8bf4a9caf4af00279a903926ccb38"
-    },
-    {
       "path": "docs/retrieval.md",
-      "bytes": 6275,
-      "sha256": "98c6637dc72ad169b9607310c60d165550e3c508f796bf263b187b5ab5d57406"
+      "bytes": 7841,
+      "sha256": "a38b947aef35ee5134a72002041b27c0e4714aec048e3effb155a81cf0ae1a99"
     },
     {
       "path": "docs/sam3-transformers.md",
@@ -384,14 +434,214 @@
       "sha256": "ed6412e1bc8799c815e08e449eaa4a66ef0a6514d953150fcd68818fbfdf23b8"
     },
     {
-      "path": "HANDOFF_STATUS.md",
-      "bytes": 11562,
-      "sha256": "4ed4895e98d925c0274782234b13a1bc8b4c8257774455cdb60aab87a48bf17b"
+      "path": "frontend/.gitignore",
+      "bytes": 142,
+      "sha256": "768deda9a8ed8fb82e4c7e79a034ed4380b904222738105ca7a48511c28a930d"
+    },
+    {
+      "path": "frontend/.npmrc",
+      "bytes": 229,
+      "sha256": "e890955d633f106c1fb03bb7ab18e2b0dea21427ab657a8e34e6228aec7333e8"
+    },
+    {
+      "path": "frontend/README.md",
+      "bytes": 3874,
+      "sha256": "bd6f65145245be41adce76930348ef6ae810d8d8c571d87bf15a7ea8e6c1350d"
+    },
+    {
+      "path": "frontend/e2e/curator.spec.ts",
+      "bytes": 10890,
+      "sha256": "794a8dd4d46b17761c3fb4f2d3cd7edb8e69fc3632a0bc2350fdb42874c34a1e"
+    },
+    {
+      "path": "frontend/eslint.config.js",
+      "bytes": 1427,
+      "sha256": "8189fa1414385849f65c1c0bb333db0a1c736c34ffb8c139b66306f16cba74af"
+    },
+    {
+      "path": "frontend/index.html",
+      "bytes": 425,
+      "sha256": "852167f22c2ad1e50fcbad7ee5c8a409c2bcd2d6f76ef78ae8e5f82f5aac1f89"
+    },
+    {
+      "path": "frontend/package.json",
+      "bytes": 1391,
+      "sha256": "ae38fd31e88b7673b7f9749c7a4941918172ee08c7ea41f0351003b36f85f4df"
+    },
+    {
+      "path": "frontend/playwright.config.ts",
+      "bytes": 849,
+      "sha256": "478b6b8c3c3ad2a2bbae4e75a18f39e1f0044344dfb1043d0eb372532a9d3da4"
+    },
+    {
+      "path": "frontend/pnpm-lock.yaml",
+      "bytes": 104590,
+      "sha256": "2523c9295c5ff4b39b630f1158a2db2909c4e75bb4d63ccd143311901707f4aa"
+    },
+    {
+      "path": "frontend/pnpm-workspace.yaml",
+      "bytes": 48,
+      "sha256": "dad6d0d0c2a58fce70bb566123424ef6c566169cdaacee163c3059d66a2a006e"
+    },
+    {
+      "path": "frontend/public/runtime-config.json",
+      "bytes": 406,
+      "sha256": "3286b6d919a3c39f6a542481013f20cdcc2ffd9e397fd4a48ca772470d782d9c"
+    },
+    {
+      "path": "frontend/scripts/local-tool.mjs",
+      "bytes": 1546,
+      "sha256": "92bbbddea979a20534b34fb06ec7bafffa61169acbcb2f8549f8d3cd9d5f7b81"
+    },
+    {
+      "path": "frontend/scripts/pnpm-local.mjs",
+      "bytes": 1364,
+      "sha256": "ff98083d4bf17270bfba94fe7c8ba445ccb174f8677fb69b6240a1fe2bd6dbd5"
+    },
+    {
+      "path": "frontend/src/App.tsx",
+      "bytes": 2651,
+      "sha256": "12394117d58f72e1e9406acfde2e0716ff1d6d03bacd526e21ee49308b3c921a"
+    },
+    {
+      "path": "frontend/src/api/client.ts",
+      "bytes": 12999,
+      "sha256": "30e6e228a6f7e2bdcd7ff753b2adcf699421d32a1830eaf2e83e180eda07d6d4"
+    },
+    {
+      "path": "frontend/src/api/context.tsx",
+      "bytes": 672,
+      "sha256": "7320f99f6dc29baa62eedbe9036a5e53ff8cb998e67ef0866c4853dbf60bb08f"
+    },
+    {
+      "path": "frontend/src/api/mapping.ts",
+      "bytes": 15025,
+      "sha256": "db0c46da2d6d067b55f758bbe95aa343508e256ae5ca0090d893beb3195b1721"
+    },
+    {
+      "path": "frontend/src/api/types.ts",
+      "bytes": 8304,
+      "sha256": "bbbf9a764cd40aab9b6bfa2193bf6333d71e4c515941b6a1dcd0b4d73bd364cb"
+    },
+    {
+      "path": "frontend/src/components/AppShell.tsx",
+      "bytes": 2520,
+      "sha256": "7730831d33ad27a480e520dcf994cb21db75b45a909043694134f50172ffea06"
+    },
+    {
+      "path": "frontend/src/components/AsyncPanel.tsx",
+      "bytes": 547,
+      "sha256": "c8e3f5e913a81f3e2acbd6b74428005592939c2c1fc8a8ddcc474c5ce8169b99"
+    },
+    {
+      "path": "frontend/src/config/context.tsx",
+      "bytes": 657,
+      "sha256": "92d5c3bae5ca8404d0bde6c049b47343ee67819439615bf2eec97016631eabcd"
+    },
+    {
+      "path": "frontend/src/config/runtime.ts",
+      "bytes": 6697,
+      "sha256": "50a2c28fae2652916dffa79a839081fb105f0804cb28a38d1a244aebb9f3ac1e"
+    },
+    {
+      "path": "frontend/src/hooks/useAsyncResource.ts",
+      "bytes": 1281,
+      "sha256": "fa4de0a591b999eef84faf347521266d8170b629c68b2e897fe3c89fdddf760b"
+    },
+    {
+      "path": "frontend/src/main.tsx",
+      "bytes": 1738,
+      "sha256": "ab1879301ac8690b9732b901ecf990eafd15fa580cf0bad2170fc8a49629a08b"
+    },
+    {
+      "path": "frontend/src/pages/DashboardPage.tsx",
+      "bytes": 1502,
+      "sha256": "33489b5ac1001b3c281dc0146638589fc685cb4858364fd3b6dd3701f9e8193e"
+    },
+    {
+      "path": "frontend/src/pages/OperationsPages.tsx",
+      "bytes": 11586,
+      "sha256": "0ad7c0b34c2eb7a1a51a842ebd26548a330363124b7fd5a971a11e7985511b00"
+    },
+    {
+      "path": "frontend/src/pages/RecordEditorPage.tsx",
+      "bytes": 3508,
+      "sha256": "6dd8b32636e3cfd4e728a618a206de3c9f0b6585cd4a72f7347a78672bb18d78"
+    },
+    {
+      "path": "frontend/src/pages/RecordsPage.tsx",
+      "bytes": 4563,
+      "sha256": "29f573669bf5872b5ee4f0a1e08a6fc2ce47e8918b0f824dc63f953fe5d2d8f4"
+    },
+    {
+      "path": "frontend/src/pages/RetrievalPages.tsx",
+      "bytes": 7174,
+      "sha256": "81dfeb2b9688302ca75b636ab82a93e839396005612375364292e7ce3d6a8609"
+    },
+    {
+      "path": "frontend/src/styles.css",
+      "bytes": 6380,
+      "sha256": "31049387f028b83bd1d66f5ff105f2bfcffad20cb7e9075bf118b5397eae82af"
+    },
+    {
+      "path": "frontend/src/testing/fakeClient.ts",
+      "bytes": 6608,
+      "sha256": "ad931fe9e94b8fbae9a607f29653d709644c372d41814fa3bebf0262ed2d1846"
+    },
+    {
+      "path": "frontend/tests/client.test.ts",
+      "bytes": 3593,
+      "sha256": "5841235964afeea5bac95505386e2201797957a3e90005f7ffcba2c89484e3e4"
+    },
+    {
+      "path": "frontend/tests/mapping.test.ts",
+      "bytes": 6843,
+      "sha256": "ce6934adcf0425d6e22c302a17aeef454a6eed04fa7002bd3eb879ec3258dff6"
+    },
+    {
+      "path": "frontend/tests/runtime-config.test.ts",
+      "bytes": 2552,
+      "sha256": "566206fdaa2f254e701fde5c13db919f5e6bb140d74411fdf5b78a4f71087326"
+    },
+    {
+      "path": "frontend/tests/setup.ts",
+      "bytes": 150,
+      "sha256": "a6ede28723b48145ecc45879166fcdb2f3e77b7fba7870d8a39968f22fab4c23"
+    },
+    {
+      "path": "frontend/tests/workflows.test.tsx",
+      "bytes": 6038,
+      "sha256": "4b1f8b58a90e309866022a6b421caf2e9a595f5d6e887c216a9e2e6e8a5f2977"
+    },
+    {
+      "path": "frontend/tsconfig.app.json",
+      "bytes": 679,
+      "sha256": "99a309f33b691d96d17ffc0b134cd2879466386165e146f860753b6ac7ff3040"
+    },
+    {
+      "path": "frontend/tsconfig.json",
+      "bytes": 119,
+      "sha256": "770b4140bbb581e2dfd9ea9946ffc9c75a1d86ba7d2db5f77c83e37cbdf9d808"
+    },
+    {
+      "path": "frontend/tsconfig.node.json",
+      "bytes": 369,
+      "sha256": "b60999d17b7da2cb72a4423284d5edae52a04221176855ee62a0aa361906c4cd"
+    },
+    {
+      "path": "frontend/vite.config.ts",
+      "bytes": 379,
+      "sha256": "a44b3a12bb6c6f71a7691894c25a04d17ff4bf3a68d249b2245339b26fbc3024"
+    },
+    {
+      "path": "frontend/vitest.config.ts",
+      "bytes": 355,
+      "sha256": "c227a07e2c2193ea75bc44a6df22bdfc0468352e81f41b73b0f21659c68f9b19"
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 76146,
-      "sha256": "de0fdad8e1eef7a1c71f499bf9b6dd59faae98fb74e20d1a8265fd67b134d7b1"
+      "bytes": 84597,
+      "sha256": "53f29e0fd6b7f683e477a29c37d8269477d55abd8b6f79b249eb041a844d0b25"
     },
     {
       "path": "models/README.md",
@@ -399,14 +649,14 @@
       "sha256": "54c9eb3b4e297fb7f9357df460f0825e6a2d93f9bafaf53edc75909026f6a881"
     },
     {
-      "path": "prompts/editor/edit-instruction.md",
-      "bytes": 4242,
-      "sha256": "cc4058ea8acb6dcfba302fdcec8870abbaa831717f41aa3d6388ad572a7707e4"
-    },
-    {
       "path": "prompts/README.md",
       "bytes": 3691,
       "sha256": "4a71032026d2523f0b64e5f0927e0fb428756d7ffdfacdca8c62a7d53fca49e8"
+    },
+    {
+      "path": "prompts/editor/edit-instruction.md",
+      "bytes": 4242,
+      "sha256": "cc4058ea8acb6dcfba302fdcec8870abbaa831717f41aa3d6388ad572a7707e4"
     },
     {
       "path": "prompts/sam3/query-rules.md",
@@ -454,11 +704,6 @@
       "sha256": "6541fcbf7c4071d4811f4e1b9aa5297992dc8860102798504a98c515709dc975"
     },
     {
-      "path": "README.md",
-      "bytes": 19656,
-      "sha256": "d66c9597bd82496a1f4bc3426421a8cef1cec0606534ee773c8e0215af72e042"
-    },
-    {
       "path": "requirements-dev.txt",
       "bytes": 146,
       "sha256": "5afedd957e279ab1d151b96d57d199dd48641c6b51a814b036d88f5fd2ae52da"
@@ -477,6 +722,11 @@
       "path": "requirements-flux-private-eval.txt",
       "bytes": 364,
       "sha256": "147fde8f9572cffa1cbab3e97c7b695b2b7d47278e7ebc316d0e8a08064753a5"
+    },
+    {
+      "path": "requirements-knowledge-embedding.txt",
+      "bytes": 256,
+      "sha256": "12f86eb5707d72e11364390871e2a97965e100464ec11558e64362a4276c6cd0"
     },
     {
       "path": "requirements-sam3-cpu-ci.txt",
@@ -510,13 +760,8 @@
     },
     {
       "path": "scripts/README.md",
-      "bytes": 5375,
-      "sha256": "85f044ac67c5373bb66a011b0ee94ae0a3e063abea782533eda8f978de439e7a"
-    },
-    {
-      "path": "SOURCE_MAP.json",
-      "bytes": 29813,
-      "sha256": "c79c62453a9d04a7079a3816c6c3e881e89e1f027dee315ba1da2e497cc14eed"
+      "bytes": 6126,
+      "sha256": "06bec43d5644a917005adfaf3ec9b29fff7918897307b2fd22c7c6ad874e7d05"
     },
     {
       "path": "src/image_correction/__init__.py",
@@ -530,8 +775,8 @@
     },
     {
       "path": "src/image_correction/api.py",
-      "bytes": 4006,
-      "sha256": "066ee75746f1eaaaaca83067c38398c99f655f80f092d0901acf55fe8b78af35"
+      "bytes": 4788,
+      "sha256": "69b0ea908cd117010087aa3bdfd07a582f2a2e16087d2f6bd2b96bc7fbb306c8"
     },
     {
       "path": "src/image_correction/audit_plan.py",
@@ -545,8 +790,8 @@
     },
     {
       "path": "src/image_correction/cli.py",
-      "bytes": 36040,
-      "sha256": "7dfce16f27417345338c7aeaa16e15ccc9b06221359aabc0227cf099a4ae7dfe"
+      "bytes": 37906,
+      "sha256": "5973552953b0aabc3eae93372f90ad39cde885ad55880226152f60114fde58a9"
     },
     {
       "path": "src/image_correction/concurrency.py",
@@ -555,13 +800,13 @@
     },
     {
       "path": "src/image_correction/config.py",
-      "bytes": 75035,
-      "sha256": "725014a419d54c5c1a11fe0ba6e1710b4c3f2b0e3a6dd307c8cf04205bb3b80a"
+      "bytes": 97130,
+      "sha256": "50294f27c18a2faff2e6852c85164a0730fcb5cd4f08c64cada76492dad8ed7a"
     },
     {
       "path": "src/image_correction/contracts.py",
-      "bytes": 7085,
-      "sha256": "faaecd910450390b4b6fba7d3ceec8027a18802ce9b976e3c15ef4508383b263"
+      "bytes": 10530,
+      "sha256": "f186cd1f0cb686cff3715c11c4b67aae0545971f3f00c6658040e5a03fdd2e11"
     },
     {
       "path": "src/image_correction/correction_api.py",
@@ -639,6 +884,11 @@
       "sha256": "3fe0505052cdeb1739fd94476529ca5312adca1d46b6adf473f6de5b016be7d7"
     },
     {
+      "path": "src/image_correction/embedding_server.py",
+      "bytes": 14206,
+      "sha256": "7e32802a5bfd8e6dd4876dddeef7bec4b2d18fdbcd9903d205da1393f8b28b3b"
+    },
+    {
       "path": "src/image_correction/evaluation_cases.py",
       "bytes": 18888,
       "sha256": "c4753f7e1c68755001b02e987c909c2b420dc7847f4d3a79b49e8742d838f54a"
@@ -685,8 +935,8 @@
     },
     {
       "path": "src/image_correction/gemini_flash_lite_planner.py",
-      "bytes": 12900,
-      "sha256": "b6999dd6a6b4aefea7cd0220c9a61be5be86146a73dc4b4fd40720f834fa85a3"
+      "bytes": 13460,
+      "sha256": "d1dcab4ce4bb305259c9c24274eda7b796165512e112d4d80d33b5fe37c9cb07"
     },
     {
       "path": "src/image_correction/gemini_requirement_provider.py",
@@ -709,6 +959,41 @@
       "sha256": "6270c56b391a5de1b2cb4e369fbe9b88165855bcc0d8b6353d32a08f03590943"
     },
     {
+      "path": "src/image_correction/knowledge_api.py",
+      "bytes": 46482,
+      "sha256": "c4347bf6aded372f7a33a6b20cb355bab06d0427e9baa3d25cf9171f8f0a4a7d"
+    },
+    {
+      "path": "src/image_correction/knowledge_contracts.py",
+      "bytes": 30280,
+      "sha256": "273f0f355dc519aea1a70caf50d8200798e9f0b28be3e29fb2b941c25350f25c"
+    },
+    {
+      "path": "src/image_correction/knowledge_import.py",
+      "bytes": 20333,
+      "sha256": "4e3104b280d7be43ea0bf75325a111f1b1f958922b75c2ec072d3362b3ade93d"
+    },
+    {
+      "path": "src/image_correction/knowledge_index.py",
+      "bytes": 29205,
+      "sha256": "8a25449d3d9354958ca87f3188162eaada5621f5c714daa6d02f69a2e654f201"
+    },
+    {
+      "path": "src/image_correction/knowledge_runtime.py",
+      "bytes": 12070,
+      "sha256": "bf30d7e2ba6e5c4887b096198a5775e6d27fc9c69dbdd96978d4c883c869e7ec"
+    },
+    {
+      "path": "src/image_correction/knowledge_server.py",
+      "bytes": 5298,
+      "sha256": "67f49788ca9c16e1f63b74af702249559ae2cb2fd9adc15620937fed55ef10ff"
+    },
+    {
+      "path": "src/image_correction/knowledge_store.py",
+      "bytes": 30255,
+      "sha256": "b2a6b4e1017a1a9fae4bf6170fb24114d234ce9acaafb2edc118464640ae2081"
+    },
+    {
       "path": "src/image_correction/llama_build.py",
       "bytes": 19641,
       "sha256": "79c996641e20b07dde67d4285b94da3f823237fd4ea680f6423b2fb6faf4f54b"
@@ -717,6 +1002,11 @@
       "path": "src/image_correction/local_editor.py",
       "bytes": 21949,
       "sha256": "25fe846c07e7b4c37d3957e297959532a02e907771f31990bf13aba23b2ed1f3"
+    },
+    {
+      "path": "src/image_correction/managed_embeddings.py",
+      "bytes": 25484,
+      "sha256": "f067161e9a7449c42b1830ebb3b80cb111a2f2276a1b163067d6f4df222c8cd4"
     },
     {
       "path": "src/image_correction/masking.py",
@@ -730,8 +1020,8 @@
     },
     {
       "path": "src/image_correction/openai_embeddings.py",
-      "bytes": 29772,
-      "sha256": "d159fff23796bf92af521659b1ac1d74d1ac406aa5b68155fe0a13b86509a71d"
+      "bytes": 29809,
+      "sha256": "e808102f85155a93d45f97e7dec6afcc71ed2678440b10e8223cc049384e7799"
     },
     {
       "path": "src/image_correction/openai_images_editor.py",
@@ -764,6 +1054,16 @@
       "sha256": "de7d9b850d5d0d6bb82a6676fd9e852263aa562c715c9ee93c0e49cbd1ae8ece"
     },
     {
+      "path": "src/image_correction/qwen_embedding_artifacts.py",
+      "bytes": 4357,
+      "sha256": "6a15918b1b3b9f5e8b4e40e02103e14a382a32269ae2cfbfff389e6151f1072c"
+    },
+    {
+      "path": "src/image_correction/qwen_embedding_backend.py",
+      "bytes": 17883,
+      "sha256": "a5b1a647fccf4b342490965d2b4e7d7e92b9ed865186a19eb5a6d1b991057b5e"
+    },
+    {
       "path": "src/image_correction/qwen_requirement_provider.py",
       "bytes": 6236,
       "sha256": "7e6b084a894c9a373033f2c570ba05ae1bf28c04e76a2e852fcc3a4c32cf80ed"
@@ -777,6 +1077,21 @@
       "path": "src/image_correction/qwen_smoke.py",
       "bytes": 32002,
       "sha256": "189120a21929da5107c1f4fc765adde0f3c58639794d6cb6e1cb38805a67a933"
+    },
+    {
+      "path": "src/image_correction/reference_bundles.py",
+      "bytes": 22167,
+      "sha256": "2b5eb936228c6e5b84d65b206136afa43d244381ac686ae9ca534d9172876f39"
+    },
+    {
+      "path": "src/image_correction/reference_pipeline.py",
+      "bytes": 4862,
+      "sha256": "4f9a8b3092b6abf5c554d2fe2c6f73be0f7abd029a95fa1bdb1095cad27540ea"
+    },
+    {
+      "path": "src/image_correction/reference_retrieval.py",
+      "bytes": 20116,
+      "sha256": "5eb73af87da79259dad474c5e143462abde94144912bcd0f0c3033fb27471a06"
     },
     {
       "path": "src/image_correction/references.py",
@@ -930,13 +1245,13 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 109774,
-      "sha256": "d74cd2cbb0f45fd2b1d8b73f9773c5e83b15bcd639557e8bc593074612220cf3"
+      "bytes": 121276,
+      "sha256": "37afe1cf25f4f0d5984dbaf417035557fc93b51aa4d4d5a2712938f617313006"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 23653,
-      "sha256": "ab212a1ac986171e6beb10da9ba54d3101579d41a328abd553f961d4070b54c4"
+      "bytes": 27085,
+      "sha256": "b0d8b48a704321ee728e164bc6150dc3e5e689a9dcb64c364deaf6c1961f20b8"
     },
     {
       "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
@@ -954,14 +1269,69 @@
       "sha256": "e84d5a917fd43b9c4a5880c06b6508f4e4e526e01aa425da0ecc112172453def"
     },
     {
+      "path": "tasks/S5_C06_CLOSURE_TASK.md",
+      "bytes": 5925,
+      "sha256": "0a28a51f5de373fe1bf4a50ccf8c96e1be1518621b7c5fdf4d466cbdc0e9dd45"
+    },
+    {
+      "path": "tasks/S6_01_KNOWLEDGE_BACKEND_TASK.md",
+      "bytes": 13039,
+      "sha256": "984f8f241788c9106fd19e3a1be31c0b1bd0b58558a41eefd166fcd737e6874f"
+    },
+    {
+      "path": "tasks/S6_02_EMBEDDING_RETRIEVAL_TASK.md",
+      "bytes": 13549,
+      "sha256": "d5debcca64a6f648e47d6279f574aca4e328e3c5e19ec292a502864044c99bf6"
+    },
+    {
+      "path": "tasks/S6_02_MANAGED_EMBEDDING_HTTP_TASK.md",
+      "bytes": 10581,
+      "sha256": "2716460dbab80d08792bfc0bf04497efc5ab8eb17481297aa777db9776b383c5"
+    },
+    {
+      "path": "tasks/S6_02_MANAGED_QWEN_BACKEND_TASK.md",
+      "bytes": 12542,
+      "sha256": "3736f016232be7d31d7c856238ff44b891c97f2f7b0cc9e85e974f1b4d3b28d9"
+    },
+    {
+      "path": "tasks/S6_03_CURATOR_SPA_TASK.md",
+      "bytes": 11140,
+      "sha256": "459492321c2cca1c1217498cb94eee5f6fe86e5718750a759b2c19f474ccbec5"
+    },
+    {
+      "path": "tasks/S6_04_KNOWLEDGE_API_TASK.md",
+      "bytes": 16196,
+      "sha256": "ed3a2a68bd0fd686545de28eb2a6c5f4fb9f5434ffa0cbefc375d9c7a4f1c414"
+    },
+    {
+      "path": "tasks/S6_06_STORE_INDEX_TASK.md",
+      "bytes": 12154,
+      "sha256": "047cf30b80bdfb026cfa9495ca4d32899345c3fa9b048aa4e8b2539883d5aad5"
+    },
+    {
+      "path": "tasks/S6_07_INTEGRATION_DELIVERY_TASK.md",
+      "bytes": 8380,
+      "sha256": "41d7b30fd514d4506d59ff7ff958388cd7a62bdbcb62fd4a542a493e24b54218"
+    },
+    {
+      "path": "tasks/S6_QA_FIXES_TASK.md",
+      "bytes": 4960,
+      "sha256": "ddcdc9466bf170a23f81b866db428e8a33e5ec8554bbaeeb5a6322a01e87a806"
+    },
+    {
       "path": "tasks/SPRINT5_CONFIGURATION_AUDIT.md",
       "bytes": 24282,
       "sha256": "966f81fb591105f76425b46daed2824922e9d30727a194f54eddd9302ac87c7d"
     },
     {
+      "path": "tasks/SPRINT6_CONFIGURATION_AUDIT.md",
+      "bytes": 13264,
+      "sha256": "07bd3111e2c3a98c248f14d2006ba3fbc7dfcdd9834c072465e576916ade0f9a"
+    },
+    {
       "path": "tasks/STATUS.md",
-      "bytes": 40907,
-      "sha256": "33319b6f77b9a6c7aabff1923ee5fc9311673df70fbb8c79df4613fc9aa9de42"
+      "bytes": 45380,
+      "sha256": "99433da64752b6836ec02854de38568b89eb69d5ea2295d66776c5106f94e514"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -974,34 +1344,9 @@
       "sha256": "fa728fb3ffa016ed4ecbc171e1c6bbaab217db532b2172ac9f140eecd9277920"
     },
     {
-      "path": "tests/conftest.py",
-      "bytes": 778,
-      "sha256": "a7e21704feab2ecf27719a78ced50c36116298d24a7c30de0ce541de1685211e"
-    },
-    {
       "path": "tests/CPU_GPU_TEST_PLAN.md",
       "bytes": 4996,
       "sha256": "31d0cf27ae10394d5c6c3131e025cc1d8896ed097e2c5f5c59f5622074b7142a"
-    },
-    {
-      "path": "tests/fixtures/sam3_worker_fixture.py",
-      "bytes": 3572,
-      "sha256": "514c3b24a0324437058656c4bf526a9acfe27bd02ed08a8d3a8fca7e7e829116"
-    },
-    {
-      "path": "tests/integration/test_foundation_flow.py",
-      "bytes": 6154,
-      "sha256": "d4f898a20afaf99be6d2eee9291acbc2f5e92bbb2645af414fcfacd5c2b05599"
-    },
-    {
-      "path": "tests/integration/test_qwen_audit_service.py",
-      "bytes": 14217,
-      "sha256": "bc6deb6fc3fd1d3582b05908164b5aa46fbae3396661f1254db3ecf93e3048b5"
-    },
-    {
-      "path": "tests/integration/test_sam3_asgi_service.py",
-      "bytes": 30494,
-      "sha256": "733003c8d967924091cc2137624cd8a4e75ed35f208a08b0818fd4cad9efeff7"
     },
     {
       "path": "tests/SPRINT1_TEST_REPORT.md",
@@ -1025,8 +1370,13 @@
     },
     {
       "path": "tests/SPRINT5_TEST_REPORT.md",
-      "bytes": 9948,
-      "sha256": "c5d54a0a3af2380770430a080300e4b8e09800d315647040d06ce517ac5a8854"
+      "bytes": 10884,
+      "sha256": "7edba96075351b79fa3fbc50ba946d361bb84457fcbdd6f0b4b461b43160600e"
+    },
+    {
+      "path": "tests/SPRINT6_TEST_REPORT.md",
+      "bytes": 8108,
+      "sha256": "b6c97334217c362c3764faffbb7995d37eaf1a7aa6c7c909c57b23250bd49206"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
@@ -1034,9 +1384,39 @@
       "sha256": "96709b25b051899cb1dbe121a683e8ca4e6fe5dcfe036aff29d78a9c0fc0e3ca"
     },
     {
+      "path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
+      "bytes": 3048,
+      "sha256": "6574409706bd7eef2dae017042a59b4d162bf9da7349e1f1675302dcc56ff326"
+    },
+    {
+      "path": "tests/conftest.py",
+      "bytes": 778,
+      "sha256": "a7e21704feab2ecf27719a78ced50c36116298d24a7c30de0ce541de1685211e"
+    },
+    {
+      "path": "tests/fixtures/sam3_worker_fixture.py",
+      "bytes": 3572,
+      "sha256": "514c3b24a0324437058656c4bf526a9acfe27bd02ed08a8d3a8fca7e7e829116"
+    },
+    {
+      "path": "tests/integration/test_foundation_flow.py",
+      "bytes": 6154,
+      "sha256": "d4f898a20afaf99be6d2eee9291acbc2f5e92bbb2645af414fcfacd5c2b05599"
+    },
+    {
+      "path": "tests/integration/test_qwen_audit_service.py",
+      "bytes": 14217,
+      "sha256": "bc6deb6fc3fd1d3582b05908164b5aa46fbae3396661f1254db3ecf93e3048b5"
+    },
+    {
+      "path": "tests/integration/test_sam3_asgi_service.py",
+      "bytes": 30494,
+      "sha256": "733003c8d967924091cc2137624cd8a4e75ed35f208a08b0818fd4cad9efeff7"
+    },
+    {
       "path": "tests/unit/test_api.py",
-      "bytes": 4624,
-      "sha256": "418f1ba7ceb5689c1860280e13c1c9883c1accbf82f11caae436d67ffbbf01f1"
+      "bytes": 6120,
+      "sha256": "849c1c7fe39ab08716d468b52e6d1044dda679a1981f99ffd1cdc3ee1480cf76"
     },
     {
       "path": "tests/unit/test_audit_plan.py",
@@ -1045,8 +1425,8 @@
     },
     {
       "path": "tests/unit/test_cli.py",
-      "bytes": 14266,
-      "sha256": "3b48852a83e91268fd033b096c97c0754386b6a3271405528a7c59ab50c28f47"
+      "bytes": 15596,
+      "sha256": "d16f7f478abacec71cbcb8f1b0ba9c83a23dc87b8f09d598c255835ae945115b"
     },
     {
       "path": "tests/unit/test_concurrency.py",
@@ -1060,8 +1440,8 @@
     },
     {
       "path": "tests/unit/test_contracts.py",
-      "bytes": 5643,
-      "sha256": "354e450e9f1275661dee825b44a2b1655fc49bc255a521aad802e6a29ad62c92"
+      "bytes": 8092,
+      "sha256": "fcf256968e349bc19978203bf17bcb8a64403149ddc89a91245c7a60ff43591c"
     },
     {
       "path": "tests/unit/test_correction_api.py",
@@ -1149,6 +1529,11 @@
       "sha256": "fb5be895b2f5f602cd7724f0a64df9f21668d8b27b733ba3af4e6f77c8e50d3a"
     },
     {
+      "path": "tests/unit/test_embedding_server.py",
+      "bytes": 15473,
+      "sha256": "66965da3040e61c5a0561b067eba13e969f0605e7b6209eeb66cbf4283a27468"
+    },
+    {
       "path": "tests/unit/test_evaluation_cases.py",
       "bytes": 12333,
       "sha256": "c0ff9a0be394d81f96c0a9c7997f8c1b26852b667b6f5ff3b0cd8e80ec64766e"
@@ -1195,8 +1580,8 @@
     },
     {
       "path": "tests/unit/test_gemini_flash_lite_planner.py",
-      "bytes": 16303,
-      "sha256": "c9786d95c76a7d8bbaaefaf4e0bc6b4d2c9173f0efd41ddcf90bffb580866aad"
+      "bytes": 18865,
+      "sha256": "8e46f0962687c03e17817e22f82b0ca7ca3733b734959368531f403792ee06f2"
     },
     {
       "path": "tests/unit/test_gemini_requirement_provider.py",
@@ -1205,8 +1590,43 @@
     },
     {
       "path": "tests/unit/test_gemini_smoke.py",
-      "bytes": 15017,
-      "sha256": "38eb414e34eded9676f6737a5f757628c0843db93d8ee252f575e6964e83634f"
+      "bytes": 15725,
+      "sha256": "7e827bff8dfd59bef3e7eca228cef0b6e210f0de05761407f6f01877b5da4539"
+    },
+    {
+      "path": "tests/unit/test_knowledge_api.py",
+      "bytes": 40758,
+      "sha256": "3a6a4f9f109fc87f556807bb230ea2267793c690f862b7e1791ff0df3eb452ec"
+    },
+    {
+      "path": "tests/unit/test_knowledge_contracts.py",
+      "bytes": 26491,
+      "sha256": "9c810397ea915a9cbdeb1471ba659bb04b6556a5052e72f5ce29721a731c2a31"
+    },
+    {
+      "path": "tests/unit/test_knowledge_import.py",
+      "bytes": 18723,
+      "sha256": "b2038797a04ad728159d33985d2ee9030dec70fd7a960878555b1476e13efca8"
+    },
+    {
+      "path": "tests/unit/test_knowledge_index.py",
+      "bytes": 23664,
+      "sha256": "ecce1c75f8479a7f9f831b027fc37d2076179a7e9b2d71686c7612c5709d696b"
+    },
+    {
+      "path": "tests/unit/test_knowledge_runtime.py",
+      "bytes": 11545,
+      "sha256": "00f927db6a91d50b52904e9971842b37888b3f22c0fa75a651dc9b0290cd333f"
+    },
+    {
+      "path": "tests/unit/test_knowledge_server.py",
+      "bytes": 5077,
+      "sha256": "baa42b40a99c43ebeb8fdefd4d98e51b475030d5a77653afccb3c1437cc29e2b"
+    },
+    {
+      "path": "tests/unit/test_knowledge_store.py",
+      "bytes": 16490,
+      "sha256": "5511150b7d1c8ab3a2a8841849ae71b85456b261f80340f8893d61b209f30faf"
     },
     {
       "path": "tests/unit/test_llama_build.py",
@@ -1222,6 +1642,11 @@
       "path": "tests/unit/test_local_first_model_paths.py",
       "bytes": 8177,
       "sha256": "a458005b03ffa8f26d8a7e64f07c21887c7cd9b708fb6e904d2787e220040d5c"
+    },
+    {
+      "path": "tests/unit/test_managed_embeddings.py",
+      "bytes": 22385,
+      "sha256": "04468f9b3775740ef4f91ab2dcd20415659b03b16503ae0bb75025bc4b1a7c46"
     },
     {
       "path": "tests/unit/test_masking.py",
@@ -1264,6 +1689,16 @@
       "sha256": "c2ef9c32ba826f4daa21ced5581dd52206df87def017f93345c5ade8d2675b91"
     },
     {
+      "path": "tests/unit/test_qwen_embedding_artifacts.py",
+      "bytes": 6658,
+      "sha256": "f7d099494ab4d7d974ad22beefb60ed9a1f4363c3a3fa42d78da785f773ae08a"
+    },
+    {
+      "path": "tests/unit/test_qwen_embedding_backend.py",
+      "bytes": 10540,
+      "sha256": "bce362ac69a003dfd693650cb70d4714922e7ebe22accc9f8d86b0ab14dc58fe"
+    },
+    {
       "path": "tests/unit/test_qwen_requirement_provider.py",
       "bytes": 15563,
       "sha256": "55ad5de10a602440ddd408661138d5cbd38ced198656150003d35fa85952943c"
@@ -1277,6 +1712,21 @@
       "path": "tests/unit/test_qwen_smoke.py",
       "bytes": 23579,
       "sha256": "82bb36da97eb81903203ee93f43625b6e357200fc780fe279a12fcce858df1fd"
+    },
+    {
+      "path": "tests/unit/test_reference_bundles.py",
+      "bytes": 13290,
+      "sha256": "9de2067884fc3ed81cb755e120ad113c9d19184258477d4d12101460c4a3d2ec"
+    },
+    {
+      "path": "tests/unit/test_reference_pipeline.py",
+      "bytes": 9923,
+      "sha256": "72bf6c40cfc1753ed6fa22d2b543480cb1f9fa5ae151d2a71fc56f7e07b4f48b"
+    },
+    {
+      "path": "tests/unit/test_reference_retrieval.py",
+      "bytes": 11742,
+      "sha256": "07004a5b750bc6e54f30a56e8993f9f1ae3d4b98d45d4e4daef3ea2dfa377cee"
     },
     {
       "path": "tests/unit/test_references.py",
@@ -1422,11 +1872,10 @@
       "path": "tests/unit/test_vlm_prompts.py",
       "bytes": 7291,
       "sha256": "b26d7f6fc02a422a1d71e53cfd9ac67635fdb39ef94b7cee4482d4e61895849c"
-    },
-    {
-      "path": "tests/VALIDATION_AND_PROMPT_EVAL.md",
-      "bytes": 3048,
-      "sha256": "6574409706bd7eef2dae017042a59b4d162bf9da7349e1f1675302dcc56ff326"
     }
+  ],
+  "wire_schema_versions": [
+    "0.5",
+    "0.6"
   ]
 }

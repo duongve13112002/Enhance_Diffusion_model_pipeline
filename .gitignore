@@ -25,6 +25,7 @@ runs/
 outputs/
 logs/
 data/private/
+data/knowledge/
 *.gguf
 *.safetensors
 *.ckpt

@@ -1,5 +1,19 @@
 # Changelog
 
+## Documentation release 0.15: Sprint 6 knowledge platform implementation
+
+Added immutable `knowledge-v1` contracts, secure versioned import, a project-local SQLite WAL store, append-only audit evidence, optimistic concurrency and default-deny rights/provenance/applicability enforcement. Record revisions are never updated in place; incompatible graph links, cycles, stale evidence, invalid bundles and unsafe archive/path inputs fail closed.
+
+Implemented the pinned Qwen3-Embedding-0.6B managed backend boundary and an evidence-bound external OpenAI-compatible embedding client. Managed scheduling supports multiple admitted requests, compatible query/document micro-batches, dynamic per-device workers and unload-on-idle without silent provider fallback. Added SQLite FTS5 plus exact-cosine snapshots, atomic activation, per-requirement candidate retrieval, deterministic conflict gates and immutable `reference_bundle_v1` editor/cloud/verifier projections.
+
+Added an additive wire schema 0.6 with redacted prompt-evidence and optional frozen-bundle identity while preserving schema 0.5 behavior. Added the bounded `knowledge-v1` curator API and store-backed loopback service with idempotency, ETags, request/response/deadline/concurrency limits, trusted-gateway injection and truthful feature disclosure.
+
+Added the React 19/TypeScript/Vite curator application with project-local pnpm/cache/temp/browser/build paths, exact dependency lock, same-origin public runtime configuration, corpus/graph/provenance/rights/review/index/retrieval/bundle/audit workflows, unit tests and Playwright coverage. Windows/Ubuntu CI now pins Node 24 and Ubuntu 24.04 for this frontend matrix.
+
+Final lifecycle review added admission-scheduled embedding request expiry while retaining expired queue placeholders and physical device ownership until non-killable load, inference and close operations finish. Independent review reports no remaining P0/P1/P2. The local release gate passes 1,778 Python tests/seven platform skips at 85.05% coverage, repository-wide static/type/package checks, 40 Vitest tests, the frontend build and five mocked-route Playwright workflows.
+
+The pre-registered Sprint 5 C06 attempt is retained as negative evidence: SDXL kept the canvas but changed core composition, while Gemini preserved the scene naturally but changed canvas dimensions. Sprint 5 remains `TESTING`. Sprint 6 also remains `TESTING` until a curator-reviewed 300–800-record pilot, the required retrieval-quality thresholds and live managed/external embedding certification are complete; no draft record or CPU double is represented as production evidence.
+
 ## Documentation release 0.14: Sprint 5 configuration and recovery gates
 
 Promoted configuration review to a blocking task and release gate. Every runtime assignment now carries `Configuration impact`; every handoff includes a row-by-row audit linking operational values to validated schema, explicit profiles and non-default override or failure tests. Added a reusable agent task template and a persisted Sprint 5 configuration audit. AGENTS.md and CLAUDE.md remain byte-identical.

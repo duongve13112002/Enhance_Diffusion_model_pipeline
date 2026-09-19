@@ -1,0 +1,642 @@
+"""Lazy managed embedding scheduler with an injected model boundary."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from itertools import islice
+from pathlib import Path
+from typing import Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
+
+from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
+
+QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
+QWEN3_EMBEDDING_REVISION: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"] = (
+    "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"
+)
+ManagedEmbeddingInputKind = Literal["query", "document"]
+
+
+class ManagedEmbeddingError(RuntimeError):
+    """A fixed, payload-free managed embedding failure."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class ManagedEmbeddingSettings(BaseModel):
+    """Injected settings for the exact approved managed embedding artifact."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    provider: Literal["managed_local"]
+    model: Literal["Qwen/Qwen3-Embedding-0.6B"]
+    revision: Literal["97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3"]
+    project_root: Path
+    snapshot_path: Path
+    allow_download: Literal[False]
+    dimensions: StrictInt = Field(ge=1, le=MAX_EMBEDDING_DIMENSIONS)
+    instruction: str = Field(min_length=1, max_length=4_096)
+    device_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+    dtype: Literal["float32", "float16", "bfloat16"]
+    attention_implementation: Literal["eager", "sdpa", "flash_attention_2"]
+    max_length_tokens: StrictInt = Field(ge=1, le=32_768)
+    worker_count: StrictInt = Field(ge=1, le=64)
+    max_batch_inputs: StrictInt = Field(ge=1, le=2_048)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    max_queue_requests: StrictInt = Field(ge=2, le=4_096)
+    max_input_characters: StrictInt = Field(ge=1, le=16_777_216)
+    max_total_characters: StrictInt = Field(ge=1, le=67_108_864)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    close_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    backend_close_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
+    idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=600.0)
+    max_ram_bytes: StrictInt = Field(ge=1)
+    max_vram_bytes_per_worker: StrictInt = Field(ge=0)
+    resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
+    cache_path: Path
+    temp_path: Path
+    unload_when_idle: StrictBool
+
+    def model_post_init(self, __context: object) -> None:
+        root = self.project_root.resolve()
+        if not root.is_dir():
+            raise ValueError("project_root must identify an existing directory")
+        for name in ("snapshot_path", "cache_path", "temp_path"):
+            resolved = getattr(self, name).resolve()
+            if not resolved.is_relative_to(root):
+                raise ValueError(f"{name} must remain inside project_root")
+        if len(self.device_ids) != len(set(self.device_ids)):
+            raise ValueError("device_ids must be unique")
+        if any(not item.strip() or len(item) > 128 for item in self.device_ids):
+            raise ValueError("device_ids must contain bounded explicit identifiers")
+        if self.worker_count != len(self.device_ids):
+            raise ValueError("worker_count must equal the configured device topology")
+        if self.max_total_characters < self.max_input_characters:
+            raise ValueError("max_total_characters cannot be smaller than one input limit")
+        if not self.unload_when_idle:
+            raise ValueError("managed heavy workers must unload when idle")
+        for name in (
+            "request_timeout_seconds",
+            "close_timeout_seconds",
+            "backend_close_timeout_seconds",
+            "batch_window_seconds",
+            "idle_timeout_seconds",
+            "resource_probe_timeout_seconds",
+        ):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"{name} must be finite")
+
+
+class ManagedEmbeddingBackend(Protocol):
+    """One explicitly selected device worker owned by the managed service."""
+
+    async def encode(
+        self,
+        input_texts: Sequence[str],
+        *,
+        instruction: str | None,
+    ) -> Sequence[Sequence[float]] | ManagedEmbeddingBackendResult: ...
+
+    async def aclose(self) -> None: ...
+
+
+class ManagedEmbeddingBackendFactory(Protocol):
+    """Injected artifact verifier and backend loader; no implementation fallback exists."""
+
+    async def __call__(
+        self,
+        settings: ManagedEmbeddingSettings,
+        *,
+        device_id: str,
+    ) -> ManagedEmbeddingBackend: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedEmbeddingBackendResult:
+    """Ordered backend vectors plus exact tokenizer usage for each input."""
+
+    vectors: tuple[tuple[float, ...], ...]
+    token_counts: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedEmbeddingLifecycle:
+    admitted: int
+    completed: int
+    rejected: int
+    active_requests: int
+    queue_depth: int
+    worker_count: int
+    max_observed_batch_inputs: int
+    closed: bool
+
+
+@dataclass(slots=True)
+class _Request:
+    texts: tuple[str, ...]
+    input_kind: ManagedEmbeddingInputKind
+    future: asyncio.Future[EmbeddingBatchResult]
+    deadline: float
+
+
+class ManagedEmbeddingService:
+    """Microbatch compatible callers and own backend lifetime through queue drain."""
+
+    def __init__(
+        self,
+        settings: ManagedEmbeddingSettings,
+        backend_factory: ManagedEmbeddingBackendFactory,
+    ) -> None:
+        if not isinstance(settings, ManagedEmbeddingSettings):
+            raise TypeError("settings must be ManagedEmbeddingSettings")
+        if not callable(backend_factory):
+            raise TypeError("backend_factory must be callable")
+        self._settings = settings
+        self._backend_factory = backend_factory
+        self._queue: asyncio.Queue[_Request] = asyncio.Queue(maxsize=settings.max_queue_requests)
+        self._lock = asyncio.Lock()
+        self._workers: dict[int, asyncio.Task[None]] = {}
+        self._active_batches: dict[int, tuple[_Request, ...]] = {}
+        self._closed = False
+        self._admitted = 0
+        self._completed = 0
+        self._rejected = 0
+        self._active_requests = 0
+        self._max_observed_batch_inputs = 0
+
+    async def __aenter__(self) -> ManagedEmbeddingService:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+    def snapshot(self) -> ManagedEmbeddingLifecycle:
+        return ManagedEmbeddingLifecycle(
+            admitted=self._admitted,
+            completed=self._completed,
+            rejected=self._rejected,
+            active_requests=self._active_requests,
+            queue_depth=self._queue.qsize(),
+            worker_count=len(self._workers),
+            max_observed_batch_inputs=self._max_observed_batch_inputs,
+            closed=self._closed,
+        )
+
+    async def embed(
+        self,
+        input_texts: Sequence[str],
+        *,
+        input_kind: ManagedEmbeddingInputKind = "query",
+    ) -> EmbeddingBatchResult:
+        loop = asyncio.get_running_loop()
+        async with self._lock:
+            if self._closed:
+                raise ManagedEmbeddingError(
+                    "managed_embedding_closed",
+                    "Managed embedding service is closed.",
+                )
+            if (
+                self._active_requests >= self._settings.max_concurrent_requests
+                or self._queue.full()
+            ):
+                self._rejected += 1
+                raise ManagedEmbeddingError(
+                    "managed_embedding_overloaded",
+                    "Managed embedding service has reached its configured capacity.",
+                )
+            texts = self._validate_inputs(input_texts)
+            if input_kind not in {"query", "document"}:
+                raise ManagedEmbeddingError(
+                    "managed_embedding_invalid_input",
+                    "Embedding input kind is invalid.",
+                )
+            future: asyncio.Future[EmbeddingBatchResult] = loop.create_future()
+            request = _Request(
+                texts=texts,
+                input_kind=input_kind,
+                future=future,
+                deadline=loop.time() + self._settings.request_timeout_seconds,
+            )
+            self._queue.put_nowait(request)
+            self._active_requests += 1
+            self._admitted += 1
+            expiry_handle = loop.call_at(
+                request.deadline,
+                self._expire_request,
+                request,
+            )
+            future.add_done_callback(self._request_finished)
+            future.add_done_callback(lambda _future: expiry_handle.cancel())
+            self._ensure_workers_locked()
+        return await asyncio.shield(future)
+
+    async def close(self) -> None:
+        async with self._lock:
+            self._closed = True
+        try:
+            await asyncio.wait_for(
+                self._queue.join(),
+                timeout=self._settings.close_timeout_seconds,
+            )
+        except TimeoutError:
+            self._fail_active("managed_embedding_close_timeout")
+            self._fail_queued("managed_embedding_close_timeout")
+            raise ManagedEmbeddingError(
+                "managed_embedding_close_timeout",
+                "Managed embedding service could not drain before its close deadline.",
+            ) from None
+        await self._cancel_workers()
+
+    def _validate_inputs(self, input_texts: Sequence[str]) -> tuple[str, ...]:
+        if isinstance(input_texts, (str, bytes, bytearray)):
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding input must be a sequence of strings.",
+            )
+        try:
+            texts = tuple(islice(input_texts, self._settings.max_batch_inputs + 1))
+        except Exception:
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding input could not be read safely.",
+            ) from None
+        if not texts or len(texts) > self._settings.max_batch_inputs:
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding input count is outside its configured bound.",
+            )
+        total = 0
+        for value in texts:
+            if not isinstance(value, str) or not value.strip():
+                raise ManagedEmbeddingError(
+                    "managed_embedding_invalid_input",
+                    "Embedding inputs must be non-blank strings.",
+                )
+            if len(value) > self._settings.max_input_characters:
+                raise ManagedEmbeddingError(
+                    "managed_embedding_invalid_input",
+                    "An embedding input exceeds its configured character bound.",
+                )
+            total += len(value)
+        if total > self._settings.max_total_characters:
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_input",
+                "Embedding inputs exceed the configured aggregate character bound.",
+            )
+        return texts
+
+    def _ensure_workers_locked(self) -> None:
+        desired = min(
+            self._settings.worker_count,
+            max(self._active_requests, self._queue.qsize()),
+        )
+        for slot in range(self._settings.worker_count):
+            if len(self._workers) >= desired:
+                break
+            if slot not in self._workers:
+                self._workers[slot] = asyncio.create_task(self._worker(slot))
+
+    async def _worker(self, slot: int) -> None:
+        backend: ManagedEmbeddingBackend | None = None
+        active_batch: list[_Request] | None = None
+        try:
+            while True:
+                first = await self._next_request()
+                if first is None:
+                    return
+                batch = [first]
+                active_batch = batch
+                self._active_batches[slot] = tuple(batch)
+                input_count = len(first.texts)
+                if self._settings.batch_window_seconds:
+                    await asyncio.sleep(self._settings.batch_window_seconds)
+                while input_count < self._settings.max_batch_inputs:
+                    try:
+                        candidate = self._queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    candidate_count = len(candidate.texts)
+                    if (
+                        candidate.input_kind != first.input_kind
+                        or input_count + candidate_count > self._settings.max_batch_inputs
+                    ):
+                        self._queue.task_done()
+                        self._queue.put_nowait(candidate)
+                        break
+                    batch.append(candidate)
+                    self._active_batches[slot] = tuple(batch)
+                    input_count += candidate_count
+                self._max_observed_batch_inputs = max(
+                    self._max_observed_batch_inputs,
+                    input_count,
+                )
+                batch = self._discard_completed_requests(batch)
+                active_batch = batch or None
+                if not batch:
+                    self._active_batches.pop(slot, None)
+                    continue
+                self._active_batches[slot] = tuple(batch)
+                if backend is None:
+                    remaining = self._remaining_seconds(batch)
+                    if remaining <= 0.0:
+                        self._fail_batch(batch, "managed_embedding_timeout")
+                        active_batch = None
+                        self._active_batches.pop(slot, None)
+                        continue
+                    load_task = asyncio.create_task(
+                        self._backend_factory(
+                            self._settings,
+                            device_id=self._settings.device_ids[slot],
+                        )
+                    )
+                    try:
+                        backend = await asyncio.wait_for(
+                            asyncio.shield(load_task),
+                            timeout=remaining,
+                        )
+                    except TimeoutError:
+                        self._fail_batch_futures(batch, "managed_embedding_timeout")
+                        with suppress(asyncio.CancelledError, Exception):
+                            backend = await _drain_owned_task(load_task)
+                        if backend is None:
+                            self._complete_batch(batch)
+                            active_batch = None
+                            self._active_batches.pop(slot, None)
+                            continue
+                    except asyncio.CancelledError:
+                        self._fail_batch_futures(batch, "managed_embedding_cancelled")
+                        with suppress(asyncio.CancelledError, Exception):
+                            backend = await _drain_owned_task(load_task)
+                        self._complete_batch(batch)
+                        active_batch = None
+                        self._active_batches.pop(slot, None)
+                        raise
+                    except Exception:
+                        self._fail_batch(batch, "managed_embedding_backend_unavailable")
+                        active_batch = None
+                        self._active_batches.pop(slot, None)
+                        continue
+                try:
+                    await self._run_batch(backend, batch)
+                finally:
+                    active_batch = None
+                    self._active_batches.pop(slot, None)
+        except asyncio.CancelledError:
+            if active_batch is not None:
+                self._fail_batch(active_batch, "managed_embedding_cancelled")
+            raise
+        finally:
+            self._active_batches.pop(slot, None)
+            if backend is not None:
+                await _close_backend_owned(backend)
+            async with self._lock:
+                self._workers.pop(slot, None)
+                if not self._closed and not self._queue.empty():
+                    self._ensure_workers_locked()
+
+    async def _next_request(self) -> _Request | None:
+        try:
+            return self._queue.get_nowait()
+        except asyncio.QueueEmpty:
+            if self._closed:
+                return None
+        if self._settings.idle_timeout_seconds == 0.0:
+            return None
+        try:
+            return await asyncio.wait_for(
+                self._queue.get(),
+                timeout=self._settings.idle_timeout_seconds,
+            )
+        except TimeoutError:
+            return None
+
+    async def _run_batch(
+        self,
+        backend: ManagedEmbeddingBackend,
+        batch: list[_Request],
+    ) -> None:
+        batch = self._discard_completed_requests(batch)
+        if not batch:
+            return
+        texts = tuple(text for request in batch for text in request.texts)
+        remaining = self._remaining_seconds(batch)
+        if remaining <= 0.0:
+            self._fail_batch(batch, "managed_embedding_timeout")
+            return
+        encode_task = asyncio.create_task(
+            backend.encode(
+                texts,
+                instruction=(
+                    self._settings.instruction if batch[0].input_kind == "query" else None
+                ),
+            )
+        )
+        try:
+            raw_result = await asyncio.wait_for(
+                asyncio.shield(encode_task),
+                timeout=remaining,
+            )
+            if isinstance(raw_result, ManagedEmbeddingBackendResult):
+                vectors = self._validate_vectors(raw_result.vectors, expected_count=len(texts))
+                token_counts = self._validate_token_counts(
+                    raw_result.token_counts, expected_count=len(texts)
+                )
+            else:
+                vectors = self._validate_vectors(raw_result, expected_count=len(texts))
+                token_counts = None
+        except TimeoutError:
+            self._fail_batch_futures(batch, "managed_embedding_timeout")
+            await _drain_backend_operation(encode_task)
+            self._complete_batch(batch)
+            return
+        except asyncio.CancelledError:
+            self._fail_batch_futures(batch, "managed_embedding_cancelled")
+            await _drain_backend_operation(encode_task)
+            self._complete_batch(batch)
+            raise
+        except Exception:
+            self._fail_batch(batch, "managed_embedding_failed")
+            return
+        offset = 0
+        for request in batch:
+            selected = vectors[offset : offset + len(request.texts)]
+            offset += len(request.texts)
+            result = EmbeddingBatchResult(
+                model=self._settings.model,
+                dimensions=self._settings.dimensions,
+                vectors=selected,
+                response_sha256=_vectors_sha256(self._settings.model, selected),
+                prompt_tokens=(
+                    None
+                    if token_counts is None
+                    else sum(token_counts[offset - len(request.texts) : offset])
+                ),
+            )
+            if not request.future.done():
+                request.future.set_result(result)
+            self._queue.task_done()
+
+    def _fail_batch(self, batch: list[_Request], code: str) -> None:
+        self._fail_batch_futures(batch, code)
+        self._complete_batch(batch)
+
+    def _discard_completed_requests(self, batch: list[_Request]) -> list[_Request]:
+        pending: list[_Request] = []
+        for request in batch:
+            if request.future.done():
+                self._queue.task_done()
+            else:
+                pending.append(request)
+        return pending
+
+    def _fail_batch_futures(self, batch: Sequence[_Request], code: str) -> None:
+        for request in batch:
+            if not request.future.done():
+                request.future.set_exception(
+                    ManagedEmbeddingError(code, "Managed embedding request failed.")
+                )
+
+    def _complete_batch(self, batch: Sequence[_Request]) -> None:
+        for _request in batch:
+            self._queue.task_done()
+
+    def _fail_active(self, code: str) -> None:
+        for batch in tuple(self._active_batches.values()):
+            self._fail_batch_futures(batch, code)
+
+    def _validate_vectors(
+        self,
+        raw_vectors: Sequence[Sequence[float]],
+        *,
+        expected_count: int,
+    ) -> tuple[tuple[float, ...], ...]:
+        try:
+            if len(raw_vectors) != expected_count:
+                raise ValueError
+            vectors = tuple(tuple(float(item) for item in vector) for vector in raw_vectors)
+        except Exception:
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_response",
+                "Managed embedding backend returned an invalid response.",
+            ) from None
+        if any(len(vector) != self._settings.dimensions for vector in vectors):
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_response",
+                "Managed embedding backend returned an invalid response.",
+            )
+        if any(not math.isfinite(item) for vector in vectors for item in vector):
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_response",
+                "Managed embedding backend returned an invalid response.",
+            )
+        return vectors
+
+    @staticmethod
+    def _remaining_seconds(batch: Sequence[_Request]) -> float:
+        return min(request.deadline for request in batch) - asyncio.get_running_loop().time()
+
+    def _validate_token_counts(
+        self,
+        raw_counts: Sequence[int],
+        *,
+        expected_count: int,
+    ) -> tuple[int, ...]:
+        if len(raw_counts) != expected_count or any(
+            type(value) is not int or not 1 <= value <= self._settings.max_length_tokens
+            for value in raw_counts
+        ):
+            raise ManagedEmbeddingError(
+                "managed_embedding_invalid_response",
+                "Managed embedding backend returned invalid token usage.",
+            )
+        return tuple(raw_counts)
+
+    def _request_finished(self, future: asyncio.Future[EmbeddingBatchResult]) -> None:
+        self._active_requests -= 1
+        self._completed += 1
+        with suppress(asyncio.CancelledError, Exception):
+            future.exception()
+
+    @staticmethod
+    def _expire_request(request: _Request) -> None:
+        if not request.future.done():
+            request.future.set_exception(
+                ManagedEmbeddingError(
+                    "managed_embedding_timeout",
+                    "Managed embedding request exceeded its configured deadline.",
+                )
+            )
+
+    async def _cancel_workers(self) -> None:
+        async with self._lock:
+            workers = tuple(self._workers.values())
+        for worker in workers:
+            worker.cancel()
+        if workers:
+            _done, pending = await asyncio.wait(
+                workers,
+                timeout=self._settings.backend_close_timeout_seconds,
+            )
+            if pending:
+                raise ManagedEmbeddingError(
+                    "managed_embedding_close_timeout",
+                    "Managed embedding service could not release its backend "
+                    "before the close deadline.",
+                )
+
+    def _fail_queued(self, code: str) -> None:
+        while True:
+            try:
+                request = self._queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+            self._fail_batch([request], code)
+
+
+def _vectors_sha256(model: str, vectors: Sequence[Sequence[float]]) -> str:
+    payload = json.dumps(
+        {"model": model, "vectors": vectors},
+        ensure_ascii=False,
+        separators=(",", ":"),
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+async def _drain_owned_task[T](task: asyncio.Task[T]) -> T:
+    """Join one physical operation even when the awaiting coroutine is cancelled."""
+
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.done():
+                break
+        except Exception:
+            break
+    return task.result()
+
+
+async def _drain_backend_operation(task: asyncio.Task[object]) -> None:
+    """Retain backend ownership until non-cancellable thread work really exits."""
+
+    with suppress(asyncio.CancelledError, Exception):
+        await _drain_owned_task(task)
+
+
+async def _close_backend_owned(backend: ManagedEmbeddingBackend) -> None:
+    """Keep a device slot until physical backend cleanup is complete."""
+
+    close_task = asyncio.create_task(backend.aclose())
+    with suppress(asyncio.CancelledError, Exception):
+        await _drain_owned_task(close_task)

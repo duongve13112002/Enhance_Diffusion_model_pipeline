@@ -103,6 +103,44 @@ async def test_correction_request_receipt_never_echoes_prompt(
 
 
 @pytest.mark.asyncio
+async def test_schema_06_uses_separate_additive_endpoint(transport: httpx.ASGITransport) -> None:
+    payload = request_payload()
+    prompt = str(payload["original_prompt"])
+    digest = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+    payload.update(
+        schema_version="0.6",
+        prompt_evidence={
+            "original": {
+                "prompt_id": "prompt-1",
+                "role": "original",
+                "sha256": digest,
+                "content_type": "text/plain",
+                "declared_format": "natural_language",
+                "detected_format": "natural_language",
+                "parse_status": "parsed",
+                "parser_name": "image_correction.safe_prompt_parser",
+                "parser_revision": "prompt-envelope-v1",
+                "source_locator_count": 1,
+                "diagnostic_codes": [],
+            }
+        },
+        reference_bundle=None,
+    )
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        legacy = await client.post("/v1/contracts/correction-request/validate", json=payload)
+        response = await client.post(
+            "/v1/contracts/correction-request-0.6/validate",
+            json=payload,
+        )
+
+    assert legacy.status_code == 422
+    assert response.status_code == 200
+    assert response.json()["schema_version"] == "0.6"
+    assert response.json()["original_prompt_sha256"] == digest
+    assert prompt not in response.text
+
+
+@pytest.mark.asyncio
 async def test_invalid_request_error_never_echoes_prompt(
     transport: httpx.ASGITransport,
 ) -> None:

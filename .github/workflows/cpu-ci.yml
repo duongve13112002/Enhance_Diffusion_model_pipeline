@@ -104,3 +104,53 @@ jobs:
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
           & $python -c "from pathlib import Path; agents = Path('AGENTS.md').read_bytes(); assert agents == Path('CLAUDE.md').read_bytes(); text = agents.decode(); assert '## Non-negotiable implementation gates' in text; assert '### Configuration audit gate' in text; template = Path('tasks/AGENT_TASK_TEMPLATE.md').read_text(encoding='utf-8'); assert '### Configuration impact' in template; assert '### Configuration audit' in template"
           exit $LASTEXITCODE
+
+  curator-frontend:
+    name: ${{ matrix.os }} / Node 24 curator
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04]
+    env:
+      COREPACK_HOME: ${{ github.workspace }}/frontend/.cache/corepack
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0, Node 24
+        with:
+          node-version: "24"
+      - name: Prepare project-local pnpm
+        shell: pwsh
+        run: |
+          $corepackBin = Join-Path $PWD "frontend/.tmp/corepack-bin"
+          New-Item -ItemType Directory -Force -Path $corepackBin | Out-Null
+          corepack enable --install-directory $corepackBin
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          corepack prepare pnpm@11.19.0 --activate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Add-Content -Path $env:GITHUB_PATH -Value $corepackBin
+      - name: Install locked frontend dependencies
+        shell: pwsh
+        working-directory: frontend
+        run: node scripts/pnpm-local.mjs install --frozen-lockfile
+      - name: Run frontend static, unit, and build checks
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          pnpm typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm lint
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm build
+          exit $LASTEXITCODE
+      - name: Install project-local Playwright Chromium
+        shell: pwsh
+        working-directory: frontend
+        run: node scripts/local-tool.mjs playwright install chromium
+      - name: Run curator end-to-end tests
+        shell: pwsh
+        working-directory: frontend
+        run: pnpm e2e

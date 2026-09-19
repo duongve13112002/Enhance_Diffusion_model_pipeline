@@ -1,0 +1,293 @@
+"""Configuration and assembly tests for the Sprint 6 knowledge runtime."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+
+import pytest
+
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
+from image_correction.knowledge_runtime import (
+    ExternalEmbeddingRuntime,
+    KnowledgeRuntimeConfigurationError,
+    assemble_knowledge_runtime_settings,
+    load_external_embedding_capability_evidence,
+)
+from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
+from image_correction.paths import ProjectPathError
+
+
+def _payload(project_root: Path, profile: str = "configs/dev.yaml") -> dict[str, object]:
+    return load_runtime_settings(profile, project_root).settings.model_dump(mode="python")
+
+
+def test_managed_profile_consumes_store_embedding_index_bundle_and_api_settings(
+    project_root: Path,
+) -> None:
+    runtime = assemble_knowledge_runtime_settings(
+        load_runtime_settings("configs/dev.yaml", project_root)
+    )
+
+    assert runtime.database_path.is_relative_to(project_root)
+    assert runtime.blob_root.is_relative_to(project_root)
+    assert runtime.import_limits.max_records == 1_000
+    assert runtime.import_limits.max_image_pixels == 16_777_216
+    assert runtime.store_limits.max_read_connections == 8
+    assert runtime.managed_embedding is not None
+    assert runtime.external_embedding is None
+    assert runtime.managed_embedding.dimensions == 1_024
+    assert runtime.managed_embedding.device_ids == ("CUDA0",)
+    assert runtime.managed_embedding.attention_implementation == "sdpa"
+    assert runtime.managed_embedding.max_length_tokens == 8_192
+    assert runtime.managed_embedding.resource_probe_timeout_seconds == 10.0
+    assert runtime.managed_embedding.unload_when_idle is True
+    assert runtime.retrieval.candidate_limit == 20
+    assert runtime.bundle.max_entries == 64
+    assert runtime.api.port == 8092
+
+
+def test_external_profile_is_disjoint_and_preserves_capability_identity(
+    project_root: Path,
+) -> None:
+    runtime = assemble_knowledge_runtime_settings(
+        load_runtime_settings("configs/external-knowledge.example.yaml", project_root)
+    )
+
+    assert runtime.managed_embedding is None
+    assert runtime.external_embedding is not None
+    assert runtime.external_embedding.config.protocol == "openai_embeddings"
+    assert runtime.external_embedding.config.max_concurrent_requests == 8
+    assert runtime.retrieval.embedding_revision == "qwen3-embedding-service-2026-09-19"
+    assert runtime.external_embedding.credential_path.parent.name == ".secrets"
+
+
+def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> None:
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    embedding = knowledge["embedding"]
+    index = knowledge["index"]
+    bundle = knowledge["bundle"]
+    api = knowledge["api"]
+    assert all(isinstance(item, dict) for item in (embedding, index, bundle, api))
+    embedding["dimensions"] = 768
+    embedding["max_batch_inputs"] = 7
+    embedding["max_concurrent_requests"] = 3
+    knowledge["embedding_service"]["max_concurrent_requests"] = 3
+    embedding["attention_implementation"] = "eager"
+    embedding["max_length_tokens"] = 4_096
+    embedding["resource_probe_timeout_seconds"] = 3.5
+    knowledge["import_limits"]["max_records"] = 777
+    knowledge["import_limits"]["max_image_pixels"] = 8_192
+    knowledge["store"]["max_records_per_transaction"] = 777
+    index["lexical_weight"] = 0.7
+    index["dense_weight"] = 0.3
+    index["candidate_limit"] = 25
+    bundle["max_entries"] = 17
+    api["port"] = 18092
+    api["server_backlog"] = 128
+    api["keep_alive_timeout_seconds"] = 7
+    api["server_graceful_shutdown_seconds"] = 30
+    api["access_log_enabled"] = False
+    api["server_header_enabled"] = True
+    api["record_scan_limit"] = 999
+    api["public_max_payload_bytes"] = 8_192
+    api["public_request_timeout_ms"] = 5_000
+    api["public_page_size"] = 10
+    api["public_retrieval_default_limit"] = 4
+    api["public_retrieval_max_limit"] = 9
+    api["enable_audit_history"] = False
+    settings = RuntimeSettings.model_validate(payload)
+
+    runtime = assemble_knowledge_runtime_settings(resolve_runtime_settings(settings, project_root))
+
+    assert runtime.managed_embedding is not None
+    assert runtime.managed_embedding.dimensions == 768
+    assert runtime.managed_embedding.max_batch_inputs == 7
+    assert runtime.managed_embedding.max_concurrent_requests == 3
+    assert runtime.managed_embedding.attention_implementation == "eager"
+    assert runtime.managed_embedding.max_length_tokens == 4_096
+    assert runtime.managed_embedding.resource_probe_timeout_seconds == 3.5
+    assert runtime.import_limits.max_records == 777
+    assert runtime.import_limits.max_image_pixels == 8_192
+    assert runtime.store_limits.max_records_per_transaction == 777
+    assert runtime.retrieval.lexical_weight == 0.7
+    assert runtime.retrieval.candidate_limit == 25
+    assert runtime.bundle.max_entries == 17
+    assert runtime.api.port == 18092
+    assert runtime.api.server_backlog == 128
+    assert runtime.api.keep_alive_timeout_seconds == 7
+    assert runtime.api.server_graceful_shutdown_seconds == 30
+    assert runtime.api.access_log_enabled is False
+    assert runtime.api.server_header_enabled is True
+    assert runtime.api.record_scan_limit == 999
+    assert runtime.api.public_max_payload_bytes == 8_192
+    assert runtime.api.public_request_timeout_ms == 5_000
+    assert runtime.api.public_page_size == 10
+    assert runtime.api.public_retrieval_default_limit == 4
+    assert runtime.api.public_retrieval_max_limit == 9
+    assert runtime.api.enable_audit_history is False
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("embedding", "max_concurrent_requests", 1),
+        ("embedding", "allow_download", True),
+        ("embedding", "device_ids", ("CUDA0", "CUDA0")),
+        ("embedding", "device_ids", ("CUDA0", "CUDA1")),
+        ("embedding", "unload_when_idle", False),
+        ("embedding", "max_length_tokens", 32_769),
+        ("embedding", "resource_probe_timeout_seconds", 0.0),
+        ("import_limits", "max_image_pixels", 0),
+        ("import_limits", "allowed_media_types", ("application/pdf",)),
+        ("index", "candidate_limit", 19),
+        ("index", "per_requirement_limit", 21),
+        ("api", "bind_host", "0.0.0.0"),
+        ("api", "cleanup_timeout_seconds", 120.0),
+        ("api", "server_workers", 2),
+        ("api", "proxy_headers_enabled", True),
+        ("api", "public_max_payload_bytes", 16_777_217),
+        ("api", "public_request_timeout_ms", 120_001),
+        ("api", "public_page_size", 101),
+        ("api", "public_retrieval_default_limit", 21),
+        ("api", "record_scan_limit", 10_001),
+    ],
+)
+def test_knowledge_profile_rejects_unsafe_or_sequential_values(
+    project_root: Path,
+    section: str,
+    field: str,
+    value: object,
+) -> None:
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    selected = knowledge[section]
+    assert isinstance(selected, dict)
+    selected[field] = value
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_knowledge_embedding_profile_rejects_missing_operational_field(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    embedding = knowledge["embedding"]
+    assert isinstance(embedding, dict)
+    del embedding["max_queue_requests"]
+
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_index_retrieval_and_bundle_capabilities_must_move_together(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    api = knowledge["api"]
+    assert isinstance(api, dict)
+    api["enable_index"] = True
+
+    with pytest.raises(ValueError, match="index, retrieval and bundle"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_knowledge_import_limit_cannot_exceed_atomic_transaction(
+    project_root: Path,
+) -> None:
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    import_limits = knowledge["import_limits"]
+    store = knowledge["store"]
+    assert isinstance(import_limits, dict)
+    assert isinstance(store, dict)
+    import_limits["max_records"] = 1_001
+    store["max_records_per_transaction"] = 1_000
+
+    with pytest.raises(ValueError, match="atomic store transaction"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_knowledge_paths_cannot_escape_project(project_root: Path) -> None:
+    payload = _payload(project_root)
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    store = knowledge["store"]
+    assert isinstance(store, dict)
+    store["database_path"] = "../outside.sqlite3"
+    settings = RuntimeSettings.model_validate(payload)
+
+    with pytest.raises(ProjectPathError, match="traversal"):
+        resolve_runtime_settings(settings, project_root)
+
+
+def test_external_capability_evidence_is_hash_and_identity_bound(tmp_path: Path) -> None:
+    config = OpenAIEmbeddingConfig(
+        protocol="openai_embeddings",
+        protocol_revision="openai-3.13.0",
+        endpoint_route="/embeddings",
+        base_url="https://embedding.internal.example:8443/v1",
+        model="external-model",
+        dimensions=4,
+        encoding_format="float",
+        max_batch_size=2,
+        max_concurrent_requests=2,
+        request_timeout_seconds=5.0,
+        max_input_characters=100,
+        max_response_bytes=100_000,
+        transport_retries=0,
+        backend_extension_policy="forbid",
+    )
+    evidence = EmbeddingProbeEvidence(
+        probe_revision="openai_embeddings_probe_v1",
+        protocol="openai_embeddings",
+        protocol_revision="openai-3.13.0",
+        endpoint_route="/embeddings",
+        base_url=config.base_url,
+        model=config.model,
+        dimensions=4,
+        encoding_format="float",
+        observed_batch_size=2,
+        response_sha256="b" * 64,
+    )
+    encoded = evidence.model_dump_json().encode("utf-8")
+    path = tmp_path / "embedding-evidence.json"
+    path.write_bytes(encoded)
+    runtime = ExternalEmbeddingRuntime(
+        config=config,
+        credential_path=tmp_path / "opaque.key",
+        capability_evidence_path=path,
+        capability_evidence_sha256=hashlib.sha256(encoded).hexdigest(),
+        backend_revision="revision-1",
+        close_timeout_seconds=5.0,
+        max_queue_requests=4,
+        max_total_characters=200,
+    )
+
+    assert load_external_embedding_capability_evidence(runtime) == evidence
+
+    wrong_hash = ExternalEmbeddingRuntime(
+        config=runtime.config,
+        credential_path=runtime.credential_path,
+        capability_evidence_path=runtime.capability_evidence_path,
+        capability_evidence_sha256="0" * 64,
+        backend_revision=runtime.backend_revision,
+        close_timeout_seconds=runtime.close_timeout_seconds,
+        max_queue_requests=runtime.max_queue_requests,
+        max_total_characters=runtime.max_total_characters,
+    )
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="hash"):
+        load_external_embedding_capability_evidence(wrong_hash)
