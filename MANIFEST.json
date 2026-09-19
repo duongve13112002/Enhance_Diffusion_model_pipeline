@@ -88,12 +88,21 @@
     "sprint6_external_embedding_live_status": "not_run_contract_tested",
     "sprint6_corpus_active_records": 0,
     "sprint6_retrieval_benchmark_status": "not_run_no_reviewed_active_corpus",
-    "sprint6_git_delivery_status": "overlap_hotfix_rerun_pending",
+    "sprint6_git_delivery_status": "implementation_ci_passed_external_gates_open",
     "coverage_independent_exit_gate": true,
     "sprint6_initial_ci_run": 35456012659,
     "sprint6_initial_ci_status": "false_green_ubuntu_coverage_84_99",
     "sprint6_enforced_ci_run": 35456504075,
-    "sprint6_enforced_ci_status": "coverage_passed_ubuntu_85_06_flaky_overlap_test_failed"
+    "sprint6_enforced_ci_status": "coverage_passed_ubuntu_85_06_flaky_overlap_test_failed",
+    "sprint6_ci_hotfix_commit": "bd4c966ac23c8339ecf50867eda05540df599d73",
+    "sprint6_final_ci_run": 35457184807,
+    "sprint6_final_ci_status": "passed_all_four_jobs",
+    "sprint6_final_ubuntu_tests_passed": 1786,
+    "sprint6_final_ubuntu_tests_skipped": 5,
+    "sprint6_final_ubuntu_coverage_percent": 85.06,
+    "sprint6_final_windows_tests_passed": 1790,
+    "sprint6_final_windows_tests_skipped": 1,
+    "sprint6_final_windows_coverage_percent": 85.11
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
   "ignored_artifact_policy": "Virtual environments, real secrets, caches, temporary files, wheels, models, runs and private data are excluded.",
@@ -130,8 +139,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 20955,
-      "sha256": "858c463c0210c912aec27624329a3f7766c88ad7f516d3186edf3e839f8201bc"
+      "bytes": 21117,
+      "sha256": "92ceda2ae77acba667fd5cbdd6eb60c0b48f91524da773922e26bf8de3b686b4"
     },
     {
       "path": "CLAUDE.md",
@@ -140,8 +149,8 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 14060,
-      "sha256": "59f235a102cfe9a43d793352ed4e74ad5e7e12aec16252a5508ccd1f407082cb"
+      "bytes": 14207,
+      "sha256": "b344dbd8237604837eb6ef591dce09c3c77ca776478c1666377dca39211d35d6"
     },
     {
       "path": "README.md",
@@ -645,8 +654,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 86114,
-      "sha256": "f2db7600f3e029b365f7076a6791912e6526a9b9444c75e819e08e399dd5c850"
+      "bytes": 86915,
+      "sha256": "e07b46fe2e09a3a8c6ec4bd04f2764df0695eafee17db231237ccb522f773cf4"
     },
     {
       "path": "models/README.md",
@@ -1255,8 +1264,8 @@
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 27311,
-      "sha256": "83bcaae4edd3d81ad067d489c3eec708a3a8824722c5819237b73dddf27ce75c"
+      "bytes": 27370,
+      "sha256": "067db5583c1a82d0f366665007c26aa39618b72efe5a11b76c7b38e4c2785c8f"
     },
     {
       "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
@@ -1335,8 +1344,8 @@
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 46190,
-      "sha256": "d90cd875e63cf77dd33505902ae67e3bfdc831f8cead1282f658a899eb59e6d3"
+      "bytes": 46395,
+      "sha256": "6065873946d5061699953996b275a217b770dded89983668ac3d4b56100ccea8"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -1380,8 +1389,8 @@
     },
     {
       "path": "tests/SPRINT6_TEST_REPORT.md",
-      "bytes": 8846,
-      "sha256": "47ee5b7af9ea49baf532fd7c645b46d7601ae64914aa321f19891084ee3bd9e8"
+      "bytes": 9225,
+      "sha256": "0e6c07f9f34c773aaa16b10ad35515a031c7e72dddf0e9c4b71edb339ac89e33"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
