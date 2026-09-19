@@ -13,7 +13,7 @@ Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and
 - Bounded `knowledge-v1` curator API, store-backed loopback service, ETags, idempotency, trusted-gateway injection and truthful public feature flags.
 - React/TypeScript/Vite curator with same-origin public configuration, no browser secret, project-local pnpm/cache/temp/browser/build paths and Windows/Ubuntu Node 24 CI.
 
-Final local Sprint 6 gates pass 1,778 Python tests with seven expected Windows platform skips at 85.05% branch-aware coverage, all repository static/type/package checks, 40 Vitest tests, the production frontend build and five mocked-route Playwright workflows. Independent final review found no remaining P0/P1/P2. These results are component evidence, not the missing corpus, retrieval-quality or live-provider certification.
+Final local Sprint 6 gates pass 1,784 Python tests with seven expected Windows platform skips at 85.08% branch-aware coverage, all repository static/type/package checks, 40 Vitest tests, the production frontend build and five mocked-route Playwright workflows. Independent final review found no remaining P0/P1/P2. These results are component evidence, not the missing corpus, retrieval-quality or live-provider certification.
 
 The checked-in development profile enables the durable store/review/audit workflows. Retrieval/bundle, asset-region and conflict mutations remain disabled until their production adapters and data gates exist. The planned 300–800 records were not fabricated or marked active; a human curator must review their sources, currentness and rights before activation.
 

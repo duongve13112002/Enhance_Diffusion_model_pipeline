@@ -15,12 +15,14 @@ Sprint 6 component implementation and bounded CPU/browser verification pass. Thi
 
 | Category | Command or scope | Outcome | Evidence boundary |
 |---|---|---|---|
-| Full Python CPU/coverage | `.venv\Scripts\python.exe -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=85` | **1,778 passed, 7 skipped, 85.05% coverage** | Platform skips cover unavailable Windows symlink creation and POSIX permission behavior. One upstream Starlette/AnyIO deprecation warning remains. |
+| Full Python CPU/coverage | pytest-cov plus an independent `coverage report --fail-under=85` process check | **1,784 passed, 7 skipped, 85.08% coverage** | Platform skips cover unavailable Windows symlink creation and POSIX permission behavior. One upstream Starlette/AnyIO deprecation warning remains. |
 | Focused knowledge/reference integration | Knowledge, retrieval, bundle and pipeline suites | **311 passed, 2 skipped** | Exercises deterministic gates, immutable snapshots, rights projection and schema 0.6 binding without a real embedding checkpoint. |
 | Python static/type/package | Flake8; Ruff check; Ruff format check; strict mypy; compileall; `pip check`; synchronized AGENTS/CLAUDE; `git diff --check` | **passed** | Mypy checked 94 source files; Ruff reports 202 files formatted; the environment reports no broken requirements. |
 | Frontend type/lint/unit/build | `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build` through project-local wrappers | **passed; 40 Vitest tests** | Validates state, mapping, error and accessibility contracts plus the production bundle. |
 | Frontend Playwright | `pnpm e2e` using the configured project test server and system Chrome | **5 passed** | Routes are deliberately mocked inside the test harness. This proves the browser workflow and client boundary, not a real Python/API/database cross-stack deployment. |
 | Independent adversarial QA | Typed graph closure, media/parser hardening, bundle/rights leakage and final lifecycle/deadline review | **passed after repairs; no remaining P0/P1/P2** | Review verified prompt caller deadlines plus physical load/inference/release ownership. No result is promoted to corpus or model-quality evidence. |
+
+The first Sprint 6 Actions run `35456012659` is not accepted as the final gate despite a green job conclusion: Ubuntu executed 1,780 tests/five skips but reported 84.99% and printed the pytest-cov threshold failure while returning process status zero. The workflow now runs a separate `coverage report --fail-under=85` command whose nonzero result is authoritative. Additional managed-embedding boundary tests create meaningful platform-neutral coverage buffer; a fresh matrix is required.
 
 ## Acceptance matrix
 

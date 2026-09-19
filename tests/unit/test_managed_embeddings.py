@@ -166,6 +166,8 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
         ({"worker_count": 2}, "device topology"),
         ({"max_concurrent_requests": 1}, "greater than or equal to 2"),
         ({"max_total_characters": 12}, "smaller"),
+        ({"device_ids": (" ",)}, "bounded explicit identifiers"),
+        ({"request_timeout_seconds": float("nan")}, "less than or equal"),
         ({"unload_when_idle": False}, "unload"),
     ],
 )
@@ -176,6 +178,52 @@ def test_settings_fail_closed_for_invalid_identity_paths_and_capacity(
 ) -> None:
     with pytest.raises(ValidationError, match=message):
         settings(project_tmp, **override)
+
+
+def test_settings_reject_missing_project_root(project_tmp: Path) -> None:
+    missing_root = project_tmp / "missing-root"
+    with pytest.raises(ValidationError, match="existing directory"):
+        settings(missing_root)
+
+
+def test_service_constructor_rejects_invalid_dependencies(project_tmp: Path) -> None:
+    with pytest.raises(TypeError, match="ManagedEmbeddingSettings"):
+        ManagedEmbeddingService(object(), Factory())  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="callable"):
+        ManagedEmbeddingService(settings(project_tmp), object())  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_invalid_request_shapes_fail_before_backend_work(project_tmp: Path) -> None:
+    factory = Factory()
+    service = ManagedEmbeddingService(settings(project_tmp), factory)
+    invalid_inputs: tuple[Sequence[str], ...] = (
+        (),
+        tuple("x" for _index in range(9)),
+        ("x" * 129,),
+        ("x" * 100, "y" * 100, "z" * 100),
+        ExplodingSequence(),
+    )
+    for invalid in invalid_inputs:
+        with pytest.raises(ManagedEmbeddingError) as error:
+            await service.embed(invalid)
+        assert error.value.code == "managed_embedding_invalid_input"
+    with pytest.raises(ManagedEmbeddingError) as non_string:
+        await service.embed((1,))  # type: ignore[arg-type]
+    assert non_string.value.code == "managed_embedding_invalid_input"
+    with pytest.raises(ManagedEmbeddingError) as invalid_kind:
+        await service.embed(("valid",), input_kind="other")  # type: ignore[arg-type]
+    assert invalid_kind.value.code == "managed_embedding_invalid_input"
+    assert factory.calls == []
+    await service.close()
+
+
+@pytest.mark.asyncio
+async def test_context_manager_closes_service(project_tmp: Path) -> None:
+    factory = Factory()
+    async with ManagedEmbeddingService(settings(project_tmp), factory) as service:
+        assert (await service.embed(("inside",))).vectors
+    assert service.snapshot().closed
 
 
 @pytest.mark.asyncio

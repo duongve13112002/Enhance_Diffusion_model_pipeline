@@ -19,9 +19,9 @@
     "yaml_files_parsed": 6,
     "yaml_examples_parsed": 7,
     "toml_files_parsed": 1,
-    "cpu_tests_passed": 1778,
+    "cpu_tests_passed": 1784,
     "cpu_tests_skipped": 7,
-    "coverage_percent": 85.05,
+    "coverage_percent": 85.08,
     "ruff_status": "passed",
     "ruff_format_status": "passed",
     "mypy_status": "passed_94_source_files",
@@ -88,7 +88,10 @@
     "sprint6_external_embedding_live_status": "not_run_contract_tested",
     "sprint6_corpus_active_records": 0,
     "sprint6_retrieval_benchmark_status": "not_run_no_reviewed_active_corpus",
-    "sprint6_git_delivery_status": "pending"
+    "sprint6_git_delivery_status": "hotfix_rerun_pending",
+    "coverage_independent_exit_gate": true,
+    "sprint6_initial_ci_run": 35456012659,
+    "sprint6_initial_ci_status": "false_green_ubuntu_coverage_84_99"
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
   "ignored_artifact_policy": "Virtual environments, real secrets, caches, temporary files, wheels, models, runs and private data are excluded.",
@@ -105,8 +108,8 @@
     },
     {
       "path": ".github/workflows/cpu-ci.yml",
-      "bytes": 6617,
-      "sha256": "1fd60f0f31cd8e07aff77e1f8eca613ea4fa85b344623e106bd7c73845da1a84"
+      "bytes": 6730,
+      "sha256": "ea77c9f6283424dc83eac25dda75e5b4c8294265e913354e763a53711ffd72f1"
     },
     {
       "path": ".gitignore",
@@ -125,8 +128,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 20636,
-      "sha256": "a3295b0bc38b9652c1b1034437515fea5b8927c60f5692e3c0ebabe33ee13bb6"
+      "bytes": 20773,
+      "sha256": "c093e0e9ecf9f6a5010b8afa1b16415b1197124b8d431dce3edfcfc1c08a9cb9"
     },
     {
       "path": "CLAUDE.md",
@@ -136,7 +139,7 @@
     {
       "path": "HANDOFF_STATUS.md",
       "bytes": 13831,
-      "sha256": "23e5df273a11681d21cac836c3a5af3145e284e4aacb9f373aff609df9216061"
+      "sha256": "40cc0e5441cfc990d0f30d5105bd8cb0f06ab21ca8bf5fafd636a49f393a4e44"
     },
     {
       "path": "README.md",
@@ -640,8 +643,8 @@
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 84597,
-      "sha256": "53f29e0fd6b7f683e477a29c37d8269477d55abd8b6f79b249eb041a844d0b25"
+      "bytes": 85231,
+      "sha256": "5195e978a4e4edd80257d8bd685f0a24dd8cf5d0f8b311f322d43280f23f1b0d"
     },
     {
       "path": "models/README.md",
@@ -1250,8 +1253,8 @@
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 27085,
-      "sha256": "b0d8b48a704321ee728e164bc6150dc3e5e689a9dcb64c364deaf6c1961f20b8"
+      "bytes": 27150,
+      "sha256": "599507cf50eeb6a6d8ce251b6e2e479771fa0f2f8cc4aa6e7d14db07ec077edd"
     },
     {
       "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
@@ -1330,8 +1333,8 @@
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 45380,
-      "sha256": "99433da64752b6836ec02854de38568b89eb69d5ea2295d66776c5106f94e514"
+      "bytes": 45918,
+      "sha256": "f70fa7afecd5fd1c3c41d9d6ea4c2a91026f7f6877c1636e0853e542a122e48e"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -1375,8 +1378,8 @@
     },
     {
       "path": "tests/SPRINT6_TEST_REPORT.md",
-      "bytes": 8108,
-      "sha256": "b6c97334217c362c3764faffbb7995d37eaf1a7aa6c7c909c57b23250bd49206"
+      "bytes": 8569,
+      "sha256": "c83873ddd89b622a9222690a231de0bf09fa799f61ed4e151d7e62f7582aced4"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
@@ -1645,8 +1648,8 @@
     },
     {
       "path": "tests/unit/test_managed_embeddings.py",
-      "bytes": 22385,
-      "sha256": "04468f9b3775740ef4f91ab2dcd20415659b03b16503ae0bb75025bc4b1a7c46"
+      "bytes": 24516,
+      "sha256": "986e18ec886240f5185de06797f99298f3177b1a0f950b731be732ec2ece5157"
     },
     {
       "path": "tests/unit/test_masking.py",
