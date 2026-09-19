@@ -1,6 +1,6 @@
 # N013: GitHub Actions Ubuntu Runner Pin
 
-Status: decision implemented; matrix validation pending. Owner: project PM. Created and updated: 2026-09-19.
+Status: implemented and matrix-validated. Owner: project PM. Created and updated: 2026-09-19.
 
 ## Question and purpose
 
@@ -24,9 +24,9 @@ Pin the Linux CPU job to `ubuntu-24.04`; retain the existing Windows label becau
 
 Affected file: `.github/workflows/cpu-ci.yml`. The decision and resulting matrix evidence are recorded in `implementation-notes.md`, `tasks/STATUS.md` and the Sprint 5 test report.
 
-## Validation still required
+## Validation
 
-The next pushed matrix must show a job named `ubuntu-24.04 / Python 3.12`, pass install/static/type/CPU/coverage/compile/rule checks and omit the `ubuntu-latest` migration annotation. Windows must also pass the stabilized managed-deadline regression. No GPU, model, external provider or credential test is involved.
+Actions run [`35445799752`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/35445799752) showed a job named `ubuntu-24.04 / Python 3.12` and passed install, Flake8, Ruff, strict mypy, 1,529 tests/five skips at 85.02% coverage, compileall and synchronized-rule checks. The migration annotation was absent. Windows passed the stabilized managed-deadline regression within its complete 1,533-test/one-skip job at 85.05%. No GPU, model, external provider or credential was used.
 
 ## Index update
 

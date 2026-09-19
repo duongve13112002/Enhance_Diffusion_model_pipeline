@@ -68,9 +68,9 @@
     "ubuntu_coverage_percent": 85.02,
     "managed_resource_envelope_cpu_status": "passed_live_hardware_not_run",
     "openai_protocol_contract_status": "passed_live_provider_not_run",
-    "sprint5_windows_ubuntu_cpu_ci_status": "pending_s5_16_delivery",
-    "sprint5_windows_ubuntu_cpu_ci_run": 35444662362,
-    "delivered_sprint5_commit": "5209eca01cd37445749a5af9ead06272c53df60e",
+    "sprint5_windows_ubuntu_cpu_ci_status": "passed_enforced",
+    "sprint5_windows_ubuntu_cpu_ci_run": 35445799752,
+    "delivered_sprint5_commit": "511e92141fe06f012746bfcadbf8f823d1c86875",
     "sprint5_windows_cpu_tests_passed": 1533,
     "sprint5_windows_cpu_tests_skipped": 1,
     "sprint5_windows_coverage_percent": 85.05,
@@ -115,8 +115,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 17841,
-      "sha256": "89383fe7cae67266928e221416ad584292ed43cacda52811dfe89ca17a0a756b"
+      "bytes": 17997,
+      "sha256": "8d01150fdc995e9ba83d01e041105e6ec1548663000959d634705e6a365c43c6"
     },
     {
       "path": "CLAUDE.md",
@@ -325,8 +325,8 @@
     },
     {
       "path": "docs/note/N013-github-actions-ubuntu-runner-pin.md",
-      "bytes": 2842,
-      "sha256": "c65108d2b8c32de08811bba8c7441198add08438aceb7b39aec76fd78e0ba05c"
+      "bytes": 3004,
+      "sha256": "802cc38169f4f27b6faf216013110086e4ed9151655dd4320a1a9fcb3b88f2a7"
     },
     {
       "path": "docs/note/NOTE_TEMPLATE.md",
@@ -335,8 +335,8 @@
     },
     {
       "path": "docs/note/README.md",
-      "bytes": 7881,
-      "sha256": "b915c954f614a04affc3303b79145c28ed5c1e8da26adf549e2417468c694212"
+      "bytes": 7894,
+      "sha256": "4e059aad67fdbdca6b272ba4b8a668ee8ca38b8a72e1337f7c0567ae7567e846"
     },
     {
       "path": "docs/qwen-vlm.md",
@@ -385,13 +385,13 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 11017,
-      "sha256": "b46f6b4327b1782696e2a6048cc21cd0e5289b41a9d710913e8a83417c24f13e"
+      "bytes": 11562,
+      "sha256": "4ed4895e98d925c0274782234b13a1bc8b4c8257774455cdb60aab87a48bf17b"
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 75875,
-      "sha256": "8f74a80fbd0287867c07e3b4de90b4b2435058ffe9c42f44e3c09d2dddf27c7b"
+      "bytes": 76146,
+      "sha256": "de0fdad8e1eef7a1c71f499bf9b6dd59faae98fb74e20d1a8265fd67b134d7b1"
     },
     {
       "path": "models/README.md",
@@ -935,8 +935,8 @@
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 23680,
-      "sha256": "6ceb5ba0fa1db33db6b21a0092c2a255beb9bfaa275790634cb7c92879b1045c"
+      "bytes": 23653,
+      "sha256": "ab212a1ac986171e6beb10da9ba54d3101579d41a328abd553f961d4070b54c4"
     },
     {
       "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
@@ -960,8 +960,8 @@
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 40826,
-      "sha256": "f026b1ed2d7602265f12bc284ee6b63937f78e658e01b32c5a56e08e32e373df"
+      "bytes": 40907,
+      "sha256": "33319b6f77b9a6c7aabff1923ee5fc9311673df70fbb8c79df4613fc9aa9de42"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -1025,8 +1025,8 @@
     },
     {
       "path": "tests/SPRINT5_TEST_REPORT.md",
-      "bytes": 9851,
-      "sha256": "0d58fcb681d0850eb682d7a5140068e141c88bf20906c1b24deadaca57ee9b37"
+      "bytes": 9948,
+      "sha256": "c5d54a0a3af2380770430a080300e4b8e09800d315647040d06ce517ac5a8854"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
