@@ -270,10 +270,13 @@ class FakeInteractions:
         *,
         failure: BaseException | None = None,
         delay: float = 0.0,
+        overlap_barrier_size: int = 0,
     ) -> None:
         self.response = response
         self.failure = failure
         self.delay = delay
+        self.overlap_barrier_size = overlap_barrier_size
+        self.overlap_barrier = asyncio.Event()
         self.calls: list[dict[str, Any]] = []
         self.active = 0
         self.peak_active = 0
@@ -283,6 +286,10 @@ class FakeInteractions:
         self.active += 1
         self.peak_active = max(self.peak_active, self.active)
         try:
+            if self.overlap_barrier_size:
+                if self.active >= self.overlap_barrier_size:
+                    self.overlap_barrier.set()
+                await asyncio.wait_for(self.overlap_barrier.wait(), timeout=1.0)
             if self.delay:
                 await asyncio.sleep(self.delay)
             if self.failure is not None:
@@ -604,7 +611,7 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
         request.model_copy(update={"request_id": f"concurrent-request-{index}"})
         for index in range(3)
     )
-    interactions_client = FakeInteractions(interaction(), delay=0.1)
+    interactions_client = FakeInteractions(interaction(), overlap_barrier_size=2)
     shared_ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get(), image_edit_limit=2)
     instance, factory, _, _ = adapter(interactions_client, ledger=shared_ledger)
 
