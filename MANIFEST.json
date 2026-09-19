@@ -12,8 +12,8 @@
   "model_inference_tested": true,
   "model_inference_scope": "bounded Qwen3.5-2B GGUF vision/audit/concurrency, SAM 3 segmentation/concurrency/lifecycle/parity, SDXL Inpainting technical/concurrency/lifecycle gates and private FLUX.2 Klein native-mask/concurrency gates on Windows/RTX 5070",
   "validation": {
-    "markdown_files": 74,
-    "local_links_checked": 271,
+    "markdown_files": 75,
+    "local_links_checked": 272,
     "json_files_parsed": 7,
     "json_examples_parsed": 0,
     "yaml_files_parsed": 10,
@@ -68,7 +68,7 @@
     "ubuntu_coverage_percent": 85.02,
     "managed_resource_envelope_cpu_status": "passed_live_hardware_not_run",
     "openai_protocol_contract_status": "passed_live_provider_not_run",
-    "sprint5_windows_ubuntu_cpu_ci_status": "passed_enforced",
+    "sprint5_windows_ubuntu_cpu_ci_status": "pending_s5_16_delivery",
     "sprint5_windows_ubuntu_cpu_ci_run": 35444662362,
     "delivered_sprint5_commit": "5209eca01cd37445749a5af9ead06272c53df60e",
     "sprint5_windows_cpu_tests_passed": 1533,
@@ -77,6 +77,7 @@
     "sprint5_ubuntu_cpu_tests_passed": 1529,
     "sprint5_ubuntu_cpu_tests_skipped": 5,
     "sprint5_ubuntu_coverage_percent": 85.02,
+    "linux_ci_runner": "ubuntu-24.04",
     "container_gpu_visibility_mapping_status": "unsupported_fail_closed"
   },
   "self_hash_policy": "MANIFEST.json excludes itself to avoid a recursive checksum.",
@@ -94,8 +95,8 @@
     },
     {
       "path": ".github/workflows/cpu-ci.yml",
-      "bytes": 4683,
-      "sha256": "c85a0dd26bd1874ca0b7c71deb72c5b552066f6d16814e21f51259588594138c"
+      "bytes": 4682,
+      "sha256": "19119b8723a5a4e750d1e4a32b08b006fbd874a1124ee730d8274990d66e7c66"
     },
     {
       "path": ".gitignore",
@@ -114,8 +115,8 @@
     },
     {
       "path": "CHANGELOG.md",
-      "bytes": 17660,
-      "sha256": "906320560f50a1dd17a416eec3c634512ca738fffddf45f3c86c5987cb99518c"
+      "bytes": 17841,
+      "sha256": "89383fe7cae67266928e221416ad584292ed43cacda52811dfe89ca17a0a756b"
     },
     {
       "path": "CLAUDE.md",
@@ -323,14 +324,19 @@
       "sha256": "ffd7d1aa02ddff00f793119fe78274496664a0fee79ea09b6a4969717a0a5afe"
     },
     {
+      "path": "docs/note/N013-github-actions-ubuntu-runner-pin.md",
+      "bytes": 2842,
+      "sha256": "c65108d2b8c32de08811bba8c7441198add08438aceb7b39aec76fd78e0ba05c"
+    },
+    {
       "path": "docs/note/NOTE_TEMPLATE.md",
       "bytes": 1646,
       "sha256": "45deb6e678f96401ad0d5c4d49fbf2efa12b55090686b7f86259aeaa42d79973"
     },
     {
       "path": "docs/note/README.md",
-      "bytes": 7479,
-      "sha256": "d2bc835cb2ee6184f8d658ecaae3f5726a501b6a45e279429fb7169805136756"
+      "bytes": 7881,
+      "sha256": "b915c954f614a04affc3303b79145c28ed5c1e8da26adf549e2417468c694212"
     },
     {
       "path": "docs/qwen-vlm.md",
@@ -379,13 +385,13 @@
     },
     {
       "path": "HANDOFF_STATUS.md",
-      "bytes": 11015,
-      "sha256": "fe6404aaac22be5a72ea8598da5d0bc89cba095c9dea2235c870f24ab7452b6a"
+      "bytes": 11017,
+      "sha256": "b46f6b4327b1782696e2a6048cc21cd0e5289b41a9d710913e8a83417c24f13e"
     },
     {
       "path": "implementation-notes.md",
-      "bytes": 75174,
-      "sha256": "2a57d8db877bcbc7bd2bbde4a366813f6e700500c59a23a25b768e9b9a9238dc"
+      "bytes": 75875,
+      "sha256": "8f74a80fbd0287867c07e3b4de90b4b2435058ffe9c42f44e3c09d2dddf27c7b"
     },
     {
       "path": "models/README.md",
@@ -924,13 +930,13 @@
     },
     {
       "path": "tasks/IMPLEMENTATION_PLAN.md",
-      "bytes": 107720,
-      "sha256": "6c91472278b713e8b91fb1941c08e229903da1b6613bef0fa7a791d511c2a525"
+      "bytes": 109774,
+      "sha256": "d74cd2cbb0f45fd2b1d8b73f9773c5e83b15bcd639557e8bc593074612220cf3"
     },
     {
       "path": "tasks/PROJECT_CONTEXT.md",
-      "bytes": 23553,
-      "sha256": "a2aecf5f1202d2f14ea1b3e7770c48cc435baca2d8f69d34788a02793eb79293"
+      "bytes": 23680,
+      "sha256": "6ceb5ba0fa1db33db6b21a0092c2a255beb9bfaa275790634cb7c92879b1045c"
     },
     {
       "path": "tasks/S5_13_RESOURCE_ENVELOPE_TASK.md",
@@ -954,8 +960,8 @@
     },
     {
       "path": "tasks/STATUS.md",
-      "bytes": 39720,
-      "sha256": "3f62736c4eea69028212bf0fcba7eb413e7f0ad2ee2b10578e6038a818b2317b"
+      "bytes": 40826,
+      "sha256": "f026b1ed2d7602265f12bc284ee6b63937f78e658e01b32c5a56e08e32e373df"
     },
     {
       "path": "tasks/USER_RULES_TRACEABILITY.md",
@@ -1019,8 +1025,8 @@
     },
     {
       "path": "tests/SPRINT5_TEST_REPORT.md",
-      "bytes": 9415,
-      "sha256": "6d5aa7299ba55ec5af4948ad34b397981e349132c90b284d9e4ef0bf3be93503"
+      "bytes": 9851,
+      "sha256": "0d58fcb681d0850eb682d7a5140068e141c88bf20906c1b24deadaca57ee9b37"
     },
     {
       "path": "tests/TEST_REPORT_TEMPLATE.md",
@@ -1259,8 +1265,8 @@
     },
     {
       "path": "tests/unit/test_qwen_requirement_provider.py",
-      "bytes": 15565,
-      "sha256": "059329fe4ad72329c70a20156f05dbfe4aa70b3344270931fc843b635c74db98"
+      "bytes": 15563,
+      "sha256": "55ad5de10a602440ddd408661138d5cbd38ced198656150003d35fa85952943c"
     },
     {
       "path": "tests/unit/test_qwen_service.py",

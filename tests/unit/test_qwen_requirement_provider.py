@@ -460,12 +460,12 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         descriptor=_descriptor(),
         client_context=clients.lease,
         request_timeout_seconds=1.0,
-        cleanup_reserve_seconds=0.05,
+        cleanup_reserve_seconds=0.25,
     )
     service = RequirementPlannerService(
         qwen=provider,
-        timeout_seconds=0.12,
-        cleanup_timeout_seconds=0.05,
+        timeout_seconds=0.6,
+        cleanup_timeout_seconds=0.25,
     )
     started = time.monotonic()
 
@@ -473,6 +473,6 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
     elapsed = time.monotonic() - started
 
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
-    assert elapsed < 0.12
+    assert elapsed < 0.6
     assert released.is_set()
     assert transports and transports[0].closed

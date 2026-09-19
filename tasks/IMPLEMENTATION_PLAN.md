@@ -654,6 +654,16 @@ Configuration impact for the active repairs:
 - **What the next agent must do:** Complete the reviewed end-to-end quality gate and remaining release checks without promoting the private FLUX adapter while its license gate is unresolved.
 - **What must not be repeated:** Do not inspect secrets, redownload Qwen/SAM/SDXL, install/download FLUX early, use unpinned/global Hugging Face downloads, treat WeeLLM's README benchmark as local evidence, silently drop mask/strength, fall back to SDXL without explicit configuration, use Luna as a production service or claim flow completion from safe stopping alone.
 
+### S5-16: deterministic managed-deadline regression
+
+- **Purpose:** Remove a Windows CI-only race from the managed Qwen deadline regression without weakening the production deadline, cleanup ownership or teardown assertions.
+- **Inspected surface:** `tests/unit/test_qwen_requirement_provider.py`, `qwen_requirement_provider.py`, `qwen_client.py`, planner deadline propagation and Actions runs `35444662362`/`35444996563`.
+- **Configuration impact:** Application runtime: none. The task changes only test-owned timing values and the CI runner label in `.github/workflows/cpu-ci.yml`; `ubuntu-latest` becomes the explicit supported `ubuntu-24.04` image. No model, provider, path, device, resource, concurrency, quality, timeout or lifecycle setting in runtime schema or profiles changes.
+- **Implementation:** Preserve the same start/request/client-close/supervisor-release path, but give the test's cleanup phase enough scheduler margin above the fake pool's declared stop reserve. Keep a finite outer bound and retain assertions that the result safely needs review, the transport closes and the managed lease releases. Pin the Linux matrix entry to `ubuntu-24.04` so GitHub cannot migrate this release gate to Ubuntu 26.04 implicitly.
+- **Acceptance:** The focused regression passes at least 20 consecutive Windows runs; workflow parsing/rule checks and the full local suite pass; enforced `windows-latest` plus `ubuntu-24.04` CI passes without the Ubuntu migration annotation; no production default or runtime source changes.
+- **Configuration audit:** Changed numeric values are test-only scheduler margins in one regression. The Linux runner label is a CI-bound explicit platform selector documented in N013 and tested by the next Actions matrix. Runtime configuration paths and application profiles are not applicable. Any runtime diff reopens the full configuration-audit gate.
+- **Risks:** Hosted-runner scheduling is nondeterministic. A pass proves the bounded harness is stable in the observed matrix, not a real Qwen latency or shutdown SLA.
+
 ## M0: Understand, inspect and prepare
 
 Break down requirements, identify ambiguities, and ask before dependent work. Inspect the actual codebase, upstream interfaces, existing tests and dependency conventions. Identify the CPU-only agent environment separately from the 8GB user GPU and H200 server.
