@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_editor_smoke import _runtime, _successful_run
+from test_editor_smoke import _resource_probe, _runtime, _successful_run
 
 import image_correction.editor_concurrency_smoke as concurrency_smoke
 import image_correction.editor_smoke as base_smoke
@@ -33,6 +33,37 @@ from image_correction.editor_contracts import (
 from image_correction.editor_service import EditorBatchObservation, EditorBatchObserver
 from image_correction.editor_smoke import GpuBoardSample, load_sdxl_editor_capabilities
 from image_correction.local_editor import LocalEditorError
+from image_correction.resource_envelope import ResourceInventory
+
+
+def test_default_service_factory_forwards_the_resource_probe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sentinel = object()
+    observed: dict[str, object] = {}
+
+    def probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
+        raise AssertionError("the forwarding test must not execute the probe")
+
+    def factory(*args: object, **kwargs: object) -> object:
+        observed["args"] = args
+        observed["kwargs"] = kwargs
+        return sentinel
+
+    monkeypatch.setattr(
+        concurrency_smoke,
+        "editor_service_for_concurrency_qualification_from_settings",
+        factory,
+    )
+    result = concurrency_smoke._default_service_factory(
+        object(),
+        object(),  # type: ignore[arg-type]
+        lambda _observation: None,
+        resource_inventory_probe=probe,
+    )
+
+    assert result is sentinel
+    assert observed["kwargs"]["resource_inventory_probe"] is probe  # type: ignore[index]
 
 
 def _candidate(request: EditRequest) -> EditorResult:
@@ -211,6 +242,7 @@ def _run_fake_gate(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
         service_factory=factory,
         runtime_identity_provider=lambda _backend: identity,
         board_sampler=lambda _backend: _gpu_sample(),
+        resource_inventory_probe=_resource_probe,
     )
     assert result.passed and result.concurrent_overlap_observed and result.service_stopped
     return resolved, base_output, output
@@ -307,4 +339,5 @@ def test_service_gate_refuses_to_overwrite_existing_output(
             service_factory=lambda *_args: pytest.fail("service must not start"),
             runtime_identity_provider=lambda _backend: _runtime(),
             board_sampler=lambda _backend: _gpu_sample(),
+            resource_inventory_probe=_resource_probe,
         )

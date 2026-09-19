@@ -12,7 +12,7 @@ import pytest
 from PIL import Image
 
 import image_correction.editor_smoke as smoke_module
-from image_correction.config import LocalEditorSettings
+from image_correction.config import load_runtime_settings
 from image_correction.editor_contracts import ConcurrencyMode, MaskTransport
 from image_correction.editor_smoke import (
     EditorLiveSmokeError,
@@ -32,6 +32,15 @@ from image_correction.local_editor import (
     SdxlRawInferenceItem,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+
+
+def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
+    gib = 1 << 30
+    return ResourceInventory(
+        HostMemory(32 * gib, 24 * gib),
+        (DeviceMemory(0, 8 * gib, 8 * gib),),
+    )
 
 
 def _png(path: Path, *, size: tuple[int, int] = (64, 80), color: tuple[int, int, int]) -> None:
@@ -43,7 +52,9 @@ def _resolved(project_tmp: Path) -> tuple[object, Path]:
     snapshot = project_tmp / "models" / "editors" / "snapshot"
     runs.mkdir(parents=True)
     snapshot.mkdir(parents=True)
-    local = LocalEditorSettings()
+    repository_root = Path(__file__).resolve().parents[2]
+    local = load_runtime_settings("configs/dev.yaml", repository_root).settings.editor.local
+    assert local is not None
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(project_tmp),
         settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
@@ -223,6 +234,7 @@ def _successful_run(
         source,
         project_tmp / "runs" / output_name,
         runner_factory=FakeRunner,
+        resource_inventory_probe=_resource_probe,
     )
     assert result.passed and result.case_count == 5
     return resolved, project_tmp / "runs" / output_name, _runtime()
@@ -288,10 +300,13 @@ def test_missing_report_never_mints_capabilities(
         )
 
 
-def test_immutable_v4_base_implementation_remains_bound_to_the_unchanged_core() -> None:
-    assert smoke_module._base_implementation_is_current(
-        "bbba7a759776c964553401381c7c76848a3dffd1edbbd28b7f7c941667791265"
-    )
+def test_changed_editor_core_invalidates_the_immutable_v4_base_evidence() -> None:
+    old_report = "bbba7a759776c964553401381c7c76848a3dffd1edbbd28b7f7c941667791265"
+    current = smoke_module._implementation_sha256()
+
+    assert current != old_report
+    assert not smoke_module._base_implementation_is_current(old_report)
+    assert smoke_module._base_implementation_is_current(current)
     assert not smoke_module._base_implementation_is_current("f" * 64)
 
 
@@ -375,7 +390,13 @@ def test_failure_timeout_and_cancel_close_runner_without_capability(
     output = project_tmp / "runs" / "failed"
 
     with pytest.raises((EditorLiveSmokeError, KeyboardInterrupt)):
-        run_sdxl_editor_live_smoke(resolved, source, output, runner_factory=FakeRunner)
+        run_sdxl_editor_live_smoke(
+            resolved,
+            source,
+            output,
+            runner_factory=FakeRunner,
+            resource_inventory_probe=_resource_probe,
+        )
 
     assert FakeRunner.instances[0].closed and not minted
     failure_report = json.loads((output / "sdxl-editor-qualification-failure.json").read_bytes())
@@ -394,7 +415,13 @@ def test_resource_non_return_rejects_success_report(
     output = project_tmp / "runs" / "resource-failure"
 
     with pytest.raises(EditorLiveSmokeError):
-        run_sdxl_editor_live_smoke(resolved, source, output, runner_factory=FakeRunner)
+        run_sdxl_editor_live_smoke(
+            resolved,
+            source,
+            output,
+            runner_factory=FakeRunner,
+            resource_inventory_probe=_resource_probe,
+        )
     assert FakeRunner.instances[0].closed
     assert not (output / "sdxl-editor-qualification.json").exists()
 

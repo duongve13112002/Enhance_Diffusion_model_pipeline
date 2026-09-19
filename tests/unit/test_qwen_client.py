@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
-from contextlib import contextmanager
+import time
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
-from typing import Any
+from threading import Event
+from typing import Any, cast
 
 import openai
 import pytest
@@ -13,12 +16,17 @@ from pydantic import BaseModel, ConfigDict
 import image_correction.qwen_client as client_module
 from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import (
+    AsyncManagedQwenClientPool,
+    AsyncQwenClient,
+    InlineImageAttachment,
     LocalImageAttachment,
     ManagedQwenClientPool,
     ProjectSecretCredentialProvider,
     QwenClient,
     QwenClientConfig,
     QwenClientError,
+    async_managed_qwen_client_pool_from_settings,
+    async_qwen_client_from_settings,
     parse_single_json_object,
     qwen_client_config_from_settings,
     qwen_client_from_settings,
@@ -45,6 +53,20 @@ class FakeTransport:
         return self.responses.pop(0)
 
     def close(self) -> None:
+        self.closed = True
+
+
+class AsyncFakeTransport:
+    def __init__(self, responses: list[Any] | None = None) -> None:
+        self.responses = list(responses or [])
+        self.calls: list[dict[str, Any]] = []
+        self.closed = False
+
+    async def create_completion(self, **kwargs: Any) -> Any:
+        self.calls.append(kwargs)
+        return self.responses.pop(0)
+
+    async def close(self) -> None:
         self.closed = True
 
 
@@ -128,6 +150,8 @@ def test_production_remote_endpoint_requires_opaque_credential_provider(
     )
     with pytest.raises(ValueError, match="credential provider"):
         QwenClient(project_root=root, config=config)
+    with pytest.raises(ValueError, match="credential provider"):
+        AsyncQwenClient(project_root=root, config=config)
 
     client = QwenClient(
         project_root=root,
@@ -246,6 +270,72 @@ def test_official_transport_sends_json_schema_and_closes(
     assert response["model"] == "qwen-local"
     assert calls[0]["response_format"]["type"] == "json_schema"
     assert calls[1]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.asyncio
+async def test_official_async_transport_uses_lazy_credential_and_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    calls: list[dict[str, Any]] = []
+    credential_reads = 0
+    instances: list[Any] = []
+
+    class Completions:
+        def __init__(self, client: Any) -> None:
+            self._client = client
+
+        async def create(self, **kwargs: Any) -> dict[str, Any]:
+            calls.append(kwargs)
+            assert await self._client.arguments["api_key"]() == "opaque-test-key"
+            return _response('{"ok":true}', model="qwen-local")
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            self.arguments = kwargs
+            self.chat = SimpleNamespace(completions=Completions(self))
+            self.closed = False
+            instances.append(self)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    def credential() -> str:
+        nonlocal credential_reads
+        credential_reads += 1
+        return "opaque-test-key"
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
+    monkeypatch.setattr(
+        openai,
+        "DefaultAsyncHttpxClient",
+        lambda **kwargs: SimpleNamespace(arguments=kwargs),
+    )
+    transport = client_module._OfficialAsyncOpenAITransport(
+        QwenClientConfig(
+            base_url="https://qwen.internal.example:8443/v1",
+            expected_model="qwen-local",
+            allow_remote_endpoint=True,
+        ),
+        credential,
+    )
+
+    assert credential_reads == 0
+    response = await transport.create_completion(
+        messages=(),
+        model="qwen-local",
+        timeout_seconds=0.25,
+        max_output_tokens=10,
+        response_schema={"type": "object"},
+    )
+    await transport.close()
+
+    assert response["model"] == "qwen-local"
+    assert credential_reads == 1
+    assert calls[0]["timeout"] == 0.25
+    assert instances[0].arguments["max_retries"] == 0
+    assert instances[0].closed
 
 
 def test_project_secret_credential_provider_has_redacted_representation(project_tmp) -> None:
@@ -595,3 +685,369 @@ def test_transport_errors_are_redacted_and_client_closes(project_root, project_t
     assert private_detail not in str(captured.value)
     client.close()
     assert transport.closed is True
+
+
+@pytest.mark.asyncio
+async def test_async_qwen_client_forwards_remaining_timeout_and_closes(
+    project_tmp: Path,
+) -> None:
+    root = project_tmp / "async-client"
+    root.mkdir(exist_ok=True)
+    transport = AsyncFakeTransport([_response('{"ok":true}', model="qwen-local")])
+    image = InlineImageAttachment(
+        label="SOURCE",
+        image_id="source-1",
+        sha256=hashlib.sha256(PNG).hexdigest(),
+        media_type="image/png",
+        width=1,
+        height=1,
+        data=PNG,
+    )
+    async with AsyncQwenClient(
+        project_root=root,
+        config=QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            timeout_seconds=5.0,
+        ),
+        transport=transport,
+    ) as client:
+        response = await client.request_inline_completion(
+            system_text="Return JSON.",
+            user_text="Inspect SOURCE.",
+            images=(image,),
+            owner_run_id="async-run",
+            stage="requirement_normal",
+            response_schema={"type": "object"},
+            timeout_seconds=0.25,
+        )
+
+    assert response.content == '{"ok":true}'
+    assert transport.calls[0]["timeout_seconds"] == 0.25
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_async_qwen_client_cancellation_closes_transport(project_tmp: Path) -> None:
+    root = project_tmp / "async-cancel"
+    root.mkdir(exist_ok=True)
+    entered = asyncio.Event()
+
+    class BlockingTransport(AsyncFakeTransport):
+        async def create_completion(self, **kwargs: Any) -> Any:
+            self.calls.append(kwargs)
+            entered.set()
+            await asyncio.Event().wait()
+            raise AssertionError("cancelled HTTP request must not complete")
+
+    transport = BlockingTransport()
+    image = InlineImageAttachment(
+        label="SOURCE",
+        image_id="source-1",
+        sha256=hashlib.sha256(PNG).hexdigest(),
+        media_type="image/png",
+        width=1,
+        height=1,
+        data=PNG,
+    )
+
+    async def run() -> None:
+        async with AsyncQwenClient(
+            project_root=root,
+            config=QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1",
+                expected_model="qwen-local",
+            ),
+            transport=transport,
+        ) as client:
+            await client.request_inline_completion(
+                system_text="Return JSON.",
+                user_text="Inspect SOURCE.",
+                images=(image,),
+                owner_run_id="cancel-run",
+                stage="requirement_normal",
+                response_schema={"type": "object"},
+                timeout_seconds=1.0,
+            )
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=0.1)
+
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("transport_error", "expected_code"),
+    [
+        (TimeoutError("private timeout"), "deadline_exceeded"),
+        (RuntimeError("private endpoint detail"), "service_unavailable"),
+    ],
+)
+async def test_async_qwen_client_maps_transport_errors_without_private_details(
+    project_tmp: Path,
+    transport_error: Exception,
+    expected_code: str,
+) -> None:
+    root = project_tmp / f"async-error-{expected_code}"
+    root.mkdir(exist_ok=True)
+
+    class FailingTransport(AsyncFakeTransport):
+        async def create_completion(self, **kwargs: Any) -> Any:
+            self.calls.append(kwargs)
+            raise transport_error
+
+    transport = FailingTransport()
+    client = AsyncQwenClient(
+        project_root=root,
+        config=QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+        ),
+        transport=transport,
+    )
+    image = InlineImageAttachment(
+        label="SOURCE",
+        image_id="source-1",
+        sha256=hashlib.sha256(PNG).hexdigest(),
+        media_type="image/png",
+        width=1,
+        height=1,
+        data=PNG,
+    )
+
+    with pytest.raises(QwenClientError) as caught:
+        await client.request_inline_completion(
+            system_text="Return JSON.",
+            user_text="Inspect SOURCE.",
+            images=(image,),
+            owner_run_id="error-run",
+            stage="requirement_normal",
+            response_schema={"type": "object"},
+            timeout_seconds=1.0,
+        )
+    await client.close()
+
+    assert caught.value.code == expected_code
+    assert str(transport_error) not in str(caught.value)
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_async_managed_pool_reserves_cleanup_and_releases_lease(
+    project_root: Path,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    entered_deadlines: list[float] = []
+    released = Event()
+    transport = AsyncFakeTransport()
+
+    class Supervisor:
+        base_url = "http://127.0.0.1:8083/v1"
+
+    class Pool:
+        maximum_stop_seconds = 0.05
+
+        @contextmanager
+        def lease(
+            self,
+            *,
+            deadline: float,
+            shutdown_deadline: float,
+            cancel_event: Event,
+        ):
+            assert not cancel_event.is_set()
+            assert deadline < shutdown_deadline
+            entered_deadlines.append(deadline)
+            try:
+                yield Supervisor()
+            finally:
+                released.set()
+
+    @asynccontextmanager
+    async def build(config: QwenClientConfig):
+        async with AsyncQwenClient(
+            project_root=project_root,
+            config=config,
+            transport=transport,
+        ) as client:
+            yield client
+
+    clients = AsyncManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+        client_context_builder=build,
+    )
+    deadline = asyncio.get_running_loop().time() + 1.0
+    work_deadline = deadline - 0.1
+
+    async with clients.lease(deadline, work_deadline):
+        pass
+
+    assert entered_deadlines[0] == pytest.approx(work_deadline)
+    assert released.is_set()
+    assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_async_managed_pool_cancels_startup_and_waits_for_cleanup(
+    project_root: Path,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    entered = Event()
+    cleaned = Event()
+
+    class Pool:
+        maximum_stop_seconds = 0.05
+
+        @contextmanager
+        def lease(
+            self,
+            *,
+            deadline: float,
+            shutdown_deadline: float,
+            cancel_event: Event,
+        ):
+            assert deadline < shutdown_deadline
+            entered.set()
+            while not cancel_event.is_set() and time.monotonic() < deadline:
+                time.sleep(0.001)
+            cleaned.set()
+            raise RuntimeError("startup cancelled")
+            yield  # pragma: no cover
+
+    clients = AsyncManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+    )
+
+    async def acquire() -> None:
+        deadline = asyncio.get_running_loop().time() + 1.0
+        async with clients.lease(deadline, deadline - 0.1):
+            raise AssertionError("cancelled startup must not yield a client")
+
+    task = asyncio.create_task(acquire())
+    assert await asyncio.to_thread(entered.wait, 1.0)
+    started = time.monotonic()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=0.1)
+
+    assert cleaned.is_set()
+    assert time.monotonic() - started < 0.1
+
+
+@pytest.mark.asyncio
+async def test_async_managed_pool_bounds_client_close_before_lease_release(
+    project_root: Path,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    client_close_cancelled = asyncio.Event()
+    lease_released = Event()
+
+    class Supervisor:
+        base_url = "http://127.0.0.1:8083/v1"
+
+    class Pool:
+        maximum_stop_seconds = 0.03
+
+        @contextmanager
+        def lease(self, **_kwargs: Any):
+            try:
+                yield Supervisor()
+            finally:
+                lease_released.set()
+
+    @asynccontextmanager
+    async def build(_config: QwenClientConfig):
+        try:
+            yield cast(AsyncQwenClient, object())
+        finally:
+            try:
+                await asyncio.Event().wait()
+            finally:
+                client_close_cancelled.set()
+
+    clients = AsyncManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+        client_context_builder=build,
+    )
+    started = asyncio.get_running_loop().time()
+
+    with pytest.raises(QwenClientError) as caught:
+        async with clients.lease(started + 0.08, started + 0.03):
+            pass
+
+    assert caught.value.code == "deadline_exceeded"
+    assert asyncio.get_running_loop().time() - started < 0.08
+    assert client_close_cancelled.is_set()
+    assert lease_released.is_set()
+
+
+@pytest.mark.asyncio
+async def test_async_managed_pool_rejects_invalid_deadline_contracts_before_lease(
+    project_root: Path,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+
+    class Pool:
+        maximum_stop_seconds = 0.05
+
+        @contextmanager
+        def lease(self, **_kwargs: Any):
+            raise AssertionError("invalid deadline must fail before pool lease")
+            yield  # pragma: no cover
+
+    clients = AsyncManagedQwenClientPool(resolved, pool=Pool())  # type: ignore[arg-type]
+    now = asyncio.get_running_loop().time()
+    cases = (
+        (True, now + 0.2, "finite"),
+        (float("inf"), now + 0.2, "finite"),
+        (now + 0.2, now + 0.2, "precede"),
+        (now + 0.2, now + 0.16, "process-stop"),
+        (now + 0.2, now - 0.1, "No planner deadline"),
+    )
+
+    for deadline, work_deadline, message in cases:
+        with pytest.raises((ValueError, QwenClientError), match=message):
+            async with clients.lease(deadline, work_deadline):
+                raise AssertionError("invalid deadline must not yield")
+
+
+@pytest.mark.asyncio
+async def test_async_settings_factories_keep_credentials_lazy_and_build_managed_pool(
+    project_root: Path,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    external = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
+    client = async_qwen_client_from_settings(external)
+    try:
+        assert isinstance(client, AsyncQwenClient)
+    finally:
+        await client.close()
+
+    managed = load_runtime_settings("configs/dev.yaml", project_root)
+
+    class Pool:
+        maximum_stop_seconds = 0.05
+
+    pool = Pool()
+    clients = async_managed_qwen_client_pool_from_settings(
+        managed,
+        pool=pool,  # type: ignore[arg-type]
+    )
+
+    assert clients.cleanup_reserve_seconds == 0.05

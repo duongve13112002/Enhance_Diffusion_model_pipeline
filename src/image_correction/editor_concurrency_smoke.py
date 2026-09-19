@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 from .concurrency import ConcurrencySnapshot, ServiceDeadlineError
+from .config import SDXL_INPAINT_MODEL_SNAPSHOT_PATH
 from .contracts import ImageSize
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
 from .editor_contracts import (
@@ -44,6 +45,7 @@ from .editor_service import (
     EditorBatchObservation,
     EditorBatchObserver,
     EditorManagedService,
+    editor_resource_envelope_from_settings,
     editor_service_config_from_settings,
     editor_service_for_concurrency_qualification_from_settings,
 )
@@ -66,6 +68,7 @@ from .editor_smoke import (
 from .image_headers import validate_encoded_image_header
 from .local_editor import SDXL_BACKEND_ID, LocalEditorError, SdxlBackendConfig
 from .paths import ProjectPathError, resolve_project_path
+from .resource_envelope import ResourceInventoryProbe
 
 if TYPE_CHECKING:
     from .cli import EditorLiveSmokeResult
@@ -284,11 +287,14 @@ def _default_service_factory(
     resolved: object,
     capabilities: EditorCapabilities,
     observer: EditorBatchObserver,
+    *,
+    resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
     return editor_service_for_concurrency_qualification_from_settings(
         resolved,
         base_capabilities=capabilities,
         batch_observer=observer,
+        resource_inventory_probe=resource_inventory_probe,
     )
 
 
@@ -297,11 +303,12 @@ def run_sdxl_editor_service_concurrency_smoke(
     base_report_path: str | Path,
     output_directory: str | Path,
     *,
-    service_factory: ServiceFactory = _default_service_factory,
+    service_factory: ServiceFactory | None = None,
     runtime_identity_provider: Callable[
         [SdxlBackendConfig], SdxlRuntimeIdentity
     ] = _runtime_identity,
     board_sampler: BoardSampler = _gpu_board_samples,
+    resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorLiveSmokeResult:
     """Submit independent requests through the real managed service and retain evidence."""
 
@@ -315,6 +322,10 @@ def run_sdxl_editor_service_concurrency_smoke(
         raise EditorServiceConcurrencyError(
             "service qualification requires CUDA batch capacity two"
         )
+    editor_resource_envelope_from_settings(
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+    )
     try:
         base_path = resolve_project_path(
             paths.root, base_report_path, approved_directories={"runs"}, require_exists=True
@@ -344,7 +355,19 @@ def run_sdxl_editor_service_concurrency_smoke(
     base_raw = _read_bounded(base_path)
     base_report = _validate_json(base_raw, SdxlQualificationReport)
     base_sha256 = _sha256(base_raw)
-    snapshot_path = verify_sdxl_inpaint_snapshot(paths)
+    configured_snapshot = getattr(local, "model_snapshot_path", None)
+    if getattr(local, "backend", None) != "sdxl_inpainting" or configured_snapshot in (
+        None,
+        SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+    ):
+        snapshot_path = verify_sdxl_inpaint_snapshot(paths)
+    else:
+        if not isinstance(configured_snapshot, (str, Path)):
+            raise EditorServiceConcurrencyError("SDXL snapshot path is invalid")
+        snapshot_path = verify_sdxl_inpaint_snapshot(
+            paths,
+            snapshot_path=configured_snapshot,
+        )
     backend = _backend_config(paths.root, snapshot_path, local)
     source_path = resolve_project_path(
         paths.root,
@@ -425,7 +448,16 @@ def run_sdxl_editor_service_concurrency_smoke(
     scheduler_after: ConcurrencySnapshot | None = None
     after: tuple[GpuBoardSample, ...] = baseline
     try:
-        service = service_factory(resolved, base_capabilities, observe)
+        service = (
+            _default_service_factory(
+                resolved,
+                base_capabilities,
+                observe,
+                resource_inventory_probe=resource_inventory_probe,
+            )
+            if service_factory is None
+            else service_factory(resolved, base_capabilities, observe)
+        )
         initial = service.snapshot()
         if any(
             (
@@ -896,6 +928,8 @@ def _service_implementation_sha256() -> str:
 
 def _service_config_sha256(resolved: object) -> str:
     local = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if local is None:
+        raise EditorServiceConcurrencyError("local editor is not configured")
     payload = {
         "service": asdict(editor_service_config_from_settings(resolved)),
         "gpu_ids": local.gpu_ids,

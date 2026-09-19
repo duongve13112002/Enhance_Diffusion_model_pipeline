@@ -1,0 +1,6 @@
+# Private Sprint 5 qualification only. WeeLLM's repository metadata says MIT,
+# but the pinned revision has no license text; do not use this profile for a
+# release build or redistribute its source until that ambiguity is resolved.
+-r requirements-editor.txt
+gguf==0.19.0
+weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@0a60b4d1335d4d79f11bc56d6c17d36be068dc5a

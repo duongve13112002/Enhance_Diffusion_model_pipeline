@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-13. Owner: project PM. Project state: `PLANNING` Sprint 5.
+Updated: 2026-09-19. Owner: project PM. Project state: `TESTING` Sprint 5.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -21,7 +21,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - VLM, SAM, embedding and editor are separate provider-neutral service boundaries. Each may be project-managed or an explicitly configured compatible external deployment.
 - Every client-side and project-managed environment, model, cache, temporary tree, wheel/build artifact and output remains under the project root. External infrastructure stays externally owned and is accessed only through the versioned protocol.
 - Sprint 4 local editor decision: SDXL Inpainting 0.1 is the initial backend, delivered as a concurrent provider-neutral managed/external service. Orchestration must allow future Qwen Image Edit and FLUX.2 adapters without contract changes.
-- Sprint 4 implementation is explicitly authorized. Later sprint implementation still requires an explicit user command.
+- Sprint 4 and the approved Sprint 5 plan are explicitly authorized. A later sprint still requires an explicit user command.
 - The PM handles simple, bounded, low-risk work directly. Agent delegation is used only when specialization, independent QA or meaningful parallel execution justifies its context and usage cost.
 - Sprint 1, Foundation and Contracts, is implemented and CPU-tested.
 - Hugging Face and Gemini credentials use separate ignored files under `.secrets/`; agents never inspect their contents. Only the authorized Python bootstrap loads the Hugging Face token while acquiring a gated snapshot, and only the Gemini adapter loads the Gemini key for an approved cloud call.
@@ -30,7 +30,12 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - For Sprint 5, the user approved five logical Gemini image-edit calls, retained Qwen3.5-2B as the main VLM and permitted at most three sparse `gemini-3.1-flash-lite` fallback-planner calls through the same Gemini credential and crash-safe provider ledger.
 - GPT-5.6 Luna may simulate VLM behavior only for answer-key-blind development/evaluation replay after the bounded Qwen sequence. It is not a production backend or project service.
 - The user selected the storage-first FLUX Q4_K_M plus Qwen3-4B Q5_K_M profile and requires FLUX.2 Klein native-mask as the Sprint 5 primary local editor direction. SDXL remains an optional explicit editor-service backend, never a silent fallback.
+- The user requires self-hosted editor loading to accept complete Diffusers snapshots or explicit Hugging Face/ComfyUI-style safetensors/GGUF components. The registry/preflight design must cover supported FLUX.2 and Qwen Image family adapters, with family, variant, task and format validated independently.
+- Every self-hosted service uses a configurable project-local model path first, verifies exact pinned identity there, and downloads into that destination only under explicit setup policy. Invalid local content or failed acquisition produces a setup error without substitution. External services use endpoints/protocols and never assume shared paths.
 - Project-owned models, workers, servers and CPU/RAM/VRAM allocations must unload or stop when no task is runnable or in flight. Warm residency is disabled unless the user explicitly approves a bounded profile.
+- Runtime tasks are blocked from release without a `Configuration impact` brief and `Configuration audit` handoff. Every changed operational value must be present in validated schema, an explicit example/profile and a non-default override or failure test; retained literals require an allowed classification.
+- Managed editor resource-envelope profile defaults are approved at 1 GiB physical VRAM, 4 GiB physical RAM and an 85% detected-capacity ceiling, all configurable. Host capacity or a requested budget below its configured minimum fails before model load; only an above-ceiling request may clamp downward with structured evidence.
+- External OpenAI-compatible services use task-specific protocols: Chat Completions for VLM, Embeddings for embedding models and Images Edit for diffusion editing. External endpoints own their model/resource lifecycle and must prove requested capabilities rather than relying on a successful response alone.
 
 ## Completed work
 
@@ -51,10 +56,12 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 ## Current work state
 
-- Sprint 5 is fully planned but not authorized for implementation. Its scope is Gemini error/retry recovery, durable paid-call accounting, a provider-neutral Qwen-first trusted requirement-ledger service with sparse Flash-Lite fallback, Qwen observation binding, a GGUF WeeLLM/FLUX.2 native-mask primary backend, optional configured SDXL and representative real end-to-end edit evidence.
+- Sprint 5 core implementation is in `TESTING`. The FLUX backend defect is corrected; private native-mask/microbatch and independent service-request evidence pass; multi-format package preflight and the configuration audit are complete. The reviewed real end-to-end acceptance criterion remains active.
+- Independent review closed the S5-11 semantic-atomization, S5-12 Qwen deadline/cancellation, S5-13 resource-envelope and S5-14 external-protocol findings. Systematic S5-15 adversarial QA found no remaining P0-P2 runtime defect in the reviewed CPU surface.
 - Exact Google GenAI 2.23.0 inspection found that the Interactions NextGen `APIError` is not the public `google.genai.errors.APIError` caught by the adapter. The historical status was lost to the generic handler. The installed retry bridge also maps `attempts=1` to one retry, so prior zero-retry evidence is insufficient. No cloud request or secret inspection occurred during this diagnosis.
-- Google documentation confirms `gemini-3.1-flash-lite` is a multimodal-input, text-output model with structured output support. The planned production fallback is Qwen normal, at most one Qwen repair/re-evaluation, then one admitted Flash-Lite call; failure returns review rather than chaining providers.
-- WeeLLM source at revision `0a60b4d1335d4d79f11bc56d6c17d36be068dc5a` contains real FLUX.2/Qwen3 layer streaming. Its README resource figures are not reproduced evidence, its normal FLUX.2 path lacks native mask/strength and silently filters unsupported kwargs, and it supplies no production service, concurrency, multi-GPU or deterministic cleanup implementation.
+- The trusted ledger/Qwen-first planner/Flash-Lite fallback/reconciliation/pre-editor gate are implemented. One crash-safe SQLite ledger enforces distinct five-image-edit and three-planner ceilings.
+- Qwen, SAM, SDXL and FLUX now accept configurable destinations below the project root, verify or adopt exact local allowlists first and acquire only under explicit setup policy. External profiles remain endpoint-only.
+- The pinned FLUX artifacts and private WeeLLM dependencies are project-local and offline-verified. Native-mask/backend microbatch and independent service-request live evidence pass privately; normal service capability remains disabled by missing upstream license text and unresolved preservation quality.
 - Sprint 1, Sprint 2 and Sprint 3 are delivered. Sprint 3 contracts, masks/edit support, provider-neutral managed/external SAM service, bounded upload admission/deadlines, bounded whole-query responses, lazy shared ingress validation, ASGI interoperability, Qwen concurrency, transient compute-process isolation, Windows live gates and Windows/Ubuntu CI pass.
 - Sprint 4 dual-editor, verification and executable correction code is implemented and independently reviewed. Exact editor dependencies resolve in the shared `.venv`; the 18-file, 6,941,218,469-byte SDXL snapshot is verified under `models/editors/`.
 - The user expanded Sprint 4 to detailed C01-C14 full-flow evaluation and authorized one GPT-5.6 Luna Codex subagent to simulate VLM audit/verification when Qwen is ineffective. Luna artifacts are non-production reviewed/replay evidence, not a deployed service.
@@ -62,8 +69,11 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - Every self-hosted GPU service must scale from one to multiple configured GPUs. Independent requests use a dynamic per-device worker pool plus compatible micro-batching; coupled edits stay intact, oversized models require real supported sharding/offload, and all device workers unload on queue drain. Current single-GPU evidence never certifies the future multi-GPU deployment.
 - Windows SDXL qualification and service-concurrency reports pass exact runtime, native-mask/source-canvas behavior, a two-request service micro-batch and transient child/GPU teardown. Visible face changes prevent a naturalness or pixel-exact claim.
 - Qwen-first C01-C14 produced no full semantic-ledger pass. Luna v3/v4 each validated structurally, but only safe-stop C08 and C09 plans passed PM review; no edit plan was frozen. Production composition returned no-op/review without an editor call.
-- The minimum two-logical-call Gemini A/B attempt overlapped at the provider and closed both clients, but both calls returned generic failures with no candidate. No further application call occurred; provider status and SDK-internal retry attempts were not observed correctly, so the run does not mint a capability.
+- Sprint 5 Gemini diagnostic plus concurrent A/B produced three real candidates with one transport attempt each and closed clients. Geometry changed and tiny badge text was imperfect, so the evidence is useful but does not qualify same-size, text fidelity or `pixel_exact`. Two image calls remain.
+- A live structured-ledger Qwen audit returned contradictory repetitive output and truncated; the gate retained the complete ledger and returned review before SAM/editor work. The Qwen server stopped and GPU memory returned to zero.
+- Initial FLUX probes failed with black/NaN output. Exact inspection found pinned WeeLLM mapped two FLUX.2 timestep matrices to a FLUX.1 runtime name, leaving the required Diffusers parameters on `meta`. The version-bound bridge now requires exact 169-key coverage. The final explicit-prompt 512x512 private run completed coherent full/partial/empty cases and one true two-item batch under explicit 6 GiB total VRAM, 1 GiB reserve and 16 GiB process-tree RAM budgets. It sampled 4,868 MiB board use and 15,450,628,096 bytes process-tree RSS, reaped every child and returned board use to zero. A separate private live service run admitted and completed two overlapping callers in one batch and again returned board use to zero. Pixel-exact preservation remains unproven; no production capability was minted.
 - No model service or GPU allocation is currently running. Observed project board memory and owned heavy-process count returned to zero after every live run.
+- Final local release evidence passes 1,530 tests with four expected Windows platform skips and 85.13% branch-aware coverage. Repository-wide Ruff check/format, Flake8, strict mypy across 80 source files, compileall and `pip check` pass; cross-platform CI remains to be observed after delivery.
 - Sprint 4 implementation commit `2004ee0bf420d644435d2520202840fb35a31962` is pushed. First Actions run `34705053989` passed install/lint/mypy on both operating systems, then exposed test-only clean-host assumptions. Local remediation removes ignored fixture dependence, gives the normal child fixture bounded cold-start slack and creates the correct platform virtualenv layout; 32 focused tests pass before rerun.
 - Clean-fixture commit `c0c2592ad4069dadb914470b0b95ce5b6ee5904c` made the complete Ubuntu job green in run `34705507553`. Windows passed install/lint/mypy and 1,019 tests, with only an isolated import-safety subprocess timing out at its ten-second test bound. The local follow-up raises only that harness bound to 30 seconds; production deadlines remain unchanged.
 - Import-check commit `9381416ac20a7715b39837286b66913084bdef92` passed 1,020 Windows tests at 85.01% and 1,016 Ubuntu tests, but Ubuntu's report was 84.95%. The action appeared green because pytest-cov lacked an explicit CLI failure threshold. The local hotfix adds meaningful cross-candidate/final-decision/error/identity tests and explicit `--cov-fail-under=85`; a fresh enforced matrix must pass before `DONE`.
@@ -97,7 +107,9 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - External SAM HTTPS multipart/JSON transport is approved and contract-tested; no live remote endpoint has been called.
 - Sprint 4 resolved gates: SDXL service baseline, project-local acquisition/RTX test, expanded Luna-assisted full-flow scope, Gemini Flash Lite default and the six-call paid ceiling are approved. Flash Image remains disabled without separate permission.
 - Sprint 4 open evidence carried forward: successful Gemini image output, autonomous planner coverage, Linux/H200 and physical multi-GPU live runs. The enforced Windows/Ubuntu CPU CI gate is complete.
-- Sprint 5 product decisions are resolved. The native-mask implementation remains technically high risk because inspected WeeLLM lacks that path and silently filters unsupported arguments; exact Diffusers compatibility, GGUF quality, concurrency and preservation must be proven. WeeLLM's missing repository license text must be resolved or contained before release/vendoring.
+- Sprint 5 product decisions are resolved. The audited FLUX native-inpaint path and exact GGUF compatibility bridge pass private backend and independent service-request qualification, and the typed multi-format FLUX.2/Qwen Image registry/preflight is implemented with only the exact Klein package adapter enabled. Preservation limits and WeeLLM's missing repository license text remain release risks.
+- Current Sprint 5 release blockers are concrete: no reviewed real edit has passed the final gate; Qwen3.5-2B audit quality remains insufficient on the live structured case; WeeLLM licensing is unresolved; Linux/H200 and physical multi-GPU live tests are not run.
+- S5-13 resource-envelope and S5-14 OpenAI-compatible embedding/editor transports are implemented, configuration-audited and independently CPU-reviewed. Managed CUDA visibility remapping fails closed until explicit physical/logical identity mapping exists. No remote provider was called, so compatibility and external resource ownership remain unclaimed.
 
 ## Relevant files
 
@@ -112,6 +124,7 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `tests/SPRINT2_TEST_REPORT.md`
 - `tests/SPRINT3_TEST_REPORT.md`
 - `tests/SPRINT4_TEST_REPORT.md`
+- `tests/SPRINT5_TEST_REPORT.md`
 - `src/image_correction/`
 - `tests/SPRINT1_TEST_REPORT.md`
 - `docs/architecture.md`
@@ -119,15 +132,16 @@ Build a production correction stage after an existing prompt-enhancement and ima
 - `contracts/DATA_MODEL.md`
 - `tasks/IMPLEMENTATION_PLAN.md`
 - `tasks/STATUS.md`
+- `tasks/SPRINT5_CONFIGURATION_AUDIT.md`
 - `implementation-notes.md`
 
 ## Current task
 
-Await the user's explicit Sprint 5 implementation command. Do not implement code, install WeeLLM, download FLUX artifacts, access secrets, call Gemini or run GPU inference before that command.
+Finish full static/CPU verification and document the completed S5-09 configuration audit, S5-05C package preflight and FLUX private service-overlap evidence. Retain both failed and corrected live evidence, and do not move beyond `TESTING` unless a reviewed real edit passes the final gate or the user explicitly revises the Sprint acceptance criterion.
 
 ## Handoff note
 
-- **Current status:** Sprint 1-4 are delivered with explicit quality limits; Sprint 5 product choices are complete and the project remains `PLANNING` until an explicit implementation command.
-- **What was already done:** The PM diagnosed Gemini defects, researched Flash-Lite/Luna/WeeLLM boundaries, and recorded the approved three planner calls, five editor calls, GGUF profile, FLUX native-mask direction and optional SDXL selector.
-- **What the next agent must do:** Wait for explicit authorization, then implement the recorded work packages and retain separate functional, quality, cloud and resource evidence.
-- **What must not be repeated:** Do not reacquire existing models, inspect secrets, call Gemini, install/download WeeLLM/FLUX early, rely on application call counts as retry proof, treat upstream benchmarks as live evidence, silently drop editor controls, silently fall back to SDXL, tune Luna to hidden answers or claim quality without raw-candidate review.
+- **Current status:** Sprint 1-4 are delivered; Sprint 5 is in `TESTING` with package-preflight, configuration audit and FLUX service-overlap complete, while Qwen quality and end-to-end gates remain active.
+- **What was already done:** Gemini accounting/transport, trusted planning/reconciliation/gate, local-first paths, exact FLUX artifacts/runtime adapter and bounded live checks are complete. The corrected FLUX backend passes native-mask and two-item microbatch qualification and releases all resources.
+- **What the next agent must do:** Include `Configuration impact`, preserve the completed audit/package/service evidence, complete the reviewed full flow and then run the remaining release gates.
+- **What must not be repeated:** Do not spend the remaining Gemini calls without a predeclared case, reacquire existing models, inspect secrets, hide earlier FLUX/Qwen failures, infer support from file extensions, silently select SDXL, or claim end-to-end completion from backend-only candidates.

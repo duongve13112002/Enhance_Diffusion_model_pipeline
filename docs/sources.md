@@ -124,6 +124,30 @@ Use: Upstream reproduction evidence for CUDA failures around Qwen3.5 multimodal 
 
 Use: Projector memory-accounting risk and the documented `--no-mmproj-offload` workaround when GPU placement does not fit or remains unstable.
 
+## S21: vLLM OpenAI-compatible server
+
+`https://docs.vllm.ai/en/latest/serving/openai_compatible_server/`
+
+Use: Chat Completions and Embeddings endpoint shapes for explicitly compatible VLM and embedding deployments; endpoint presence remains model/task dependent.
+
+## S22: vLLM-Omni Image Edit API
+
+`https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/image_edit_api/`
+
+Use: OpenAI Images Edit multipart/base64 contract and documented extension fields. The server may silently ignore unsupported model-specific parameters, so capability probes remain mandatory.
+
+## S23: SGLang Diffusion overview
+
+`https://github.com/sgl-project/sglang/blob/main/docs/docs/sglang-diffusion/index.mdx`
+
+Use: OpenAI-compatible SGLang Diffusion serving entrypoint and supported-family discovery; not evidence that an arbitrary model supports editing or native masks.
+
+## S24: SGLang Qwen Image Edit deployment
+
+`https://github.com/sgl-project/sglang/blob/main/docs/cookbook/diffusion/Qwen-Image/Qwen-Image-Edit.mdx`
+
+Use: Official OpenAI Python `images.edit` example, server-side GPU topology controls and published concurrency evidence for that specific model/version only.
+
 ## Research maintenance
 
 Create focused notes when an interface, license, artifact set, device constraint or runtime behavior matters to an implementation decision. Add each note to [the note manager](note/README.md), record its purpose and usage, and link consequential decisions in [implementation-notes.md](../implementation-notes.md). Distinguish inspected documentation, source inspection, mocked contracts and actual live execution.

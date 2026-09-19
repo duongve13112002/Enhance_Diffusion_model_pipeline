@@ -1,12 +1,12 @@
 # Generative Image Correction: Agent Handoff Repository
 
-Documentation release **0.11 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-13**.
+Documentation release **0.14 (English)**. Foundation package **0.1.0**. Application wire schema **0.5**. Runtime prompt revision **V06**. Updated **2026-09-19**.
 
-This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM 3 segmentation service and Sprint 4 editor/verification/correction slice. Sprint 4 adds one provider-neutral editor contract, real Gemini Flash Lite and SDXL Inpainting adapters, managed/external editor transport, reviewed-plan support assembly, technical and visual verification, result gating, a concurrent correction API, and bounded C01-C14 evaluation. Sprint 5 is planning-only: it targets Qwen-first trusted requirements, sparse Gemini planner fallback, editor-quality recovery, a GGUF WeeLLM/FLUX.2 native-mask primary backend and optional configured SDXL. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed. Semantic embedding/retrieval remains a later milestone.
+This repository contains the task specification, system design, runtime prompts, the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM 3 segmentation service and Sprint 4 editor/verification/correction slice. Sprint 5 implementation is in progress: it adds a Qwen-first trusted requirement ledger, sparse Gemini Flash-Lite planner fallback, crash-safe shared Gemini call accounting, a provider-neutral pre-editor gate, a GGUF WeeLLM/FLUX.2 native-mask private-evaluation path, fail-closed managed-editor RAM/VRAM admission, and bounded OpenAI Embeddings and Images Edit transports while retaining SDXL as an explicitly selected optional backend. Qwen, SAM, SDXL and FLUX accept configurable project-local artifact destinations and verify pinned identity before use; external services remain endpoint/protocol based. Ignored model/runtime/run files may be created locally; credentials and private evidence are never committed. The external embedding transport exists, while production corpus indexing and ranking remain a later milestone.
 
 ## Start here
 
-Read [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) first; both contain the same complete working rules. Then inspect the actual target codebase, read the [design index](docs/README.md), [contracts](contracts/README.md), and [prompt registry](prompts/README.md), and prepare the detailed [implementation plan](tasks/IMPLEMENTATION_PLAN.md).
+Read [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) first; both contain the same complete working rules. Then inspect the actual target codebase, read the [design index](docs/README.md), [contracts](contracts/README.md), and [prompt registry](prompts/README.md), and prepare the detailed [implementation plan](tasks/IMPLEMENTATION_PLAN.md). Runtime tasks use the blocking [agent task template](tasks/AGENT_TASK_TEMPLATE.md) and must reconcile their settings against the current [configuration audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md).
 
 All repository-authored content is English. The agent's conversational replies follow the user's current chat language, as specified in AGENTS.md and CLAUDE.md. Original multilingual inputs remain valid application data.
 
@@ -67,6 +67,10 @@ image-correction-agent-repo/
     editor_process.py
     editor_worker.py
     editor_smoke.py
+    resource_envelope.py
+    openai_embeddings.py
+    openai_images_editor.py
+    external_openai_services.py
     correction_pipeline.py
     correction_api.py
     correction_composition.py
@@ -154,9 +158,15 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | CPU/GPU execution | [Development resources](docs/dev-8gb.md), [GPU execution](docs/gpu-execution.md) |
 | Research and decisions | [Note index](docs/note/README.md), [implementation notes](implementation-notes.md) |
 | Acceptance and reporting | [Acceptance](tests/ACCEPTANCE.md), [CPU/GPU tests](tests/CPU_GPU_TEST_PLAN.md) |
-| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
+| Progress and delivery | [Project context](tasks/PROJECT_CONTEXT.md), [plan](tasks/IMPLEMENTATION_PLAN.md), [status](tasks/STATUS.md), [configuration audit](tasks/SPRINT5_CONFIGURATION_AUDIT.md), [Git delivery](tasks/DELIVERY_CHECKLIST.md) |
 
-## What changed in release 0.11
+## What changed in release 0.14
+
+Sprint 5 removes implicit editor and requirement-planner activation from `RuntimeSettings`: active planner, fallback, Gemini and managed/external editor profiles must declare their complete settings, and external editor identity is bound by reviewed request/response capabilities instead of an ignored local backend field. The blocking configuration gate requires every runtime task to record configuration impact, non-default override/failure evidence and retained-literal classification. The current audit is persisted in `tasks/SPRINT5_CONFIGURATION_AUDIT.md`.
+
+FLUX resource controls now expose a 6 GiB total VRAM budget with a 1 GiB reserve, a 16 GiB process-tree RAM watchdog and disabled prefetch in the development profile. The final explicit-prompt live run records 4,868 MiB peak board use, 15,450,628,096 bytes peak process-tree RSS and complete teardown. A separate private live service qualification admits two independent callers into one compatible batch and returns GPU memory to 0 MiB after shutdown; neither run establishes pixel-exact preservation or production capability.
+
+### Previous release 0.11
 
 Sprint 4 implements a shared editor gateway whose orchestration contract does not depend on SDXL, Gemini, or future Qwen Image Edit/FLUX.2-specific arguments. Gemini uses the exact `gemini-3.1-flash-lite-image` hosted model with a project-owned paid-call budget, an application no-resubmission policy and separate instruction-only versus soft-guide capabilities. N009 records that the pinned SDK's internal retry translation was not observed correctly and must be repaired before another live call. The local path uses the exact SDXL Inpainting 0.1 Diffusers snapshot, native white-means-edit masks, transient process ownership, compatible micro-batching and provider-neutral HTTPS transport for externally deployed services.
 
@@ -192,8 +202,8 @@ Run the read-only checks with `.venv\Scripts\python.exe -m image_correction doct
 
 ## Remaining decisions
 
-Actual generator response details, embedding model, approved production reference data and rights, per-deployment edit permissions and production performance targets still need confirmation when they block a later operation. Linux/H200, successful hosted Gemini output and physical multi-GPU validation also remain outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM/SDXL/Gemini directions, provider-neutral service contracts or the requirement for both editor backends.
+Actual generator response details, embedding model, approved production reference data and rights, per-deployment edit permissions and production performance targets still need confirmation when they block a later operation. Linux/H200, a quality-accepted hosted Gemini correction and physical multi-GPU validation also remain outstanding. Do not ask again about Windows 11/32 GB/RTX 5070 8 GB development hardware, the single-H200 target, the selected Qwen/SAM/SDXL/Gemini directions, provider-neutral service contracts or the requirement for both editor backends.
 
 ## Evidence boundaries
 
-Release 0.11 validates the CPU foundation, bounded Windows/RTX 5070 Qwen and SAM gates, the SDXL runtime/micro-batch/lifecycle gates, and the current correction-contract suite. It also preserves failed Gemini and planner-quality evidence. It does not validate complex-domain Qwen accuracy, Linux/H200 live behavior, embeddings, successful hosted Gemini output, physical multi-GPU execution, autonomous end-to-end correction quality or production throughput. See [N006](docs/note/N006-qwen35-2b-gguf-service-planning.md), [N007](docs/note/N007-sprint3-sam3-transformers-planning.md), [N008](docs/note/N008-sprint4-editor-and-correction-planning.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
+Release 0.14 retains the delivered CPU foundation, bounded Windows/RTX 5070 Qwen and SAM gates, and the SDXL runtime/micro-batch/lifecycle evidence. Sprint 5 adds successful bounded Gemini image-edit evidence, a corrected private FLUX native-mask/backend and independent service-request micro-batch run, negative Qwen end-to-end evidence, fail-closed semantic atomization, bounded planner work/cleanup deadlines, fail-closed managed RAM/VRAM admission and concurrent OpenAI Embeddings/Images Edit contracts. The local suite passes 1,530 tests with four platform skips at 85.13% branch-aware coverage. A reviewed accepted end-to-end edit, complex-domain Qwen accuracy, live external provider compatibility, Linux/H200 behavior, physical multi-GPU execution and production throughput remain unvalidated. See the [Sprint 5 test report](tests/SPRINT5_TEST_REPORT.md), [N009](docs/note/N009-sprint5-recovery-planning.md), [N010](docs/note/N010-sprint5-gemini-fallback-weellm-flux2.md), [N011](docs/note/N011-multi-format-editor-model-loading.md), [N012](docs/note/N012-resource-envelope-and-openai-compatible-services.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).

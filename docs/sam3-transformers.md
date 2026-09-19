@@ -36,6 +36,8 @@ Resolve the configured local Hugging Face snapshot, normally under `<project_roo
 
 Downloads, when supported and authorized, belong to the project setup/bootstrap stage and project model root. Normal inference resolves a completed local snapshot and does not silently download missing pieces. See [model storage](model-storage.md).
 
+The snapshot destination is configurable only below the project root. Bootstrap verifies or atomically adopts the exact pinned allowlist at that destination before considering a download; a non-empty invalid folder fails and is never replaced. An external SAM endpoint has no client-side model path and is accessed only through its versioned transport contract.
+
 Use the isolated project `.venv`. The service-specific requirement/lock profiles preserve dependency ownership without duplicating the compatible environment. Verify the Transformers release, PyTorch build and actual GPU driver/runtime together. Do not copy the native repository's Python/CUDA prerequisites as if they were automatically the minimum for Transformers. Missing compatibility must be resolved or reported, not hidden by falling back to SAM 2 or the native API.
 
 ## Coordinates and postprocessing

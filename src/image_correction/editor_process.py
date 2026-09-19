@@ -31,6 +31,7 @@ from .editor_worker_protocol import (
     read_frame,
     validate_limit,
 )
+from .flux2_editor import FLUX2_BACKEND_ID, FLUX2_FINITE_FAILURE_CODES, Flux2BackendConfig
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
@@ -38,6 +39,7 @@ from .local_editor import (
     SdxlBackendConfig,
 )
 from .paths import resolve_project_path, resolve_project_root
+from .resource_envelope import validate_managed_cuda_environment
 from .sam3_process_ownership import ProcessOwnershipError, WindowsJob, linux_process_group_ids
 
 
@@ -46,7 +48,7 @@ class EditorProcessConfig:
     """Trusted process settings; inference callers cannot alter them."""
 
     project_root: Path
-    backend: SdxlBackendConfig
+    backend: SdxlBackendConfig | Flux2BackendConfig
     max_image_bytes: int
     max_request_body_bytes: int
     max_frame_bytes: int
@@ -56,6 +58,7 @@ class EditorProcessConfig:
     shutdown_seconds: float
     kill_seconds: float
     cpu_threads: int
+    max_process_rss_bytes: int | None = None
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -96,6 +99,11 @@ class EditorProcessConfig:
                 raise ValueError("editor process time limits are invalid")
         if self.cpu_threads > 256:
             raise ValueError("editor process CPU thread count is invalid")
+        if self.max_process_rss_bytes is not None and (
+            type(self.max_process_rss_bytes) is not int
+            or not 1 << 30 <= self.max_process_rss_bytes <= 512 << 30
+        ):
+            raise ValueError("editor process RAM budget is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,6 +145,8 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
     """Build a credential-free offline environment with project-local caches."""
 
     root = config.project_root
+    if config.backend.device == "cuda":
+        validate_managed_cuda_environment()
     system_environment_names = ["SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL"]
     if sys.platform == "win32":
         # NVML initialization used by runtime/resource evidence needs the
@@ -189,6 +199,7 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
         OMP_NUM_THREADS=str(config.cpu_threads),
         MKL_NUM_THREADS=str(config.cpu_threads),
         OPENBLAS_NUM_THREADS=str(config.cpu_threads),
+        CUDA_DEVICE_ORDER="PCI_BUS_ID",
     )
     return environment
 
@@ -205,10 +216,11 @@ def _creation_flags() -> int:
 class EditorProcessAdapter:
     """One supervised child per compatible micro-batch and per device slot."""
 
-    backend_id = "sdxl_inpaint"
-
     def __init__(self, config: EditorProcessConfig) -> None:
         self.config = config
+        self.backend_id = (
+            FLUX2_BACKEND_ID if isinstance(config.backend, Flux2BackendConfig) else "sdxl_inpaint"
+        )
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
@@ -266,6 +278,19 @@ class EditorProcessAdapter:
                 return linux_process_group_ids(self._process.pid)
             return ()
 
+    def _enforce_process_memory(self) -> int | None:
+        limit = self.config.max_process_rss_bytes
+        if limit is None:
+            return None
+        rss = _process_tree_rss_bytes(self._owned_process_ids())
+        if rss is None:
+            raise ProcessOwnershipError("editor process-tree RAM sampling is unavailable")
+        if rss > limit:
+            raise LocalEditorError(
+                "resource_limited", "Editor compute child exceeded its RAM budget."
+            )
+        return rss
+
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
         items = tuple(work_items)
         self._validate_batch(items)
@@ -318,21 +343,37 @@ class EditorProcessAdapter:
                         target=exchange, name="editor-worker-ipc", daemon=False
                     )
                     self._io_thread.start()
-                if not completed.wait(max(0.0, deadline - time.monotonic())):
-                    reason = "deadline_exceeded"
-                    raise ServiceDeadlineError("editor compute child exceeded its batch deadline")
+                while not completed.is_set():
+                    remaining_seconds = deadline - time.monotonic()
+                    if remaining_seconds <= 0:
+                        reason = "deadline_exceeded"
+                        raise ServiceDeadlineError(
+                            "editor compute child exceeded its batch deadline"
+                        )
+                    completed.wait(min(0.2, remaining_seconds))
+                    if not completed.is_set():
+                        try:
+                            self._enforce_process_memory()
+                        except LocalEditorError:
+                            reason = "resource_limited"
+                            raise
                 if failures:
                     raise EditorWorkerProtocolError("editor worker IPC failed") from failures[0]
                 payload = received[0]
                 if payload.get("kind") == "error":
                     check_envelope(payload, self._generation, "error", {"code"})
                     code = payload["code"]
-                    if code not in {
-                        "out_of_memory",
-                        "setup_required",
-                        "runtime_failed",
-                        "deadline_exceeded",
-                    }:
+                    if (
+                        code
+                        not in {
+                            "out_of_memory",
+                            "setup_required",
+                            "runtime_failed",
+                            "deadline_exceeded",
+                            "unsupported_runtime",
+                        }
+                        | FLUX2_FINITE_FAILURE_CODES
+                    ):
                         raise EditorWorkerProtocolError("editor worker error code is invalid")
                     reason = code
                     raise LocalEditorError(code, "Editor compute child failed.")
@@ -362,9 +403,12 @@ class EditorProcessAdapter:
     def _command(self, generation: int) -> list[str]:
         backend = asdict(self.config.backend)
         backend["project_root"] = str(self.config.project_root)
-        backend["snapshot_path"] = str(self.config.backend.snapshot_path)
+        for name, value in tuple(backend.items()):
+            if isinstance(value, Path):
+                backend[name] = str(value)
         launch = {
             "project_root": str(self.config.project_root),
+            "backend_id": self.backend_id,
             "backend": backend,
             "max_image_bytes": self.config.max_image_bytes,
             "max_request_body_bytes": self.config.max_request_body_bytes,
@@ -375,6 +419,7 @@ class EditorProcessAdapter:
             "shutdown_seconds": self.config.shutdown_seconds,
             "kill_seconds": self.config.kill_seconds,
             "cpu_threads": self.config.cpu_threads,
+            "max_process_rss_bytes": self.config.max_process_rss_bytes,
         }
         return [
             str(project_editor_python(self.config.project_root)),
@@ -529,3 +574,12 @@ class EditorProcessAdapter:
                 ) from error
             if reason == "completed" and self._exit_code != 0 and not self._escalated:
                 raise LocalEditorError("runtime_failed", "Editor child exited abnormally.")
+
+
+def _process_tree_rss_bytes(process_ids: Sequence[int]) -> int | None:
+    """Return summed working-set RSS for an explicitly owned process tree."""
+
+    from .qwen_smoke import _process_rss_bytes
+
+    readings = [reading for pid in process_ids if (reading := _process_rss_bytes(pid)) is not None]
+    return sum(readings) if readings else None

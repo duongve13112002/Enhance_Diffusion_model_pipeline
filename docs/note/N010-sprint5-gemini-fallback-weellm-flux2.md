@@ -1,12 +1,12 @@
 # N010: Sprint 5 Gemini Fallback and WeeLLM FLUX.2 Qualification
 
-Status: approved planning direction; implementation still requires an explicit user command. No package, model or provider call has been authorized by this note. Owner: project PM. Created and accessed: 2026-09-13. This note extends N009 without superseding its Gemini Interactions diagnosis.
+Status: approved implementation direction; Sprint 5 implementation was authorized on 2026-09-13. Package/model acquisition and provider calls remain separately gated by the exact controls below. Owner: project PM. Created and accessed: 2026-09-13. This note extends N009 without superseding its Gemini Interactions diagnosis.
 
 ## Question and purpose
 
 Can `gemini-3.1-flash-lite` serve as an infrequent production fallback planner after Qwen3.5-2B, can a GPT-5.6 Luna Codex subagent safely simulate that role during evaluation, and should WeeLLM plus FLUX.2 Klein 4B become the third editor path for the 8 GB development profile?
 
-This note supports Sprint 5 scope, provider ordering, call accounting, editor capability declarations, dependency/artifact selection, concurrency, lifecycle and live acceptance. It records research and source inspection only. No secret was read, no Gemini request was made, no dependency was installed and no model was downloaded.
+This note supports Sprint 5 scope, provider ordering, call accounting, editor capability declarations, dependency/artifact selection, concurrency, lifecycle and live acceptance. The initial sections record research and source inspection; the implementation/live section below records later controlled execution. No agent or shell tool read credential contents.
 
 ## User-confirmed direction
 
@@ -51,6 +51,16 @@ The evaluation sequence remains Qwen normal call, at most one bounded Qwen repai
 8. On one GPU, independent concurrent request execution must be proven rather than inferred. A capacity-one runner is acceptable only as an internal correctness prototype; it cannot be registered as a compliant project service. If compatible batching or safe isolated-worker overlap cannot pass, the FLUX provider remains disabled/unsupported. Request admission without overlapping compute is not concurrency evidence. On multiple GPUs, dynamic request assignment to one isolated worker per selected compatible device is the planned path. A single edit remains intact rather than being split across masks.
 9. FLUX.2 preprocessing may resize/crop inputs, so source-canvas preservation and `pixel_exact` cannot be claimed without direct evidence. The raw candidate must be retained and failed preservation must narrow the capability rather than being hidden through source-pixel reinsertion.
 10. WeeLLM's package metadata and README badge declare MIT, but the inspected repository has no license text file and GitHub does not detect a repository license. The project may research and run a private evaluation only after recording this ambiguity, but must not vendor or redistribute WeeLLM code or present the integration as release-ready until the maintainer supplies or confirms the applicable license text.
+11. Complete Diffusers snapshots and separate Hugging Face/ComfyUI-style safetensors or GGUF components require different loaders. GGUF is loaded at the model/component class, not pipeline level, and every FLUX.2 or Qwen Image family/variant/task combination needs an explicit mapping and capability adapter. See [N011](N011-multi-format-editor-model-loading.md).
+
+## Implementation and live evidence
+
+- The project pins and verifies the exact component allowlist, Q4_K_M transformer and Qwen3-4B Q5_K_M encoder. The authorized Python bootstrap acquired only these artifacts into project-local configured destinations. Offline verification passes. Pinned WeeLLM/gguf dependencies were installed only in the project `.venv`; the missing license text keeps production capability disabled.
+- A direct adapter constructs Diffusers `Flux2KleinInpaintPipeline` through the pinned WeeLLM component streamer and calls the native mask/strength signature without WeeLLM's silent keyword filter. A private subprocess harness records raw candidates, empty/full/partial masks, a two-item batch attempt, runtime identity and teardown, but cannot mint service capability.
+- The first two Windows/RTX 5070 runs at 256x384 and 128x192 failed: an empty-mask call produced a black candidate after non-finite conversion and a sequential second call failed before denoising. The harness now uses one fresh transient compute child for each compatible group because the pinned WeeLLM text encoder is not safely reusable after eviction.
+- Finite-value instrumentation localized later failures to the transformer. Exact metadata comparison then found the root compatibility defect: pinned WeeLLM maps the two BFL `time_in` matrices to FLUX.1 `time_text_embed` names, while Diffusers FLUX.2 requires `time_guidance_embed`. The model and GGUF each cover 169 transformer entries after this exact alias; before the bridge those two parameters stayed on `meta`, explaining arbitrary/non-finite output.
+- The adapter now applies only that version-bound alias and fails before compute unless normalized names exactly equal the full Diffusers state dictionary. The final explicit-prompt 512x512 private run completed full, partial, empty and one true two-item batch with coherent images under the 6 GiB total VRAM budget, 1 GiB reserve, 16 GiB process-tree RAM limit and disabled prefetch. It sampled 4,868 MiB peak board use and 15,450,628,096 bytes peak process-tree RSS, reaped every child and returned board use to 0 MiB. A separate private service run admitted two independent callers into one two-item batch and also completed teardown. Empty and partial cases still change unmasked pixels, so `pixel_exact` remains unsupported. Production capability remains disabled by preservation and the missing WeeLLM license text.
+- The Gemini transport/accounting repairs also passed live execution: one diagnostic and a two-request concurrent A/B retained three raw candidates with one total attempt per call and closed clients. Changed output geometry and imperfect small badge text leave same-size, text fidelity and `pixel_exact` unqualified.
 
 ## Planned decision
 
@@ -77,7 +87,7 @@ The editor service exposes an explicit local backend selector with `flux2_klein_
 1. Confirmed: at most three Flash-Lite planner calls for the entire Sprint 5 evaluation, in addition to five Gemini image-edit calls. Each admitted case receives at most one planner fallback call, with no automatic retries.
 2. Confirmed: use the GGUF storage-first FLUX Q4_K_M plus Qwen3-4B Q5_K_M profile, approximately 5.49 GB before the required VAE and small components. Do not download either complete multi-quantization repository.
 3. Confirmed: FLUX.2 Klein native-mask editing is the primary local backend direction. SDXL is retained as an optional explicit editor-service configuration.
-4. Gate: no implementation, dependency installation, artifact acquisition, provider call or GPU execution begins until the user gives a separate explicit implementation command.
+4. Gate satisfied: the user authorized Sprint 5 implementation. Dependency installation, artifact acquisition, provider calls and GPU execution still require their exact environment, manifest, budget, license and lifecycle checks.
 
 ## Index update
 

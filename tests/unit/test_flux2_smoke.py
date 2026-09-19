@@ -1,0 +1,773 @@
+"""CPU-only contracts for private FLUX qualification boundaries."""
+
+from __future__ import annotations
+
+import io
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+import image_correction.flux2_smoke as smoke
+from image_correction.flux2_artifacts import Flux2ArtifactBundle
+from image_correction.flux2_editor import Flux2BackendConfig
+from image_correction.paths import ProjectPaths
+from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+
+
+def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
+    gib = 1 << 30
+    return ResourceInventory(
+        HostMemory(32 * gib, 24 * gib),
+        (DeviceMemory(0, 8 * gib, 8 * gib),),
+    )
+
+
+def _backend(project_tmp: Path) -> Flux2BackendConfig:
+    root = project_tmp / "root"
+    for relative in ("models/components", "models/transformer.gguf", "models/text.gguf"):
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.suffix:
+            target.write_bytes(b"fixture")
+        else:
+            target.mkdir(exist_ok=True)
+    return Flux2BackendConfig(
+        project_root=root,
+        component_snapshot_path=root / "models/components",
+        transformer_gguf_path=root / "models/transformer.gguf",
+        text_encoder_gguf_path=root / "models/text.gguf",
+        device="cuda",
+        dtype="bfloat16",
+        gpu_id=0,
+        source_min_side=64,
+        source_max_side=1024,
+        source_max_pixels=1_048_576,
+        source_size_multiple=16,
+        inference_steps=4,
+        guidance_scale=8.0,
+        strength=0.99,
+        max_output_bytes=16_777_216,
+        enable_vae_tiling=True,
+        enable_vae_slicing=True,
+        prefetch=True,
+        cache_to_ram=False,
+        vram_budget_gb=1.5,
+        vram_reserve_gb=0.25,
+        ram_budget_gb=4.0,
+        private_evaluation_only=True,
+    )
+
+
+def _png(width: int, height: int) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (width, height), (1, 2, 3)).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _runtime() -> smoke.Flux2RuntimeIdentity:
+    return smoke.Flux2RuntimeIdentity(
+        provider_id="weellm_diffusers_private_evaluation",
+        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        weellm_version="0.1.0",
+        diffusers_version="0.40.0",
+        torch_version="test",
+        torch_cuda_version="test",
+        gpu_id=0,
+        gpu_name="test",
+        gpu_memory_total_mib=8_192,
+        driver_version="test",
+    )
+
+
+def _sample(used: int = 10) -> smoke.GpuSample:
+    return smoke.GpuSample(
+        index=0,
+        name="test",
+        memory_total_mib=8_192,
+        memory_used_mib=used,
+        driver_version="test",
+    )
+
+
+def _valid_evidence(
+    plan: smoke.Flux2PrivateQualificationPlan,
+) -> smoke.Flux2QualificationProcessEvidence:
+    source = smoke._open_image(plan.source_path, "RGB")
+    runtime = _runtime()
+    cases: list[smoke.Flux2CaseEvidence] = []
+    calls: list[smoke.Flux2CallEvidence] = []
+    for call_index, names in enumerate(smoke._CASE_GROUPS):
+        calls.append(
+            smoke.Flux2CallEvidence(
+                case_names=names,
+                batch_size=len(names),
+                native_list_inputs=True,
+                single_pipeline_call=True,
+                started_monotonic=float(call_index),
+                ended_monotonic=float(call_index + 1),
+            )
+        )
+        for name in names:
+            mask = smoke._open_image(plan.masks[name], "L")
+            candidate = source.copy()
+            if name != "empty":
+                changed = Image.new("RGB", source.size, (200, 20, 30))
+                candidate.paste(changed, mask=mask)
+            candidate_path = plan.output_directory / f"candidate-{name}.png"
+            smoke._write_image(candidate_path, candidate)
+            overall, inside, outside = smoke._difference_metrics(source, candidate, mask)
+            cases.append(
+                smoke.Flux2CaseEvidence(
+                    name=name,
+                    source_sha256=plan.source_sha256,
+                    mask_sha256=smoke._sha256(plan.masks[name].read_bytes()),
+                    output_sha256=smoke._sha256(candidate_path.read_bytes()),
+                    output_file=candidate_path.name,
+                    width=source.width,
+                    height=source.height,
+                    elapsed_seconds=0.25,
+                    mean_absolute_error=overall,
+                    inside_mask_mae=inside,
+                    outside_mask_mae=outside,
+                    raw_candidate_retained=True,
+                    client_postprocessing="none",
+                )
+            )
+    child = smoke.Flux2ChildEvidence(
+        runtime=runtime,
+        cases=tuple(cases),
+        calls=tuple(calls),
+        inference_complete=True,
+        core_unloaded=True,
+    )
+    return smoke.Flux2QualificationProcessEvidence(
+        child=child,
+        baseline_gpu=_sample(),
+        peak_gpu_used_mib=20,
+        after_gpu=_sample(),
+        child_peak_rss_bytes=1,
+        process_reaped=True,
+        resource_returned=True,
+    )
+
+
+def _resolved(root: Path) -> object:
+    local = SimpleNamespace(
+        deployment_mode="managed_local",
+        backend="flux2_klein_native_mask",
+        device="cuda",
+        request_deadline_seconds=2.0,
+        max_prompt_characters=256,
+        model_snapshot_path="models/components",
+        transformer_gguf_path="models/transformer.gguf",
+        text_encoder_gguf_path="models/text.gguf",
+        minimum_host_ram_gb=4.0,
+        minimum_device_vram_gb=1.0,
+        maximum_ram_fraction=0.85,
+        maximum_vram_fraction=0.85,
+        resource_probe_timeout_seconds=1.0,
+        gpu_ids=(0,),
+        max_gpu_workers=1,
+        max_cpu_workers=1,
+        weellm_ram_budget_gb=16.0,
+        weellm_vram_budget_gb=6.0,
+        weellm_vram_reserve_gb=1.0,
+    )
+    return SimpleNamespace(
+        project_paths=ProjectPaths(root),
+        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+    )
+
+
+def _prepare_private_run(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[object, Path, Path, Flux2BackendConfig]:
+    root = project_tmp / "root"
+    runs = root / "runs"
+    runs.mkdir(parents=True)
+    source = runs / "input.png"
+    source.write_bytes(_png(64, 64))
+    output = runs / "private-output"
+    backend = _backend(project_tmp)
+    for path in (
+        backend.component_snapshot_path,
+        backend.transformer_gguf_path,
+        backend.text_encoder_gguf_path,
+    ):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.suffix:
+            path.write_bytes(b"fixture")
+        else:
+            path.mkdir(exist_ok=True)
+    monkeypatch.setattr(smoke, "verify_flux2_artifact_bundle", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(smoke, "_backend_config", lambda *_args, **_kwargs: backend)
+    monkeypatch.setattr(smoke, "_process_config", lambda *_args, **_kwargs: object())
+    return _resolved(root), source, output, backend
+
+
+def test_private_profile_accepts_512_and_rejects_larger_cpu_fixture(project_tmp: Path) -> None:
+    backend = _backend(project_tmp)
+
+    _, width, height = smoke._normalize_source(_png(512, 512), backend)
+
+    assert (width, height) == (512, 512)
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="no larger than 512px"):
+        smoke._normalize_source(_png(528, 512), backend)
+
+
+def test_private_launch_scopes_each_transient_child_to_one_pipeline_call(
+    project_tmp: Path,
+) -> None:
+    backend = _backend(project_tmp)
+    root = backend.project_root
+    output = root / "runs" / "qualification"
+    output.mkdir(parents=True)
+    source = output / "source.png"
+    source.write_bytes(_png(64, 64))
+    masks = smoke._write_masks(output, 64, 64)
+    plan = smoke.Flux2PrivateQualificationPlan(
+        project_root=root,
+        output_directory=output,
+        source_path=source,
+        source_sha256="a" * 64,
+        masks=masks,
+        prompt="change the editable region",
+        backend=backend,
+        timeout_seconds=60.0,
+    )
+
+    singleton = smoke._launch_payload(plan, ("empty",))
+    microbatch = smoke._launch_payload(plan, ("batch_a", "batch_b"))
+
+    assert singleton["case_names"] == ["empty"]
+    assert set(singleton["masks"]) == {"empty"}  # type: ignore[arg-type]
+    assert microbatch["case_names"] == ["batch_a", "batch_b"]
+    assert set(microbatch["masks"]) == {"batch_a", "batch_b"}  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="generation group"):
+        smoke._launch_payload(plan, ("empty", "full"))
+
+
+def test_private_qualification_runs_editable_masks_before_empty_control() -> None:
+    assert smoke._CASE_GROUPS == (
+        ("full",),
+        ("partial",),
+        ("empty",),
+        ("batch_a", "batch_b"),
+    )
+
+
+def test_private_report_never_claims_production_or_pixel_exact() -> None:
+    source_hash = "a" * 64
+    cases = []
+    for name, mae, inside, outside in (
+        ("empty", 0.0, None, 0.0),
+        ("full", 1.0, 1.0, None),
+        ("partial", 1.0, 1.0, 0.0),
+        ("batch_a", 1.0, 1.0, 0.0),
+        ("batch_b", 1.0, 1.0, 0.0),
+    ):
+        cases.append(
+            smoke.Flux2CaseEvidence(
+                name=name,
+                source_sha256=source_hash,
+                mask_sha256="b" * 64,
+                output_sha256="c" * 64,
+                output_file=f"candidate-{name}.png",
+                width=512,
+                height=512,
+                elapsed_seconds=1.0,
+                mean_absolute_error=mae,
+                inside_mask_mae=inside,
+                outside_mask_mae=outside,
+                raw_candidate_retained=True,
+                client_postprocessing="none",
+            )
+        )
+    gpu = smoke.GpuSample(
+        index=0,
+        name="test",
+        memory_total_mib=8_192,
+        memory_used_mib=10,
+        driver_version="test",
+    )
+    report = smoke.Flux2PrivateQualificationReport(
+        schema_version="0.1",
+        evidence_type="private_gpu_live",
+        test="flux2_private_native_mask_qualification",
+        passed=True,
+        private_evaluation_only=True,
+        production_capability_minted=False,
+        backend_id="flux2_klein_native_mask",
+        provider_id="weellm_diffusers_private_evaluation",
+        model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
+        model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
+        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        artifact_manifest_sha256s=(
+            "7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d",
+            "3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f",
+            "f316b8133d3b08f9bfbd30647fbd44b51d3f104929544fbc649cff0a81cc97bd",
+        ),
+        implementation_sha256="d" * 64,
+        config_sha256="e" * 64,
+        resource_envelope={
+            "host": {
+                "total_bytes": 32 * (1 << 30),
+                "available_bytes": 24 * (1 << 30),
+                "requested_bytes": 16 * (1 << 30),
+                "effective_bytes": 16 * (1 << 30),
+                "worker_count": 1,
+                "per_worker_bytes": 16 * (1 << 30),
+            },
+            "devices": (
+                {
+                    "device_id": 0,
+                    "total_bytes": 8 * (1 << 30),
+                    "available_bytes": 8 * (1 << 30),
+                    "requested_bytes": 6 * (1 << 30),
+                    "effective_bytes": 6 * (1 << 30),
+                },
+            ),
+            "effective_device_vram_bytes": 6 * (1 << 30),
+            "adjustments": (),
+        },
+        source_file="source.png",
+        source_sha256=source_hash,
+        source_width=512,
+        source_height=512,
+        mask_convention="white pixels identify editable source pixels",
+        pixel_exact_supported=False,
+        references_supported=False,
+        raw_candidate_only=True,
+        cases=tuple(cases),
+        calls=(
+            smoke.Flux2CallEvidence(
+                case_names=("empty",),
+                batch_size=1,
+                native_list_inputs=True,
+                single_pipeline_call=True,
+                started_monotonic=1.0,
+                ended_monotonic=2.0,
+            ),
+            smoke.Flux2CallEvidence(
+                case_names=("full",),
+                batch_size=1,
+                native_list_inputs=True,
+                single_pipeline_call=True,
+                started_monotonic=3.0,
+                ended_monotonic=4.0,
+            ),
+            smoke.Flux2CallEvidence(
+                case_names=("partial",),
+                batch_size=1,
+                native_list_inputs=True,
+                single_pipeline_call=True,
+                started_monotonic=5.0,
+                ended_monotonic=6.0,
+            ),
+            smoke.Flux2CallEvidence(
+                case_names=("batch_a", "batch_b"),
+                batch_size=2,
+                native_list_inputs=True,
+                single_pipeline_call=True,
+                started_monotonic=7.0,
+                ended_monotonic=8.0,
+            ),
+        ),
+        compatible_two_item_microbatch_observed=True,
+        service_concurrency_proven=False,
+        baseline_gpu=gpu,
+        peak_gpu_used_mib=100,
+        after_gpu=gpu,
+        child_peak_rss_bytes=1,
+        process_reaped=True,
+        resource_returned=True,
+        process_teardown_complete=True,
+        cloud_called=False,
+        credential_loaded=False,
+    )
+
+    assert report.production_capability_minted is False
+    assert report.pixel_exact_supported is False
+    assert report.service_concurrency_proven is False
+
+    payload = report.model_dump(mode="python")
+    for case in payload["cases"]:
+        if case["name"] == "empty":
+            case["mean_absolute_error"] = 13.0
+    with pytest.raises(ValueError, match="empty-mask"):
+        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+    payload = report.model_dump(mode="python")
+    for case in payload["cases"]:
+        if case["name"] == "full":
+            case["mean_absolute_error"] = 0.0
+    with pytest.raises(ValueError, match="full-mask"):
+        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+    payload = report.model_dump(mode="python")
+    payload["after_gpu"]["memory_used_mib"] = 100
+    with pytest.raises(ValueError, match="VRAM"):
+        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+
+
+def test_private_qualification_refuses_missing_license_acknowledgement() -> None:
+    local = SimpleNamespace(
+        deployment_mode="managed_local",
+        backend="flux2_klein_native_mask",
+        device="cuda",
+    )
+    resolved = SimpleNamespace(
+        project_paths=SimpleNamespace(),
+        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+    )
+
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="license ambiguity"):
+        smoke.run_flux2_private_qualification(
+            resolved,
+            "runs/source.png",
+            "runs/out",
+            license_acknowledged=False,
+        )
+
+
+@pytest.mark.parametrize("prompt", [None, "   ", "12345"])
+def test_private_qualification_requires_bounded_explicit_prompt(prompt: str | None) -> None:
+    local = SimpleNamespace(
+        deployment_mode="managed_local",
+        backend="flux2_klein_native_mask",
+        device="cuda",
+        max_prompt_characters=4,
+    )
+    resolved = SimpleNamespace(
+        project_paths=SimpleNamespace(),
+        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
+    )
+
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="requires a prompt"):
+        smoke.run_flux2_private_qualification(
+            resolved,
+            "runs/source.png",
+            "runs/out",
+            license_acknowledged=True,
+            prompt=prompt,
+        )
+
+
+def test_private_run_writes_and_revalidates_private_evidence(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
+    closed: list[bool] = []
+
+    class Runner:
+        teardown_complete = True
+
+        def __init__(self, plan: smoke.Flux2PrivateQualificationPlan, _process: object) -> None:
+            self.plan = plan
+
+        def run(self) -> smoke.Flux2QualificationProcessEvidence:
+            return _valid_evidence(self.plan)
+
+        def close(self) -> None:
+            closed.append(True)
+
+    report = smoke.run_flux2_private_qualification(
+        resolved,
+        source,
+        output,
+        license_acknowledged=True,
+        prompt="make the editable area red",
+        runner_factory=Runner,  # type: ignore[arg-type]
+        resource_inventory_probe=_resource_probe,
+    )
+
+    assert report.production_capability_minted is False
+    assert report.service_concurrency_proven is False
+    assert closed == [True]
+    assert smoke.validate_flux2_private_qualification_report(resolved, output / smoke._REPORT)
+
+    (output / "candidate-full.png").write_bytes(_png(64, 64))
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="raw candidate evidence changed"):
+        smoke.validate_flux2_private_qualification_report(resolved, output / smoke._REPORT)
+
+
+@pytest.mark.parametrize("returned", [False, True])
+def test_private_run_fails_closed_for_runner_failure_or_resource_return(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, returned: bool
+) -> None:
+    resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
+
+    class Runner:
+        teardown_complete = True
+
+        def __init__(self, plan: smoke.Flux2PrivateQualificationPlan, _process: object) -> None:
+            self.plan = plan
+
+        def run(self) -> smoke.Flux2QualificationProcessEvidence:
+            if not returned:
+                raise RuntimeError("synthetic runner failure")
+            evidence = _valid_evidence(self.plan)
+            return smoke.Flux2QualificationProcessEvidence(
+                child=evidence.child,
+                baseline_gpu=evidence.baseline_gpu,
+                peak_gpu_used_mib=evidence.peak_gpu_used_mib,
+                after_gpu=evidence.after_gpu,
+                child_peak_rss_bytes=evidence.child_peak_rss_bytes,
+                process_reaped=evidence.process_reaped,
+                resource_returned=False,
+            )
+
+        def close(self) -> None:
+            return None
+
+    with pytest.raises(smoke.Flux2PrivateEvaluationError):
+        smoke.run_flux2_private_qualification(
+            resolved,
+            source,
+            output,
+            license_acknowledged=True,
+            prompt="make the editable area red",
+            runner_factory=Runner,  # type: ignore[arg-type]
+            resource_inventory_probe=_resource_probe,
+        )
+
+    failure = (output / smoke._FAILURE).read_text(encoding="utf-8")
+    assert '"production_capability_minted": false' in failure
+
+
+def test_private_report_rejects_stale_implementation_and_invalid_truth_claims(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
+
+    class Runner:
+        teardown_complete = True
+
+        def __init__(self, plan: smoke.Flux2PrivateQualificationPlan, _process: object) -> None:
+            self.plan = plan
+
+        def run(self) -> smoke.Flux2QualificationProcessEvidence:
+            return _valid_evidence(self.plan)
+
+        def close(self) -> None:
+            return None
+
+    report = smoke.run_flux2_private_qualification(
+        resolved,
+        source,
+        output,
+        license_acknowledged=True,
+        prompt="make the editable area red",
+        runner_factory=Runner,  # type: ignore[arg-type]
+        resource_inventory_probe=_resource_probe,
+    )
+    monkeypatch.setattr(smoke, "_implementation_sha256", lambda: "f" * 64)
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="report is stale"):
+        smoke.validate_flux2_private_qualification_report(resolved, output / smoke._REPORT)
+
+    payload = report.model_dump(mode="python")
+    payload["cases"] = tuple(item for item in payload["cases"] if item["name"] != "full")
+    with pytest.raises(ValueError, match="incomplete cases"):
+        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+
+
+def test_private_helpers_enforce_geometry_metrics_and_bounded_json(project_tmp: Path) -> None:
+    source = Image.new("RGB", (64, 64), (0, 0, 0))
+    candidate = Image.new("RGB", (64, 64), (10, 0, 0))
+    empty = Image.new("L", (64, 64), 0)
+    full = Image.new("L", (64, 64), 255)
+    partial = Image.new("L", (64, 64), 0)
+    partial.paste(255, (16, 16, 48, 48))
+
+    assert smoke._difference_metrics(source, candidate, empty)[1] is None
+    assert smoke._difference_metrics(source, candidate, full)[2] is None
+    assert all(value is not None for value in smoke._difference_metrics(source, candidate, partial))
+    with pytest.raises(ValueError, match="geometry"):
+        smoke._difference_metrics(source, Image.new("RGB", (32, 32)), full)
+    assert smoke._resources_returned(_sample(), _sample(74))
+    assert not smoke._resources_returned(_sample(), _sample(75))
+
+    duplicate = project_tmp / "duplicate.json"
+    duplicate.write_text('{"a": 1, "a": 2}', encoding="utf-8")
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="evidence is invalid"):
+        smoke._read_json(duplicate, smoke.GpuSample)
+    huge = project_tmp / "huge.json"
+    huge.write_bytes(b"x" * (smoke._MAX_REPORT_BYTES + 1))
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="byte bound"):
+        smoke._read_bounded(huge)
+
+
+def test_private_child_accepts_only_isolated_project_launch_and_writes_generation(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = project_tmp / "root"
+    output = root / "runs" / "child"
+    output.mkdir(parents=True)
+    (root / ".venv").mkdir()
+    backend = _backend(project_tmp)
+    source = output / "source.png"
+    source.write_bytes(_png(64, 64))
+    masks = smoke._write_masks(output, 64, 64)
+    plan = smoke.Flux2PrivateQualificationPlan(
+        project_root=root,
+        output_directory=output,
+        source_path=source,
+        source_sha256=smoke._sha256(source.read_bytes()),
+        masks=masks,
+        prompt="change",
+        backend=backend,
+        timeout_seconds=1.0,
+    )
+    launch = output / "launch.json"
+    smoke._write_new_json(launch, smoke._launch_payload(plan, ("batch_a", "batch_b")))
+
+    class FakeBackend:
+        unloaded = 0
+
+        def __init__(self, _config: Flux2BackendConfig) -> None:
+            return None
+
+        def infer_raw_batch(self, items: tuple[object, ...]) -> tuple[Image.Image, ...]:
+            return tuple(item.source.copy() for item in items)
+
+        def unload(self) -> None:
+            type(self).unloaded += 1
+
+    monkeypatch.setattr(smoke, "Flux2KleinNativeMaskBackend", FakeBackend)
+    monkeypatch.setattr(smoke, "_runtime_identity", lambda _config: _runtime())
+    monkeypatch.setattr(smoke.sys, "platform", "win32")
+    monkeypatch.setattr(smoke.sys, "prefix", str(root / ".venv"))
+    monkeypatch.setattr(smoke.sys, "base_prefix", "outside-project")
+
+    assert smoke._run_child(launch, parent_pid=1) == 0
+    generated = smoke._read_json(
+        output / smoke._generation_report_name(("batch_a", "batch_b")),
+        smoke.Flux2GenerationEvidence,
+    )
+    assert generated.call.batch_size == 2
+    assert FakeBackend.unloaded == 1
+
+    payload = smoke._launch_payload(plan, ("empty",))
+    payload["source_sha256"] = "0" * 64
+    failed = output / "bad-launch.json"
+    smoke._write_new_json(failed, payload)
+    assert smoke._run_child(failed, parent_pid=1) == 1
+    assert (output / smoke._generation_failure_name(None)).is_file()
+
+
+def test_subprocess_runner_aggregates_synthetic_children_and_closes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = project_tmp / "root"
+    output = root / "runs" / "runner"
+    output.mkdir(parents=True)
+    backend = _backend(project_tmp)
+    source = output / "source.png"
+    source.write_bytes(_png(64, 64))
+    plan = smoke.Flux2PrivateQualificationPlan(
+        project_root=root,
+        output_directory=output,
+        source_path=source,
+        source_sha256=smoke._sha256(source.read_bytes()),
+        masks=smoke._write_masks(output, 64, 64),
+        prompt="change",
+        backend=backend,
+        timeout_seconds=1.0,
+    )
+    evidence = _valid_evidence(plan)
+    generated = {
+        call.case_names: smoke.Flux2GenerationEvidence(
+            runtime=evidence.child.runtime,
+            cases=tuple(item for item in evidence.child.cases if item.name in set(call.case_names)),
+            call=call,
+            inference_complete=True,
+            core_unloaded=True,
+        )
+        for call in evidence.child.calls
+    }
+    runner = smoke.SubprocessFlux2QualificationRunner(
+        plan,
+        SimpleNamespace(shutdown_seconds=0.1, kill_seconds=0.1),  # type: ignore[arg-type]
+    )
+    monkeypatch.setattr(smoke, "_gpu_sample", lambda _config: _sample())
+    monkeypatch.setattr(
+        runner,
+        "_run_generation",
+        lambda names, _baseline: (generated[names], [7], [_sample(12)], True, True),
+    )
+
+    actual = runner.run()
+
+    assert actual.process_reaped is True
+    assert actual.resource_returned is True
+    assert actual.child.calls[-1].batch_size == 2
+    assert runner.teardown_complete is True
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="cannot be reused"):
+        runner.run()
+
+
+def test_private_backend_and_process_settings_are_complete_and_project_bound(
+    project_tmp: Path,
+) -> None:
+    backend = _backend(project_tmp)
+    settings = SimpleNamespace(
+        device="cuda",
+        dtype="bfloat16",
+        gpu_ids=(0,),
+        source_min_side=64,
+        source_max_side=512,
+        source_max_pixels=262_144,
+        source_size_multiple=16,
+        inference_steps=4,
+        guidance_scale=8.0,
+        strength=0.8,
+        max_output_bytes=10_000,
+        max_prompt_characters=1_024,
+        enable_vae_tiling=True,
+        enable_vae_slicing=True,
+        weellm_prefetch=False,
+        weellm_cache_to_ram=False,
+        weellm_vram_budget_gb=1.5,
+        weellm_vram_reserve_gb=0.25,
+        weellm_ram_budget_gb=4.0,
+        max_image_bytes=10_000,
+        max_request_body_bytes=20_000,
+        worker_max_frame_bytes=100_000,
+        request_deadline_seconds=2.0,
+        worker_shutdown_seconds=0.5,
+        worker_kill_seconds=0.5,
+        worker_cpu_threads=1,
+    )
+    bundle = Flux2ArtifactBundle(
+        backend.component_snapshot_path,
+        backend.transformer_gguf_path,
+        backend.text_encoder_gguf_path,
+    )
+
+    configured = smoke._backend_config(backend.project_root, bundle, settings)
+    process = smoke._process_config(backend.project_root, configured, settings)
+
+    assert configured.private_evaluation_only is True
+    assert configured.max_prompt_characters == 1_024
+    assert process.max_process_rss_bytes == int(4.0 * (1 << 30))
+    settings.gpu_ids = ()
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="settings are incomplete"):
+        smoke._backend_config(backend.project_root, bundle, settings)
+
+
+def test_private_cli_and_platform_helpers_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(smoke.sys, "platform", "linux")
+    assert smoke._creation_flags() == 0
+    monkeypatch.setattr(smoke.sys, "platform", "win32")
+    monkeypatch.delattr(smoke.subprocess, "CREATE_NO_WINDOW", raising=False)
+    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="hidden child launch"):
+        smoke._creation_flags()
+    monkeypatch.setattr(smoke.sys, "argv", ["flux2_smoke"])
+    assert smoke.main() == 2
+    monkeypatch.setattr(smoke, "_run_child", lambda _launch, _parent: 0)
+    monkeypatch.setattr(
+        smoke.sys,
+        "argv",
+        ["flux2_smoke", "--qualification-child", "--parent-pid", "1", "--launch", "runs/x.json"],
+    )
+    assert smoke.main() == 0

@@ -48,6 +48,8 @@ from image_correction.local_editor import (
     LocalEditorError,
     SdxlBackendConfig,
     SdxlDiffusersBackend,
+    SdxlRawInferenceItem,
+    _request_seed,
 )
 
 
@@ -184,6 +186,34 @@ def make_request(
         canvas=CanvasRequest(mode=CanvasMode.SOURCE_SIZE),
         capabilities=active_capabilities or capabilities(),
     )
+
+
+def test_explicit_seed_overrides_deterministic_default_and_is_strictly_bounded() -> None:
+    request = make_request()
+    deterministic = _request_seed(request)
+    explicit = EditRequest.model_validate(
+        {**request.model_dump(mode="python"), "seed": 123_456_789}
+    )
+
+    assert _request_seed(explicit) == 123_456_789
+    assert deterministic == _request_seed(request)
+    for invalid in (True, -1, 0x8000_0000_0000_0000):
+        with pytest.raises(ValueError, match="seed"):
+            EditRequest.model_validate({**request.model_dump(mode="python"), "seed": invalid})
+
+
+def test_non_default_sdxl_prompt_limit_rejects_before_model_load(project_tmp: Path) -> None:
+    backend = SdxlDiffusersBackend(backend_config(project_tmp, max_prompt_characters=1_024))
+    item = SdxlRawInferenceItem(
+        prompt="x" * 1_025,
+        source=Image.new("RGB", (8, 8)),
+        mask=Image.new("L", (8, 8), 255),
+        seed=1,
+    )
+
+    with pytest.raises(LocalEditorError, match="raw batch") as caught:
+        backend.infer_raw_batch((item,))
+    assert caught.value.code == "invalid_image"
 
 
 def backend_config(root: Path, **updates: object) -> SdxlBackendConfig:

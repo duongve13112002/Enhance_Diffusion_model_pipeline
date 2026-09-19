@@ -40,6 +40,12 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         result_payload,
         write_frame,
     )
+    from .flux2_editor import (
+        FLUX2_BACKEND_ID,
+        FLUX2_FINITE_FAILURE_CODES,
+        Flux2BackendConfig,
+        Flux2KleinNativeMaskBackend,
+    )
     from .local_editor import (
         EditorBackendRegistry,
         EditorWorkItem,
@@ -53,6 +59,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         launch = json.loads(launch_json)
         if set(launch) != {
             "project_root",
+            "backend_id",
             "backend",
             "max_image_bytes",
             "max_request_body_bytes",
@@ -63,6 +70,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             "shutdown_seconds",
             "kill_seconds",
             "cpu_threads",
+            "max_process_rss_bytes",
         }:
             raise ValueError("invalid trusted editor worker launch")
         root = Path(launch["project_root"]).resolve(strict=True)
@@ -74,10 +82,24 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         project_editor_python(root)
         raw_backend = launch["backend"]
         raw_backend["project_root"] = root
-        raw_backend["snapshot_path"] = Path(raw_backend["snapshot_path"])
+        backend_id = launch["backend_id"]
+        backend: SdxlBackendConfig | Flux2BackendConfig
+        if backend_id == FLUX2_BACKEND_ID:
+            for name in (
+                "component_snapshot_path",
+                "transformer_gguf_path",
+                "text_encoder_gguf_path",
+            ):
+                raw_backend[name] = Path(raw_backend[name])
+            backend = Flux2BackendConfig(**raw_backend)
+        elif backend_id == "sdxl_inpaint":
+            raw_backend["snapshot_path"] = Path(raw_backend["snapshot_path"])
+            backend = SdxlBackendConfig(**raw_backend)
+        else:
+            raise ValueError("editor worker backend is unsupported")
         config = EditorProcessConfig(
             project_root=root,
-            backend=SdxlBackendConfig(**raw_backend),
+            backend=backend,
             max_image_bytes=launch["max_image_bytes"],
             max_request_body_bytes=launch["max_request_body_bytes"],
             max_frame_bytes=launch["max_frame_bytes"],
@@ -87,6 +109,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             shutdown_seconds=launch["shutdown_seconds"],
             kill_seconds=launch["kill_seconds"],
             cpu_threads=launch["cpu_threads"],
+            max_process_rss_bytes=launch["max_process_rss_bytes"],
         )
         frame_limit = config.max_frame_bytes
         requests = parse_requests(
@@ -102,7 +125,10 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         torch.set_num_threads(config.cpu_threads)
         torch.set_num_interop_threads(config.cpu_threads)
         registry = EditorBackendRegistry()
-        registry.register(SdxlDiffusersBackend(config.backend))
+        if isinstance(config.backend, Flux2BackendConfig):
+            registry.register(Flux2KleinNativeMaskBackend(config.backend))
+        else:
+            registry.register(SdxlDiffusersBackend(config.backend))
         results = registry.edit_batch(tuple(EditorWorkItem(request) for request in requests))
         write_frame(wire, result_payload(results, generation), frame_limit)
         return 0
@@ -110,7 +136,16 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         code = getattr(error, "code", "runtime_failed")
         if isinstance(error, MemoryError):
             code = "out_of_memory"
-        if code not in {"setup_required", "out_of_memory", "deadline_exceeded"}:
+        if (
+            code
+            not in {
+                "setup_required",
+                "unsupported_runtime",
+                "out_of_memory",
+                "deadline_exceeded",
+            }
+            | FLUX2_FINITE_FAILURE_CODES
+        ):
             code = "runtime_failed"
         with suppress(OSError, RuntimeError, ValueError):
             write_frame(wire, envelope(generation, "error", code=code), frame_limit)

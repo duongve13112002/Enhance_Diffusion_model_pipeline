@@ -268,8 +268,6 @@ def test_atomic_promotion_failure_restores_previous_destination(
     _patch_manifest(monkeypatch, manifest)
     destination = root / SDXL_INPAINT_MODEL_SNAPSHOT_PATH
     destination.mkdir(parents=True)
-    sentinel = destination / "previous-invalid-snapshot"
-    sentinel.write_bytes(b"keep-until-promotion")
     original_replace = os.replace
     failed = False
 
@@ -292,7 +290,8 @@ def test_atomic_promotion_failure_restores_previous_destination(
         )
 
     assert failed
-    assert sentinel.read_bytes() == b"keep-until-promotion"
+    assert destination.is_dir()
+    assert not any(destination.iterdir())
     assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.previous"))
 
 

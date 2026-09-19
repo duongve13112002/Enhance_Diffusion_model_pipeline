@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "source": "hugging_face",
+  "repository": "unsloth/FLUX.2-klein-4B-GGUF",
+  "revision": "0084d1df98e2e2137fe776d55170bc4792ec1d66",
+  "destination": "models/editors/flux2-klein-native-mask/transformer",
+  "platform": null,
+  "files": [
+    {"role": "model", "filename": "flux-2-klein-4b-Q4_K_M.gguf", "sha256": "0b25d143c8469b342bc5af3bce92b783bf6b0636d285f7b2f75e38af63af9a15", "size_bytes": 2604311104}
+  ],
+  "archives": []
+}

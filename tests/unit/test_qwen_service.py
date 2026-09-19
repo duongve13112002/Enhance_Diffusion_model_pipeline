@@ -152,6 +152,55 @@ def test_start_failure_cleans_up_owned_process(project_tmp: Path) -> None:
     assert fake.events == ["terminate", "wait:0.5"]
 
 
+def test_startup_obeys_caller_deadline_and_caps_probe_timeout(project_tmp: Path) -> None:
+    config = service_config(project_tmp)
+    fake = FakeProcess()
+    probe_timeouts: list[float] = []
+
+    def probe(_url: str, _alias: str, timeout: float) -> bool:
+        probe_timeouts.append(timeout)
+        return False
+
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=lambda *_args, **_kwargs: fake,  # type: ignore[arg-type]
+        readiness_probe=probe,
+    )
+    started = time.monotonic()
+
+    with pytest.raises(QwenServiceError, match="deadline"):
+        supervisor.start(deadline=started + 0.03)
+
+    assert time.monotonic() - started < 0.08
+    assert probe_timeouts and max(probe_timeouts) <= 0.031
+    assert fake.events == ["terminate", "wait:0.5"]
+
+
+def test_startup_cancel_event_stops_owned_process(project_tmp: Path) -> None:
+    config = service_config(project_tmp)
+    fake = FakeProcess()
+    cancel = Event()
+
+    def probe(*_args: object) -> bool:
+        cancel.set()
+        return False
+
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=lambda *_args, **_kwargs: fake,  # type: ignore[arg-type]
+        readiness_probe=probe,
+        wait=lambda _seconds: None,
+    )
+
+    with pytest.raises(QwenServiceError, match="cancelled"):
+        supervisor.start(cancel_event=cancel)
+
+    assert not supervisor.running
+    assert fake.events == ["terminate", "wait:0.5"]
+
+
 def test_stop_escalates_only_after_bounded_wait(project_tmp: Path) -> None:
     config = service_config(project_tmp)
     fake = FakeProcess(require_kill=True)
@@ -166,6 +215,83 @@ def test_stop_escalates_only_after_bounded_wait(project_tmp: Path) -> None:
     supervisor.stop()
 
     assert fake.events == ["terminate", "wait:0.5", "kill", "wait:0.5"]
+
+
+def test_stop_clamps_both_wait_phases_to_remaining_absolute_deadline(
+    project_tmp: Path,
+) -> None:
+    config = service_config(project_tmp)
+    now = [10.0]
+
+    class TimedProcess(FakeProcess):
+        def __init__(self) -> None:
+            super().__init__(require_kill=True)
+            self.wait_timeouts: list[float] = []
+
+        def wait(self, timeout: float) -> int:
+            self.wait_timeouts.append(timeout)
+            self.events.append(f"wait:{timeout}")
+            if len(self.wait_timeouts) == 1:
+                now[0] += 0.2
+                raise subprocess.TimeoutExpired("redacted", timeout)
+            assert self.return_code is not None
+            return self.return_code
+
+    fake = TimedProcess()
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=lambda *_args, **_kwargs: fake,  # type: ignore[arg-type]
+        readiness_probe=lambda *_args: True,
+        clock=lambda: now[0],
+    )
+    supervisor.start()
+
+    with supervisor.lease(shutdown_deadline=10.3):
+        pass
+
+    assert fake.wait_timeouts[0] == pytest.approx(0.3)
+    assert fake.wait_timeouts[1] == pytest.approx(0.1)
+    assert not supervisor.running
+
+
+def test_stop_deadline_failure_preserves_unreaped_owned_process(
+    project_tmp: Path,
+) -> None:
+    config = service_config(project_tmp)
+    now = [20.0]
+
+    class UnreapedProcess(FakeProcess):
+        def __init__(self) -> None:
+            super().__init__(require_kill=True, survive_kill=True)
+
+        def wait(self, timeout: float) -> int:
+            self.events.append(f"wait:{timeout}")
+            if self.return_code is not None:
+                return self.return_code
+            now[0] += timeout
+            raise subprocess.TimeoutExpired("redacted", timeout)
+
+    fake = UnreapedProcess()
+    supervisor = QwenServerSupervisor(
+        project_paths(config),
+        config,
+        process_factory=lambda *_args, **_kwargs: fake,  # type: ignore[arg-type]
+        readiness_probe=lambda *_args: True,
+        clock=lambda: now[0],
+    )
+    supervisor.start()
+
+    with pytest.raises(QwenServiceError, match="reaped"), supervisor.lease(shutdown_deadline=20.1):
+        pass
+
+    assert supervisor.running
+    assert fake.events[0] == "terminate"
+    assert fake.events[2] == "kill"
+    assert float(fake.events[1].removeprefix("wait:")) <= 0.101
+    fake.survive_kill = False
+    supervisor.stop()
+    assert not supervisor.running
 
 
 def test_stop_failure_preserves_owned_handle_for_retry(project_tmp: Path) -> None:
@@ -309,7 +435,11 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     settings = RuntimeSettings.model_validate(
         {
             "profile": "managed-replicas",
-            "vision": {"server_gpu_devices": ("CUDA0", "CUDA1")},
+            "vision": {
+                "server_gpu_devices": ("CUDA0", "CUDA1"),
+                "readiness_poll_interval_seconds": 0.25,
+                "readiness_probe_timeout_seconds": 3.5,
+            },
             "execution": {"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2},
         }
     )
@@ -328,6 +458,8 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
         "http://127.0.0.1:8080/v1",
         "http://127.0.0.1:8081/v1",
     ]
+    assert all(item.poll_interval_seconds == 0.25 for item in configs)
+    assert all(item.probe_timeout_seconds == 3.5 for item in configs)
     assert [item.base_url for item in pool.supervisors] == [item.base_url for item in configs]
     assert not any(item.running for item in pool.supervisors)
 

@@ -24,15 +24,35 @@ from .concurrency import (
     ServiceBusyError,
     ServiceDeadlineError,
 )
+from .config import (
+    FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH,
+    FLUX2_KLEIN_TEXT_ENCODER_PATH,
+    FLUX2_KLEIN_TRANSFORMER_PATH,
+    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+)
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
 from .editor_contracts import EditorCapabilities, EditorResult, EditRequest, ImageRole
 from .editor_process import EditorProcessAdapter, EditorProcessConfig
+from .flux2_artifacts import verify_flux2_artifact_bundle
+from .flux2_editor import (
+    FLUX2_BACKEND_ID,
+    FLUX2_FINITE_FAILURE_CODES,
+    Flux2BackendConfig,
+)
 from .image_headers import validate_encoded_image_header
 from .local_editor import (
     EditorBackendRegistry,
     EditorWorkItem,
     LocalEditorError,
     SdxlBackendConfig,
+)
+from .resource_envelope import (
+    GIB_BYTES,
+    ResourceEnvelope,
+    ResourceInventoryProbe,
+    discover_resource_inventory,
+    evaluate_resource_envelope,
+    validate_managed_cuda_environment,
 )
 
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
@@ -65,6 +85,7 @@ class EditorServiceConfig:
     batch_window_seconds: float
     request_deadline_seconds: float
     worker_count: int
+    shutdown_timeout_seconds: float = 5.0
 
     def __post_init__(self) -> None:
         integers = (
@@ -89,6 +110,8 @@ class EditorServiceConfig:
             raise ValueError("editor batch window is invalid")
         if not 0 < self.request_deadline_seconds <= 3_600:
             raise ValueError("editor request deadline is invalid")
+        if not 0 < self.shutdown_timeout_seconds <= 120:
+            raise ValueError("editor shutdown timeout is invalid")
 
 
 class EditorManagedService:
@@ -101,10 +124,12 @@ class EditorManagedService:
         registry_factory: Callable[[int], EditorBackendRegistry],
         *,
         batch_observer: EditorBatchObserver | None = None,
+        resource_envelope: ResourceEnvelope | None = None,
         _concurrency_qualification: bool = False,
     ) -> None:
         self.config = config
         self.capabilities = capabilities
+        self.resource_envelope = resource_envelope
         self._concurrency_qualification = _concurrency_qualification
         if _concurrency_qualification:
             if (
@@ -143,6 +168,7 @@ class EditorManagedService:
         registry_factory: Callable[[int], EditorBackendRegistry],
         *,
         batch_observer: EditorBatchObserver,
+        resource_envelope: ResourceEnvelope | None = None,
     ) -> EditorManagedService:
         """Create a fresh non-ASGI service used only to measure a two-item batch."""
 
@@ -151,6 +177,7 @@ class EditorManagedService:
             base_capabilities,
             registry_factory,
             batch_observer=batch_observer,
+            resource_envelope=resource_envelope,
             _concurrency_qualification=True,
         )
 
@@ -211,6 +238,9 @@ class EditorManagedService:
                     workers.append({"slot": slot, **asdict(backend.snapshot())})
             return {
                 "ownership": "project_managed",
+                "resource_envelope": (
+                    None if self.resource_envelope is None else self.resource_envelope.evidence()
+                ),
                 "healthy": not self._unhealthy and all(item["healthy"] for item in workers),
                 "cleanup_verified": bool(workers)
                 and all(
@@ -229,12 +259,15 @@ class EditorManagedService:
                 "workers": workers,
             }
 
-    def close(self, *, timeout_seconds: float = 5.0) -> None:
+    def close(self, *, timeout_seconds: float | None = None) -> None:
+        effective_timeout = (
+            self.config.shutdown_timeout_seconds if timeout_seconds is None else timeout_seconds
+        )
         with self._lock:
             self._closed = True
         errors: list[BaseException] = []
         try:
-            self._scheduler.close(timeout_seconds=timeout_seconds)
+            self._scheduler.close(timeout_seconds=effective_timeout)
         except BaseException as error:
             errors.append(error)
         for registry in self._registries.values():
@@ -315,9 +348,20 @@ def editor_service_config_from_settings(
     capabilities: EditorCapabilities | None = None,
 ) -> EditorServiceConfig:
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings is None:
+        raise ValueError("local editor is not configured")
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no managed service")
-    worker_count = settings.max_gpu_workers if settings.device == "cuda" else 1
+    assert settings.max_gpu_workers is not None
+    assert settings.max_cpu_workers is not None
+    assert settings.max_queue_depth is not None
+    assert settings.max_batch_size is not None
+    assert settings.batch_window_milliseconds is not None
+    assert settings.worker_shutdown_seconds is not None
+    assert settings.worker_kill_seconds is not None
+    worker_count = (
+        settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
+    )
     config = EditorServiceConfig(
         max_image_bytes=settings.max_image_bytes,
         max_image_pixels=settings.max_image_pixels,
@@ -329,6 +373,7 @@ def editor_service_config_from_settings(
         batch_window_seconds=settings.batch_window_milliseconds / 1_000,
         request_deadline_seconds=settings.request_deadline_seconds,
         worker_count=worker_count,
+        shutdown_timeout_seconds=(settings.worker_shutdown_seconds + settings.worker_kill_seconds),
     )
     if capabilities is not None and capabilities.max_concurrent_requests == 1:
         return replace(
@@ -345,13 +390,38 @@ def editor_service_from_settings(
     *,
     capabilities: EditorCapabilities,
     batch_observer: EditorBatchObserver | None = None,
+    resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
+    settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings is None or settings.backend is None:
+        raise ValueError("managed local editor backend is not configured")
+    expected_backend = (
+        FLUX2_BACKEND_ID if settings.backend == "flux2_klein_native_mask" else "sdxl_inpaint"
+    )
+    if capabilities.backend_id != expected_backend:
+        raise LocalEditorError(
+            "capability_mismatch", "Configured editor backend and capability identity differ."
+        )
+    if settings.backend == "flux2_klein_native_mask" and (
+        capabilities.concurrency_mode.value == "capacity_one"
+        or capabilities.concurrency_evidence is None
+        or capabilities.max_concurrent_requests < 2
+    ):
+        raise LocalEditorError(
+            "unsupported",
+            "FLUX service remains disabled until non-sequential concurrency is proven.",
+        )
     service_config = editor_service_config_from_settings(resolved, capabilities=capabilities)
+    resource_envelope = editor_resource_envelope_from_settings(
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+    )
     return EditorManagedService(
         service_config,
         capabilities,
-        _registry_factory_from_settings(resolved),
+        _registry_factory_from_settings(resolved, resource_envelope=resource_envelope),
         batch_observer=batch_observer,
+        resource_envelope=resource_envelope,
     )
 
 
@@ -360,57 +430,212 @@ def editor_service_for_concurrency_qualification_from_settings(
     *,
     base_capabilities: EditorCapabilities,
     batch_observer: EditorBatchObserver,
+    resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
     """Build the private fresh service used by the second-stage live gate."""
 
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings is None:
+        raise ValueError("local editor is not configured")
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no managed qualification")
     service_config = editor_service_config_from_settings(resolved)
     if settings.max_gpu_workers != 1:
         raise ValueError("micro-batch qualification requires exactly one device worker")
+    resource_envelope = editor_resource_envelope_from_settings(
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+    )
     return EditorManagedService.for_concurrency_qualification(
         service_config,
         base_capabilities,
-        _registry_factory_from_settings(resolved),
+        _registry_factory_from_settings(
+            resolved,
+            qualification_only=True,
+            resource_envelope=resource_envelope,
+        ),
         batch_observer=batch_observer,
+        resource_envelope=resource_envelope,
+    )
+
+
+def editor_resource_envelope_from_settings(
+    resolved: object,
+    *,
+    resource_inventory_probe: ResourceInventoryProbe | None = None,
+) -> ResourceEnvelope:
+    """Discover and admit a managed editor before artifact or model construction."""
+
+    settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings is None:
+        raise ValueError("local editor is not configured")
+    if settings.deployment_mode != "managed_local":
+        raise ValueError("external editor deployment has no local resource envelope")
+    assert settings.minimum_host_ram_gb is not None
+    assert settings.minimum_device_vram_gb is not None
+    assert settings.maximum_ram_fraction is not None
+    assert settings.maximum_vram_fraction is not None
+    assert settings.resource_probe_timeout_seconds is not None
+    assert settings.gpu_ids is not None
+    assert settings.max_gpu_workers is not None
+    assert settings.max_cpu_workers is not None
+    if settings.device == "cuda":
+        validate_managed_cuda_environment()
+    probe = (
+        discover_resource_inventory
+        if resource_inventory_probe is None
+        else resource_inventory_probe
+    )
+    inventory = probe(
+        settings.resource_probe_timeout_seconds,
+        settings.device == "cuda",
+    )
+    return evaluate_resource_envelope(
+        inventory,
+        selected_device_ids=settings.gpu_ids,
+        minimum_host_ram_gb=settings.minimum_host_ram_gb,
+        minimum_device_vram_gb=settings.minimum_device_vram_gb,
+        maximum_ram_fraction=settings.maximum_ram_fraction,
+        maximum_vram_fraction=settings.maximum_vram_fraction,
+        requested_host_ram_gb=(
+            settings.weellm_ram_budget_gb if settings.backend == "flux2_klein_native_mask" else None
+        ),
+        requested_device_vram_gb=(
+            settings.weellm_vram_budget_gb
+            if settings.backend == "flux2_klein_native_mask"
+            else None
+        ),
+        device_vram_reserve_gb=(
+            settings.weellm_vram_reserve_gb
+            if settings.backend == "flux2_klein_native_mask"
+            else None
+        ),
+        host_worker_count=(
+            settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
+        ),
     )
 
 
 def _registry_factory_from_settings(
     resolved: object,
+    *,
+    qualification_only: bool = False,
+    resource_envelope: ResourceEnvelope | None = None,
 ) -> Callable[[int], EditorBackendRegistry]:
     paths = resolved.project_paths  # type: ignore[attr-defined]
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings is None:
+        raise ValueError("local editor is not configured")
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no managed service")
-    snapshot = verify_sdxl_inpaint_snapshot(paths)
+    if settings.backend is None:
+        raise ValueError("managed local editor backend is not configured")
+    if resource_envelope is None:
+        raise ValueError("managed local editor requires an admitted resource envelope")
+    if type(qualification_only) is not bool:
+        raise ValueError("editor qualification mode is invalid")
     assert settings.source_min_side is not None
     assert settings.source_max_side is not None
     assert settings.source_max_pixels is not None
     assert settings.source_size_multiple is not None
     assert settings.worker_max_frame_bytes is not None
+    assert settings.device is not None
+    assert settings.dtype is not None
+    assert settings.enable_model_cpu_offload is not None
+    assert settings.enable_vae_tiling is not None
+    assert settings.enable_vae_slicing is not None
     gpu_ids = settings.gpu_ids or (None,)
 
-    def registry_factory(slot: int) -> EditorBackendRegistry:
-        backend_config = SdxlBackendConfig(
-            project_root=paths.root,
-            snapshot_path=snapshot,
-            device=settings.device,
-            dtype=settings.dtype,
-            gpu_id=gpu_ids[slot],
-            source_min_side=settings.source_min_side,
-            source_max_side=settings.source_max_side,
-            source_max_pixels=settings.source_max_pixels,
-            source_size_multiple=settings.source_size_multiple,
-            inference_steps=settings.inference_steps,
-            guidance_scale=settings.guidance_scale,
-            strength=settings.strength,
-            max_output_bytes=settings.max_output_bytes,
-            enable_model_cpu_offload=settings.enable_model_cpu_offload,
-            enable_vae_tiling=settings.enable_vae_tiling,
-            enable_vae_slicing=settings.enable_vae_slicing,
+    if settings.backend == "flux2_klein_native_mask":
+        assert resource_envelope.effective_device_vram_bytes is not None
+        effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
+        effective_ram_budget_gb = resource_envelope.per_worker_host_ram_bytes / GIB_BYTES
+        configured_flux_paths = (
+            settings.model_snapshot_path,
+            settings.transformer_gguf_path,
+            settings.text_encoder_gguf_path,
         )
+        if configured_flux_paths == (
+            FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH,
+            FLUX2_KLEIN_TRANSFORMER_PATH,
+            FLUX2_KLEIN_TEXT_ENCODER_PATH,
+        ):
+            bundle = verify_flux2_artifact_bundle(paths)
+        else:
+            assert settings.model_snapshot_path is not None
+            assert settings.transformer_gguf_path is not None
+            assert settings.text_encoder_gguf_path is not None
+            bundle = verify_flux2_artifact_bundle(
+                paths,
+                component_snapshot_path=settings.model_snapshot_path,
+                transformer_gguf_path=settings.transformer_gguf_path,
+                text_encoder_gguf_path=settings.text_encoder_gguf_path,
+            )
+    else:
+        configured_snapshot = getattr(settings, "model_snapshot_path", None)
+        if configured_snapshot in (None, SDXL_INPAINT_MODEL_SNAPSHOT_PATH):
+            snapshot = verify_sdxl_inpaint_snapshot(paths)
+        else:
+            snapshot = verify_sdxl_inpaint_snapshot(
+                paths,
+                snapshot_path=configured_snapshot,
+            )
+
+    def registry_factory(slot: int) -> EditorBackendRegistry:
+        if settings.backend == "flux2_klein_native_mask":
+            assert settings.weellm_prefetch is not None
+            assert settings.weellm_cache_to_ram is not None
+            assert settings.weellm_vram_budget_gb is not None
+            assert settings.weellm_vram_reserve_gb is not None
+            assert settings.weellm_ram_budget_gb is not None
+            backend_config: SdxlBackendConfig | Flux2BackendConfig = Flux2BackendConfig(
+                project_root=paths.root,
+                component_snapshot_path=bundle.component_snapshot,
+                transformer_gguf_path=bundle.transformer_gguf,
+                text_encoder_gguf_path=bundle.text_encoder_gguf,
+                device=settings.device,
+                dtype=settings.dtype,
+                gpu_id=gpu_ids[slot],
+                source_min_side=settings.source_min_side,
+                source_max_side=settings.source_max_side,
+                source_max_pixels=settings.source_max_pixels,
+                source_size_multiple=settings.source_size_multiple,
+                inference_steps=settings.inference_steps,
+                guidance_scale=settings.guidance_scale,
+                strength=settings.strength,
+                max_output_bytes=settings.max_output_bytes,
+                enable_vae_tiling=settings.enable_vae_tiling,
+                enable_vae_slicing=settings.enable_vae_slicing,
+                max_prompt_characters=settings.max_prompt_characters,
+                prefetch=settings.weellm_prefetch,
+                cache_to_ram=settings.weellm_cache_to_ram,
+                vram_budget_gb=effective_vram_budget_gb,
+                vram_reserve_gb=settings.weellm_vram_reserve_gb,
+                ram_budget_gb=effective_ram_budget_gb,
+                private_evaluation_only=(
+                    qualification_only and settings.backend == "flux2_klein_native_mask"
+                ),
+            )
+        else:
+            backend_config = SdxlBackendConfig(
+                project_root=paths.root,
+                snapshot_path=snapshot,
+                device=settings.device,
+                dtype=settings.dtype,
+                gpu_id=gpu_ids[slot],
+                source_min_side=settings.source_min_side,
+                source_max_side=settings.source_max_side,
+                source_max_pixels=settings.source_max_pixels,
+                source_size_multiple=settings.source_size_multiple,
+                inference_steps=settings.inference_steps,
+                guidance_scale=settings.guidance_scale,
+                strength=settings.strength,
+                max_output_bytes=settings.max_output_bytes,
+                enable_model_cpu_offload=settings.enable_model_cpu_offload,
+                enable_vae_tiling=settings.enable_vae_tiling,
+                enable_vae_slicing=settings.enable_vae_slicing,
+                max_prompt_characters=settings.max_prompt_characters,
+            )
         process_config = EditorProcessConfig(
             project_root=paths.root,
             backend=backend_config,
@@ -423,6 +648,11 @@ def _registry_factory_from_settings(
             shutdown_seconds=settings.worker_shutdown_seconds,
             kill_seconds=settings.worker_kill_seconds,
             cpu_threads=settings.worker_cpu_threads,
+            max_process_rss_bytes=(
+                resource_envelope.per_worker_host_ram_bytes
+                if settings.backend == FLUX2_BACKEND_ID
+                else None
+            ),
         )
         registry = EditorBackendRegistry()
         registry.register(EditorProcessAdapter(process_config))
@@ -516,7 +746,7 @@ def create_editor_app(
                 "runtime_failed": 500,
                 "cleanup_failed": 500,
                 "deadline_exceeded": 504,
-            }.get(error.code, 422)
+            }.get(error.code, 500 if error.code in FLUX2_FINITE_FAILURE_CODES else 422)
             return _error(JSONResponse, status, error.code)
         except (ValidationError, ValueError):
             return _error(JSONResponse, 422, "invalid_request")

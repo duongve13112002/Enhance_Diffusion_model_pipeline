@@ -36,13 +36,16 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
 )
+from image_correction.gemini_call_ledger import (
+    GEMINI_IMAGE_EDIT_CALL_LIMIT,
+    GeminiCallLedger,
+    GeminiCallRole,
+)
 from image_correction.gemini_editor import (
     GEMINI_BACKEND_ID,
     GEMINI_FLASH_LITE_IMAGE_MODEL,
-    GEMINI_MAX_PAID_CALLS,
     GEMINI_MODEL_REVISION,
     GEMINI_RUNTIME_REVISION,
-    GeminiCallBudget,
     GeminiEditorAdapter,
     gemini_adapter_settings_from_runtime,
     gemini_editor_capabilities_from_settings,
@@ -52,6 +55,7 @@ from image_correction.paths import ProjectPathError, resolve_project_path
 from image_correction.secrets import SecretLoader
 
 _REPORT_NAME = "gemini-flash-lite-live-qualification.json"
+_DIAGNOSTIC_REPORT_NAME = "gemini-flash-lite-live-diagnostic.json"
 _FAILURE_REPORT_NAME = "gemini-flash-lite-live-qualification-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
 _CASE_ID = re.compile(r"^[a-z][a-z0-9-]{0,127}$")
@@ -99,7 +103,7 @@ class GeminiCallEvidence(_EvidenceModel):
     request_id: str = Field(min_length=1, max_length=128)
     request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     mask_transport: Literal["none", "visual_hint"]
-    attempt_number: StrictInt = Field(ge=1, le=6)
+    attempt_number: StrictInt = Field(ge=1, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
     provider_started_monotonic: StrictFloat = Field(ge=0)
     provider_ended_monotonic: StrictFloat = Field(ge=0)
     provider_response_id: str | None = Field(default=None, max_length=128)
@@ -129,8 +133,54 @@ class GeminiCallEvidence(_EvidenceModel):
         return self
 
 
+class GeminiLiveDiagnosticReport(_EvidenceModel):
+    """One-call diagnostic that cannot mint concurrency capability evidence."""
+
+    schema_version: Literal["0.1"]
+    evidence_type: Literal["cloud_live"]
+    test: Literal["gemini_flash_lite_diagnostic"]
+    passed: StrictBool
+    provider_id: Literal["gemini"]
+    backend_id: Literal["gemini-interactions"]
+    model_id: Literal["gemini-3.1-flash-lite-image"]
+    model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    sdk_version: Literal["2.23.0"]
+    runtime_revision: Literal["google-genai-2.23.0"]
+    implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    request_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    requested_output_resolution: Literal[1024]
+    image_edit_budget_max: StrictInt = Field(ge=1, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    image_edit_budget_used_before: StrictInt = Field(ge=0, le=GEMINI_IMAGE_EDIT_CALL_LIMIT - 1)
+    image_edit_budget_used_after: StrictInt = Field(ge=1, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    call: GeminiCallEvidence
+    clients_created: Literal[1]
+    clients_closed: StrictBool
+    retries: Literal[0]
+    cloud_called: Literal[True]
+    credential_recorded: Literal[False]
+    concurrency_evidence_created: Literal[False]
+
+    @model_validator(mode="after")
+    def validate_diagnostic(self) -> Self:
+        if self.image_edit_budget_used_after != self.image_edit_budget_used_before + 1:
+            raise ValueError("Gemini diagnostic call budget is inconsistent")
+        if self.request_sha256 != self.call.request_sha256:
+            raise ValueError("Gemini diagnostic request identity changed")
+        expected_passed = (
+            self.call.result_status == "completed"
+            and self.call.candidate is not None
+            and self.call.async_client_closed
+            and self.call.sync_client_closed
+            and self.clients_closed
+        )
+        if self.passed != expected_passed:
+            raise ValueError("Gemini diagnostic outcome is inconsistent")
+        return self
+
+
 class GeminiLiveQualificationReport(_EvidenceModel):
-    schema_version: Literal["0.2"]
+    schema_version: Literal["0.3"]
     evidence_type: Literal["cloud_live"]
     test: Literal["gemini_flash_lite_bounded_qualification"]
     passed: StrictBool
@@ -144,15 +194,18 @@ class GeminiLiveQualificationReport(_EvidenceModel):
     config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     request_manifest_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     requested_output_resolution: Literal[1024]
-    call_budget_max: StrictInt = Field(ge=2, le=6)
-    call_budget_used_before: StrictInt = Field(ge=0, le=4)
-    call_budget_used_this_run: StrictInt = Field(ge=2, le=6)
-    call_budget_used_after: StrictInt = Field(ge=2, le=6)
-    calls: tuple[GeminiCallEvidence, ...] = Field(min_length=2, max_length=6)
+    image_edit_budget_max: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    image_edit_budget_used_before: StrictInt = Field(ge=0, le=3)
+    image_edit_budget_used_this_run: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    image_edit_budget_used_after: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
+    calls: tuple[GeminiCallEvidence, ...] = Field(
+        min_length=2,
+        max_length=GEMINI_IMAGE_EDIT_CALL_LIMIT,
+    )
     overlap_case_ids: tuple[str, str]
     ab_case_ids: tuple[str, str] | None
     provider_overlap_seconds: StrictFloat = Field(ge=0, le=600)
-    clients_created: StrictInt = Field(ge=2, le=6)
+    clients_created: StrictInt = Field(ge=2, le=GEMINI_IMAGE_EDIT_CALL_LIMIT)
     clients_closed: StrictBool
     retries: Literal[0]
     cloud_called: Literal[True]
@@ -170,10 +223,10 @@ class GeminiLiveQualificationReport(_EvidenceModel):
         ):
             raise ValueError("Gemini qualification identities are incomplete")
         if (
-            self.call_budget_used_this_run != call_count
+            self.image_edit_budget_used_this_run != call_count
             or self.clients_created != call_count
-            or self.call_budget_used_before + call_count != self.call_budget_used_after
-            or self.call_budget_used_after > self.call_budget_max
+            or self.image_edit_budget_used_before + call_count != self.image_edit_budget_used_after
+            or self.image_edit_budget_used_after > self.image_edit_budget_max
         ):
             raise ValueError("Gemini cumulative call budget is inconsistent")
         if set(self.overlap_case_ids) != set(case_ids[:2]):
@@ -306,6 +359,101 @@ class _TrackingClientFactory:
         )
 
 
+async def run_gemini_live_diagnostic(
+    resolved: object,
+    case: GeminiQualificationCase,
+    output_directory: str | Path,
+    *,
+    client_factory: Any = genai.Client,
+    secret_loader: SecretLoader | None = None,
+    call_ledger: GeminiCallLedger,
+) -> Any:
+    """Spend exactly one durable call before any concurrent qualification is allowed."""
+
+    from image_correction.cli import EditorLiveSmokeResult
+
+    paths = getattr(resolved, "project_paths", None)
+    if paths is None:
+        raise GeminiLiveSmokeError("Gemini diagnostic settings are invalid")
+    try:
+        output = resolve_project_path(paths.root, output_directory, approved_directories={"runs"})
+    except ProjectPathError as error:
+        raise GeminiLiveSmokeError("Gemini diagnostic output must be under runs") from error
+    output.mkdir(parents=True, exist_ok=True)
+    if any(output.iterdir()):
+        raise GeminiLiveSmokeError("Gemini diagnostic output must be empty")
+    _validate_case(resolved, case)
+    if case.variant != "standard":
+        raise GeminiLiveSmokeError("Gemini diagnostic requires one standard reviewed case")
+    if not isinstance(call_ledger, GeminiCallLedger):
+        raise GeminiLiveSmokeError("Gemini diagnostic call ledger is invalid")
+    budget_max = call_ledger.limit_for(GeminiCallRole.IMAGE_EDIT)
+    budget_before = await call_ledger.used(GeminiCallRole.IMAGE_EDIT)
+    if budget_before >= budget_max:
+        raise GeminiLiveSmokeError("Gemini diagnostic call budget is exhausted")
+
+    tracking = _TrackingClientFactory(client_factory)
+    adapter = GeminiEditorAdapter(
+        gemini_adapter_settings_from_runtime(resolved),
+        secret_loader or SecretLoader(paths),
+        call_ledger,
+        client_factory=tracking,
+    )
+    token = _ACTIVE_CASE.set(case.case_id)
+    failure: BaseException | None = None
+    result: EditorResult | None = None
+    try:
+        result = await adapter.edit(case.request, compile_edit_instruction(case.request))
+    except BaseException as error:
+        failure = error
+    finally:
+        _ACTIVE_CASE.reset(token)
+    used_after = await call_ledger.used(GeminiCallRole.IMAGE_EDIT)
+    trace = tracking.traces.get(case.case_id)
+    if failure is not None or result is None or trace is None or used_after != budget_before + 1:
+        _write_failure(output, failure, used_after, len(tracking.traces))
+        if isinstance(failure, asyncio.CancelledError):
+            raise failure
+        raise GeminiLiveSmokeError("Gemini diagnostic did not complete exactly one provider call")
+
+    call = _call_evidence(output, case, result, trace)
+    all_closed = trace.async_closed and trace.sync_closed
+    passed = result.status.value == "completed" and result.candidate is not None and all_closed
+    report = GeminiLiveDiagnosticReport(
+        schema_version="0.1",
+        evidence_type="cloud_live",
+        test="gemini_flash_lite_diagnostic",
+        passed=passed,
+        provider_id="gemini",
+        backend_id=GEMINI_BACKEND_ID,
+        model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
+        model_revision=GEMINI_MODEL_REVISION,
+        sdk_version="2.23.0",
+        runtime_revision=GEMINI_RUNTIME_REVISION,
+        implementation_sha256=_implementation_sha256(),
+        config_sha256=_config_sha256(resolved),
+        request_sha256=_request_sha256(case.request),
+        requested_output_resolution=1024,
+        image_edit_budget_max=budget_max,
+        image_edit_budget_used_before=budget_before,
+        image_edit_budget_used_after=used_after,
+        call=call,
+        clients_created=1,
+        clients_closed=all_closed,
+        retries=0,
+        cloud_called=True,
+        credential_recorded=False,
+        concurrency_evidence_created=False,
+    )
+    _write_new_json(output / _DIAGNOSTIC_REPORT_NAME, report.model_dump(mode="json"))
+    return EditorLiveSmokeResult(
+        passed=report.passed,
+        case_count=1,
+        concurrent_overlap_observed=False,
+        service_stopped=all_closed,
+    )
+
+
 async def run_gemini_live_qualification(
     resolved: object,
     cases: Sequence[GeminiQualificationCase],
@@ -313,9 +461,9 @@ async def run_gemini_live_qualification(
     *,
     client_factory: Any = genai.Client,
     secret_loader: SecretLoader | None = None,
-    call_budget: GeminiCallBudget | None = None,
+    call_ledger: GeminiCallLedger,
 ) -> Any:
-    """Run a reviewed 2-6 call subset within one cumulative six-call ceiling."""
+    """Run a reviewed 2-5 call subset through the durable image-edit ledger."""
 
     from image_correction.cli import EditorLiveSmokeResult
 
@@ -330,22 +478,17 @@ async def run_gemini_live_qualification(
     if any(output.iterdir()):
         raise GeminiLiveSmokeError("Gemini qualification output must be empty")
     matrix = _validate_cases(resolved, cases)
-    configured_max_calls = (
-        resolved.settings.editor.gemini.max_calls_per_run  # type: ignore[attr-defined]
-    )
-    budget = call_budget or GeminiCallBudget(max_calls=configured_max_calls)
-    if not isinstance(budget, GeminiCallBudget):
-        raise GeminiLiveSmokeError("Gemini qualification call budget is invalid")
-    if budget.max_calls > configured_max_calls:
-        raise GeminiLiveSmokeError("Gemini qualification budget exceeds configured run policy")
-    budget_before = budget.used
-    if budget_before + len(matrix) > budget.max_calls:
+    if not isinstance(call_ledger, GeminiCallLedger):
+        raise GeminiLiveSmokeError("Gemini qualification call ledger is invalid")
+    budget_max = call_ledger.limit_for(GeminiCallRole.IMAGE_EDIT)
+    budget_before = await call_ledger.used(GeminiCallRole.IMAGE_EDIT)
+    if budget_before + len(matrix) > budget_max:
         raise GeminiLiveSmokeError("Gemini reviewed subset exceeds the remaining call budget")
     tracking = _TrackingClientFactory(client_factory)
     adapter = GeminiEditorAdapter(
         gemini_adapter_settings_from_runtime(resolved),
         secret_loader or SecretLoader(paths),
-        budget,
+        call_ledger,
         client_factory=tracking,
     )
     results: dict[str, EditorResult] = {}
@@ -369,9 +512,10 @@ async def run_gemini_live_qualification(
                 await execute(case)
     except BaseException as error:
         failure = error
-    used_this_run = budget.used - budget_before
+    used_after = await call_ledger.used(GeminiCallRole.IMAGE_EDIT)
+    used_this_run = used_after - budget_before
     if failure is not None or used_this_run != len(matrix) or len(tracking.traces) != len(matrix):
-        _write_failure(output, failure, budget.used, len(tracking.traces))
+        _write_failure(output, failure, used_after, len(tracking.traces))
         if isinstance(failure, asyncio.CancelledError):
             raise failure
         raise GeminiLiveSmokeError(
@@ -401,7 +545,7 @@ async def run_gemini_live_qualification(
     passed = overlap > 0 and all(item.result_status == "completed" for item in calls) and all_closed
     ab_cases = _optional_ab_cases(matrix)
     report = GeminiLiveQualificationReport(
-        schema_version="0.2",
+        schema_version="0.3",
         evidence_type="cloud_live",
         test="gemini_flash_lite_bounded_qualification",
         passed=passed,
@@ -415,10 +559,10 @@ async def run_gemini_live_qualification(
         config_sha256=_config_sha256(resolved),
         request_manifest_sha256=_request_manifest_sha256(matrix),
         requested_output_resolution=1024,
-        call_budget_max=budget.max_calls,
-        call_budget_used_before=budget_before,
-        call_budget_used_this_run=used_this_run,
-        call_budget_used_after=budget.used,
+        image_edit_budget_max=budget_max,
+        image_edit_budget_used_before=budget_before,
+        image_edit_budget_used_this_run=used_this_run,
+        image_edit_budget_used_after=used_after,
         calls=calls,
         overlap_case_ids=(overlap_first.case_id, overlap_second.case_id),
         ab_case_ids=(ab_cases[0].case_id, ab_cases[1].case_id) if ab_cases else None,
@@ -509,39 +653,43 @@ def _validate_cases(
     cases: Sequence[GeminiQualificationCase],
 ) -> tuple[GeminiQualificationCase, ...]:
     matrix = tuple(cases)
-    if not 2 <= len(matrix) <= GEMINI_MAX_PAID_CALLS:
-        raise GeminiLiveSmokeError("Gemini qualification requires two to six reviewed cases")
+    if not 2 <= len(matrix) <= GEMINI_IMAGE_EDIT_CALL_LIMIT:
+        raise GeminiLiveSmokeError("Gemini qualification requires two to five reviewed cases")
     if len({item.case_id for item in matrix}) != len(matrix):
         raise GeminiLiveSmokeError("Gemini qualification case IDs must be unique")
     ab_cases = _optional_ab_cases(matrix)
     if ab_cases and _ab_identity(ab_cases[0].request) != _ab_identity(ab_cases[1].request):
         raise GeminiLiveSmokeError("Gemini A/B requests do not share one reviewed edit identity")
     for case in matrix:
-        expected = gemini_editor_capabilities_from_settings(
-            resolved,
-            mask_transport=case.request.selected_mask_transport,  # type: ignore[arg-type]
-        )
-        if (
-            case.request.capabilities != expected
-            or case.request.canvas.mode.value != "fixed_size"
-            or case.request.preservation_mode.value != "semantic"
-            or (
-                case.variant == "instruction_only_ab"
-                and (
-                    case.request.selected_mask_transport is not MaskTransport.NONE
-                    or case.request.region_guide is not None
-                )
-            )
-            or (
-                case.variant == "soft_guide_ab"
-                and (
-                    case.request.selected_mask_transport is not MaskTransport.VISUAL_HINT
-                    or case.request.region_guide is None
-                )
-            )
-        ):
-            raise GeminiLiveSmokeError("Gemini qualification request profile is invalid")
+        _validate_case(resolved, case)
     return matrix
+
+
+def _validate_case(resolved: object, case: GeminiQualificationCase) -> None:
+    expected = gemini_editor_capabilities_from_settings(
+        resolved,
+        mask_transport=case.request.selected_mask_transport,  # type: ignore[arg-type]
+    )
+    if (
+        case.request.capabilities != expected
+        or case.request.canvas.mode.value != "fixed_size"
+        or case.request.preservation_mode.value != "semantic"
+        or (
+            case.variant == "instruction_only_ab"
+            and (
+                case.request.selected_mask_transport is not MaskTransport.NONE
+                or case.request.region_guide is not None
+            )
+        )
+        or (
+            case.variant == "soft_guide_ab"
+            and (
+                case.request.selected_mask_transport is not MaskTransport.VISUAL_HINT
+                or case.request.region_guide is None
+            )
+        )
+    ):
+        raise GeminiLiveSmokeError("Gemini qualification request profile is invalid")
 
 
 def _optional_ab_cases(
@@ -639,6 +787,8 @@ def _call_evidence(
 
 def _config_sha256(resolved: object) -> str:
     configured = resolved.settings.editor.gemini  # type: ignore[attr-defined]
+    if configured is None:
+        raise GeminiLiveSmokeError("Gemini editor is not configured")
     adapter = gemini_adapter_settings_from_runtime(resolved)
     payload = {
         "application": configured.model_dump(mode="json"),
@@ -712,12 +862,12 @@ def _write_failure(
     _write_new_json(
         output / _FAILURE_REPORT_NAME,
         {
-            "schema_version": "0.2",
+            "schema_version": "0.3",
             "evidence_type": "cloud_live",
             "test": "gemini_flash_lite_bounded_qualification",
             "passed": False,
             "error_type": type(failure).__name__ if failure is not None else "incomplete_calls",
-            "budget_used": budget_used,
+            "image_edit_budget_used": budget_used,
             "clients_created": clients_created,
             "credential_recorded": False,
             "retries": 0,

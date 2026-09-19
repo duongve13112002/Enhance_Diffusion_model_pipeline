@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -12,6 +13,7 @@ from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
+from .edit_compiler import compile_edit_instruction
 from .editor_contracts import MAX_CANDIDATE_IMAGE_BYTES, EditorResult, EditRequest
 from .image_headers import validate_encoded_image_header
 from .qwen_client import validate_base_url
@@ -35,6 +37,19 @@ _REMOTE_ERROR_MESSAGES = {
     (503, "setup_required"): "External editor setup is incomplete.",
     (504, "deadline_exceeded"): "External editor deadline was exceeded.",
     (507, "out_of_memory"): "External editor ran out of memory.",
+    **{
+        (500, code): "External FLUX editor rejected non-finite intermediate values."
+        for code in (
+            "flux_non_finite_prompt",
+            "flux_non_finite_latent_init",
+            "flux_non_finite_conditioning",
+            "flux_non_finite_transformer",
+            "flux_non_finite_scheduler_step",
+            "flux_non_finite_scheduler_scale_noise",
+            "flux_non_finite_mask_blend",
+            "flux_non_finite_decode",
+        )
+    },
 }
 
 
@@ -69,6 +84,8 @@ class EditorExternalClientConfig:
     max_request_body_bytes: int
     max_candidate_bytes: int
     max_response_bytes: int
+    max_concurrent_requests: int = 2
+    max_prompt_characters: int = 16_384
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
@@ -97,6 +114,16 @@ class EditorExternalClientConfig:
         ):
             if type(value) is not int or not 1 <= value <= 536_870_912:
                 raise ValueError("external editor byte bound is invalid")
+        if (
+            type(self.max_concurrent_requests) is not int
+            or not 2 <= self.max_concurrent_requests <= 32
+        ):
+            raise ValueError("external editor concurrency is invalid")
+        if (
+            type(self.max_prompt_characters) is not int
+            or not 1_024 <= self.max_prompt_characters <= 65_536
+        ):
+            raise ValueError("external editor prompt bound is invalid")
         if type(self.max_image_pixels) is not int or not 1 <= self.max_image_pixels <= 67_108_864:
             raise ValueError("external editor pixel bound is invalid")
         if self.max_request_body_bytes < 2 * self.max_image_bytes:
@@ -115,7 +142,9 @@ class EditorExternalClientConfig:
             f"max_image_pixels={self.max_image_pixels}, "
             f"max_request_body_bytes={self.max_request_body_bytes}, "
             f"max_candidate_bytes={self.max_candidate_bytes}, "
-            f"max_response_bytes={self.max_response_bytes})"
+            f"max_response_bytes={self.max_response_bytes}, "
+            f"max_concurrent_requests={self.max_concurrent_requests}, "
+            f"max_prompt_characters={self.max_prompt_characters})"
         )
 
 
@@ -176,8 +205,18 @@ class EditorExternalClient:
     ) -> None:
         self.config = config
         self._transport = transport if transport is not None else _HttpxMultipartTransport()
+        self._semaphore = threading.BoundedSemaphore(config.max_concurrent_requests)
 
     def edit(self, request: EditRequest) -> EditorResult:
+        with self._semaphore:
+            return self._edit_admitted(request)
+
+    def _edit_admitted(self, request: EditRequest) -> EditorResult:
+        if len(compile_edit_instruction(request).text) > self.config.max_prompt_characters:
+            raise EditorClientError(
+                "request_too_large",
+                "External editor prompt exceeds its bound.",
+            )
         if request.native_mask is None or request.references or request.region_guide is not None:
             raise EditorClientError("unsupported", "External local editor request is unsupported.")
         source = request.source.data
@@ -302,8 +341,14 @@ def editor_client_config_from_settings(
     """Build external transport settings without opening the credential file."""
 
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
+    if settings is None:
+        raise ValueError("external editor is not configured")
     if settings.deployment_mode != "external":
         raise ValueError("managed-local editor deployment has no external client")
+    if settings.external_protocol != "project_editor_v1":
+        raise ValueError("external editor does not use the project editor protocol")
+    if settings.backend is not None:
+        raise ValueError("external editor backend identity comes from capabilities")
     return EditorExternalClientConfig(
         base_url=settings.base_url,
         authorization_value=authorization_value,
@@ -313,6 +358,8 @@ def editor_client_config_from_settings(
         max_request_body_bytes=settings.max_request_body_bytes,
         max_candidate_bytes=settings.max_output_bytes,
         max_response_bytes=editor_response_body_limit(settings.max_output_bytes),
+        max_concurrent_requests=settings.max_concurrent_requests,
+        max_prompt_characters=settings.max_prompt_characters,
     )
 
 

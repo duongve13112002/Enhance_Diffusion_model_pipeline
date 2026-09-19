@@ -14,15 +14,21 @@ from .config import (
 )
 from .model_artifacts import (
     ArtifactBootstrapper,
+    ArtifactDownloader,
     ArtifactDownloadRequest,
     ArtifactManifest,
     ArtifactManifestError,
     ArtifactRole,
     ArtifactSource,
     ArtifactVerificationError,
+    DownloadAuthentication,
     DownloadPolicy,
+    HuggingFaceHubDownloader,
+    VerifiedArtifactSet,
     load_artifact_manifest,
+    relocate_artifact_manifest,
 )
+from .secrets import SecretLoader
 
 _SAM3_TRANSFORMERS_FILES = frozenset(
     {
@@ -66,7 +72,7 @@ def verify_sam3_snapshot(
             or settings.artifact_repository != SAM3_REPOSITORY
             or settings.artifact_revision != SAM3_REVISION
             or settings.artifact_manifest_path != SAM3_ARTIFACT_MANIFEST_PATH
-            or settings.model_snapshot_path != SAM3_MODEL_SNAPSHOT_PATH
+            or settings.model_snapshot_path is None
             or settings.local_files_only is not True
             or settings.offline_only_startup is not True
         ):
@@ -74,14 +80,16 @@ def verify_sam3_snapshot(
         manifest_path = settings.artifact_manifest_path
         if manifest_path is None:
             raise ValueError("managed SAM3 artifact manifest is missing")
-        manifest = load_artifact_manifest(resolved.project_paths, manifest_path)
-        _validate_manifest(manifest)
-        expected_directory = resolved.project_paths.resolve(
-            SAM3_MODEL_SNAPSHOT_PATH,
-            approved_directories={"models"},
+        source_manifest = load_artifact_manifest(resolved.project_paths, manifest_path)
+        _validate_manifest(source_manifest)
+        expected_directory = resolved.component_paths.get("segmentation_snapshot")
+        if not isinstance(expected_directory, Path):
+            raise ValueError("resolved SAM3 snapshot path is missing")
+        manifest = relocate_artifact_manifest(
+            resolved.project_paths,
+            source_manifest,
+            expected_directory,
         )
-        if resolved.component_paths.get("segmentation_snapshot") != expected_directory:
-            raise ValueError("resolved SAM3 snapshot path is invalid")
         verifier = bootstrapper or ArtifactBootstrapper(
             resolved.project_paths,
             _RejectingOfflineDownloader(),
@@ -95,6 +103,50 @@ def verify_sam3_snapshot(
         return verified.directory
     except (ArtifactManifestError, ArtifactVerificationError, OSError, ValueError):
         raise Sam3ArtifactError() from None
+
+
+def bootstrap_sam3_snapshot(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    allow_download: bool,
+    use_hf_token: bool = False,
+    downloader: ArtifactDownloader | None = None,
+    secret_loader: SecretLoader | None = None,
+) -> VerifiedArtifactSet:
+    """Reuse or acquire the exact SAM3 allowlist at its configured local path."""
+
+    settings = resolved.settings.segmentation
+    if settings.deployment_mode != "managed_local":
+        raise ValueError("external SAM3 services do not own local artifacts")
+    if settings.artifact_manifest_path is None or settings.model_snapshot_path is None:
+        raise ValueError("managed SAM3 artifact paths are incomplete")
+    if use_hf_token and (not allow_download or secret_loader is None):
+        raise ValueError("authenticated SAM3 download requires download mode and a secret loader")
+    if not use_hf_token and secret_loader is not None:
+        raise ValueError("anonymous SAM3 bootstrap cannot accept a secret loader")
+    source_manifest = load_artifact_manifest(
+        resolved.project_paths,
+        settings.artifact_manifest_path,
+    )
+    _validate_manifest(source_manifest)
+    manifest = relocate_artifact_manifest(
+        resolved.project_paths,
+        source_manifest,
+        settings.model_snapshot_path,
+    )
+    policy = DownloadPolicy(
+        enabled=allow_download,
+        authentication=(
+            DownloadAuthentication.TOKEN if use_hf_token else DownloadAuthentication.ANONYMOUS
+        ),
+        token_path=(resolved.settings.model_setup.hf_token_file if use_hf_token else None),
+    )
+    return ArtifactBootstrapper(
+        resolved.project_paths,
+        downloader or HuggingFaceHubDownloader(),
+        policy=policy,
+        secret_loader=secret_loader if use_hf_token else None,
+    ).ensure(manifest)
 
 
 def _validate_manifest(manifest: ArtifactManifest) -> None:

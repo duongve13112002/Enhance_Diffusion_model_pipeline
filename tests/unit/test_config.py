@@ -10,6 +10,9 @@ from image_correction.config import (
     SAM3_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+    SDXL_INPAINT_REPOSITORY,
+    SDXL_INPAINT_REVISION,
     ConfigurationError,
     ExecutionSettings,
     ModelSetupSettings,
@@ -22,6 +25,50 @@ from image_correction.config import (
 )
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
+
+
+def _profile_payload(path: str) -> dict[str, object]:
+    root = Path(__file__).resolve().parents[2]
+    return load_runtime_settings(path, root).settings.model_dump(mode="python")
+
+
+def test_editor_backend_selector_keeps_sdxl_explicit_and_flux_artifacts_disjoint() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    local = payload["editor"]["local"]
+    assert isinstance(local, dict)
+    local.update(
+        backend="sdxl_inpainting",
+        artifact_repository=SDXL_INPAINT_REPOSITORY,
+        artifact_revision=SDXL_INPAINT_REVISION,
+        artifact_manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+        model_snapshot_path=SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+        transformer_artifact_repository=None,
+        transformer_artifact_revision=None,
+        transformer_artifact_manifest_path=None,
+        transformer_gguf_path=None,
+        text_encoder_artifact_repository=None,
+        text_encoder_artifact_revision=None,
+        text_encoder_artifact_manifest_path=None,
+        text_encoder_gguf_path=None,
+        weellm_revision=None,
+        weellm_prefetch=None,
+        weellm_cache_to_ram=None,
+        weellm_vram_budget_gb=None,
+        weellm_vram_reserve_gb=None,
+        weellm_ram_budget_gb=None,
+    )
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.editor.local.backend == "sdxl_inpainting"
+    assert settings.editor.local.dtype == "float16"
+    missing_dtype = settings.model_dump(mode="python")
+    del missing_dtype["editor"]["local"]["dtype"]
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate(missing_dtype)
+    local["transformer_gguf_path"] = "./models/editors/flux/transformer.gguf"
+    with pytest.raises(ValueError, match="only its approved snapshot"):
+        RuntimeSettings.model_validate(payload)
 
 
 def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> None:
@@ -121,13 +168,206 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.component_paths["segmentation_snapshot"].is_relative_to(project_root)
     assert resolved.component_paths["segmentation_artifact_manifest"].is_relative_to(project_root)
     assert resolved.settings.editor.gemini.model == "gemini-3.1-flash-lite-image"
-    assert resolved.settings.editor.gemini.max_calls_per_run == 6
+    assert resolved.settings.editor.gemini.max_calls_per_run == 5
+    planner = resolved.settings.requirement_planner
+    assert planner is not None
+    assert planner.qwen_provider == "configured_vision"
+    assert planner.max_concurrent_requests == 2
+    assert planner.max_queue_depth == 16
+    assert planner.gemini_fallback.enabled is False
+    assert resolved.component_paths["gemini_call_ledger"].is_relative_to(project_root)
     assert resolved.settings.editor.local.max_concurrent_requests == 2
     assert resolved.settings.editor.local.max_batch_size == 2
+    assert resolved.settings.editor.local.backend == "sdxl_inpainting"
+    assert resolved.settings.editor.local.dtype == "float16"
+    assert resolved.settings.editor.local.model_package_id is None
+    assert resolved.settings.editor.local.model_family is None
+    assert resolved.settings.editor.local.minimum_host_ram_gb == 4.0
+    assert resolved.settings.editor.local.minimum_device_vram_gb == 1.0
+    assert resolved.settings.editor.local.maximum_ram_fraction == 0.85
+    assert resolved.settings.editor.local.maximum_vram_fraction == 0.85
+    assert resolved.settings.editor.local.resource_probe_timeout_seconds == 5.0
     assert resolved.settings.editor.local.source_max_side == 1536
     assert resolved.settings.editor.local.source_max_pixels == 1_572_864
     assert resolved.component_paths["editor_snapshot"].is_relative_to(project_root)
     assert resolved.component_paths["editor_artifact_manifest"].is_relative_to(project_root)
+
+
+def test_flux_editor_profile_selects_exact_project_local_bundle(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
+
+    assert resolved.settings.editor.local.backend == "flux2_klein_native_mask"
+    assert resolved.settings.editor.local.dtype == "bfloat16"
+    assert resolved.settings.editor.local.model_package_id == (
+        "flux2-klein-4b-distilled-native-mask-gguf-v1"
+    )
+    assert resolved.settings.editor.local.model_family == "flux2"
+    assert resolved.settings.editor.local.model_variant == "flux2_klein_4b_distilled"
+    assert resolved.settings.editor.local.model_task == "native_mask_edit"
+    assert resolved.settings.editor.local.model_package_layout == "architecture_components"
+    assert resolved.settings.editor.local.model_primary_format == "gguf"
+    assert resolved.settings.editor.local.model_quantization_profile == (
+        "transformer-q4-k-m-text-encoder-q5-k-m"
+    )
+    assert resolved.settings.editor.local.model_source_key_convention == "bfl_flux2"
+    assert resolved.settings.editor.local.model_package_support_status == (
+        "implemented_private_evaluation"
+    )
+    assert resolved.settings.editor.local.source_size_multiple == 16
+    assert resolved.settings.editor.local.source_max_pixels == 1_048_576
+    assert resolved.settings.editor.local.weellm_vram_budget_gb == 6.0
+    assert resolved.settings.editor.local.weellm_vram_reserve_gb == 1.0
+    assert resolved.settings.editor.local.weellm_ram_budget_gb == 16.0
+    assert resolved.settings.editor.local.weellm_prefetch is False
+    assert resolved.settings.editor.local.minimum_host_ram_gb == 4.0
+    assert resolved.settings.editor.local.minimum_device_vram_gb == 1.0
+    assert resolved.component_paths["editor_transformer_gguf"].is_relative_to(project_root)
+    assert resolved.component_paths["editor_text_encoder_gguf"].is_relative_to(project_root)
+
+
+def test_flux_package_identity_cannot_be_relabelled_by_configuration(
+    project_root: Path,
+) -> None:
+    resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
+    payload = resolved.settings.model_dump(mode="python")
+    payload["editor"]["local"]["model_task"] = "generation"
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
+    assert RuntimeSettings(profile="no-editor-selected").editor.local is None
+    assert RuntimeSettings(profile="no-editor-selected").requirement_planner is None
+    payload = _profile_payload("configs/flux2-klein-native-mask.example.yaml")
+    defaults = RuntimeSettings.model_validate(payload)
+    assert defaults.editor.local is not None
+
+    assert defaults.editor.local.backend == "flux2_klein_native_mask"
+    assert defaults.editor.local.dtype == "bfloat16"
+    assert defaults.editor.local.weellm_vram_budget_gb == 6.0
+    assert defaults.editor.local.weellm_vram_reserve_gb == 1.0
+    assert defaults.editor.local.weellm_ram_budget_gb == 16.0
+    assert defaults.editor.local.weellm_prefetch is False
+    payload = defaults.model_dump(mode="python")
+    payload["editor"]["local"]["dtype"] = "float16"
+
+    with pytest.raises(ValueError, match="dtype"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = defaults.model_dump(mode="python")
+    payload["editor"]["local"]["weellm_vram_budget_gb"] = 6.0
+    payload["editor"]["local"]["weellm_vram_reserve_gb"] = 5.5
+    with pytest.raises(ValueError, match="reserve"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("field", ["maximum_ram_fraction", "maximum_vram_fraction"])
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), 0.0, -0.5])
+def test_editor_resource_fraction_rejects_nonfinite_or_nonpositive_values(
+    field: str,
+    value: float,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["editor"]["local"][field] = value
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_editor_resource_fraction_above_one_remains_explicit_for_runtime_normalization() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["editor"]["local"]["maximum_ram_fraction"] = 1.25
+    payload["editor"]["local"]["maximum_vram_fraction"] = 2.0
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.editor.local is not None
+    assert settings.editor.local.maximum_ram_fraction == 1.25
+    assert settings.editor.local.maximum_vram_fraction == 2.0
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("minimum_host_ram_gb", 0.0),
+        ("minimum_device_vram_gb", -1.0),
+        ("resource_probe_timeout_seconds", 0.0),
+        ("resource_probe_timeout_seconds", 61.0),
+        ("resource_probe_timeout_seconds", float("inf")),
+    ],
+)
+def test_editor_resource_limits_reject_invalid_configuration(
+    field: str,
+    value: float,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["editor"]["local"][field] = value
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overrides() -> None:
+    from image_correction.editor_service import editor_service_config_from_settings
+    from image_correction.sam3_service import sam3_service_config_from_settings
+
+    payload = _profile_payload("configs/dev.yaml")
+    segmentation = payload["segmentation"]
+    segmentation.update(
+        device="cpu",
+        dtype="float32",
+        gpu_ids=(),
+        gpu_count=0,
+        max_gpu_workers=0,
+        max_cpu_workers=3,
+        worker_shutdown_seconds=1.25,
+        worker_kill_seconds=0.75,
+        max_concurrent_requests=4,
+    )
+    local = payload["editor"]["local"]
+    assert isinstance(local, dict)
+    local.update(
+        backend="sdxl_inpainting",
+        artifact_repository=SDXL_INPAINT_REPOSITORY,
+        artifact_revision=SDXL_INPAINT_REVISION,
+        artifact_manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+        model_snapshot_path=SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+        transformer_artifact_repository=None,
+        transformer_artifact_revision=None,
+        transformer_artifact_manifest_path=None,
+        transformer_gguf_path=None,
+        text_encoder_artifact_repository=None,
+        text_encoder_artifact_revision=None,
+        text_encoder_artifact_manifest_path=None,
+        text_encoder_gguf_path=None,
+        weellm_revision=None,
+        weellm_prefetch=None,
+        weellm_cache_to_ram=None,
+        weellm_vram_budget_gb=None,
+        weellm_vram_reserve_gb=None,
+        weellm_ram_budget_gb=None,
+        device="cpu",
+        dtype="float32",
+        gpu_ids=(),
+        gpu_count=0,
+        max_gpu_workers=0,
+        max_cpu_workers=2,
+        worker_shutdown_seconds=2.5,
+        worker_kill_seconds=1.5,
+        max_concurrent_requests=4,
+        enable_model_cpu_offload=False,
+    )
+    settings = RuntimeSettings.model_validate(payload)
+    resolved = type("Resolved", (), {"settings": settings})()
+
+    sam_config = sam3_service_config_from_settings(resolved)
+    editor_config = editor_service_config_from_settings(resolved)
+
+    assert sam_config.worker_count == 3
+    assert sam_config.shutdown_timeout_seconds == 2.0
+    assert editor_config.worker_count == 2
+    assert editor_config.shutdown_timeout_seconds == 4.0
 
 
 def test_sam3_manifest_pin_describes_only_the_transformers_snapshot(project_root: Path) -> None:
@@ -163,13 +403,14 @@ def test_config_rejects_path_outside_project(project_root: Path) -> None:
 
 
 def test_config_rejects_component_model_path_outside_project(project_root: Path) -> None:
+    settings = RuntimeSettings.model_validate(
+        {
+            "profile": "bad-component",
+            "segmentation": {"model_snapshot_path": "C:/outside/sam3"},
+        }
+    )
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate(
-            {
-                "profile": "bad-component",
-                "segmentation": {"model_snapshot_path": "C:/outside/sam3"},
-            }
-        )
+        resolve_runtime_settings(settings, project_root)
 
 
 def test_config_rejects_download_without_network_permission() -> None:
@@ -329,6 +570,11 @@ def test_external_qwen_profile_requires_https_and_opaque_service_key_path(
     assert resolved.settings.vision.base_url.startswith("https://")
     assert resolved.settings.vision.runtime_os is None
     assert resolved.settings.vision.server_device is None
+    assert resolved.settings.vision.context_size is None
+    assert resolved.settings.vision.image_min_tokens is None
+    assert resolved.settings.vision.image_max_tokens is None
+    assert resolved.settings.vision.startup_timeout_seconds is None
+    assert resolved.settings.vision.shutdown_timeout_seconds is None
     assert "vision_gguf" not in resolved.component_paths
     assert resolved.credential_paths["qwen_service"].name == "qwen-service.api-key"
 
@@ -369,23 +615,42 @@ def test_external_editor_profile_requires_https_and_never_claims_local_artifacts
     project_root: Path,
 ) -> None:
     resolved = load_runtime_settings("configs/external-editor.example.yaml", project_root)
+    local = resolved.settings.editor.local
+    assert local is not None
 
-    assert resolved.settings.editor.local.deployment_mode == "external"
-    assert resolved.settings.editor.local.base_url.startswith("https://")
-    assert resolved.settings.editor.local.model_snapshot_path is None
+    assert local.deployment_mode == "external"
+    assert local.backend is None
+    assert local.base_url.startswith("https://")
+    assert local.model_snapshot_path is None
     assert "editor_snapshot" not in resolved.component_paths
     assert "editor_artifact_manifest" not in resolved.component_paths
     assert resolved.credential_paths["editor_service"].name == "editor-service.api-key"
-    assert resolved.settings.editor.local.worker_shutdown_seconds is None
-    assert resolved.settings.editor.local.source_min_side is None
-    assert resolved.settings.editor.local.source_max_side is None
+    assert local.worker_shutdown_seconds is None
+    assert local.source_min_side is None
+    assert local.source_max_side is None
+    assert local.minimum_host_ram_gb is None
+    assert local.minimum_device_vram_gb is None
+    assert local.maximum_ram_fraction is None
+    assert local.maximum_vram_fraction is None
+    assert local.resource_probe_timeout_seconds is None
+
+    payload = resolved.settings.model_dump(mode="python")
+    payload["editor"]["local"]["backend"] = "flux2_klein_native_mask"
+    with pytest.raises(ValueError, match="identity comes from capabilities"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("section", ["gemini", "local"])
+def test_editor_profiles_reject_implicit_operational_defaults(section: str) -> None:
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        RuntimeSettings.model_validate({"profile": "implicit-editor", "editor": {section: {}}})
 
 
 @pytest.mark.parametrize(
     "editor",
     [
         {"gemini": {"model": "gemini-3.1-flash-image"}},
-        {"gemini": {"max_calls_per_run": 7}},
+        {"gemini": {"max_calls_per_run": 6}},
         {"gemini": {"transport_retries": 1}},
         {"local": {"max_concurrent_requests": 1}},
         {"local": {"max_batch_size": 1}},
@@ -428,6 +693,68 @@ def test_external_editor_rejects_local_execution_claims() -> None:
                 },
             }
         )
+
+
+@pytest.mark.parametrize(
+    "planner",
+    [
+        {"max_concurrent_requests": 1},
+        {"max_queue_depth": 1_025},
+        {"request_timeout_seconds": 0.0},
+        {"cleanup_timeout_seconds": 0.0},
+        {"max_response_bytes": 1_048_577},
+        {"gemini_fallback": {"transport_retries": 1}},
+    ],
+)
+def test_requirement_planner_rejects_sequential_or_unbounded_settings(
+    planner: dict[str, object],
+) -> None:
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(
+            {"profile": "invalid-planner", "requirement_planner": planner}
+        )
+
+
+def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["requirement_planner"]["max_queue_depth"]
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["request_timeout_seconds"] = 100.0
+    payload["requirement_planner"]["cleanup_timeout_seconds"] = 100.0
+    with pytest.raises(ValueError, match="cleanup timeout"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["cleanup_timeout_seconds"] = 5.0
+    with pytest.raises(ValueError, match="both managed Qwen stop phases"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["requirement_planner"]["gemini_fallback"]["model"]
+    with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_boundary() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_fallback"]["enabled"] = True
+    with pytest.raises(ValueError, match="allow_cloud"):
+        RuntimeSettings.model_validate(payload)
+
+    payload["policy"]["allow_cloud"] = True
+    gemini = payload["editor"]["gemini"]
+    assert isinstance(gemini, dict)
+    gemini["enabled"] = False
+    with pytest.raises(ValueError, match="shared Gemini credential"):
+        RuntimeSettings.model_validate(payload)
+
+    payload["editor"]["gemini"]["enabled"] = True
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.requirement_planner is not None
+    assert settings.requirement_planner.gemini_fallback.model == "gemini-3.1-flash-lite"
 
 
 @pytest.mark.parametrize(

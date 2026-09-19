@@ -30,6 +30,11 @@ from image_correction.qwen_client import (
     QwenClient,
     QwenClientError,
 )
+from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from image_correction.requirement_reconciliation import (
+    ObservationReconciliation,
+    reconcile_audit_plan,
+)
 from image_correction.vlm_prompts import RenderedVlmPrompt, VlmPromptRenderer
 
 if TYPE_CHECKING:
@@ -59,6 +64,7 @@ class AuditInvocation:
     approved_standard_sources: Mapping[str, str] = MappingProxyType({})
     system_default_sources: Mapping[str, str] = MappingProxyType({})
     reference_requirement_allowlist: Mapping[str, frozenset[str]] = MappingProxyType({})
+    trusted_requirement_ledger: RequirementLedger | None = None
 
     def __post_init__(self) -> None:
         if self.source_image.manifest.label != "SOURCE":
@@ -89,6 +95,21 @@ class AuditInvocation:
         }
         if candidate_ids != set(self.knowledge_candidate_ids):
             raise ValueError("knowledge candidate records do not match their trusted ID set")
+        if self.trusted_requirement_ledger is not None:
+            ledger = self.trusted_requirement_ledger
+            if ledger.status is not LedgerStatus.COMPLETE:
+                raise ValueError("Qwen observation requires a complete trusted requirement ledger")
+            if (
+                ledger.original_prompt_sha256
+                != hashlib.sha256(self.request.original_prompt.encode("utf-8")).hexdigest()
+            ):
+                raise ValueError("trusted requirement ledger belongs to another original prompt")
+            requirement_ids = {item.id for item in ledger.requirements}
+            if any(
+                not set(allowed).issubset(requirement_ids)
+                for allowed in self.reference_requirement_allowlist.values()
+            ):
+                raise ValueError("reference scope names a requirement outside the trusted ledger")
         object.__setattr__(self, "knowledge_candidates", deep_freeze(self.knowledge_candidates))
         for field_name in (
             "user_selection_sources",
@@ -123,6 +144,7 @@ class AuditExecution:
     raw_response_artifacts: tuple[ArtifactRecord, ...]
     prompt: RenderedVlmPrompt
     repaired: bool
+    reconciliation: ObservationReconciliation | None = None
 
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
@@ -165,6 +187,14 @@ class QwenAuditService:
             audit_plan_json_schema=AuditPlan.model_json_schema(),
             enhanced_prompt=invocation.request.enhanced_prompt,
             reference_requirement_scope=invocation.reference_requirement_allowlist,
+            trusted_requirement_ledger=(
+                None
+                if invocation.trusted_requirement_ledger is None
+                else invocation.trusted_requirement_ledger.model_dump(
+                    mode="json",
+                    exclude={"planner_attempts"},
+                )
+            ),
         )
         try:
             with self._service_context(), self._client_context() as client:
@@ -187,11 +217,17 @@ class QwenAuditService:
             invocation.request,
             result.raw_responses,
         )
+        reconciliation = (
+            None
+            if invocation.trusted_requirement_ledger is None
+            else reconcile_audit_plan(invocation.trusted_requirement_ledger, result.value)
+        )
         return AuditExecution(
             plan=result.value,
             raw_response_artifacts=artifacts,
             prompt=prompt,
             repaired=result.repaired,
+            reconciliation=reconciliation,
         )
 
     def _persist_raw_responses_redacted(

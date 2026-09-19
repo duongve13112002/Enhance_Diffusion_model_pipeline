@@ -26,13 +26,12 @@ from image_correction.editor_contracts import (
     EditorRequest,
     MaskTransport,
 )
-from image_correction.gemini_editor import (
-    GeminiCallBudget,
-    gemini_editor_capabilities_from_settings,
-)
+from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
+from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.gemini_smoke import (
     GeminiLiveSmokeError,
     GeminiQualificationCase,
+    run_gemini_live_diagnostic,
     run_gemini_live_qualification,
 )
 
@@ -89,6 +88,10 @@ def _output(project_tmp: Path, name: str) -> Path:
     return Path("runs") / "test-gemini-live" / project_tmp.name / name
 
 
+def _ledger(project_root: Path, project_tmp: Path) -> GeminiCallLedger:
+    return GeminiCallLedger(project_root, project_tmp / "gemini-call-ledger.sqlite3")
+
+
 @pytest.fixture(autouse=True)
 def _clean_test_run_artifacts(project_root: Path, project_tmp: Path) -> Iterator[None]:
     yield
@@ -96,6 +99,65 @@ def _clean_test_run_artifacts(project_root: Path, project_tmp: Path) -> Iterator
         project_root / "runs" / "test-gemini-live" / project_tmp.name,
         ignore_errors=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_single_diagnostic_precedes_concurrency_and_cannot_mint_overlap_evidence(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    output = _output(project_tmp, "single-diagnostic")
+    ledger = _ledger(project_root, project_tmp)
+    interactions = FakeInteractions(interaction())
+
+    result = await run_gemini_live_diagnostic(
+        resolved,
+        _cases(resolved)[2],
+        output,
+        client_factory=FakeClientFactory(interactions),
+        secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        call_ledger=ledger,
+    )
+
+    report = json.loads(
+        (project_root / output / "gemini-flash-lite-live-diagnostic.json").read_bytes()
+    )
+    assert result.passed and result.case_count == 1
+    assert not result.concurrent_overlap_observed and result.service_stopped
+    assert report["image_edit_budget_used_before"] == 0
+    assert report["image_edit_budget_used_after"] == 1
+    assert report["concurrency_evidence_created"] is False
+    assert report["call"]["result_status"] == "completed"
+    assert len(interactions.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_diagnostic_stops_after_one_paid_attempt(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    output = _output(project_tmp, "failed-diagnostic")
+    ledger = _ledger(project_root, project_tmp)
+    interactions = FakeInteractions(interaction(), failure=TimeoutError(DUMMY_KEY))
+
+    result = await run_gemini_live_diagnostic(
+        resolved,
+        _cases(resolved)[2],
+        output,
+        client_factory=FakeClientFactory(interactions),
+        secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        call_ledger=ledger,
+    )
+
+    report = json.loads(
+        (project_root / output / "gemini-flash-lite-live-diagnostic.json").read_bytes()
+    )
+    assert not result.passed and result.case_count == 1
+    assert report["call"]["result_status"] == "timed_out"
+    assert report["image_edit_budget_used_after"] == 1
+    assert len(interactions.calls) == 1
 
 
 @pytest.mark.asyncio
@@ -115,15 +177,16 @@ async def test_minimum_two_call_subset_retains_overlap_candidates_and_closes_cli
         output,
         client_factory=factory,
         secret_loader=loader,  # type: ignore[arg-type]
+        call_ledger=_ledger(project_root, project_tmp),
     )
 
     report_path = project_root / output / "gemini-flash-lite-live-qualification.json"
     report = json.loads(report_path.read_bytes())
     assert result.passed and result.case_count == 2
     assert result.concurrent_overlap_observed and result.service_stopped
-    assert report["call_budget_max"] == 6
-    assert report["call_budget_used_before"] == 0
-    assert report["call_budget_used_this_run"] == report["call_budget_used_after"] == 2
+    assert report["image_edit_budget_max"] == 5
+    assert report["image_edit_budget_used_before"] == 0
+    assert report["image_edit_budget_used_this_run"] == report["image_edit_budget_used_after"] == 2
     assert report["provider_overlap_seconds"] > 0
     assert report["clients_created"] == 2 and report["clients_closed"] is True
     assert {item["attempt_number"] for item in report["calls"]} == {1, 2}
@@ -160,17 +223,17 @@ async def test_minimum_two_call_subset_retains_overlap_candidates_and_closes_cli
 
 
 @pytest.mark.asyncio
-async def test_optional_ab_and_cumulative_budget_are_recorded_without_forcing_six_calls(
+async def test_optional_ab_and_cumulative_budget_are_recorded_without_forcing_five_calls(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     output = _output(project_tmp, "cumulative-budget")
-    budget = GeminiCallBudget(max_calls=6)
-    await budget.reserve()
-    await budget.reserve()
+    ledger = _ledger(project_root, project_tmp)
+    await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "already-used-1")
+    await ledger.reserve(GeminiCallRole.IMAGE_EDIT, "already-used-2")
     standard_subset = _cases(resolved)[2:4]
-    interactions = FakeInteractions(interaction(), delay=0.02)
+    interactions = FakeInteractions(interaction(), delay=0.1)
 
     result = await run_gemini_live_qualification(
         resolved,
@@ -178,7 +241,7 @@ async def test_optional_ab_and_cumulative_budget_are_recorded_without_forcing_si
         output,
         client_factory=FakeClientFactory(interactions),
         secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
-        call_budget=budget,
+        call_ledger=ledger,
     )
 
     report = json.loads(
@@ -186,9 +249,10 @@ async def test_optional_ab_and_cumulative_budget_are_recorded_without_forcing_si
     )
     assert result.passed and result.case_count == 2
     assert report["ab_case_ids"] is None
-    assert report["call_budget_used_before"] == 2
-    assert report["call_budget_used_this_run"] == 2
-    assert report["call_budget_used_after"] == budget.used == 4
+    assert report["image_edit_budget_used_before"] == 2
+    assert report["image_edit_budget_used_this_run"] == 2
+    assert report["image_edit_budget_used_after"] == 4
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 4
 
 
 @pytest.mark.asyncio
@@ -202,13 +266,14 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
     interactions = FakeInteractions(interaction())
     factory = FakeClientFactory(interactions)
 
-    with pytest.raises(GeminiLiveSmokeError, match="two to six"):
+    with pytest.raises(GeminiLiveSmokeError, match="two to five"):
         await run_gemini_live_qualification(
             resolved,
             _cases(resolved)[:1],
             output,
             client_factory=factory,
             secret_loader=loader,  # type: ignore[arg-type]
+            call_ledger=_ledger(project_root, project_tmp),
         )
     assert loader.calls == 0 and not interactions.calls
 
@@ -219,16 +284,18 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
             output,
             client_factory=factory,
             secret_loader=loader,  # type: ignore[arg-type]
+            call_ledger=_ledger(project_root, project_tmp),
         )
     assert loader.calls == 0 and not interactions.calls
 
-    with pytest.raises(GeminiLiveSmokeError, match="two to six"):
+    with pytest.raises(GeminiLiveSmokeError, match="two to five"):
         await run_gemini_live_qualification(
             resolved,
             (*_cases(resolved), _cases(resolved)[-1]),
             output,
             client_factory=factory,
             secret_loader=loader,  # type: ignore[arg-type]
+            call_ledger=_ledger(project_root, project_tmp),
         )
     assert loader.calls == 0 and not interactions.calls
 
@@ -242,6 +309,7 @@ async def test_subset_bounds_and_existing_output_fail_before_secret_or_provider(
             output,
             client_factory=factory,
             secret_loader=loader,  # type: ignore[arg-type]
+            call_ledger=_ledger(project_root, project_tmp),
         )
     assert loader.calls == 0 and not interactions.calls
 
@@ -263,12 +331,13 @@ async def test_missing_secret_writes_redacted_failure_without_claiming_calls(
             output,
             client_factory=FakeClientFactory(interactions),
             secret_loader=loader,  # type: ignore[arg-type]
+            call_ledger=_ledger(project_root, project_tmp),
         )
 
     failure = project_root / output / "gemini-flash-lite-live-qualification-failure.json"
     text = failure.read_text(encoding="utf-8")
     assert DUMMY_KEY not in text
-    assert json.loads(text)["budget_used"] == 0
+    assert json.loads(text)["image_edit_budget_used"] == 0
     assert not interactions.calls
 
 
@@ -288,6 +357,7 @@ async def test_unsuccessful_provider_outcomes_are_retained_but_never_mint_capabi
         output,
         client_factory=factory,
         secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        call_ledger=_ledger(project_root, project_tmp),
     )
 
     report_path = project_root / output / "gemini-flash-lite-live-qualification.json"
@@ -319,6 +389,7 @@ async def test_changed_report_or_candidate_fails_closed(
         output,
         client_factory=factory,
         secret_loader=FakeSecretLoader(),  # type: ignore[arg-type]
+        call_ledger=_ledger(project_root, project_tmp),
     )
     report_path = project_root / output / "gemini-flash-lite-live-qualification.json"
     report = json.loads(report_path.read_bytes())

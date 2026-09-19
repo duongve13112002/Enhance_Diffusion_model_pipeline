@@ -96,11 +96,11 @@ jobs:
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
           & $python -m compileall -q src tests
           exit $LASTEXITCODE
-      - name: Verify synchronized agent rules
+      - name: Verify synchronized implementation gates
         shell: pwsh
         run: |
           $env:TEMP = (Resolve-Path .tmp).Path
           $env:TMP = $env:TEMP
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
-          & $python -c "from pathlib import Path; assert Path('AGENTS.md').read_bytes() == Path('CLAUDE.md').read_bytes()"
+          & $python -c "from pathlib import Path; agents = Path('AGENTS.md').read_bytes(); assert agents == Path('CLAUDE.md').read_bytes(); text = agents.decode(); assert '## Non-negotiable implementation gates' in text; assert '### Configuration audit gate' in text; template = Path('tasks/AGENT_TASK_TEMPLATE.md').read_text(encoding='utf-8'); assert '### Configuration impact' in template; assert '### Configuration audit' in template"
           exit $LASTEXITCODE

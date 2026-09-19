@@ -1,6 +1,6 @@
 # N009: Sprint 5 Planner and Editor Recovery
 
-Status: planning evidence; implementation and cloud requalification require user approval. Owner: project PM. Created and accessed: 2026-09-13. Supersedes the Sprint 4 Gemini error-classification and zero-retry evidence in N008; it does not supersede the delivered editor contracts or SDXL runtime evidence. N010 extends this plan with the user-approved Qwen-first fallback direction and WeeLLM/FLUX.2 research.
+Status: historical diagnosis plus implemented Sprint 5 follow-up; the reviewed accepted full-flow edit remains open. Owner: project PM. Created and accessed: 2026-09-13. Supersedes the Sprint 4 Gemini error-classification and zero-retry evidence in N008; it does not supersede the delivered editor contracts or SDXL runtime evidence. N010 extends this note with the user-approved Qwen-first fallback direction and WeeLLM/FLUX.2 research.
 
 ## Question and purpose
 
@@ -22,7 +22,7 @@ The offline probe used the project interpreter with bytecode directed to project
 1. The Sprint 4 adapter catches the legacy/public `google.genai.errors.APIError`, while the installed Interactions bridge raises `google.genai._gaos.lib.compat_errors.APIError` subclasses. The classes are distinct. Provider HTTP errors therefore fall through to the generic exception handler and lose their bounded status classification.
 2. The generic live result does not prove that the key, billing or model was rejected. It proves only that both SDK calls failed before a candidate was parsed. The historical provider status cannot be reconstructed from the redacted report.
 3. The adapter passes `HttpRetryOptions(attempts=1)` to express one total attempt. The installed NextGen bridge treats that value as `max_retries=1`. The application report counts two logical edit calls but does not observe internal HTTP attempts, so the existing zero-retry claim is not established.
-4. The installed request types accept the current text/image content blocks, `response_format` image object, inline JPEG delivery, `image_size="1K"` and minimal thinking. Current official documentation also supports the selected model and high-level Interactions shape. No separate payload-shape defect was found offline.
+4. The installed request types accept the current text/image content blocks, `response_format` image object, JPEG output, `image_size="1K"` and minimal thinking. A 2026-09-13 recheck against the current official Interactions examples found that the project was also sending an undocumented `delivery="inline"` response-format field. Sprint 5 removes that field and keeps inline image parsing as a response requirement; the corrected bridge still requires a diagnostic live call before capability can be claimed.
 5. Correcting exception classification explains the observability failure; it does not by itself guarantee a successful image. A new live call must stop after a bounded status failure and must never retain provider messages, response bodies, credential data or image inputs outside the owning run.
 6. SDXL's Sprint 4 output passed runtime/mask/batch/lifecycle gates but not the product-quality gate. A large synthetic rectangular mask, generic texture prompt and strength `0.99` made visible identity changes unsurprising. Sprint 5 must use operation-specific, tightly grounded support and truthful capability limits.
 7. Qwen3.5-2B remains useful as an image observer but failed to enumerate the complete trusted C01-C14 requirement ledger. Autonomous planning cannot be recovered by schema repair alone. The architecture needs a trusted requirement-ledger boundary before Qwen observations are allowed to authorize edits.
@@ -37,14 +37,14 @@ The offline probe used the project interpreter with bytecode directed to project
 - Keep SDXL as a narrow native-mask backend. If bounded operation-specific tests still fail naturalness or preservation, remove that capability claim instead of masking leakage, copying source pixels back or silently substituting a model.
 - Semantic/reference-heavy edits remain candidates for Gemini or another explicitly configured compatible editor. The user subsequently expanded Sprint 5 planning to a WeeLLM/FLUX.2 Klein adapter; its separate capability, artifact and lifecycle findings are recorded in N010.
 
-## Validation still required
+## Validation plan and current outcome
 
-- CPU tests that inject both public and NextGen error families and prove stable redacted classifications for 400, 401, 403, 404, 408, 409, 422, 429, 5xx, timeout, connection and malformed-response paths.
-- An offline transport test proving one logical reservation produces at most one HTTP attempt and that concurrent callers cannot exceed the durable budget.
-- Contract tests for requirement-ledger provenance, multi-format input, mandatory coverage, Qwen binding, omission detection, disagreement, stale replay and explicit review.
-- Windows live quality cases with tight SAM-derived masks, operation-specific editor profiles, raw-candidate retention, human-visible comparison, leakage metrics and full teardown.
-- The user approved a five-call Gemini image-edit ceiling. The exact sequence still starts with one diagnostic/known-good call and stops on failure; the remaining calls are spent only on predeclared quality/concurrency cases after that success. N010 records the separately approved three-call planner-fallback ceiling.
-- Fresh Windows/Ubuntu CPU CI after implementation. Linux/H200 and physical multi-GPU remain later production-certification gates.
+- CPU tests now cover both SDK error families, bounded status classification and malformed-response paths without retaining provider detail.
+- One crash-safe SQLite boundary now proves one transport claim per logical reservation and prevents concurrent callers from exceeding the durable role budget.
+- Contract tests now cover requirement-ledger provenance, multi-format input, Qwen binding, omission/disagreement, stale replay and explicit review. Final release review found that conservative semantic decomposition still requires a blocking repair before completeness can authorize an edit.
+- Windows Gemini live evidence retained three candidates from one diagnostic and one overlapping A/B pair with complete client teardown. Geometry and small-text fidelity remain insufficient for a quality or `pixel_exact` claim; a reviewed full-flow edit has not passed.
+- Three of the approved five Gemini image-edit calls and one of three planner calls were used. Remaining calls are reserved for predeclared cases only; no automatic retry is allowed.
+- The local Windows release suite passes; fresh Windows/Ubuntu CI for Sprint 5 remains a delivery gate. Linux/H200 and physical multi-GPU remain later production-certification gates.
 
 ## Index update
 

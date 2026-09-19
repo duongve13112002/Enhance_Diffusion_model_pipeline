@@ -1,0 +1,811 @@
+"""Bounded OpenAI-compatible Embeddings transport for external services."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import threading
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+from itertools import islice
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
+
+from image_correction.openai_transport_safety import (
+    reject_ambient_openai_configuration,
+    submit_ephemeral_cpu_work,
+    validate_openai_model_identifier,
+)
+from image_correction.qwen_client import CredentialProvider, validate_base_url
+
+OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
+OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
+OPENAI_EMBEDDINGS_ROUTE: Literal["/embeddings"] = "/embeddings"
+EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v1"] = "openai_embeddings_probe_v1"
+MAX_EMBEDDING_DIMENSIONS = 65_536
+
+
+class OpenAIEmbeddingError(RuntimeError):
+    """A fixed, redacted embedding transport or response failure."""
+
+    def __init__(self, code: str, message: str, *, retryable: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.retryable = retryable
+
+
+class OpenAIEmbeddingConfig(BaseModel):
+    """Explicit operational settings for one external Embeddings endpoint."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    protocol: Literal["openai_embeddings"]
+    protocol_revision: Literal["openai-3.13.0"]
+    endpoint_route: Literal["/embeddings"]
+    base_url: str
+    model: str
+    dimensions: StrictInt | None
+    encoding_format: Literal["float"]
+    max_batch_size: StrictInt
+    max_concurrent_requests: StrictInt
+    request_timeout_seconds: StrictFloat
+    max_input_characters: StrictInt
+    max_response_bytes: StrictInt
+    transport_retries: StrictInt
+    backend_extension_policy: Literal["forbid"]
+
+    @field_validator("base_url")
+    @classmethod
+    def normalize_base_url(cls, value: str) -> str:
+        return validate_base_url(value, allow_remote_endpoint=True)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return validate_openai_model_identifier(value)
+
+    @model_validator(mode="after")
+    def validate_operational_bounds(self) -> OpenAIEmbeddingConfig:
+        if self.dimensions is not None and not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
+            raise ValueError("dimensions is outside its finite supported range")
+        integer_bounds = {
+            "max_batch_size": (self.max_batch_size, 1, 2_048),
+            "max_concurrent_requests": (self.max_concurrent_requests, 2, 1_024),
+            "max_input_characters": (self.max_input_characters, 1, 16_777_216),
+            "max_response_bytes": (self.max_response_bytes, 1, 268_435_456),
+        }
+        for name, (value, lower, upper) in integer_bounds.items():
+            if not lower <= value <= upper:
+                raise ValueError(f"{name} is outside its finite supported range")
+        if not math.isfinite(self.request_timeout_seconds) or not (
+            0.0 < self.request_timeout_seconds <= 3_600.0
+        ):
+            raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
+        if self.transport_retries != 0:
+            raise ValueError("automatic embedding transport retries are disabled")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingBatchResult:
+    """Ordered finite vectors returned by the explicitly selected model."""
+
+    model: str
+    dimensions: int
+    vectors: tuple[tuple[float, ...], ...]
+    response_sha256: str
+
+
+class EmbeddingProbeEvidence(BaseModel):
+    """Hash-bound observation from an exercised Embeddings request."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    probe_revision: Literal["openai_embeddings_probe_v1"]
+    protocol: Literal["openai_embeddings"]
+    protocol_revision: Literal["openai-3.13.0"]
+    endpoint_route: Literal["/embeddings"]
+    base_url: str
+    model: str
+    dimensions: StrictInt
+    encoding_format: Literal["float"]
+    observed_batch_size: StrictInt
+    response_sha256: str
+
+    @field_validator("base_url")
+    @classmethod
+    def normalize_base_url(cls, value: str) -> str:
+        return validate_base_url(value, allow_remote_endpoint=True)
+
+    @field_validator("model")
+    @classmethod
+    def validate_model(cls, value: str) -> str:
+        return validate_openai_model_identifier(value)
+
+    @field_validator("response_sha256")
+    @classmethod
+    def validate_digest(cls, value: str) -> str:
+        if len(value) != 64 or any(character not in "0123456789abcdef" for character in value):
+            raise ValueError("response_sha256 must be a lowercase SHA-256 digest")
+        return value
+
+    @model_validator(mode="after")
+    def validate_observation(self) -> EmbeddingProbeEvidence:
+        if not 1 <= self.dimensions <= MAX_EMBEDDING_DIMENSIONS:
+            raise ValueError("dimensions is outside its finite supported range")
+        if not 1 <= self.observed_batch_size <= 2_048:
+            raise ValueError("observed_batch_size is outside its finite supported range")
+        return self
+
+
+class AsyncEmbeddingTransport(Protocol):
+    """Injectable seam matching the supported OpenAI async request shape."""
+
+    async def create_embeddings(
+        self,
+        *,
+        input_texts: Sequence[str],
+        model: str,
+        dimensions: int | None,
+        encoding_format: Literal["float"],
+        timeout_seconds: float,
+    ) -> Any: ...
+
+    async def close(self) -> None: ...
+
+
+class EmbeddingTransport(Protocol):
+    """Injectable seam matching the supported OpenAI synchronous request shape."""
+
+    def create_embeddings(
+        self,
+        *,
+        input_texts: Sequence[str],
+        model: str,
+        dimensions: int | None,
+        encoding_format: Literal["float"],
+        timeout_seconds: float,
+    ) -> Any: ...
+
+    def close(self) -> None: ...
+
+
+class _OfficialEmbeddingTransport:
+    """OpenAI 3.13.0 synchronous transport with unsafe HTTP behavior disabled."""
+
+    def __init__(
+        self,
+        config: OpenAIEmbeddingConfig,
+        credential_provider: CredentialProvider,
+    ) -> None:
+        import openai
+        from openai import DefaultHttpxClient, OpenAI
+
+        if openai.__version__ != "3.13.0":
+            raise RuntimeError("installed OpenAI SDK revision does not match configuration")
+        reject_ambient_openai_configuration()
+
+        self._client: Any = OpenAI(
+            api_key=_load_validated_credential(credential_provider),
+            admin_api_key="",
+            organization="",
+            project="",
+            webhook_secret="",
+            base_url=config.base_url,
+            timeout=config.request_timeout_seconds,
+            max_retries=0,
+            default_headers={},
+            default_query={},
+            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+        )
+
+    def create_embeddings(
+        self,
+        *,
+        input_texts: Sequence[str],
+        model: str,
+        dimensions: int | None,
+        encoding_format: Literal["float"],
+        timeout_seconds: float,
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "input": list(input_texts),
+            "model": model,
+            "encoding_format": encoding_format,
+            "timeout": timeout_seconds,
+        }
+        if dimensions is not None:
+            kwargs["dimensions"] = dimensions
+        return self._client.embeddings.create(**kwargs)
+
+    def close(self) -> None:
+        self._client.close()
+
+
+class _OfficialAsyncEmbeddingTransport:
+    """OpenAI 3.13.0 transport with redirects, ambient proxying and retries disabled."""
+
+    def __init__(
+        self,
+        config: OpenAIEmbeddingConfig,
+        credential_provider: CredentialProvider,
+    ) -> None:
+        import openai
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+        if openai.__version__ != "3.13.0":
+            raise RuntimeError("installed OpenAI SDK revision does not match configuration")
+        reject_ambient_openai_configuration()
+
+        self._client: Any = AsyncOpenAI(
+            api_key=_load_validated_credential(credential_provider),
+            admin_api_key="",
+            organization="",
+            project="",
+            webhook_secret="",
+            base_url=config.base_url,
+            timeout=config.request_timeout_seconds,
+            max_retries=0,
+            default_headers={},
+            default_query={},
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+        )
+
+    async def create_embeddings(
+        self,
+        *,
+        input_texts: Sequence[str],
+        model: str,
+        dimensions: int | None,
+        encoding_format: Literal["float"],
+        timeout_seconds: float,
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "input": list(input_texts),
+            "model": model,
+            "encoding_format": encoding_format,
+            "timeout": timeout_seconds,
+        }
+        if dimensions is not None:
+            kwargs["dimensions"] = dimensions
+        return await self._client.embeddings.create(**kwargs)
+
+    async def close(self) -> None:
+        await self._client.close()
+
+
+class AsyncOpenAIEmbeddingClient:
+    """Run bounded concurrent embedding batches with strict ordered validation."""
+
+    def __init__(
+        self,
+        config: OpenAIEmbeddingConfig,
+        credential_provider: CredentialProvider,
+        *,
+        transport: AsyncEmbeddingTransport | None = None,
+    ) -> None:
+        if not isinstance(config, OpenAIEmbeddingConfig):
+            raise TypeError("config must be OpenAIEmbeddingConfig")
+        if not callable(credential_provider):
+            raise TypeError("credential_provider must be callable")
+        self._config = config
+        self._transport = transport or _OfficialAsyncEmbeddingTransport(
+            config,
+            credential_provider,
+        )
+        self._closed = False
+        self._transport_closed = False
+        self._active_requests = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._close_lock = asyncio.Lock()
+        self._close_task: asyncio.Task[None] | None = None
+        self._detached_operations: set[asyncio.Future[Any]] = set()
+
+    def __repr__(self) -> str:
+        return (
+            "OpenAIEmbeddingClient("
+            f"protocol={self._config.protocol!r}, model={self._config.model!r}, "
+            f"max_concurrent_requests={self._config.max_concurrent_requests})"
+        )
+
+    async def close(self) -> None:
+        self._closed = True
+        async with self._close_lock:
+            if self._transport_closed:
+                return
+            if self._close_task is None or self._close_task.done():
+                self._close_task = asyncio.create_task(self._close_transport_when_idle())
+            close_task = self._close_task
+        await asyncio.shield(close_task)
+
+    async def _close_transport_when_idle(self) -> None:
+        await self._idle.wait()
+        if not self._transport_closed:
+            try:
+                await self._transport.close()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise OpenAIEmbeddingError(
+                    "embedding_close_failed",
+                    "Embedding transport could not be closed.",
+                ) from None
+            self._transport_closed = True
+
+    async def __aenter__(self) -> AsyncOpenAIEmbeddingClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+    async def embed(self, input_texts: Sequence[str]) -> EmbeddingBatchResult:
+        """Embed one explicitly bounded batch without retry or order repair."""
+
+        if self._closed:
+            raise OpenAIEmbeddingError(
+                "embedding_client_closed",
+                "Embedding client is closed.",
+            )
+        if self._active_requests >= self._config.max_concurrent_requests:
+            raise OpenAIEmbeddingError(
+                "embedding_overloaded",
+                "Embedding client has reached its configured concurrent capacity.",
+            )
+        self._active_requests += 1
+        self._idle.clear()
+        release_here = True
+        transport_task: asyncio.Task[Any] | None = None
+        try:
+            input_future = submit_ephemeral_cpu_work(self._validate_inputs, input_texts)
+            try:
+                texts = await asyncio.shield(input_future)
+            except asyncio.CancelledError:
+                release_here = False
+                self._detach_operation(input_future, cancel=False)
+                raise
+            transport_task = asyncio.create_task(
+                self._transport.create_embeddings(
+                    input_texts=texts,
+                    model=self._config.model,
+                    dimensions=self._config.dimensions,
+                    encoding_format=self._config.encoding_format,
+                    timeout_seconds=self._config.request_timeout_seconds,
+                )
+            )
+            try:
+                done, _ = await asyncio.wait(
+                    (transport_task,),
+                    timeout=self._config.request_timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                if not transport_task.done():
+                    release_here = False
+                    self._detach_operation(transport_task, cancel=True)
+                else:
+                    with suppress(asyncio.CancelledError, Exception):
+                        transport_task.result()
+                raise
+            if not done:
+                release_here = False
+                self._detach_operation(transport_task, cancel=True)
+                raise OpenAIEmbeddingError(
+                    "embedding_timeout",
+                    "Embedding request reached its deadline with an ambiguous outcome.",
+                )
+            try:
+                response = transport_task.result()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if _is_timeout_error(error):
+                    raise OpenAIEmbeddingError(
+                        "embedding_timeout",
+                        "Embedding request reached its deadline with an ambiguous outcome.",
+                    ) from None
+                raise OpenAIEmbeddingError(
+                    "embedding_request_failed",
+                    "Embedding request failed.",
+                ) from None
+            response_future = submit_ephemeral_cpu_work(
+                _validate_embedding_response_safely,
+                self._config,
+                response,
+                expected_count=len(texts),
+            )
+            try:
+                return await asyncio.shield(response_future)
+            except asyncio.CancelledError:
+                release_here = False
+                self._detach_operation(response_future, cancel=False)
+                raise
+        finally:
+            if release_here:
+                self._release_active_request()
+
+    async def probe(self, input_texts: Sequence[str]) -> EmbeddingProbeEvidence:
+        """Exercise the configured route and retain only non-secret identity evidence."""
+
+        result = await self.embed(input_texts)
+        return _embedding_probe_evidence(self._config, result)
+
+    def _validate_inputs(self, input_texts: Sequence[str]) -> tuple[str, ...]:
+        return _validate_embedding_inputs(self._config, input_texts)
+
+    def _validate_response(self, response: Any, *, expected_count: int) -> EmbeddingBatchResult:
+        return _validate_embedding_response_safely(
+            self._config,
+            response,
+            expected_count=expected_count,
+        )
+
+    def _detach_operation(self, operation: asyncio.Future[Any], *, cancel: bool) -> None:
+        self._detached_operations.add(operation)
+        operation.add_done_callback(self._finish_detached_operation)
+        if cancel:
+            operation.cancel()
+
+    def _finish_detached_operation(self, operation: asyncio.Future[Any]) -> None:
+        self._detached_operations.discard(operation)
+        with suppress(asyncio.CancelledError, Exception):
+            operation.result()
+        self._release_active_request()
+
+    def _release_active_request(self) -> None:
+        self._active_requests -= 1
+        if self._active_requests == 0:
+            self._idle.set()
+
+
+class OpenAIEmbeddingClient:
+    """Synchronous embedding client for direct retrieval-pipeline integration."""
+
+    def __init__(
+        self,
+        config: OpenAIEmbeddingConfig,
+        credential_provider: CredentialProvider,
+        *,
+        transport: EmbeddingTransport | None = None,
+    ) -> None:
+        if not isinstance(config, OpenAIEmbeddingConfig):
+            raise TypeError("config must be OpenAIEmbeddingConfig")
+        if not callable(credential_provider):
+            raise TypeError("credential_provider must be callable")
+        self._config = config
+        self._transport = transport or _OfficialEmbeddingTransport(config, credential_provider)
+        self._condition = threading.Condition()
+        self._close_lock = threading.Lock()
+        self._closed = False
+        self._transport_closed = False
+        self._active_requests = 0
+
+    def __repr__(self) -> str:
+        return (
+            "OpenAIEmbeddingClient("
+            f"protocol={self._config.protocol!r}, model={self._config.model!r}, "
+            f"max_concurrent_requests={self._config.max_concurrent_requests})"
+        )
+
+    def close(self) -> None:
+        with self._close_lock:
+            if self._transport_closed:
+                return
+            with self._condition:
+                self._closed = True
+                while self._active_requests:
+                    self._condition.wait()
+            try:
+                self._transport.close()
+            except Exception:
+                raise OpenAIEmbeddingError(
+                    "embedding_close_failed",
+                    "Embedding transport could not be closed.",
+                ) from None
+            self._transport_closed = True
+
+    def __enter__(self) -> OpenAIEmbeddingClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def embed(self, input_texts: Sequence[str]) -> EmbeddingBatchResult:
+        """Embed one bounded batch while permitting independent caller threads."""
+
+        with self._condition:
+            if self._closed:
+                raise OpenAIEmbeddingError(
+                    "embedding_client_closed",
+                    "Embedding client is closed.",
+                )
+            if self._active_requests >= self._config.max_concurrent_requests:
+                raise OpenAIEmbeddingError(
+                    "embedding_overloaded",
+                    "Embedding client has reached its configured concurrent capacity.",
+                )
+            self._active_requests += 1
+        try:
+            texts = _validate_embedding_inputs(self._config, input_texts)
+            try:
+                response = self._transport.create_embeddings(
+                    input_texts=texts,
+                    model=self._config.model,
+                    dimensions=self._config.dimensions,
+                    encoding_format=self._config.encoding_format,
+                    timeout_seconds=self._config.request_timeout_seconds,
+                )
+            except Exception as error:
+                if _is_timeout_error(error):
+                    raise OpenAIEmbeddingError(
+                        "embedding_timeout",
+                        "Embedding request reached its deadline with an ambiguous outcome.",
+                    ) from None
+                raise OpenAIEmbeddingError(
+                    "embedding_request_failed",
+                    "Embedding request failed.",
+                ) from None
+            return _validate_embedding_response_safely(
+                self._config,
+                response,
+                expected_count=len(texts),
+            )
+        finally:
+            with self._condition:
+                self._active_requests -= 1
+                if self._active_requests == 0:
+                    self._condition.notify_all()
+
+    def probe(self, input_texts: Sequence[str]) -> EmbeddingProbeEvidence:
+        """Exercise the synchronous route and retain non-secret identity evidence."""
+
+        result = self.embed(input_texts)
+        return _embedding_probe_evidence(self._config, result)
+
+
+def _validate_embedding_inputs(
+    config: OpenAIEmbeddingConfig,
+    input_texts: Sequence[str],
+) -> tuple[str, ...]:
+    if isinstance(input_texts, (str, bytes)) or not isinstance(input_texts, Sequence):
+        raise TypeError("input_texts must be a sequence of strings")
+    try:
+        texts = tuple(islice(iter(input_texts), config.max_batch_size + 1))
+    except Exception:
+        raise OpenAIEmbeddingError(
+            "embedding_input_invalid",
+            "Embedding inputs could not be read safely.",
+        ) from None
+    if not 1 <= len(texts) <= config.max_batch_size:
+        raise OpenAIEmbeddingError(
+            "embedding_batch_size_invalid",
+            "Embedding batch size is outside its configured bound.",
+        )
+    if any(not isinstance(item, str) or not item for item in texts):
+        raise OpenAIEmbeddingError(
+            "embedding_input_invalid",
+            "Embedding inputs must be non-empty strings.",
+        )
+    if sum(len(item) for item in texts) > config.max_input_characters:
+        raise OpenAIEmbeddingError(
+            "embedding_input_too_large",
+            "Embedding input exceeds its configured character budget.",
+        )
+    return texts
+
+
+def _validate_embedding_response(
+    config: OpenAIEmbeddingConfig,
+    response: Any,
+    *,
+    expected_count: int,
+) -> EmbeddingBatchResult:
+    response_bytes, response_sha256 = _bounded_response_identity(
+        response,
+        config.max_response_bytes,
+    )
+    del response_bytes
+    if _field(response, "object") not in {None, "list"}:
+        raise OpenAIEmbeddingError(
+            "embedding_response_invalid",
+            "Embedding response object type is invalid.",
+        )
+    response_model = _field(response, "model")
+    if response_model != config.model:
+        raise OpenAIEmbeddingError(
+            "embedding_model_mismatch",
+            "Embedding response belongs to a different model.",
+        )
+    data = _field(response, "data")
+    if not isinstance(data, (list, tuple)) or len(data) != expected_count:
+        raise OpenAIEmbeddingError(
+            "embedding_count_mismatch",
+            "Embedding response count does not match its request.",
+        )
+
+    vectors: list[tuple[float, ...]] = []
+    expected_dimensions = config.dimensions
+    for expected_index, item in enumerate(data):
+        if _field(item, "object") not in {None, "embedding"}:
+            raise OpenAIEmbeddingError(
+                "embedding_response_invalid",
+                "Embedding item object type is invalid.",
+            )
+        index = _field(item, "index")
+        if type(index) is not int or index != expected_index:
+            raise OpenAIEmbeddingError(
+                "embedding_index_mismatch",
+                "Embedding response indexes are not complete and ordered.",
+            )
+        raw_vector = _field(item, "embedding")
+        if not isinstance(raw_vector, (list, tuple)) or not raw_vector:
+            raise OpenAIEmbeddingError(
+                "embedding_vector_invalid",
+                "Embedding response vector is invalid.",
+            )
+        if len(raw_vector) > MAX_EMBEDDING_DIMENSIONS or (
+            expected_dimensions is not None and len(raw_vector) != expected_dimensions
+        ):
+            raise OpenAIEmbeddingError(
+                "embedding_dimension_mismatch",
+                "Embedding response dimensions are inconsistent.",
+            )
+        vector: list[float] = []
+        for value in raw_vector:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise OpenAIEmbeddingError(
+                    "embedding_vector_invalid",
+                    "Embedding response vector is invalid.",
+                )
+            try:
+                normalized = float(value)
+            except (OverflowError, TypeError, ValueError):
+                raise OpenAIEmbeddingError(
+                    "embedding_vector_invalid",
+                    "Embedding response vector is invalid.",
+                ) from None
+            if not math.isfinite(normalized):
+                raise OpenAIEmbeddingError(
+                    "embedding_vector_non_finite",
+                    "Embedding response contains a non-finite value.",
+                )
+            vector.append(normalized)
+        if expected_dimensions is None:
+            expected_dimensions = len(vector)
+        if len(vector) != expected_dimensions:
+            raise OpenAIEmbeddingError(
+                "embedding_dimension_mismatch",
+                "Embedding response dimensions are inconsistent.",
+            )
+        vectors.append(tuple(vector))
+
+    if expected_dimensions is None:
+        raise OpenAIEmbeddingError(
+            "embedding_dimension_mismatch",
+            "Embedding response did not establish a dimension.",
+        )
+    return EmbeddingBatchResult(
+        model=response_model,
+        dimensions=expected_dimensions,
+        vectors=tuple(vectors),
+        response_sha256=response_sha256,
+    )
+
+
+def _validate_embedding_response_safely(
+    config: OpenAIEmbeddingConfig,
+    response: Any,
+    *,
+    expected_count: int,
+) -> EmbeddingBatchResult:
+    try:
+        return _validate_embedding_response(config, response, expected_count=expected_count)
+    except OpenAIEmbeddingError:
+        raise
+    except Exception:
+        raise OpenAIEmbeddingError(
+            "embedding_response_invalid",
+            "Embedding response is invalid.",
+        ) from None
+
+
+def _embedding_probe_evidence(
+    config: OpenAIEmbeddingConfig,
+    result: EmbeddingBatchResult,
+) -> EmbeddingProbeEvidence:
+    return EmbeddingProbeEvidence(
+        probe_revision=EMBEDDING_PROBE_REVISION,
+        protocol=config.protocol,
+        protocol_revision=config.protocol_revision,
+        endpoint_route=config.endpoint_route,
+        base_url=config.base_url,
+        model=result.model,
+        dimensions=result.dimensions,
+        encoding_format=config.encoding_format,
+        observed_batch_size=len(result.vectors),
+        response_sha256=result.response_sha256,
+    )
+
+
+def _bounded_response_identity(response: Any, max_response_bytes: int) -> tuple[int, str]:
+    try:
+        dump = getattr(response, "model_dump_json", None)
+        if callable(dump):
+            encoded = dump().encode("utf-8")
+        elif isinstance(response, Mapping):
+            encoded = json.dumps(
+                response,
+                ensure_ascii=False,
+                allow_nan=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        else:
+            data = _field(response, "data")
+            if not isinstance(data, (list, tuple)):
+                raise TypeError("embedding response data is invalid")
+            encoded = json.dumps(
+                {
+                    "object": _field(response, "object"),
+                    "model": _field(response, "model"),
+                    "data": [
+                        {
+                            "object": _field(item, "object"),
+                            "index": _field(item, "index"),
+                            "embedding": _field(item, "embedding"),
+                        }
+                        for item in data
+                    ],
+                },
+                ensure_ascii=False,
+                allow_nan=True,
+                separators=(",", ":"),
+            ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError):
+        raise OpenAIEmbeddingError(
+            "embedding_response_invalid",
+            "Embedding response could not be measured safely.",
+        ) from None
+    if len(encoded) > max_response_bytes:
+        raise OpenAIEmbeddingError(
+            "embedding_response_too_large",
+            "Embedding response exceeds its configured byte budget.",
+        )
+    return len(encoded), hashlib.sha256(encoded).hexdigest()
+
+
+def _field(value: Any, name: str) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _is_timeout_error(error: Exception) -> bool:
+    if isinstance(error, TimeoutError):
+        return True
+    try:
+        from openai import APITimeoutError
+    except ImportError:
+        return False
+    return isinstance(error, APITimeoutError)
+
+
+def _validated_credential(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 8_192
+        or any(character in value for character in "\r\n\x00")
+    ):
+        raise ValueError("credential provider returned an invalid credential")
+    return value
+
+
+def _load_validated_credential(provider: CredentialProvider) -> str:
+    try:
+        value = provider()
+    except Exception:
+        raise ValueError("credential provider could not load the service credential") from None
+    return _validated_credential(value)

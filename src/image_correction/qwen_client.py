@@ -2,16 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import ipaddress
 import json
 import math
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
+from threading import Event
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
@@ -122,6 +129,22 @@ class CompletionTransport(Protocol):
     ) -> Any: ...
 
     def close(self) -> None: ...
+
+
+class AsyncCompletionTransport(Protocol):
+    """Cancellation-aware transport seam for planner-owned Qwen calls."""
+
+    async def create_completion(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str,
+        timeout_seconds: float,
+        max_output_tokens: int,
+        response_schema: Mapping[str, Any] | None,
+    ) -> Any: ...
+
+    async def close(self) -> None: ...
 
 
 class CredentialProvider(Protocol):
@@ -328,6 +351,75 @@ class _OfficialOpenAITransport:
 
     def close(self) -> None:
         self._client.close()
+
+
+class _OfficialAsyncOpenAITransport:
+    """Official async SDK transport whose in-flight HTTP request is cancellable."""
+
+    def __init__(
+        self,
+        config: QwenClientConfig,
+        credential_provider: CredentialProvider | None,
+    ) -> None:
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+        if _is_remote_base_url(config.base_url) and credential_provider is None:
+            raise ValueError("remote Qwen endpoint requires an opaque credential provider")
+
+        async def api_key() -> str:
+            if credential_provider is None:
+                return "local-service-no-credential"
+            return credential_provider()
+
+        # llama.cpp intentionally exposes an OpenAI-shaped extension boundary whose
+        # accepted multimodal mappings are wider than the hosted SDK's static union.
+        self._client: Any = AsyncOpenAI(
+            api_key=api_key,
+            base_url=config.base_url,
+            timeout=config.timeout_seconds,
+            max_retries=0,
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+        )
+
+    async def create_completion(
+        self,
+        *,
+        messages: Sequence[Mapping[str, Any]],
+        model: str,
+        timeout_seconds: float,
+        max_output_tokens: int,
+        response_schema: Mapping[str, Any] | None,
+    ) -> Any:
+        from openai import APITimeoutError
+
+        response_format: dict[str, Any]
+        if response_schema is None:
+            response_format = {"type": "json_object"}
+        else:
+            response_format = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "validated_response",
+                    "strict": True,
+                    "schema": dict(response_schema),
+                },
+            }
+        try:
+            return await self._client.chat.completions.create(
+                messages=messages,
+                model=model,
+                timeout=timeout_seconds,
+                max_tokens=max_output_tokens,
+                temperature=0,
+                n=1,
+                stream=False,
+                response_format=response_format,
+            )
+        except APITimeoutError as error:
+            raise TimeoutError from error
+
+    async def close(self) -> None:
+        await self._client.close()
 
 
 class QwenClient:
@@ -567,27 +659,7 @@ class QwenClient:
         user_text: str,
         images: tuple[InlineImageAttachment, ...],
     ) -> list[dict[str, Any]]:
-        content: list[dict[str, Any]] = []
-        total_bytes = 0
-        for attachment in images:
-            if len(attachment.data) > self._config.max_image_bytes:
-                raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-            total_bytes += len(attachment.data)
-            if total_bytes > self._config.max_total_image_bytes:
-                raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
-            encoded = base64.b64encode(attachment.data).decode("ascii")
-            content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.label}"})
-            content.append(
-                {
-                    "type": "image_url",
-                    "image_url": {"url": f"data:{attachment.media_type};base64,{encoded}"},
-                }
-            )
-        content.append({"type": "text", "text": user_text})
-        return [
-            {"role": "system", "content": system_text},
-            {"role": "user", "content": content},
-        ]
+        return _build_inline_messages(self._config, system_text, user_text, images)
 
     def _read_image(self, attachment: LocalImageAttachment) -> tuple[bytes, str]:
         windows_path = PureWindowsPath(str(attachment.path))
@@ -627,59 +699,199 @@ class QwenClient:
     def _normalize_response(
         self, response: Any, *, owner_run_id: str, stage: str
     ) -> OwnedRawResponse:
-        response_model = _field(response, "model")
-        choices = _field(response, "choices")
-        if not isinstance(choices, (list, tuple)) or len(choices) != 1:
-            raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid choices.")
-        choice = choices[0]
-        finish_reason = _field(choice, "finish_reason")
-        message = _field(choice, "message")
-        content = _field(message, "content")
-        if not isinstance(response_model, str) or not 1 <= len(response_model) <= 256:
-            raise QwenClientError(
-                "invalid_completion", "Qwen endpoint returned invalid model data."
-            )
-        if not isinstance(finish_reason, str) or not 1 <= len(finish_reason) <= 64:
-            raise QwenClientError(
-                "invalid_completion", "Qwen endpoint returned invalid finish data."
-            )
-        if not isinstance(content, str) or not content:
-            raise QwenClientError("invalid_completion", "Qwen endpoint returned no text content.")
-        byte_count = len(content.encode("utf-8"))
-        if byte_count > self._config.max_response_bytes:
-            raise QwenClientError("response_too_large", "Qwen response exceeded its budget.")
-        response_id = _field(response, "id")
-        if response_id is not None and not isinstance(response_id, str):
-            response_id = None
-        owned = OwnedRawResponse(
+        return _normalize_completion_response(
+            self._config,
+            response,
             owner_run_id=owner_run_id,
             stage=stage,
-            content=content,
-            sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
-            utf8_bytes=byte_count,
-            response_id=response_id,
-            model=response_model,
-            finish_reason=finish_reason,
         )
-        if response_model != self._config.expected_model:
+
+
+class AsyncQwenClient:
+    """Async inline Qwen client used where caller cancellation is authoritative."""
+
+    def __init__(
+        self,
+        *,
+        project_root: str | Path,
+        config: QwenClientConfig,
+        transport: AsyncCompletionTransport | None = None,
+        credential_provider: CredentialProvider | None = None,
+    ) -> None:
+        self._root = resolve_project_root(project_root)
+        self._config = config
+        self._async_transport = transport or _OfficialAsyncOpenAITransport(
+            config, credential_provider
+        )
+
+    async def close(self) -> None:
+        await self._async_transport.close()
+
+    async def __aenter__(self) -> AsyncQwenClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+    async def request_inline_completion(
+        self,
+        *,
+        system_text: str,
+        user_text: str,
+        images: Sequence[InlineImageAttachment],
+        owner_run_id: str,
+        stage: str,
+        response_schema: Mapping[str, Any],
+        timeout_seconds: float,
+    ) -> OwnedRawResponse:
+        """Run one cancellable no-retry completion with an explicit remaining budget."""
+
+        if not isinstance(owner_run_id, str) or not _OWNER_ID_PATTERN.fullmatch(owner_run_id):
+            raise ValueError("owner_run_id must be a bounded non-empty identifier")
+        if (
+            not isinstance(stage, str)
+            or not _OWNER_ID_PATTERN.fullmatch(stage)
+            or not isinstance(system_text, str)
+            or not system_text.strip()
+            or not isinstance(user_text, str)
+            or not user_text.strip()
+        ):
+            raise ValueError("inline Qwen prompt identity is invalid")
+        if (
+            isinstance(timeout_seconds, bool)
+            or not isinstance(timeout_seconds, (int, float))
+            or not math.isfinite(timeout_seconds)
+            or timeout_seconds <= 0
+        ):
+            raise ValueError("async Qwen timeout must be finite and positive")
+        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+        if prompt_bytes > 1_048_576:
+            raise QwenClientError("prompt_too_large", "Qwen prompt exceeds its budget.")
+        attachments = tuple(images)
+        if not attachments or len(attachments) > 66:
+            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
+        image_ids = [item.image_id for item in attachments]
+        if len(image_ids) != len(set(image_ids)):
             raise QwenClientError(
-                "model_mismatch",
-                "Qwen endpoint returned an unexpected model.",
-                raw_responses=(owned,),
+                "image_manifest_mismatch", "Inline image identities are duplicated."
             )
-        if finish_reason == "length":
+        messages = _build_inline_messages(
+            self._config,
+            system_text,
+            user_text,
+            attachments,
+        )
+        try:
+            response = await self._async_transport.create_completion(
+                messages=messages,
+                model=self._config.expected_model,
+                timeout_seconds=min(float(timeout_seconds), self._config.timeout_seconds),
+                max_output_tokens=self._config.max_output_tokens,
+                response_schema=deep_thaw(response_schema),
+            )
+        except asyncio.CancelledError:
+            raise
+        except TimeoutError as error:
             raise QwenClientError(
-                "truncated_response",
-                "Qwen endpoint response was truncated.",
-                raw_responses=(owned,),
-            )
-        if finish_reason != "stop":
-            raise QwenClientError(
-                "unsupported_finish_state",
-                "Qwen endpoint returned an unsupported finish state.",
-                raw_responses=(owned,),
-            )
-        return owned
+                "deadline_exceeded", "Qwen endpoint request timed out."
+            ) from error
+        except QwenClientError:
+            raise
+        except Exception as error:
+            raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
+        return _normalize_completion_response(
+            self._config,
+            response,
+            owner_run_id=owner_run_id,
+            stage=stage,
+        )
+
+
+def _build_inline_messages(
+    config: QwenClientConfig,
+    system_text: str,
+    user_text: str,
+    images: tuple[InlineImageAttachment, ...],
+) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    total_bytes = 0
+    for attachment in images:
+        if len(attachment.data) > config.max_image_bytes:
+            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
+        total_bytes += len(attachment.data)
+        if total_bytes > config.max_total_image_bytes:
+            raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
+        encoded = base64.b64encode(attachment.data).decode("ascii")
+        content.append({"type": "text", "text": f"IMAGE_LABEL: {attachment.label}"})
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{attachment.media_type};base64,{encoded}"},
+            }
+        )
+    content.append({"type": "text", "text": user_text})
+    return [
+        {"role": "system", "content": system_text},
+        {"role": "user", "content": content},
+    ]
+
+
+def _normalize_completion_response(
+    config: QwenClientConfig,
+    response: Any,
+    *,
+    owner_run_id: str,
+    stage: str,
+) -> OwnedRawResponse:
+    response_model = _field(response, "model")
+    choices = _field(response, "choices")
+    if not isinstance(choices, (list, tuple)) or len(choices) != 1:
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid choices.")
+    choice = choices[0]
+    finish_reason = _field(choice, "finish_reason")
+    message = _field(choice, "message")
+    content = _field(message, "content")
+    if not isinstance(response_model, str) or not 1 <= len(response_model) <= 256:
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid model data.")
+    if not isinstance(finish_reason, str) or not 1 <= len(finish_reason) <= 64:
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid finish data.")
+    if not isinstance(content, str) or not content:
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned no text content.")
+    byte_count = len(content.encode("utf-8"))
+    if byte_count > config.max_response_bytes:
+        raise QwenClientError("response_too_large", "Qwen response exceeded its budget.")
+    response_id = _field(response, "id")
+    if response_id is not None and not isinstance(response_id, str):
+        response_id = None
+    owned = OwnedRawResponse(
+        owner_run_id=owner_run_id,
+        stage=stage,
+        content=content,
+        sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        utf8_bytes=byte_count,
+        response_id=response_id,
+        model=response_model,
+        finish_reason=finish_reason,
+    )
+    if response_model != config.expected_model:
+        raise QwenClientError(
+            "model_mismatch",
+            "Qwen endpoint returned an unexpected model.",
+            raw_responses=(owned,),
+        )
+    if finish_reason == "length":
+        raise QwenClientError(
+            "truncated_response",
+            "Qwen endpoint response was truncated.",
+            raw_responses=(owned,),
+        )
+    if finish_reason != "stop":
+        raise QwenClientError(
+            "unsupported_finish_state",
+            "Qwen endpoint returned an unsupported finish state.",
+            raw_responses=(owned,),
+        )
+    return owned
 
 
 def qwen_client_config_from_settings(
@@ -725,6 +937,10 @@ def qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> QwenClient:
 ManagedClientContextBuilder = Callable[
     [QwenClientConfig],
     AbstractContextManager[QwenClient],
+]
+AsyncManagedClientContextBuilder = Callable[
+    [QwenClientConfig],
+    AbstractAsyncContextManager[AsyncQwenClient],
 ]
 
 
@@ -798,6 +1014,145 @@ class ManagedQwenClientPool:
         self._pool.stop()
 
 
+class AsyncManagedQwenClientPool:
+    """Bind cancellation-aware planner clients to exact managed Qwen leases."""
+
+    def __init__(
+        self,
+        resolved: ResolvedRuntimeSettings,
+        *,
+        pool: QwenSupervisorPool,
+        client_context_builder: AsyncManagedClientContextBuilder | None = None,
+    ) -> None:
+        if resolved.settings.vision.deployment_mode != "managed_local":
+            raise ValueError("managed Qwen clients require managed-local deployment")
+        self._resolved = resolved
+        self._pool = pool
+        self._client_context_builder = client_context_builder or self._default_client_context
+        self._cleanup_tasks: set[asyncio.Task[None]] = set()
+
+    @property
+    def cleanup_reserve_seconds(self) -> float:
+        """Return the configured worst-case terminate/kill wait allowance."""
+
+        return self._pool.maximum_stop_seconds
+
+    def _default_client_context(
+        self,
+        config: QwenClientConfig,
+    ) -> AbstractAsyncContextManager[AsyncQwenClient]:
+        return AsyncQwenClient(
+            project_root=self._resolved.project_paths.root,
+            config=config,
+        )
+
+    def _track_cleanup(self, task: asyncio.Task[None]) -> None:
+        self._cleanup_tasks.add(task)
+        task.add_done_callback(self._cleanup_tasks.discard)
+
+    async def _release(
+        self,
+        context: AbstractContextManager[QwenServerSupervisor],
+    ) -> None:
+        await asyncio.to_thread(context.__exit__, None, None, None)
+
+    @asynccontextmanager
+    async def lease(
+        self,
+        deadline: float,
+        work_deadline: float,
+    ) -> AsyncIterator[AsyncQwenClient]:
+        """Lease one server while reserving its configured teardown budget."""
+
+        loop = asyncio.get_running_loop()
+        for name, value in (("absolute", deadline), ("work", work_deadline)):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"managed Qwen {name} deadline must be finite")
+        if work_deadline >= deadline:
+            raise ValueError("managed Qwen work deadline must precede its absolute deadline")
+        if deadline - work_deadline <= self.cleanup_reserve_seconds:
+            raise ValueError("managed Qwen cleanup budget must exceed process-stop allowance")
+        if work_deadline <= loop.time():
+            raise QwenClientError(
+                "deadline_exceeded", "No planner deadline remains for managed Qwen startup."
+            )
+        cancel_event = Event()
+        context = self._pool.lease(
+            deadline=work_deadline,
+            shutdown_deadline=deadline,
+            cancel_event=cancel_event,
+        )
+        enter_task = asyncio.create_task(asyncio.to_thread(context.__enter__))
+        try:
+            supervisor = await asyncio.shield(enter_task)
+        except asyncio.CancelledError:
+            cancel_event.set()
+            try:
+                await asyncio.shield(enter_task)
+            except BaseException:
+                pass
+            else:
+                release_task = asyncio.create_task(self._release(context))
+                try:
+                    await asyncio.shield(release_task)
+                except asyncio.CancelledError:
+                    self._track_cleanup(release_task)
+            raise
+        config = qwen_client_config_from_settings(
+            self._resolved,
+            base_url=supervisor.base_url,
+        )
+        client_context = self._client_context_builder(config)
+        client_entered = False
+        client_cleanup_timed_out = False
+        client_cleanup_error: BaseException | None = None
+        try:
+            client = await client_context.__aenter__()
+            client_entered = True
+            yield client
+        finally:
+            if client_entered:
+                client_cleanup_deadline = deadline - self.cleanup_reserve_seconds
+                client_cleanup_remaining = client_cleanup_deadline - loop.time()
+                if client_cleanup_remaining > 0:
+                    try:
+                        await asyncio.wait_for(
+                            client_context.__aexit__(None, None, None),
+                            timeout=client_cleanup_remaining,
+                        )
+                    except TimeoutError:
+                        client_cleanup_timed_out = True
+                    except BaseException as error:
+                        client_cleanup_error = error
+                else:
+                    client_cleanup_timed_out = True
+            release_task = asyncio.create_task(self._release(context))
+            try:
+                await asyncio.shield(release_task)
+            except asyncio.CancelledError:
+                self._track_cleanup(release_task)
+                raise
+            if client_cleanup_timed_out:
+                current_task = asyncio.current_task()
+                if current_task is None or not current_task.cancelling():
+                    raise QwenClientError(
+                        "deadline_exceeded",
+                        "Managed Qwen client cleanup exceeded its reserved deadline.",
+                    )
+            if client_cleanup_error is not None:
+                raise client_cleanup_error
+
+    async def drain_cleanup(self) -> None:
+        """Wait for cancellation-triggered lease release before final pool stop."""
+
+        while self._cleanup_tasks:
+            await asyncio.gather(*tuple(self._cleanup_tasks), return_exceptions=True)
+
+
 def managed_qwen_client_pool_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -810,6 +1165,40 @@ def managed_qwen_client_pool_from_settings(
         resolved,
         pool=pool,
         client_context_builder=client_context_builder,
+    )
+
+
+def async_managed_qwen_client_pool_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    pool: QwenSupervisorPool,
+    client_context_builder: AsyncManagedClientContextBuilder | None = None,
+) -> AsyncManagedQwenClientPool:
+    """Build the cancellation-aware planner view over one shared managed pool."""
+
+    return AsyncManagedQwenClientPool(
+        resolved,
+        pool=pool,
+        client_context_builder=client_context_builder,
+    )
+
+
+def async_qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> AsyncQwenClient:
+    """Create one async external client without eagerly reading its credential."""
+
+    credential_provider: CredentialProvider | None = None
+    if resolved.settings.vision.deployment_mode == "external":
+        configured_path = resolved.settings.vision.service_api_key_file
+        if configured_path is None:
+            raise ValueError("external Qwen endpoint is missing its credential path")
+        credential_provider = ProjectSecretCredentialProvider(
+            SecretLoader(resolved.project_paths),
+            configured_path,
+        )
+    return AsyncQwenClient(
+        project_root=resolved.project_paths.root,
+        config=qwen_client_config_from_settings(resolved),
+        credential_provider=credential_provider,
     )
 
 

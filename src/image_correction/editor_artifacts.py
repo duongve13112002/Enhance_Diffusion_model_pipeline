@@ -25,6 +25,7 @@ from .model_artifacts import (
     HuggingFaceHubDownloader,
     VerifiedArtifactSet,
     load_artifact_manifest,
+    relocate_artifact_manifest,
 )
 from .paths import ProjectPaths
 from .secrets import SecretLoader
@@ -68,16 +69,18 @@ class _RejectingOfflineDownloader:
 def verify_sdxl_inpaint_snapshot(
     paths: ProjectPaths,
     *,
+    snapshot_path: str | Path = SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     bootstrapper: ArtifactBootstrapper | None = None,
 ) -> Path:
     """Return the exact local FP16 snapshot without network or credential access."""
 
     try:
-        manifest = _load_approved_manifest(paths)
+        source_manifest = _load_approved_manifest(paths)
         expected_directory = paths.resolve(
-            SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+            snapshot_path,
             approved_directories={"models"},
         )
+        manifest = relocate_artifact_manifest(paths, source_manifest, expected_directory)
         _reject_links_and_junctions(expected_directory)
         verifier = bootstrapper or ArtifactBootstrapper(
             paths,
@@ -98,6 +101,7 @@ def bootstrap_sdxl_inpaint_snapshot(
     paths: ProjectPaths,
     *,
     allow_download: bool,
+    snapshot_path: str | Path = SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     downloader: ArtifactDownloader | None = None,
     secret_loader: SecretLoader | None = None,
     token_path: str | Path | None = None,
@@ -118,11 +122,12 @@ def bootstrap_sdxl_inpaint_snapshot(
         authentication=authentication,
         token_path=token_path,
     )
-    manifest = _load_approved_manifest(paths)
+    source_manifest = _load_approved_manifest(paths)
     destination = paths.resolve(
-        SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+        snapshot_path,
         approved_directories={"models"},
     )
+    manifest = relocate_artifact_manifest(paths, source_manifest, destination)
     _reject_links_and_junctions(destination)
     bootstrapper = ArtifactBootstrapper(
         paths,

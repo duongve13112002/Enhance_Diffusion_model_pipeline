@@ -1,0 +1,249 @@
+"""Factories for explicitly configured external OpenAI-compatible services."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.contracts import ImageSize
+from image_correction.openai_embeddings import (
+    AsyncOpenAIEmbeddingClient,
+    OpenAIEmbeddingClient,
+    OpenAIEmbeddingConfig,
+)
+from image_correction.openai_images_editor import (
+    AsyncOpenAIImagesEditorAdapter,
+    OpenAIImagesEditCapabilityEvidence,
+    OpenAIImagesEditConfig,
+    OpenAIImagesEditorAdapter,
+)
+from image_correction.qwen_client import ProjectSecretCredentialProvider
+from image_correction.secrets import SecretLoader
+
+MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
+
+
+class ExternalServiceConfigurationError(ValueError):
+    """Raised when an external-service profile cannot be bound safely."""
+
+
+def embedding_config_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> OpenAIEmbeddingConfig:
+    """Map the selected external embedding profile without opening its credential."""
+
+    settings = resolved.settings.retrieval
+    if settings.backend != "openai_embeddings":
+        raise ExternalServiceConfigurationError("external embeddings are not configured")
+    required = {
+        "external_protocol": settings.external_protocol,
+        "protocol_revision": settings.protocol_revision,
+        "endpoint_route": settings.endpoint_route,
+        "base_url": settings.base_url,
+        "embedding_model": settings.embedding_model,
+        "encoding_format": settings.encoding_format,
+        "max_batch_size": settings.max_batch_size,
+        "max_concurrent_requests": settings.max_concurrent_requests,
+        "request_timeout_seconds": settings.request_timeout_seconds,
+        "max_input_characters": settings.max_input_characters,
+        "max_response_bytes": settings.max_response_bytes,
+        "transport_retries": settings.transport_retries,
+        "backend_extension_policy": settings.backend_extension_policy,
+    }
+    if any(value is None for value in required.values()):
+        raise ExternalServiceConfigurationError("external embedding profile is incomplete")
+    assert settings.external_protocol is not None
+    assert settings.protocol_revision is not None
+    assert settings.endpoint_route is not None
+    assert settings.base_url is not None
+    assert settings.embedding_model is not None
+    assert settings.encoding_format is not None
+    assert settings.max_batch_size is not None
+    assert settings.max_concurrent_requests is not None
+    assert settings.request_timeout_seconds is not None
+    assert settings.max_input_characters is not None
+    assert settings.max_response_bytes is not None
+    assert settings.transport_retries is not None
+    assert settings.backend_extension_policy is not None
+    return OpenAIEmbeddingConfig(
+        protocol=settings.external_protocol,
+        protocol_revision=settings.protocol_revision,
+        endpoint_route=settings.endpoint_route,
+        base_url=settings.base_url,
+        model=settings.embedding_model,
+        dimensions=settings.embedding_dimensions,
+        encoding_format=settings.encoding_format,
+        max_batch_size=settings.max_batch_size,
+        max_concurrent_requests=settings.max_concurrent_requests,
+        request_timeout_seconds=settings.request_timeout_seconds,
+        max_input_characters=settings.max_input_characters,
+        max_response_bytes=settings.max_response_bytes,
+        transport_retries=settings.transport_retries,
+        backend_extension_policy=settings.backend_extension_policy,
+    )
+
+
+def embedding_client_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> OpenAIEmbeddingClient:
+    """Create a synchronous external embedding client with lazy secret loading."""
+
+    settings = resolved.settings.retrieval
+    if settings.service_api_key_file is None:
+        raise ExternalServiceConfigurationError("embedding credential path is missing")
+    credential = ProjectSecretCredentialProvider(
+        SecretLoader(resolved.project_paths),
+        settings.service_api_key_file,
+    )
+    return OpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
+
+
+def async_embedding_client_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> AsyncOpenAIEmbeddingClient:
+    """Create an asynchronous external embedding client with lazy secret loading."""
+
+    settings = resolved.settings.retrieval
+    if settings.service_api_key_file is None:
+        raise ExternalServiceConfigurationError("embedding credential path is missing")
+    credential = ProjectSecretCredentialProvider(
+        SecretLoader(resolved.project_paths),
+        settings.service_api_key_file,
+    )
+    return AsyncOpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
+
+
+def openai_images_config_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> OpenAIImagesEditConfig:
+    """Bind a reviewed evidence file to one external Images Edit profile."""
+
+    settings = resolved.settings.editor.openai_images
+    if settings is None:
+        raise ExternalServiceConfigurationError("OpenAI Images Edit is not configured")
+    evidence_path = resolved.component_paths.get("openai_images_capability_evidence")
+    if evidence_path is None:
+        raise ExternalServiceConfigurationError("capability evidence path was not resolved")
+    evidence = load_openai_images_capability_evidence(
+        evidence_path,
+        expected_sha256=settings.capability_evidence_sha256,
+    )
+    fixed_size = None
+    if settings.fixed_output_width is not None:
+        assert settings.fixed_output_height is not None
+        fixed_size = ImageSize(
+            width=settings.fixed_output_width,
+            height=settings.fixed_output_height,
+        )
+    return OpenAIImagesEditConfig(
+        protocol=settings.protocol,
+        protocol_revision=settings.protocol_revision,
+        endpoint_route=settings.endpoint_route,
+        base_url=settings.base_url,
+        model=settings.model,
+        provider_id=settings.provider_id,
+        output_format=settings.output_format,
+        fixed_output_size=fixed_size,
+        max_reference_images=settings.max_reference_images,
+        max_concurrent_requests=settings.max_concurrent_requests,
+        request_timeout_seconds=settings.request_timeout_seconds,
+        max_input_image_bytes=settings.max_input_image_bytes,
+        max_total_input_bytes=settings.max_total_input_bytes,
+        max_input_pixels=settings.max_input_pixels,
+        max_response_bytes=settings.max_response_bytes,
+        max_candidate_bytes=settings.max_candidate_bytes,
+        max_output_pixels=settings.max_output_pixels,
+        max_prompt_characters=settings.max_prompt_characters,
+        transport_retries=settings.transport_retries,
+        backend_extension_policy=settings.backend_extension_policy,
+        capability_evidence=evidence,
+    )
+
+
+def openai_images_editor_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> OpenAIImagesEditorAdapter:
+    """Create a synchronous evidence-bound Images Edit adapter."""
+
+    settings = resolved.settings.editor.openai_images
+    if settings is None:
+        raise ExternalServiceConfigurationError("OpenAI Images Edit is not configured")
+    credential = ProjectSecretCredentialProvider(
+        SecretLoader(resolved.project_paths),
+        settings.service_api_key_file,
+    )
+    return OpenAIImagesEditorAdapter(openai_images_config_from_settings(resolved), credential)
+
+
+def async_openai_images_editor_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> AsyncOpenAIImagesEditorAdapter:
+    """Create an asynchronous evidence-bound Images Edit adapter."""
+
+    settings = resolved.settings.editor.openai_images
+    if settings is None:
+        raise ExternalServiceConfigurationError("OpenAI Images Edit is not configured")
+    credential = ProjectSecretCredentialProvider(
+        SecretLoader(resolved.project_paths),
+        settings.service_api_key_file,
+    )
+    return AsyncOpenAIImagesEditorAdapter(
+        openai_images_config_from_settings(resolved),
+        credential,
+    )
+
+
+def load_openai_images_capability_evidence(
+    path: Path,
+    *,
+    expected_sha256: str,
+) -> OpenAIImagesEditCapabilityEvidence:
+    """Load one bounded, unique-key, hash-bound capability evidence document."""
+
+    try:
+        with path.open("rb") as handle:
+            encoded = handle.read(MAX_CAPABILITY_EVIDENCE_BYTES + 1)
+    except OSError:
+        raise ExternalServiceConfigurationError(
+            "OpenAI Images Edit capability evidence could not be loaded"
+        ) from None
+    if len(encoded) > MAX_CAPABILITY_EVIDENCE_BYTES:
+        raise ExternalServiceConfigurationError(
+            "OpenAI Images Edit capability evidence exceeds its size limit"
+        )
+    if hashlib.sha256(encoded).hexdigest() != expected_sha256:
+        raise ExternalServiceConfigurationError(
+            "OpenAI Images Edit capability evidence hash does not match configuration"
+        )
+    try:
+        payload = json.loads(
+            encoded.decode("utf-8"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_json_constant,
+        )
+        if not isinstance(payload, dict):
+            raise ValueError("capability evidence root must be an object")
+        return OpenAIImagesEditCapabilityEvidence.model_validate(payload)
+    except (UnicodeError, ValueError, ValidationError, RecursionError):
+        raise ExternalServiceConfigurationError(
+            "OpenAI Images Edit capability evidence is invalid"
+        ) from None
+
+
+def _unique_object(pairs: Iterable[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(_: str) -> Any:
+    raise ValueError("non-finite JSON constant")

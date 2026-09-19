@@ -34,6 +34,8 @@ Sprint 3 reuses the root `.venv`, per user decision, because exact dependency re
 
 Sprint 4 continues to reuse the shared root `.venv` after a clean resolver dry-run and `pip check`. `requirements-editor.txt` pins Google GenAI 2.23.0, Diffusers 0.40.0 and Accelerate 1.15.0; install it only after the selected platform Torch profile so it cannot silently choose an unrelated accelerator build. CPU CI installs the same direct editor profile after exact CPU Torch. The Windows CUDA environment retains Torch 2.14.0+cu130. Installed-source inspection verified the Google Interactions create boundary, SDXL inpainting batch-capable source/mask signature, model CPU offload and VAE-level tiling/slicing methods. `requirements-editor-windows-cu130.lock` records the exact verified Windows runtime closure; Linux resolves its own wheels and remains separately evidenced.
 
+Sprint 5 still reuses this compatible root `.venv`. `requirements-flux-private-eval.txt` includes the editor profile, pins `gguf==0.19.0` and installs WeeLLM from exact Git revision `0a60b4d1335d4d79f11bc56d6c17d36be068dc5a` with `--no-build-isolation --no-deps`. It is a private-evaluation profile only because that upstream revision has package metadata claiming MIT but no repository license text. The installed Windows environment passes `pip check`; this does not establish Linux compatibility, native-mask correctness or production redistribution rights.
+
 Verify exact classes, arguments and returned structures before pinning versions. Record actual Python, library, server, driver/runtime and checkpoint revisions in research/implementation notes. A documentation URL ending in main is not a production version pin. A successful import is not an inference benchmark.
 
 ## CPU and GPU profiles

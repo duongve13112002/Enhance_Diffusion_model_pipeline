@@ -1,0 +1,801 @@
+"""Strict FLUX.2 Klein native-mask backend over a pinned WeeLLM driver."""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import importlib
+import importlib.metadata
+import inspect
+import io
+import json
+import math
+import os
+import time
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+from PIL import Image
+
+from .config import FLUX2_KLEIN_REVISION, WEELLM_REVISION
+from .contracts import ImageSize
+from .edit_compiler import compile_edit_instruction
+from .editor_contracts import (
+    CanvasMode,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    RawCandidateProvenance,
+    ReferenceSupport,
+)
+from .local_editor import (
+    BackendCompatibilityKey,
+    EditorWorkItem,
+    LocalEditorError,
+    _decode_image,
+    _is_out_of_memory,
+    _request_seed,
+)
+from .paths import resolve_project_path, resolve_project_root
+
+FLUX2_BACKEND_ID = "flux2_klein_native_mask"
+FLUX2_MODEL_ID = "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"
+FLUX2_RUNTIME_REVISION = "weellm-0.1.0-0a60b4d-diffusers-0.40.0"
+FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION = (
+    "weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"
+)
+_EXPECTED_WEELLM_VERSION = "0.1.0"
+_EXPECTED_DIFFUSERS_VERSION = "0.40.0"
+_EXPECTED_WEELLM_URL = "github.com/jit-roy/weellm"
+_FLUX2_KLEIN_GGUF_ALIASES = {
+    "time_text_embed.timestep_embedder.linear_1.weight": (
+        "time_guidance_embed.timestep_embedder.linear_1.weight"
+    ),
+    "time_text_embed.timestep_embedder.linear_2.weight": (
+        "time_guidance_embed.timestep_embedder.linear_2.weight"
+    ),
+}
+_REQUIRED_CALL_PARAMETERS = frozenset(
+    {
+        "prompt",
+        "image",
+        "mask_image",
+        "height",
+        "width",
+        "strength",
+        "num_inference_steps",
+        "guidance_scale",
+        "generator",
+        "num_images_per_prompt",
+        "output_type",
+        "return_dict",
+        "callback_on_step_end",
+        "callback_on_step_end_tensor_inputs",
+    }
+)
+
+_FINITE_STAGE_CODES = {
+    "prompt": "flux_non_finite_prompt",
+    "latent_init": "flux_non_finite_latent_init",
+    "conditioning": "flux_non_finite_conditioning",
+    "transformer": "flux_non_finite_transformer",
+    "scheduler_step": "flux_non_finite_scheduler_step",
+    "scheduler_scale_noise": "flux_non_finite_scheduler_scale_noise",
+    "mask_blend": "flux_non_finite_mask_blend",
+    "decode": "flux_non_finite_decode",
+}
+FLUX2_FINITE_FAILURE_CODES = frozenset(_FINITE_STAGE_CODES.values())
+
+
+@dataclass(frozen=True, slots=True)
+class Flux2BackendConfig:
+    """Trusted settings for the exact streamed native-inpaint runtime."""
+
+    project_root: Path
+    component_snapshot_path: Path
+    transformer_gguf_path: Path
+    text_encoder_gguf_path: Path
+    device: str
+    dtype: str
+    gpu_id: int | None
+    source_min_side: int
+    source_max_side: int
+    source_max_pixels: int
+    source_size_multiple: int
+    inference_steps: int
+    guidance_scale: float
+    strength: float
+    max_output_bytes: int
+    enable_vae_tiling: bool
+    enable_vae_slicing: bool
+    prefetch: bool
+    cache_to_ram: bool
+    vram_budget_gb: float
+    vram_reserve_gb: float
+    ram_budget_gb: float
+    max_prompt_characters: int = 16_384
+    private_evaluation_only: bool = False
+
+    def __post_init__(self) -> None:
+        root = resolve_project_root(self.project_root)
+        object.__setattr__(self, "project_root", root)
+        for field_name in (
+            "component_snapshot_path",
+            "transformer_gguf_path",
+            "text_encoder_gguf_path",
+        ):
+            resolved = resolve_project_path(
+                root,
+                getattr(self, field_name),
+                approved_directories={"models"},
+                require_exists=True,
+            )
+            object.__setattr__(self, field_name, resolved)
+        if not self.component_snapshot_path.is_dir():
+            raise ValueError("FLUX component snapshot must be a directory")
+        for path in (self.transformer_gguf_path, self.text_encoder_gguf_path):
+            if not path.is_file() or path.suffix.casefold() != ".gguf":
+                raise ValueError("FLUX GGUF artifact path is invalid")
+        if self.device != "cuda" or self.dtype != "bfloat16":
+            raise ValueError("FLUX device or dtype is invalid")
+        if type(self.gpu_id) is not int or self.gpu_id < 0:
+            raise ValueError("CUDA FLUX requires a non-negative GPU ID")
+        for value in (
+            self.source_min_side,
+            self.source_max_side,
+            self.source_max_pixels,
+            self.source_size_multiple,
+            self.inference_steps,
+            self.max_output_bytes,
+            self.max_prompt_characters,
+        ):
+            if type(value) is not int or value < 1:
+                raise ValueError("FLUX integer settings must be positive")
+        smallest = (
+            (self.source_min_side + self.source_size_multiple - 1)
+            // self.source_size_multiple
+            * self.source_size_multiple
+        )
+        if (
+            self.source_size_multiple != 16
+            or self.source_min_side > self.source_max_side
+            or smallest > self.source_max_side
+            or self.source_max_pixels < smallest**2
+            or self.source_max_pixels > 1_048_576
+            or self.inference_steps > 100
+            or self.max_output_bytes > 64 << 20
+            or self.max_prompt_characters < 1_024
+            or self.max_prompt_characters > 65_536
+        ):
+            raise ValueError("FLUX geometry, step, or output bounds are invalid")
+        for numeric_value in (
+            self.guidance_scale,
+            self.strength,
+            self.vram_budget_gb,
+            self.vram_reserve_gb,
+            self.ram_budget_gb,
+        ):
+            if (
+                isinstance(numeric_value, bool)
+                or not isinstance(numeric_value, (int, float))
+                or not math.isfinite(numeric_value)
+            ):
+                raise ValueError("FLUX numeric setting must be finite")
+        if (
+            not 0 < self.strength < 1
+            or not 0 <= self.guidance_scale <= 30
+            or not 0 < self.vram_budget_gb <= 64
+            or not 0 < self.vram_reserve_gb < self.vram_budget_gb
+            or self.vram_budget_gb - self.vram_reserve_gb < 1
+            or not 0 < self.ram_budget_gb <= 512
+        ):
+            raise ValueError("FLUX strength, guidance, or memory budget is invalid")
+        if (
+            any(
+                type(value) is not bool
+                for value in (
+                    self.enable_vae_tiling,
+                    self.enable_vae_slicing,
+                    self.prefetch,
+                    self.cache_to_ram,
+                    self.private_evaluation_only,
+                )
+            )
+            or self.cache_to_ram
+        ):
+            raise ValueError("FLUX runtime booleans or cache policy are invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class Flux2RawInferenceItem:
+    prompt: str
+    source: Image.Image
+    mask: Image.Image
+    seed: int
+
+
+FluxPipelineLoader = Callable[[Flux2BackendConfig], tuple[Any, ModuleType]]
+
+
+@dataclass(slots=True)
+class Flux2KleinNativeMaskBackend:
+    """One-shot streamed FLUX pipeline called only with an audited native API."""
+
+    config: Flux2BackendConfig
+    pipeline_loader: FluxPipelineLoader | None = field(default=None, repr=False)
+    backend_id: str = field(default=FLUX2_BACKEND_ID, init=False)
+    _pipeline: Any | None = field(default=None, init=False, repr=False)
+    _torch: ModuleType | None = field(default=None, init=False, repr=False)
+    _inference_consumed: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def loaded(self) -> bool:
+        return self._pipeline is not None
+
+    def compatibility_key(self, request: EditRequest) -> Hashable:
+        self._validate_request(request)
+        size = request.source.descriptor.size
+        return BackendCompatibilityKey(
+            self.backend_id,
+            request.capabilities.capability_id,
+            size.width,
+            size.height,
+            request.selected_mask_transport,
+            request.prompt_revision,
+        )
+
+    def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        items = tuple(work_items)
+        if not items:
+            raise LocalEditorError("invalid_request", "FLUX edit batch is empty.")
+        if len({self.compatibility_key(item.request) for item in items}) != 1:
+            raise LocalEditorError("incompatible_batch", "FLUX edit batch is incompatible.")
+        now = time.monotonic()
+        raw_items: list[Flux2RawInferenceItem] = []
+        for item in items:
+            if item.deadline_monotonic is not None and item.deadline_monotonic <= now:
+                raise LocalEditorError("deadline_exceeded", "FLUX edit batch expired.")
+            source, mask = self._decode_inputs(item.request)
+            raw_items.append(
+                Flux2RawInferenceItem(
+                    prompt=compile_edit_instruction(item.request).text,
+                    source=source,
+                    mask=mask,
+                    seed=_request_seed(item.request),
+                )
+            )
+        images = self.infer_raw_batch(raw_items)
+        return tuple(
+            self._result(item.request, image) for item, image in zip(items, images, strict=True)
+        )
+
+    def infer_raw_batch(
+        self, raw_items: Sequence[Flux2RawInferenceItem]
+    ) -> tuple[Image.Image, ...]:
+        items = tuple(raw_items)
+        if not items:
+            raise LocalEditorError("invalid_request", "FLUX raw batch is empty.")
+        first_size = items[0].source.size
+        for item in items:
+            if (
+                not item.prompt
+                or len(item.prompt) > self.config.max_prompt_characters
+                or type(item.seed) is not int
+                or not 0 <= item.seed <= 0x7FFF_FFFF_FFFF_FFFF
+                or item.source.mode != "RGB"
+                or item.mask.mode != "L"
+                or item.source.size != first_size
+                or item.mask.size != first_size
+                or set(item.mask.get_flattened_data()) - {0, 255}
+            ):
+                raise LocalEditorError("invalid_image", "FLUX raw batch input is invalid.")
+        self._validate_geometry(*first_size)
+        pipeline, torch = self._load()
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(item.seed)
+            for item in items
+        ]
+        width, height = first_size
+        kwargs = {
+            "prompt": [item.prompt for item in items],
+            "image": [item.source for item in items],
+            "mask_image": [item.mask for item in items],
+            "height": height,
+            "width": width,
+            "strength": self.config.strength,
+            "num_inference_steps": self.config.inference_steps,
+            "guidance_scale": self.config.guidance_scale,
+            "generator": generators,
+            "num_images_per_prompt": 1,
+            "output_type": "pil",
+            "return_dict": True,
+            "callback_on_step_end": _finite_denoise_callback(torch),
+            "callback_on_step_end_tensor_inputs": ["latents"],
+        }
+        _validate_native_inpaint_call(pipeline)
+        if self._inference_consumed:
+            raise LocalEditorError(
+                "lifecycle_reuse_unsupported",
+                "FLUX compute core is single-use; start a fresh transient child.",
+            )
+        self._inference_consumed = True
+        try:
+            output = pipeline(**kwargs)
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+            raise LocalEditorError(code, "FLUX native-mask inference failed.") from error
+        images = getattr(output, "images", None)
+        if not isinstance(images, list) or len(images) != len(items):
+            raise LocalEditorError("runtime_failed", "FLUX returned an invalid image batch.")
+        if any(not isinstance(image, Image.Image) or image.size != first_size for image in images):
+            raise LocalEditorError("invalid_output", "FLUX returned invalid image geometry.")
+        return tuple(images)
+
+    def unload(self) -> None:
+        pipeline = self._pipeline
+        self._pipeline = None
+        if pipeline is not None:
+            _remove_finite_hooks(pipeline)
+            for name in ("transformer", "text_encoder", "vae"):
+                component = getattr(pipeline, name, None)
+                streamer = getattr(component, "_weellm_streamer", None)
+                _shutdown_streamer(streamer)
+        gc.collect()
+        if self._torch is not None:
+            cuda = getattr(self._torch, "cuda", None)
+            if cuda is not None and callable(getattr(cuda, "empty_cache", None)):
+                cuda.empty_cache()
+        self._torch = None
+
+    def _load(self) -> tuple[Any, ModuleType]:
+        if self._pipeline is not None and self._torch is not None:
+            return self._pipeline, self._torch
+        try:
+            loader = self.pipeline_loader or _load_pinned_weellm_pipeline
+            pipeline, torch = loader(self.config)
+            _validate_native_inpaint_call(pipeline)
+            _install_finite_guards(pipeline, torch)
+            self._pipeline = pipeline
+            self._torch = torch
+            return pipeline, torch
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            self.unload()
+            raise LocalEditorError("setup_required", "FLUX/WeeLLM runtime setup failed.") from error
+
+    def _validate_request(self, request: EditRequest) -> None:
+        capabilities = request.capabilities
+        if (
+            capabilities.backend_id != self.backend_id
+            or capabilities.provider_id
+            != (
+                "weellm_diffusers_private_evaluation"
+                if self.config.private_evaluation_only
+                else "weellm_diffusers"
+            )
+            or capabilities.model_id != FLUX2_MODEL_ID
+            or capabilities.model_revision != FLUX2_KLEIN_REVISION
+            or capabilities.runtime_revision
+            != (
+                FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
+                if self.config.private_evaluation_only
+                else FLUX2_RUNTIME_REVISION
+            )
+            or capabilities.mask_transport is not MaskTransport.NATIVE_MASK
+            or capabilities.reference_support is not ReferenceSupport.NONE
+            or capabilities.supports_pixel_exact
+            or request.selected_mask_transport is not MaskTransport.NATIVE_MASK
+            or request.native_mask is None
+            or request.native_mask.image.descriptor.media_type is not ImageMediaType.PNG
+            or request.references
+            or request.canvas.mode is not CanvasMode.SOURCE_SIZE
+        ):
+            raise LocalEditorError("unsupported", "FLUX request exceeds backend capabilities.")
+        size = request.source.descriptor.size
+        if request.native_mask.image.descriptor.size != size:
+            raise LocalEditorError("invalid_image", "FLUX source and mask geometry differs.")
+        self._validate_geometry(size.width, size.height)
+
+    def _validate_geometry(self, width: int, height: int) -> None:
+        if (
+            min(width, height) < self.config.source_min_side
+            or max(width, height) > self.config.source_max_side
+            or width * height > self.config.source_max_pixels
+            or width % self.config.source_size_multiple != 0
+            or height % self.config.source_size_multiple != 0
+        ):
+            raise LocalEditorError("invalid_image", "FLUX source geometry is invalid.")
+
+    def _decode_inputs(self, request: EditRequest) -> tuple[Image.Image, Image.Image]:
+        assert request.native_mask is not None
+        try:
+            source = _decode_image(request.source, "RGB")
+            mask = _decode_image(request.native_mask.image, "L")
+        except (OSError, ValueError) as error:
+            raise LocalEditorError("invalid_image", "FLUX source or mask is invalid.") from error
+        if set(mask.get_flattened_data()) - {0, 255}:
+            raise LocalEditorError("invalid_mask", "FLUX native mask must be binary.")
+        return source, mask
+
+    def _result(self, request: EditRequest, image: Image.Image) -> EditorResult:
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", optimize=False)
+        data = buffer.getvalue()
+        if not 0 < len(data) <= self.config.max_output_bytes:
+            raise LocalEditorError("output_too_large", "FLUX output exceeded its byte bound.")
+        digest = hashlib.sha256(data).hexdigest()
+        suffix = hashlib.sha256(f"{request.request_id}:{digest}".encode()).hexdigest()[:24]
+        image_id = f"candidate-{suffix}"
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id=image_id,
+                    role=ImageRole.CANDIDATE,
+                    sha256=digest,
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=image.width, height=image.height),
+                    byte_count=len(data),
+                ),
+                data=data,
+            ),
+            provenance=RawCandidateProvenance(
+                provenance_id=f"provenance-{suffix}",
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                raw_candidate_image_id=image_id,
+                raw_candidate_sha256=digest,
+                raw_candidate_byte_count=len(data),
+                raw_candidate_retained=True,
+                client_postprocessing="none",
+            ),
+        )
+
+    def _generator_device(self) -> str:
+        return f"cuda:{self.config.gpu_id}" if self.config.device == "cuda" else "cpu"
+
+
+def _validate_native_inpaint_call(pipeline: object) -> None:
+    if not callable(pipeline):
+        raise LocalEditorError("unsupported_runtime", "FLUX pipeline is not callable.")
+    parameters = inspect.signature(pipeline).parameters
+    missing = _REQUIRED_CALL_PARAMETERS - parameters.keys()
+    if missing:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX pipeline lacks native mask or strength controls."
+        )
+
+
+def _finite_denoise_callback(
+    torch: ModuleType,
+) -> Callable[[Any, int, Any, dict[str, Any]], dict[str, Any]]:
+    def callback(
+        _pipeline: Any, _step: int, _timestep: Any, callback_kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        if "latents" not in callback_kwargs:
+            raise LocalEditorError(
+                "flux_non_finite_mask_blend", "FLUX mask-blend instrumentation is unavailable."
+            )
+        _require_finite(callback_kwargs.get("latents"), torch, "mask_blend")
+        return callback_kwargs
+
+    return callback
+
+
+def _install_finite_guards(pipeline: Any, torch: ModuleType) -> None:
+    """Reject non-finite tensors before Diffusers converts them into image bytes."""
+
+    if getattr(pipeline, "_image_correction_finite_guards", False):
+        return
+    transformer = getattr(pipeline, "transformer", None)
+    register_forward_hook = getattr(transformer, "register_forward_hook", None)
+    if not callable(register_forward_hook):
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX transformer finite-value hook is unavailable."
+        )
+    scheduler = getattr(pipeline, "scheduler", None)
+    if any(not callable(getattr(scheduler, name, None)) for name in ("step", "scale_noise")):
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX scheduler finite-value hooks are unavailable."
+        )
+
+    def transformer_output_guard(_module: Any, _inputs: Any, output: Any) -> None:
+        _require_finite(output, torch, "transformer")
+
+    hook = register_forward_hook(transformer_output_guard)
+    if not callable(getattr(hook, "remove", None)):
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX transformer finite-value hook is invalid."
+        )
+    pipeline._image_correction_finite_hook_handles = [hook]
+    for owner, name, stage in (
+        (pipeline, "encode_prompt", "prompt"),
+        (pipeline, "prepare_latents", "latent_init"),
+        (pipeline, "prepare_image_latents", "conditioning"),
+        (scheduler, "step", "scheduler_step"),
+        (
+            scheduler,
+            "scale_noise",
+            "scheduler_scale_noise",
+        ),
+        (getattr(pipeline, "vae", None), "decode", "decode"),
+    ):
+        original = getattr(owner, name, None)
+        if owner is None or not callable(original):
+            continue
+
+        def guarded(
+            *args: Any,
+            _original: Callable[..., Any] = original,
+            _stage: str = stage,
+            **kwargs: Any,
+        ) -> Any:
+            _require_finite((args, kwargs), torch, _stage)
+            value = _original(*args, **kwargs)
+            _require_finite(value, torch, _stage)
+            return value
+
+        setattr(owner, name, guarded)
+    pipeline._image_correction_finite_guards = True
+
+
+def _remove_finite_hooks(pipeline: Any) -> None:
+    handles = getattr(pipeline, "_image_correction_finite_hook_handles", None)
+    if not isinstance(handles, list):
+        return
+    for handle in tuple(handles):
+        remove = getattr(handle, "remove", None)
+        if callable(remove):
+            remove()
+    handles.clear()
+
+
+def _require_finite(value: Any, torch: ModuleType, stage: str) -> None:
+    if stage not in _FINITE_STAGE_CODES:
+        raise RuntimeError("unknown FLUX finite-value stage")
+    for tensor in _bounded_tensors(value, torch):
+        try:
+            finite = bool(torch.isfinite(tensor).all().item())
+        except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+            raise LocalEditorError(
+                _FINITE_STAGE_CODES[stage], "FLUX finite-value validation failed."
+            ) from error
+        if not finite:
+            raise LocalEditorError(
+                _FINITE_STAGE_CODES[stage], "FLUX produced non-finite intermediate values."
+            )
+
+
+def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
+    """Find tensors in bounded, shallow Diffusers argument and return containers."""
+
+    tensor_type = getattr(torch, "Tensor", ())
+    tensors: list[Any] = []
+    pending: list[tuple[Any, int]] = [(value, 0)]
+    inspected = 0
+    while pending and inspected < 64:
+        candidate, depth = pending.pop()
+        inspected += 1
+        if isinstance(candidate, tensor_type):
+            tensors.append(candidate)
+        elif depth < 3 and isinstance(candidate, dict):
+            pending.extend((item, depth + 1) for item in list(candidate.values())[:16])
+        elif depth < 3 and isinstance(candidate, (list, tuple)):
+            pending.extend((item, depth + 1) for item in list(candidate)[:16])
+        elif depth < 3:
+            sample = getattr(candidate, "sample", None)
+            if sample is not None:
+                pending.append((sample, depth + 1))
+    return tuple(tensors)
+
+
+def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, ModuleType]:
+    """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
+
+    if any(
+        os.environ.get(name) != "1"
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE")
+    ):
+        raise LocalEditorError("unsupported_runtime", "FLUX runtime must be fully offline.")
+    _verify_local_component_policy(config.component_snapshot_path)
+    try:
+        distribution = importlib.metadata.distribution("weellm")
+        weellm = importlib.import_module("weellm")
+        diffusers = importlib.import_module("diffusers")
+        torch = importlib.import_module("torch")
+    except (ImportError, importlib.metadata.PackageNotFoundError) as error:
+        raise LocalEditorError("setup_required", "Pinned WeeLLM is not installed.") from error
+    if (
+        getattr(weellm, "__version__", None) != _EXPECTED_WEELLM_VERSION
+        or getattr(diffusers, "__version__", None) != _EXPECTED_DIFFUSERS_VERSION
+    ):
+        raise LocalEditorError("unsupported_runtime", "FLUX runtime versions are not pinned.")
+    _verify_weellm_provenance(
+        distribution,
+        allow_missing_license_for_private_evaluation=config.private_evaluation_only,
+    )
+    pipeline_class = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
+    if pipeline_class is None:
+        raise LocalEditorError("unsupported_runtime", "Native FLUX inpaint class is unavailable.")
+    _validate_native_inpaint_call(pipeline_class.__new__(pipeline_class))
+    base = getattr(weellm, "WeeImageToImagePipeline", None)
+    if not isinstance(base, type):
+        raise LocalEditorError("unsupported_runtime", "WeeLLM image pipeline is unavailable.")
+
+    class NativeInpaintBuilder(base):  # type: ignore[misc, valid-type]
+        @classmethod
+        def _get_diffusers_pipeline_class(cls, _index: dict[str, object]) -> str:
+            return "Flux2KleinInpaintPipeline"
+
+    device = f"cuda:{config.gpu_id}" if config.device == "cuda" else "cpu"
+    wrapper = NativeInpaintBuilder.from_pretrained(
+        config.component_snapshot_path,
+        device=device,
+        torch_dtype=getattr(torch, config.dtype),
+        prefetch=config.prefetch,
+        cache_to_ram=config.cache_to_ram,
+        transformer_path=config.transformer_gguf_path,
+        text_encoder_path=config.text_encoder_gguf_path,
+        vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
+        ram_budget_gb=config.ram_budget_gb,
+        is_distilled=True,
+    )
+    pipeline = getattr(wrapper, "_pipeline", None)
+    if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
+        raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct native inpainting.")
+    _load_flux2_klein_gguf_aliases(pipeline, torch, device, getattr(torch, config.dtype))
+    _validate_native_inpaint_call(pipeline)
+    vae = getattr(pipeline, "vae", None)
+    for enabled, enable_name, disable_name in (
+        (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+        (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+    ):
+        method = getattr(vae, enable_name if enabled else disable_name, None)
+        if not callable(method):
+            raise LocalEditorError("unsupported_runtime", "FLUX VAE controls are unavailable.")
+        method()
+    return pipeline, torch
+
+
+def _load_flux2_klein_gguf_aliases(
+    pipeline: Any, torch: ModuleType, device: str, dtype: Any
+) -> None:
+    """Bridge the pinned WeeLLM FLUX.1 timestep name to Diffusers FLUX.2.
+
+    Commit ``0a60b4d`` maps the original BFL ``time_in`` tensors to
+    ``time_text_embed``. Diffusers 0.40 names the same FLUX.2 module
+    ``time_guidance_embed``. Without this exact bridge those parameters stay
+    on ``meta`` and inference can emit arbitrary or non-finite transformer data.
+    """
+
+    transformer = getattr(pipeline, "transformer", None)
+    streamer = getattr(transformer, "_weellm_streamer", None)
+    seeker = getattr(streamer, "seeker", None)
+    weight_map = getattr(seeker, "weight_map", None)
+    state_dict = getattr(transformer, "state_dict", None)
+    get_tensors = getattr(seeker, "get_tensors", None)
+    apply_state_dict = getattr(streamer, "apply_state_dict", None)
+    if (
+        not isinstance(weight_map, dict)
+        or not callable(state_dict)
+        or not callable(get_tensors)
+        or not callable(apply_state_dict)
+    ):
+        raise LocalEditorError(
+            "unsupported_runtime", "Pinned WeeLLM FLUX tensor metadata is unavailable."
+        )
+
+    expected = set(state_dict())
+    available = set(weight_map)
+    aliases = {
+        source: target
+        for source, target in _FLUX2_KLEIN_GGUF_ALIASES.items()
+        if source in available and target in expected and target not in available
+    }
+    normalized = (available - aliases.keys()) | set(aliases.values())
+    if normalized != expected or aliases != _FLUX2_KLEIN_GGUF_ALIASES:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX GGUF tensors do not exactly cover the model."
+        )
+
+    loaded = get_tensors(list(aliases), device=device, dtype=dtype)
+    if not isinstance(loaded, dict) or set(loaded) != set(aliases):
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX GGUF timestep tensors could not be loaded."
+        )
+    corrected = {aliases[name]: tensor for name, tensor in loaded.items()}
+    for tensor in corrected.values():
+        _require_finite(tensor, torch, "transformer")
+    try:
+        apply_state_dict(corrected)
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX GGUF timestep tensors are incompatible."
+        ) from error
+
+
+def _verify_weellm_provenance(
+    distribution: importlib.metadata.Distribution,
+    *,
+    allow_missing_license_for_private_evaluation: bool = False,
+) -> None:
+    try:
+        data = json.loads(distribution.read_text("direct_url.json") or "")
+        vcs = data["vcs_info"]
+        url = str(data["url"]).casefold().removesuffix(".git")
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "WeeLLM provenance is unavailable."
+        ) from error
+    if (
+        _EXPECTED_WEELLM_URL not in url
+        or vcs.get("vcs") != "git"
+        or vcs.get("commit_id") != WEELLM_REVISION
+        or vcs.get("requested_revision") not in {None, WEELLM_REVISION}
+    ):
+        raise LocalEditorError("unsupported_runtime", "WeeLLM revision is not approved.")
+    distribution_files = tuple(distribution.files or ())
+    if (
+        not any(
+            Path(str(path)).name.casefold().startswith(("license", "copying"))
+            for path in distribution_files
+        )
+        and not allow_missing_license_for_private_evaluation
+    ):
+        raise LocalEditorError(
+            "unsupported_runtime", "WeeLLM license text is unavailable; release use is blocked."
+        )
+
+
+def _verify_local_component_policy(snapshot: Path) -> None:
+    for path in snapshot.rglob("*"):
+        if path.is_file() and path.suffix.casefold() == ".py":
+            raise LocalEditorError("unsupported_runtime", "Remote model code is prohibited.")
+        if path.is_file() and path.suffix.casefold() == ".json":
+            try:
+                value = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError) as error:
+                raise LocalEditorError(
+                    "setup_required", "FLUX component JSON is invalid."
+                ) from error
+            if isinstance(value, dict) and "auto_map" in value:
+                raise LocalEditorError("unsupported_runtime", "Remote model code is prohibited.")
+
+
+def _shutdown_streamer(streamer: object) -> None:
+    if streamer is None:
+        return
+    futures = getattr(streamer, "_prefetch_futures", None)
+    if isinstance(futures, dict):
+        for future in tuple(futures.values()):
+            cancel = getattr(future, "cancel", None)
+            if callable(cancel):
+                cancel()
+        futures.clear()
+    executor = getattr(streamer, "_executor", None)
+    shutdown = getattr(executor, "shutdown", None)
+    if callable(shutdown):
+        shutdown(wait=True, cancel_futures=True)
+    handles = getattr(streamer, "_hook_handles", None)
+    if isinstance(handles, list):
+        for handle in tuple(handles):
+            remove = getattr(handle, "remove", None)
+            if callable(remove):
+                remove()
+        handles.clear()
+    release = getattr(streamer, "release_cached_blocks", None)
+    if callable(release):
+        release()

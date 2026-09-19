@@ -13,6 +13,27 @@ from threading import RLock
 LifecycleCallback = Callable[[], Awaitable[None] | None]
 
 
+async def run_non_abandonable_thread[**P, R](
+    function: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
+) -> R:
+    """Run blocking owned work and delay cancellation until its thread exits."""
+
+    task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError as cancellation:
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except BaseException:
+                break
+        if not task.cancelled():
+            task.exception()
+        raise cancellation
+
+
 class ResourceState(StrEnum):
     STOPPED = "stopped"
     STARTING = "starting"

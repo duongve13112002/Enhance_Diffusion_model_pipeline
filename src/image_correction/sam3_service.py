@@ -93,6 +93,7 @@ class Sam3ServiceConfig:
     request_deadline_seconds: float
     max_image_pixels: int = 16_777_216
     worker_count: int = 1
+    shutdown_timeout_seconds: float = 5.0
 
     def __post_init__(self) -> None:
         integer_values = (
@@ -120,6 +121,8 @@ class Sam3ServiceConfig:
             raise ValueError("SAM 3 batch window must be in [0, 1]")
         if not 0 < self.request_deadline_seconds <= 3_600:
             raise ValueError("SAM 3 request deadline must be in (0, 3600]")
+        if not 0 < self.shutdown_timeout_seconds <= 120:
+            raise ValueError("SAM 3 shutdown timeout is invalid")
 
 
 class Sam3ManagedService:
@@ -247,8 +250,12 @@ class Sam3ManagedService:
                 getattr(adapter, "loaded", False) is True for adapter in self._adapters.values()
             )
 
-    def close(self, *, timeout_seconds: float = 5.0) -> None:
+    def close(self, *, timeout_seconds: float | None = None) -> None:
         """Attempt every teardown phase before reporting aggregate cleanup failure."""
+
+        effective_timeout = (
+            self.config.shutdown_timeout_seconds if timeout_seconds is None else timeout_seconds
+        )
 
         with self._lifecycle_lock:
             self._closed = True
@@ -266,7 +273,7 @@ class Sam3ManagedService:
         except BaseException as error:
             errors.append(error)
         try:
-            self._scheduler.close(timeout_seconds=timeout_seconds)
+            self._scheduler.close(timeout_seconds=effective_timeout)
         except BaseException as error:
             errors.append(error)
         try:
@@ -386,7 +393,13 @@ def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
     settings = resolved.settings.segmentation  # type: ignore[attr-defined]
     if settings.deployment_mode != "managed_local":
         raise ValueError("external SAM 3 deployment has no managed service")
-    worker_count = settings.max_gpu_workers if settings.device == "cuda" else 1
+    assert settings.max_gpu_workers is not None
+    assert settings.max_cpu_workers is not None
+    assert settings.worker_shutdown_seconds is not None
+    assert settings.worker_kill_seconds is not None
+    worker_count = (
+        settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
+    )
     return Sam3ServiceConfig(
         max_image_bytes=settings.max_image_bytes,
         max_request_body_bytes=settings.max_request_body_bytes,
@@ -399,6 +412,7 @@ def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
         request_deadline_seconds=settings.request_deadline_seconds,
         max_image_pixels=settings.max_image_pixels,
         worker_count=worker_count,
+        shutdown_timeout_seconds=(settings.worker_shutdown_seconds + settings.worker_kill_seconds),
     )
 
 

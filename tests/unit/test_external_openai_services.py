@@ -1,0 +1,257 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from image_correction.config import (
+    EditorSettings,
+    OpenAIImagesEditorSettings,
+    RetrievalSettings,
+    load_runtime_settings,
+)
+from image_correction.external_openai_services import (
+    MAX_CAPABILITY_EVIDENCE_BYTES,
+    ExternalServiceConfigurationError,
+    embedding_config_from_settings,
+    load_openai_images_capability_evidence,
+    openai_images_config_from_settings,
+)
+
+
+def evidence_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "evidence_revision": "openai_images_edit_probe_v1",
+        "report_sha256": "a" * 64,
+        "protocol": "openai_images_edit",
+        "protocol_revision": "openai-3.13.0",
+        "endpoint_route": "/images/edits",
+        "base_url": "https://images.internal.example:8443/v1",
+        "model": "reviewed-image-edit-model",
+        "provider_id": "reviewed-provider",
+        "capability_id": "reviewed-capability",
+        "backend_id": "reviewed-backend",
+        "model_revision": "reviewed-model-revision",
+        "runtime_revision": "reviewed-runtime-revision",
+        "mask_transport": "none",
+        "reference_support": "none",
+        "max_reference_images": 0,
+        "canvas_modes": ["source_size"],
+        "fixed_output_size": None,
+        "cancellation": "none",
+        "idempotency": "none",
+        "concurrency_mode": "request_overlap",
+        "output_format": "png",
+        "source_edit_tested": True,
+        "base64_output_tested": True,
+        "model_identity_verified": True,
+        "mask_empty_full_partial_tested": False,
+        "mask_source_canvas_tested": False,
+        "observed_reference_images": 0,
+        "observed_concurrent_requests": 2,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
+    values: dict[str, Any] = {
+        "protocol": "openai_images_edit",
+        "protocol_revision": "openai-3.13.0",
+        "endpoint_route": "/images/edits",
+        "base_url": "https://images.internal.example:8443/v1",
+        "allow_remote_endpoint": True,
+        "service_api_key_file": "./.secrets/openai-images-service.api-key",
+        "model": "reviewed-image-edit-model",
+        "provider_id": "reviewed-provider",
+        "output_format": "png",
+        "fixed_output_width": None,
+        "fixed_output_height": None,
+        "max_reference_images": 0,
+        "max_concurrent_requests": 2,
+        "request_timeout_seconds": 12.5,
+        "max_input_image_bytes": 1_024,
+        "max_total_input_bytes": 2_048,
+        "max_input_pixels": 1_000,
+        "max_response_bytes": 4_096,
+        "max_candidate_bytes": 1_024,
+        "max_output_pixels": 1_000,
+        "max_prompt_characters": 16_384,
+        "transport_retries": 0,
+        "backend_extension_policy": "forbid",
+        "capability_evidence_path": "./runs/capability-evidence/openai-images.json",
+        "capability_evidence_sha256": "0" * 64,
+    }
+    values.update(overrides)
+    return OpenAIImagesEditorSettings.model_validate(values)
+
+
+def test_embedding_example_maps_every_external_setting(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/external-embeddings.example.yaml", project_root)
+
+    mapped = embedding_config_from_settings(resolved)
+
+    assert mapped.protocol == "openai_embeddings"
+    assert mapped.protocol_revision == "openai-3.13.0"
+    assert mapped.endpoint_route == "/embeddings"
+    assert mapped.base_url == "https://embeddings.internal.example:8443/v1"
+    assert mapped.model == "operator-qualified-embedding-model"
+    assert mapped.max_batch_size == 64
+    assert mapped.max_concurrent_requests == 4
+    assert mapped.request_timeout_seconds == 30.0
+    assert resolved.credential_paths["embedding_service"].name == "embedding-service.api-key"
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"device": "cpu"}, "local device"),
+        ({"service_api_key_file": None}, "every protocol setting"),
+        ({"allow_remote_endpoint": False}, "remote endpoint approval"),
+        ({"transport_retries": 1}, "automatic retries"),
+        ({"embedding_model": "bad\nmodel"}, "bounded identifier"),
+        ({"embedding_model": "bad\tmodel"}, "bounded identifier"),
+        ({"embedding_model": "bad\x7fmodel"}, "bounded identifier"),
+        ({"embedding_model": " leading-model"}, "bounded identifier"),
+    ],
+)
+def test_external_embedding_schema_fails_closed(
+    updates: dict[str, Any],
+    message: str,
+) -> None:
+    values = RetrievalSettings(
+        backend="openai_embeddings",
+        device=None,
+        knowledge_path="./data/knowledge.jsonl",
+        embedding_model_path=None,
+        external_protocol="openai_embeddings",
+        protocol_revision="openai-3.13.0",
+        endpoint_route="/embeddings",
+        base_url="https://embeddings.internal.example:8443/v1",
+        allow_remote_endpoint=True,
+        service_api_key_file="./.secrets/embedding-service.api-key",
+        embedding_model="qualified-model",
+        embedding_dimensions=None,
+        encoding_format="float",
+        max_batch_size=4,
+        max_concurrent_requests=2,
+        request_timeout_seconds=10.0,
+        max_input_characters=1_024,
+        max_response_bytes=4_096,
+        transport_retries=0,
+        backend_extension_policy="forbid",
+    ).model_dump(mode="python")
+    values.update(updates)
+
+    with pytest.raises((ValueError, ValidationError), match=message):
+        RetrievalSettings.model_validate(values)
+
+
+def test_openai_images_example_resolves_but_cannot_invent_evidence(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/external-openai-images.example.yaml", project_root)
+
+    assert resolved.credential_paths["openai_images_service"].name == (
+        "openai-images-service.api-key"
+    )
+    with pytest.raises(ExternalServiceConfigurationError, match="could not be loaded"):
+        openai_images_config_from_settings(resolved)
+
+
+def test_openai_images_evidence_load_failure_suppresses_private_path_context(
+    project_tmp: Path,
+) -> None:
+    private_marker = "private-capability-location"
+    missing = project_tmp / private_marker / "missing.json"
+
+    with pytest.raises(ExternalServiceConfigurationError) as caught:
+        load_openai_images_capability_evidence(missing, expected_sha256="0" * 64)
+
+    rendered = "".join(
+        traceback.format_exception(type(caught.value), caught.value, caught.value.__traceback__)
+    )
+    assert caught.value.__cause__ is None
+    assert private_marker not in rendered
+
+
+def test_openai_images_evidence_is_hash_bound_and_maps_exactly(project_tmp: Path) -> None:
+    encoded = json.dumps(evidence_payload(), separators=(",", ":")).encode()
+    evidence_path = project_tmp / "evidence.json"
+    evidence_path.write_bytes(encoded)
+    digest = hashlib.sha256(encoded).hexdigest()
+    settings = image_settings(capability_evidence_sha256=digest)
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(editor=EditorSettings(openai_images=settings)),
+        component_paths={"openai_images_capability_evidence": evidence_path},
+    )
+
+    mapped = openai_images_config_from_settings(resolved)  # type: ignore[arg-type]
+
+    assert mapped.capability_evidence.report_sha256 == "a" * 64
+    assert mapped.model == "reviewed-image-edit-model"
+    assert mapped.max_concurrent_requests == 2
+    assert mapped.request_timeout_seconds == 12.5
+    assert mapped.fixed_output_size is None
+
+
+@pytest.mark.parametrize(
+    "encoded",
+    [
+        b'{"model":"one","model":"two"}',
+        b'{"observed_concurrent_requests":NaN}',
+        b"[]",
+        b"\xff",
+    ],
+)
+def test_openai_images_evidence_rejects_malformed_json(
+    project_tmp: Path,
+    encoded: bytes,
+) -> None:
+    path = project_tmp / "invalid.json"
+    path.write_bytes(encoded)
+
+    with pytest.raises(ExternalServiceConfigurationError, match="invalid"):
+        load_openai_images_capability_evidence(
+            path,
+            expected_sha256=hashlib.sha256(encoded).hexdigest(),
+        )
+
+
+def test_openai_images_evidence_rejects_hash_and_size_before_parse(project_tmp: Path) -> None:
+    path = project_tmp / "evidence.json"
+    encoded = json.dumps(evidence_payload()).encode()
+    path.write_bytes(encoded)
+    with pytest.raises(ExternalServiceConfigurationError, match="hash"):
+        load_openai_images_capability_evidence(path, expected_sha256="0" * 64)
+
+    oversized = b"{" + b" " * MAX_CAPABILITY_EVIDENCE_BYTES
+    path.write_bytes(oversized)
+    with pytest.raises(ExternalServiceConfigurationError, match="size limit"):
+        load_openai_images_capability_evidence(
+            path,
+            expected_sha256=hashlib.sha256(oversized).hexdigest(),
+        )
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"fixed_output_width": 64}, "configured together"),
+        ({"fixed_output_width": 100, "fixed_output_height": 100}, "pixel budget"),
+        ({"provider_id": "BAD PROVIDER"}, "provider_id"),
+        ({"allow_remote_endpoint": 1}, "boolean remote approval"),
+        ({"capability_evidence_sha256": "A" * 64}, "lowercase"),
+        ({"max_total_input_bytes": 512}, "per-image"),
+    ],
+)
+def test_openai_images_central_schema_cross_field_failures(
+    updates: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises((ValueError, ValidationError), match=message):
+        image_settings(**updates)

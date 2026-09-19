@@ -33,6 +33,7 @@ from pydantic import (
 
 from .config import (
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     SDXL_INPAINT_REVISION,
 )
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
@@ -57,12 +58,38 @@ from .local_editor import (
     SdxlDiffusersBackend,
     SdxlRawInferenceItem,
 )
-from .paths import ProjectPathError, resolve_project_path
+from .paths import ProjectPathError, ProjectPaths, resolve_project_path
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
+from .resource_envelope import ResourceInventoryProbe
 from .sam3_process_ownership import WindowsJob, establish_linux_parent_death
+
+
+def _verify_configured_snapshot(paths: ProjectPaths, local: object) -> Path:
+    configured = getattr(local, "model_snapshot_path", None)
+    if getattr(local, "backend", None) != "sdxl_inpainting" or configured in (
+        None,
+        SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+    ):
+        return verify_sdxl_inpaint_snapshot(paths)
+    if not isinstance(configured, (str, Path)):
+        raise EditorLiveSmokeError("SDXL snapshot path is invalid")
+    return verify_sdxl_inpaint_snapshot(
+        paths,
+        snapshot_path=configured,
+    )
+
 
 if TYPE_CHECKING:
     from .cli import EditorLiveSmokeResult
+
+
+class _GpuBackendConfig(Protocol):
+    @property
+    def device(self) -> str: ...
+
+    @property
+    def gpu_id(self) -> int | None: ...
+
 
 _REPORT_NAME = "sdxl-editor-qualification.json"
 _FAILURE_REPORT_NAME = "sdxl-editor-qualification-failure.json"
@@ -447,6 +474,7 @@ def run_sdxl_editor_live_smoke(
     output_directory: str | Path,
     *,
     runner_factory: RunnerFactory = SubprocessQualificationRunner,
+    resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorLiveSmokeResult:
     """Qualify the raw SDXL core and write evidence before minting capabilities."""
 
@@ -459,6 +487,12 @@ def run_sdxl_editor_live_smoke(
         raise EditorLiveSmokeError("SDXL qualification requires managed local settings")
     if local.device != "cuda":
         raise EditorLiveSmokeError("SDXL live qualification requires the configured CUDA runtime")
+    from .editor_service import editor_resource_envelope_from_settings
+
+    editor_resource_envelope_from_settings(
+        resolved,
+        resource_inventory_probe=resource_inventory_probe,
+    )
     try:
         source_path = resolve_project_path(
             paths.root, source_image, approved_directories={"runs"}, require_exists=True
@@ -471,7 +505,7 @@ def run_sdxl_editor_live_smoke(
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise EditorLiveSmokeError("qualification output directory must be empty")
-    snapshot = verify_sdxl_inpaint_snapshot(paths)
+    snapshot = _verify_configured_snapshot(paths, local)
     backend = _backend_config(paths.root, snapshot, local)
     process_config = _process_config(paths.root, backend, local)
     input_bytes = source_path.read_bytes()
@@ -583,7 +617,7 @@ def load_sdxl_editor_capabilities(
         raise EditorLiveSmokeError("capability evidence must be under runs") from error
     if path.is_symlink() or not path.is_file():
         raise EditorLiveSmokeError("capability evidence is not a regular file")
-    snapshot = verify_sdxl_inpaint_snapshot(paths)
+    snapshot = _verify_configured_snapshot(paths, local)
     backend = _backend_config(paths.root, snapshot, local)
     raw = _read_bounded(path)
     report = _validate_json(raw, SdxlQualificationReport)
@@ -732,6 +766,7 @@ def _backend_config(root: Path, snapshot: Path, settings: Any) -> SdxlBackendCon
         enable_model_cpu_offload=settings.enable_model_cpu_offload,
         enable_vae_tiling=settings.enable_vae_tiling,
         enable_vae_slicing=settings.enable_vae_slicing,
+        max_prompt_characters=settings.max_prompt_characters,
     )
 
 
@@ -1050,7 +1085,7 @@ def _gpu_identities(config: SdxlBackendConfig) -> tuple[GpuRuntimeIdentity, ...]
     )
 
 
-def _gpu_board_samples(config: SdxlBackendConfig) -> tuple[GpuBoardSample, ...]:
+def _gpu_board_samples(config: _GpuBackendConfig) -> tuple[GpuBoardSample, ...]:
     if config.device != "cuda" or config.gpu_id is None:
         return ()
     samples = _gpu_memory_snapshot((config.gpu_id,))

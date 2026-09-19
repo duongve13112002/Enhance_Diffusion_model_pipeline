@@ -1,6 +1,6 @@
 # System Design Index
 
-Release 0.11 specifies the image-correction system and includes the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM segmentation service and Sprint 4 editor/verification/correction slice. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before further implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
+Release 0.14 specifies the image-correction system and includes the delivered Sprint 1 foundation, Sprint 2 Qwen vision audit, Sprint 3 SAM segmentation service, Sprint 4 editor/verification/correction slice and current Sprint 5 planner/editor recovery work. It is a backend/system design, not a UI component design system. Read [the agent rules](../AGENTS.md) and [project context](../tasks/PROJECT_CONTEXT.md) before further implementation. Contracts remain at wire schema 0.5; runtime templates are V06.
 
 | Document | Responsibility |
 |---|---|

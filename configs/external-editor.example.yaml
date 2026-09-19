@@ -1,24 +1,35 @@
 schema_version: "0.5"
 profile: external_editor_example
 editor:
-  default_provider: local
+  openai_images: null
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
     api_key_file: ./.secrets/gemini.api-key
-    mask_mode: visual_hint
     output_resolution: 1024
     thinking_level: minimal
-    max_calls_per_run: 6
+    max_calls_per_run: 5
     max_concurrent_requests: 2
+    max_reference_images: 4
     max_image_bytes: 16777216
     max_total_image_bytes: 67108864
     max_output_bytes: 16777216
+    max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
   local:
-    backend: sdxl_inpaint
+    backend: null
+    model_package_id: null
+    model_family: null
+    model_variant: null
+    model_task: null
+    model_package_layout: null
+    model_primary_format: null
+    model_quantization_profile: null
+    model_source_key_convention: null
+    model_package_support_status: null
     deployment_mode: external
+    external_protocol: project_editor_v1
     base_url: https://editor.internal.example:8443/v1
     allow_remote_endpoint: true
     service_api_key_file: ./.secrets/editor-service.api-key
@@ -26,9 +37,17 @@ editor:
     artifact_revision: null
     artifact_manifest_path: null
     model_snapshot_path: null
-    local_files_only: true
-    offline_only_startup: true
-    mask_mode: native_mask
+    transformer_artifact_repository: null
+    transformer_artifact_revision: null
+    transformer_artifact_manifest_path: null
+    transformer_gguf_path: null
+    text_encoder_artifact_repository: null
+    text_encoder_artifact_revision: null
+    text_encoder_artifact_manifest_path: null
+    text_encoder_gguf_path: null
+    weellm_revision: null
+    local_files_only: null
+    offline_only_startup: null
     mask_white_means_edit: true
     device: null
     dtype: null
@@ -36,28 +55,53 @@ editor:
     source_max_side: null
     source_max_pixels: null
     source_size_multiple: null
-    inference_steps: 20
-    guidance_scale: 8.0
-    strength: 0.99
+    inference_steps: null
+    guidance_scale: null
+    strength: null
     enable_model_cpu_offload: null
     enable_vae_tiling: null
     enable_vae_slicing: null
+    weellm_prefetch: null
+    weellm_cache_to_ram: null
+    weellm_vram_budget_gb: null
+    weellm_vram_reserve_gb: null
+    weellm_ram_budget_gb: null
+    minimum_host_ram_gb: null
+    minimum_device_vram_gb: null
+    maximum_ram_fraction: null
+    maximum_vram_fraction: null
+    resource_probe_timeout_seconds: null
     max_image_bytes: 16777216
     max_image_pixels: 16777216
     max_request_body_bytes: 67108864
     max_output_bytes: 16777216
-    max_queue_depth: 16
-    max_batch_size: 2
+    max_prompt_characters: 16384
+    max_queue_depth: null
+    max_batch_size: null
     max_concurrent_requests: 2
-    batch_window_milliseconds: 10
+    batch_window_milliseconds: null
     request_deadline_seconds: 300.0
     gpu_ids: null
     gpu_count: null
     max_gpu_workers: null
+    max_cpu_workers: null
     worker_shutdown_seconds: null
     worker_kill_seconds: null
     worker_max_frame_bytes: null
     worker_cpu_threads: null
-    resource_residency: unload_when_idle
-    idle_grace_seconds: 0
-    allow_warm_pool: false
+    resource_residency: null
+    idle_grace_seconds: null
+    allow_warm_pool: null
+requirement_planner:
+  enabled: true
+  qwen_provider: configured_vision
+  max_concurrent_requests: 2
+  max_queue_depth: 16
+  request_timeout_seconds: 180.0
+  cleanup_timeout_seconds: 25.0
+  max_response_bytes: 1048576
+  gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
+  gemini_fallback:
+    enabled: false
+    model: gemini-3.1-flash-lite
+    transport_retries: 0

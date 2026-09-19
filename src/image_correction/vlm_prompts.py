@@ -145,6 +145,7 @@ class VlmPromptRenderer:
         audit_plan_json_schema: Mapping[str, Any],
         enhanced_prompt: str | None = None,
         reference_requirement_scope: Mapping[str, Any] | None = None,
+        trusted_requirement_ledger: Mapping[str, Any] | None = None,
     ) -> RenderedVlmPrompt:
         """Render the audit stage without normalizing the authoritative prompt."""
 
@@ -171,6 +172,15 @@ class VlmPromptRenderer:
                 "AUDIT_PLAN_JSON_SCHEMA": _canonical_json(audit_plan_json_schema),
             },
         )
+        if trusted_requirement_ledger is not None:
+            user_text = (
+                f"{user_text}\n\nTRUSTED_REQUIREMENT_LEDGER_JSON:\n"
+                f"{_canonical_json(trusted_requirement_ledger)}\n"
+                "Bind every requirement exactly once to the supplied ID, kind, text, source, "
+                "and dependencies. Do not add, delete, merge, rename, or reinterpret ledger "
+                "requirements. Supply only image observations, evidence, geometry, and edit "
+                "proposals for those immutable requirements."
+            )
         base = self._templates["base"]
         system_text = f"{base.blocks[0]}\n\n{audit.blocks[0]}"
         return self._bounded(

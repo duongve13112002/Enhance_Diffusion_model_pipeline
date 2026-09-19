@@ -1,0 +1,31 @@
+schema_version: "0.5"
+profile: external_openai_images_example
+editor:
+  gemini: null
+  local: null
+  openai_images:
+    protocol: openai_images_edit
+    protocol_revision: openai-3.13.0
+    endpoint_route: /images/edits
+    base_url: https://images.internal.example:8443/v1
+    allow_remote_endpoint: true
+    service_api_key_file: ./.secrets/openai-images-service.api-key
+    model: operator-qualified-image-edit-model
+    provider_id: operator-openai-images
+    output_format: png
+    fixed_output_width: null
+    fixed_output_height: null
+    max_reference_images: 0
+    max_concurrent_requests: 2
+    request_timeout_seconds: 180.0
+    max_input_image_bytes: 16777216
+    max_total_input_bytes: 67108864
+    max_input_pixels: 16777216
+    max_response_bytes: 25165824
+    max_candidate_bytes: 16777216
+    max_output_pixels: 16777216
+    max_prompt_characters: 16384
+    transport_retries: 0
+    backend_extension_policy: forbid
+    capability_evidence_path: ./runs/capability-evidence/openai-images.json
+    capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"

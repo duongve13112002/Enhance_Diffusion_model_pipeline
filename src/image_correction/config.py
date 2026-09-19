@@ -6,7 +6,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Literal
 from urllib.parse import urlsplit
@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from .openai_transport_safety import validate_openai_model_identifier
 from .paths import ProjectPathError, ProjectPaths
 
 MAX_CONFIG_BYTES = 262_144
@@ -50,6 +51,40 @@ SDXL_INPAINT_MODEL_SNAPSHOT_PATH = (
 SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256 = (
     "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
 )
+FLUX2_KLEIN_REPOSITORY = "black-forest-labs/FLUX.2-klein-4B"
+FLUX2_KLEIN_REVISION = "e7b7dc27f91deacad38e78976d1f2b499d76a294"
+FLUX2_KLEIN_COMPONENT_MANIFEST_PATH = (
+    "./configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json"
+)
+FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH = "./models/editors/flux2-klein-native-mask/components"
+FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256 = (
+    "7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d"
+)
+FLUX2_KLEIN_TRANSFORMER_REPOSITORY = "unsloth/FLUX.2-klein-4B-GGUF"
+FLUX2_KLEIN_TRANSFORMER_REVISION = "0084d1df98e2e2137fe776d55170bc4792ec1d66"
+FLUX2_KLEIN_TRANSFORMER_MANIFEST_PATH = (
+    "./configs/artifacts/flux2-klein-transformer-q4-k-m-"
+    "0084d1df98e2e2137fe776d55170bc4792ec1d66.json"
+)
+FLUX2_KLEIN_TRANSFORMER_PATH = (
+    "./models/editors/flux2-klein-native-mask/transformer/flux-2-klein-4b-Q4_K_M.gguf"
+)
+FLUX2_KLEIN_TRANSFORMER_MANIFEST_SHA256 = (
+    "3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f"
+)
+FLUX2_KLEIN_TEXT_ENCODER_REPOSITORY = "unsloth/Qwen3-4B-GGUF"
+FLUX2_KLEIN_TEXT_ENCODER_REVISION = "22c9fc8a8c7700b76a1789366280a6a5a1ad1120"
+FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_PATH = (
+    "./configs/artifacts/flux2-klein-text-encoder-q5-k-m-"
+    "22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json"
+)
+FLUX2_KLEIN_TEXT_ENCODER_PATH = (
+    "./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf"
+)
+FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256 = (
+    "f316b8133d3b08f9bfbd30647fbd44b51d3f104929544fbc649cff0a81cc97bd"
+)
+WEELLM_REVISION = "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a"
 
 
 class ConfigurationError(ValueError):
@@ -88,6 +123,7 @@ class ModelSetupSettings(FrozenConfigModel):
 
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
+    protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
     base_url: str = "http://127.0.0.1:8080/v1"
     allow_remote_endpoint: StrictBool = False
@@ -120,16 +156,18 @@ class VisionSettings(FrozenConfigModel):
     placement: Literal["cpu", "cuda"] | None = "cuda"
     thinking: Literal[False] = False
     structured_output: Literal["capability_checked"] = "capability_checked"
-    context_size: StrictInt = Field(default=16_384, ge=1_024, le=262_144)
+    context_size: StrictInt | None = Field(default=16_384, ge=1_024, le=262_144)
     max_output_tokens: StrictInt = Field(default=4_096, ge=1, le=65_536)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
-    image_min_tokens: StrictInt = Field(default=1_024, ge=1, le=16_384)
-    image_max_tokens: StrictInt = Field(default=1_024, ge=1, le=16_384)
+    image_min_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
+    image_max_tokens: StrictInt | None = Field(default=1_024, ge=1, le=16_384)
     request_timeout_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
-    startup_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
-    shutdown_timeout_seconds: StrictFloat = Field(default=10.0, gt=0, le=600)
+    startup_timeout_seconds: StrictFloat | None = Field(default=180.0, gt=0, le=600)
+    shutdown_timeout_seconds: StrictFloat | None = Field(default=10.0, gt=0, le=600)
+    readiness_poll_interval_seconds: StrictFloat | None = Field(default=0.1, gt=0, le=10)
+    readiness_probe_timeout_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
     transport_retries: Literal[0] = 0
     server_parallel_slots: StrictInt | None = Field(default=2, ge=2, le=16)
     server_gpu_layers: StrictInt | None = Field(default=99, ge=0, le=1_000)
@@ -202,10 +240,17 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("external vision deployment cannot claim local artifacts")
         local_server_values = (
             self.placement,
+            self.context_size,
+            self.image_min_tokens,
+            self.image_max_tokens,
+            self.startup_timeout_seconds,
+            self.shutdown_timeout_seconds,
             self.server_parallel_slots,
             self.server_gpu_layers,
             self.mmproj_offload,
             self.server_failure_cooldown_seconds,
+            self.readiness_poll_interval_seconds,
+            self.readiness_probe_timeout_seconds,
         )
         if self.deployment_mode == "managed_local" and any(
             value is None for value in local_server_values
@@ -305,9 +350,30 @@ class VisionSettings(FrozenConfigModel):
         for filename in (self.gguf_filename, self.mmproj_filename):
             if filename is not None and Path(filename).name != filename:
                 raise ValueError("vision artifact filename must not contain a path")
+        if self.deployment_mode == "managed_local":
+            assert self.gguf_model_path is not None
+            assert self.mmproj_path is not None
+            assert self.gguf_filename is not None
+            assert self.mmproj_filename is not None
+            model_path = PurePosixPath(self.gguf_model_path.replace("\\", "/"))
+            projector_path = PurePosixPath(self.mmproj_path.replace("\\", "/"))
+            if (
+                model_path.name != self.gguf_filename
+                or projector_path.name != self.mmproj_filename
+                or model_path.parent != projector_path.parent
+            ):
+                raise ValueError("managed Qwen paths must identify the pinned pair together")
+            assert self.artifact_manifest_path is not None
+            marker_path = PurePosixPath(self.artifact_manifest_path.replace("\\", "/"))
+            if marker_path != model_path.parent / ".artifact-manifest.json":
+                raise ValueError("Qwen artifact marker must stay beside the configured pair")
         if self.max_total_image_bytes < self.max_image_bytes:
             raise ValueError("total image budget cannot be smaller than one image budget")
-        if self.image_min_tokens > self.image_max_tokens:
+        if (
+            self.image_min_tokens is not None
+            and self.image_max_tokens is not None
+            and self.image_min_tokens > self.image_max_tokens
+        ):
             raise ValueError("minimum image tokens cannot exceed the maximum")
         if self.runtime_accelerator == "rocm" and self.runtime_os != "linux":
             raise ValueError("ROCm vision runtime requires Linux")
@@ -360,6 +426,7 @@ class SegmentationSettings(FrozenConfigModel):
     gpu_ids: tuple[StrictInt, ...] | None = (0,)
     gpu_count: StrictInt | None = Field(default=1, ge=0)
     max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
+    max_cpu_workers: StrictInt | None = Field(default=1, ge=1, le=32)
     worker_shutdown_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
     worker_kill_seconds: StrictFloat | None = Field(default=2.0, gt=0, le=60)
     worker_max_frame_bytes: StrictInt | None = Field(
@@ -454,6 +521,7 @@ class SegmentationSettings(FrozenConfigModel):
             self.gpu_ids,
             self.gpu_count,
             self.max_gpu_workers,
+            self.max_cpu_workers,
             self.worker_shutdown_seconds,
             self.worker_kill_seconds,
             self.worker_max_frame_bytes,
@@ -463,18 +531,26 @@ class SegmentationSettings(FrozenConfigModel):
         if self.deployment_mode == "managed_local":
             if self.allow_remote_endpoint or self.service_api_key_file is not None:
                 raise ValueError("managed-local segmentation cannot use remote credentials")
-            if local_artifacts != (
-                SAM3_REPOSITORY,
-                SAM3_REVISION,
-                SAM3_ARTIFACT_MANIFEST_PATH,
-                SAM3_MODEL_SNAPSHOT_PATH,
+            if (
+                local_artifacts[:3]
+                != (
+                    SAM3_REPOSITORY,
+                    SAM3_REVISION,
+                    SAM3_ARTIFACT_MANIFEST_PATH,
+                )
+                or self.model_snapshot_path is None
             ):
                 raise ValueError("managed-local segmentation requires the approved SAM3 snapshot")
             if any(value is None for value in local_execution):
                 raise ValueError("managed-local segmentation requires local execution settings")
             if self.device == "cpu" and self.dtype != "float32":
                 raise ValueError("CPU segmentation requires float32")
-            if self.gpu_ids is None or self.gpu_count is None or self.max_gpu_workers is None:
+            if (
+                self.gpu_ids is None
+                or self.gpu_count is None
+                or self.max_gpu_workers is None
+                or self.max_cpu_workers is None
+            ):
                 raise ValueError("managed-local segmentation GPU settings are incomplete")
             if len(set(self.gpu_ids)) != len(self.gpu_ids):
                 raise ValueError("segmentation gpu_ids must be unique")
@@ -482,6 +558,8 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("segmentation gpu_count must match gpu_ids")
             if self.device == "cuda" and self.max_gpu_workers != self.gpu_count:
                 raise ValueError("CUDA segmentation requires one worker for every selected GPU")
+            if self.device == "cuda" and self.max_cpu_workers != 1:
+                raise ValueError("CUDA segmentation cannot configure multiple CPU model workers")
             if self.max_gpu_workers > self.max_concurrent_requests:
                 raise ValueError("segmentation concurrency must admit every selected GPU worker")
             if self.device == "cuda" and (self.gpu_count == 0 or self.max_gpu_workers == 0):
@@ -534,16 +612,27 @@ class GeminiEditorSettings(FrozenConfigModel):
     enabled: StrictBool = True
     model: Literal["gemini-3.1-flash-lite-image"] = "gemini-3.1-flash-lite-image"
     api_key_file: str = "./.secrets/gemini.api-key"
-    mask_mode: Literal["visual_hint"] = "visual_hint"
     output_resolution: Literal[1024] = 1024
     thinking_level: Literal["minimal", "high"] = "minimal"
-    max_calls_per_run: StrictInt = Field(default=6, ge=1, le=6)
+    max_calls_per_run: StrictInt = Field(default=5, ge=1, le=5)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
+    max_reference_images: StrictInt = Field(default=4, ge=0, le=4)
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
+    max_output_pixels: StrictInt = Field(default=4_194_304, ge=1, le=16_777_216)
     request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
     transport_retries: Literal[0] = 0
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError("Gemini editor profile must declare every setting explicitly")
+        return value
 
     @field_validator("transport_retries", mode="before")
     @classmethod
@@ -560,50 +649,90 @@ class GeminiEditorSettings(FrozenConfigModel):
 
 
 class LocalEditorSettings(FrozenConfigModel):
-    backend: Literal["sdxl_inpaint"] = "sdxl_inpaint"
+    backend: Literal["flux2_klein_native_mask", "sdxl_inpainting"] | None = None
+    model_package_id: Literal["flux2-klein-4b-distilled-native-mask-gguf-v1"] | None = None
+    model_family: Literal["flux2"] | None = None
+    model_variant: Literal["flux2_klein_4b_distilled"] | None = None
+    model_task: Literal["native_mask_edit"] | None = None
+    model_package_layout: Literal["architecture_components"] | None = None
+    model_primary_format: Literal["gguf"] | None = None
+    model_quantization_profile: Literal["transformer-q4-k-m-text-encoder-q5-k-m"] | None = None
+    model_source_key_convention: Literal["bfl_flux2"] | None = None
+    model_package_support_status: Literal["implemented_private_evaluation"] | None = None
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
+    external_protocol: Literal["project_editor_v1"] | None = None
     base_url: str = "http://127.0.0.1:8100/v1"
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
-    artifact_repository: str | None = SDXL_INPAINT_REPOSITORY
-    artifact_revision: str | None = SDXL_INPAINT_REVISION
-    artifact_manifest_path: str | None = SDXL_INPAINT_ARTIFACT_MANIFEST_PATH
-    model_snapshot_path: str | None = SDXL_INPAINT_MODEL_SNAPSHOT_PATH
-    local_files_only: Literal[True] = True
-    offline_only_startup: Literal[True] = True
-    mask_mode: Literal["native_mask"] = "native_mask"
+    artifact_repository: str | None = FLUX2_KLEIN_REPOSITORY
+    artifact_revision: str | None = FLUX2_KLEIN_REVISION
+    artifact_manifest_path: str | None = FLUX2_KLEIN_COMPONENT_MANIFEST_PATH
+    model_snapshot_path: str | None = FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH
+    transformer_artifact_repository: str | None = FLUX2_KLEIN_TRANSFORMER_REPOSITORY
+    transformer_artifact_revision: str | None = FLUX2_KLEIN_TRANSFORMER_REVISION
+    transformer_artifact_manifest_path: str | None = FLUX2_KLEIN_TRANSFORMER_MANIFEST_PATH
+    transformer_gguf_path: str | None = FLUX2_KLEIN_TRANSFORMER_PATH
+    text_encoder_artifact_repository: str | None = FLUX2_KLEIN_TEXT_ENCODER_REPOSITORY
+    text_encoder_artifact_revision: str | None = FLUX2_KLEIN_TEXT_ENCODER_REVISION
+    text_encoder_artifact_manifest_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_PATH
+    text_encoder_gguf_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_PATH
+    weellm_revision: str | None = WEELLM_REVISION
+    local_files_only: Literal[True] | None = True
+    offline_only_startup: Literal[True] | None = True
     mask_white_means_edit: Literal[True] = True
     device: Literal["cpu", "cuda"] | None = "cuda"
-    dtype: Literal["float32", "float16", "bfloat16"] | None = "float16"
+    dtype: Literal["float32", "float16", "bfloat16"] | None = None
     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
     source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=8_192)
-    source_max_pixels: StrictInt | None = Field(default=1_572_864, ge=64, le=67_108_864)
-    source_size_multiple: StrictInt | None = Field(default=8, ge=1, le=128)
-    inference_steps: StrictInt = Field(default=20, ge=1, le=100)
-    guidance_scale: StrictFloat = Field(default=8.0, ge=0, le=30)
-    strength: StrictFloat = Field(default=0.99, gt=0, lt=1)
-    enable_model_cpu_offload: StrictBool | None = True
+    source_max_pixels: StrictInt | None = Field(default=1_048_576, ge=64, le=67_108_864)
+    source_size_multiple: StrictInt | None = Field(default=16, ge=1, le=128)
+    inference_steps: StrictInt | None = Field(default=4, ge=1, le=100)
+    guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, le=30)
+    strength: StrictFloat | None = Field(default=0.99, gt=0, lt=1)
+    enable_model_cpu_offload: StrictBool | None = False
     enable_vae_tiling: StrictBool | None = True
     enable_vae_slicing: StrictBool | None = True
+    weellm_prefetch: StrictBool | None = False
+    weellm_cache_to_ram: Literal[False] | None = False
+    weellm_vram_budget_gb: StrictFloat | None = Field(default=6.0, ge=1, le=64)
+    weellm_vram_reserve_gb: StrictFloat | None = Field(default=1.0, gt=0, le=16)
+    weellm_ram_budget_gb: StrictFloat | None = Field(default=16.0, ge=4, le=512)
+    minimum_host_ram_gb: StrictFloat | None = Field(default=None, gt=0, le=512)
+    minimum_device_vram_gb: StrictFloat | None = Field(default=None, gt=0, le=128)
+    maximum_ram_fraction: StrictFloat | None = Field(default=None, gt=0)
+    maximum_vram_fraction: StrictFloat | None = Field(default=None, gt=0)
+    resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=60)
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_image_pixels: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_request_body_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
-    max_queue_depth: StrictInt = Field(default=16, ge=2, le=1_024)
-    max_batch_size: StrictInt = Field(default=2, ge=2, le=8)
+    max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
+    max_queue_depth: StrictInt | None = Field(default=16, ge=2, le=1_024)
+    max_batch_size: StrictInt | None = Field(default=2, ge=2, le=8)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=32)
-    batch_window_milliseconds: StrictInt = Field(default=10, ge=0, le=1_000)
+    batch_window_milliseconds: StrictInt | None = Field(default=10, ge=0, le=1_000)
     request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, le=3_600)
     gpu_ids: tuple[StrictInt, ...] | None = (0,)
     gpu_count: StrictInt | None = Field(default=1, ge=0)
     max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
+    max_cpu_workers: StrictInt | None = Field(default=1, ge=1, le=32)
     worker_shutdown_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
     worker_kill_seconds: StrictFloat | None = Field(default=5.0, gt=0, le=60)
     worker_max_frame_bytes: StrictInt | None = Field(default=134_217_728, ge=1, le=536_870_912)
     worker_cpu_threads: StrictInt | None = Field(default=2, ge=1, le=64)
-    resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
-    idle_grace_seconds: Literal[0] = 0
-    allow_warm_pool: Literal[False] = False
+    resource_residency: Literal["unload_when_idle"] | None = "unload_when_idle"
+    idle_grace_seconds: Literal[0] | None = 0
+    allow_warm_pool: Literal[False] | None = False
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError("local editor profile must declare every setting explicitly")
+        return value
 
     @field_validator(
         "local_files_only",
@@ -613,6 +742,8 @@ class LocalEditorSettings(FrozenConfigModel):
     )
     @classmethod
     def require_true_invariants(cls, value: object) -> object:
+        if value is None:
+            return value
         if value is not True:
             raise ValueError("local editor invariant must be the boolean true")
         return value
@@ -620,9 +751,18 @@ class LocalEditorSettings(FrozenConfigModel):
     @field_validator("idle_grace_seconds", "allow_warm_pool", mode="before")
     @classmethod
     def require_unload_invariants(cls, value: object, info: ValidationInfo) -> object:
+        if value is None:
+            return value
         expected: object = 0 if info.field_name == "idle_grace_seconds" else False
         if type(value) is not type(expected) or value != expected:
             raise ValueError("local editor warm residency is forbidden")
+        return value
+
+    @field_validator("maximum_ram_fraction", "maximum_vram_fraction")
+    @classmethod
+    def require_finite_resource_fraction(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("resource fraction must be finite")
         return value
 
     @model_validator(mode="after")
@@ -632,13 +772,35 @@ class LocalEditorSettings(FrozenConfigModel):
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("editor request budget cannot be smaller than one image")
-        if self.max_batch_size > self.max_concurrent_requests:
+        if self.max_batch_size is not None and self.max_batch_size > self.max_concurrent_requests:
             raise ValueError("editor batch size cannot exceed concurrency")
         local_artifacts = (
             self.artifact_repository,
             self.artifact_revision,
             self.artifact_manifest_path,
             self.model_snapshot_path,
+        )
+        flux_artifacts = (
+            self.transformer_artifact_repository,
+            self.transformer_artifact_revision,
+            self.transformer_artifact_manifest_path,
+            self.transformer_gguf_path,
+            self.text_encoder_artifact_repository,
+            self.text_encoder_artifact_revision,
+            self.text_encoder_artifact_manifest_path,
+            self.text_encoder_gguf_path,
+            self.weellm_revision,
+        )
+        package_identity = (
+            self.model_package_id,
+            self.model_family,
+            self.model_variant,
+            self.model_task,
+            self.model_package_layout,
+            self.model_primary_format,
+            self.model_quantization_profile,
+            self.model_source_key_convention,
+            self.model_package_support_status,
         )
         local_execution = (
             self.device,
@@ -647,32 +809,140 @@ class LocalEditorSettings(FrozenConfigModel):
             self.source_max_side,
             self.source_max_pixels,
             self.source_size_multiple,
+            self.inference_steps,
+            self.guidance_scale,
+            self.strength,
             self.enable_model_cpu_offload,
             self.enable_vae_tiling,
             self.enable_vae_slicing,
             self.gpu_ids,
             self.gpu_count,
             self.max_gpu_workers,
+            self.max_cpu_workers,
             self.worker_shutdown_seconds,
             self.worker_kill_seconds,
             self.worker_max_frame_bytes,
             self.worker_cpu_threads,
+            self.max_queue_depth,
+            self.max_batch_size,
+            self.batch_window_milliseconds,
+            self.resource_residency,
+            self.idle_grace_seconds,
+            self.allow_warm_pool,
+            self.local_files_only,
+            self.offline_only_startup,
+        )
+        flux_execution = (
+            self.weellm_prefetch,
+            self.weellm_cache_to_ram,
+            self.weellm_vram_budget_gb,
+            self.weellm_vram_reserve_gb,
+            self.weellm_ram_budget_gb,
+        )
+        resource_execution = (
+            self.minimum_host_ram_gb,
+            self.minimum_device_vram_gb,
+            self.maximum_ram_fraction,
+            self.maximum_vram_fraction,
+            self.resource_probe_timeout_seconds,
         )
         if self.deployment_mode == "managed_local":
+            if self.external_protocol is not None:
+                raise ValueError("managed local editor cannot select an external protocol")
+            if self.backend is None:
+                raise ValueError("managed local editor requires an explicit backend")
             if self.allow_remote_endpoint or self.service_api_key_file is not None:
                 raise ValueError("managed local editor cannot use remote credentials")
-            if local_artifacts != (
-                SDXL_INPAINT_REPOSITORY,
-                SDXL_INPAINT_REVISION,
-                SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
-                SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+            if self.backend == "sdxl_inpainting":
+                if (
+                    local_artifacts[:3]
+                    != (
+                        SDXL_INPAINT_REPOSITORY,
+                        SDXL_INPAINT_REVISION,
+                        SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+                    )
+                    or self.model_snapshot_path is None
+                    or any(value is not None for value in flux_artifacts)
+                    or any(value is not None for value in package_identity)
+                ):
+                    raise ValueError("SDXL editor requires only its approved snapshot")
+                if any(value is not None for value in flux_execution):
+                    raise ValueError("SDXL editor cannot claim WeeLLM execution settings")
+            elif (
+                package_identity
+                != (
+                    "flux2-klein-4b-distilled-native-mask-gguf-v1",
+                    "flux2",
+                    "flux2_klein_4b_distilled",
+                    "native_mask_edit",
+                    "architecture_components",
+                    "gguf",
+                    "transformer-q4-k-m-text-encoder-q5-k-m",
+                    "bfl_flux2",
+                    "implemented_private_evaluation",
+                )
+                or local_artifacts[:3]
+                != (
+                    FLUX2_KLEIN_REPOSITORY,
+                    FLUX2_KLEIN_REVISION,
+                    FLUX2_KLEIN_COMPONENT_MANIFEST_PATH,
+                )
+                or self.model_snapshot_path is None
+                or flux_artifacts[:3]
+                != (
+                    FLUX2_KLEIN_TRANSFORMER_REPOSITORY,
+                    FLUX2_KLEIN_TRANSFORMER_REVISION,
+                    FLUX2_KLEIN_TRANSFORMER_MANIFEST_PATH,
+                )
+                or self.transformer_gguf_path is None
+                or flux_artifacts[4:7]
+                != (
+                    FLUX2_KLEIN_TEXT_ENCODER_REPOSITORY,
+                    FLUX2_KLEIN_TEXT_ENCODER_REVISION,
+                    FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_PATH,
+                )
+                or self.text_encoder_gguf_path is None
+                or self.weellm_revision != WEELLM_REVISION
             ):
-                raise ValueError("managed local editor requires the approved SDXL snapshot")
+                raise ValueError("FLUX editor requires the approved GGUF artifact bundle")
+            if self.backend == "flux2_klein_native_mask" and any(
+                value is None for value in flux_execution
+            ):
+                raise ValueError("FLUX editor requires WeeLLM execution settings")
+            if self.backend == "flux2_klein_native_mask":
+                assert self.weellm_vram_budget_gb is not None
+                assert self.weellm_vram_reserve_gb is not None
+                if self.weellm_vram_budget_gb - self.weellm_vram_reserve_gb < 1:
+                    raise ValueError("FLUX editor VRAM reserve leaves no streaming capacity")
+            if self.backend == "flux2_klein_native_mask":
+                assert self.transformer_gguf_path is not None
+                assert self.text_encoder_gguf_path is not None
+                if (
+                    PurePosixPath(self.transformer_gguf_path.replace("\\", "/")).name
+                    != PurePosixPath(FLUX2_KLEIN_TRANSFORMER_PATH).name
+                    or PurePosixPath(self.text_encoder_gguf_path.replace("\\", "/")).name
+                    != PurePosixPath(FLUX2_KLEIN_TEXT_ENCODER_PATH).name
+                ):
+                    raise ValueError("FLUX editor paths must identify the pinned GGUF filenames")
+            assert self.source_max_pixels is not None
+            if self.backend == "flux2_klein_native_mask" and (
+                self.device != "cuda"
+                or self.dtype != "bfloat16"
+                or self.gpu_count == 0
+                or self.source_size_multiple != 16
+                or self.source_max_pixels > 1_048_576
+                or self.enable_model_cpu_offload
+            ):
+                raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
             if any(value is None for value in local_execution):
                 raise ValueError("managed local editor requires local execution settings")
+            if any(value is None for value in resource_execution):
+                raise ValueError("managed local editor requires resource-envelope settings")
             assert self.gpu_ids is not None
             assert self.gpu_count is not None
             assert self.max_gpu_workers is not None
+            assert self.max_cpu_workers is not None
+            assert self.max_batch_size is not None
             assert self.source_min_side is not None
             assert self.source_max_side is not None
             assert self.source_max_pixels is not None
@@ -703,6 +973,8 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("editor gpu_count must match gpu_ids")
             if self.device == "cuda" and self.max_gpu_workers != self.gpu_count:
                 raise ValueError("CUDA editor requires one worker for every selected GPU")
+            if self.device == "cuda" and self.max_cpu_workers != 1:
+                raise ValueError("CUDA editor cannot configure multiple CPU model workers")
             if self.max_gpu_workers > self.max_concurrent_requests:
                 raise ValueError("editor concurrency must admit every selected GPU worker")
             if self.device == "cuda" and (self.gpu_count == 0 or self.max_gpu_workers == 0):
@@ -718,26 +990,272 @@ class LocalEditorSettings(FrozenConfigModel):
         else:
             if not self.allow_remote_endpoint or self.service_api_key_file is None:
                 raise ValueError("external editor requires HTTPS approval and credential")
-            if any(value is not None for value in (*local_artifacts, *local_execution)):
+            if self.external_protocol != "project_editor_v1":
+                raise ValueError("external editor must declare the project editor protocol")
+            if self.backend is not None:
+                raise ValueError("external editor backend identity comes from capabilities")
+            if any(
+                value is not None
+                for value in (
+                    *local_artifacts,
+                    *flux_artifacts,
+                    *package_identity,
+                    *local_execution,
+                    *flux_execution,
+                    *resource_execution,
+                )
+            ):
                 raise ValueError("external editor cannot claim local artifacts or execution")
-        if self.artifact_revision is not None and not re.fullmatch(
-            r"[0-9a-f]{40}", self.artifact_revision
+        for revision in (
+            self.artifact_revision,
+            self.transformer_artifact_revision,
+            self.text_encoder_artifact_revision,
+            self.weellm_revision,
         ):
-            raise ValueError("editor artifact revision must be immutable")
+            if revision is not None and not re.fullmatch(r"[0-9a-f]{40}", revision):
+                raise ValueError("editor artifact revision must be immutable")
+        return self
+
+
+class OpenAIImagesEditorSettings(FrozenConfigModel):
+    """Evidence-bound external OpenAI Images Edit service settings."""
+
+    protocol: Literal["openai_images_edit"]
+    protocol_revision: Literal["openai-3.13.0"]
+    endpoint_route: Literal["/images/edits"]
+    base_url: str
+    allow_remote_endpoint: Literal[True]
+    service_api_key_file: str
+    model: str
+    provider_id: str
+    output_format: Literal["png", "jpeg", "webp"]
+    fixed_output_width: StrictInt | None
+    fixed_output_height: StrictInt | None
+    max_reference_images: StrictInt = Field(ge=0, le=64)
+    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    request_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
+    max_input_image_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    max_total_input_bytes: StrictInt = Field(ge=1, le=536_870_912)
+    max_input_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_response_bytes: StrictInt = Field(ge=1, le=268_435_456)
+    max_candidate_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    max_output_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_prompt_characters: StrictInt = Field(ge=1, le=65_536)
+    transport_retries: Literal[0]
+    backend_extension_policy: Literal["forbid"]
+    capability_evidence_path: str
+    capability_evidence_sha256: str
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError("OpenAI Images Edit profile must declare every setting explicitly")
+        return value
+
+    @field_validator("transport_retries", mode="before")
+    @classmethod
+    def require_zero_retries(cls, value: object) -> object:
+        if type(value) is not int or value != 0:
+            raise ValueError("OpenAI Images Edit does not permit automatic retries")
+        return value
+
+    @field_validator("allow_remote_endpoint", mode="before")
+    @classmethod
+    def require_explicit_remote_approval(cls, value: object) -> object:
+        if type(value) is not bool or value is not True:
+            raise ValueError("OpenAI Images Edit requires explicit boolean remote approval")
+        return value
+
+    @field_validator("model", mode="before")
+    @classmethod
+    def reject_unsafe_raw_model_identity(cls, value: object) -> object:
+        if isinstance(value, str):
+            try:
+                validate_openai_model_identifier(value, max_length=128)
+            except ValueError:
+                raise ValueError(
+                    "OpenAI Images Edit model must match the editor model identity"
+                ) from None
+        return value
+
+    @field_validator("capability_evidence_sha256")
+    @classmethod
+    def validate_evidence_digest(cls, value: str) -> str:
+        if not re.fullmatch(r"[0-9a-f]{64}", value):
+            raise ValueError("capability evidence SHA-256 must be lowercase hexadecimal")
+        return value
+
+    @model_validator(mode="after")
+    def validate_endpoint_and_bounds(self) -> OpenAIImagesEditorSettings:
+        from image_correction.qwen_client import validate_base_url
+
+        validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
+            raise ValueError("OpenAI Images Edit model must match the editor model identity")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
+            raise ValueError("OpenAI Images Edit provider_id is invalid")
+        if (self.fixed_output_width is None) != (self.fixed_output_height is None):
+            raise ValueError("fixed output width and height must be configured together")
+        if self.fixed_output_width is not None:
+            assert self.fixed_output_height is not None
+            if not 1 <= self.fixed_output_width <= 16_384:
+                raise ValueError("fixed output width is outside its finite supported range")
+            if not 1 <= self.fixed_output_height <= 16_384:
+                raise ValueError("fixed output height is outside its finite supported range")
+            if self.fixed_output_width * self.fixed_output_height > self.max_output_pixels:
+                raise ValueError("fixed output geometry exceeds the output pixel budget")
+        if self.max_total_input_bytes < self.max_input_image_bytes:
+            raise ValueError("total input budget cannot be smaller than the per-image budget")
         return self
 
 
 class EditorSettings(FrozenConfigModel):
-    default_provider: Literal["local"] = "local"
-    gemini: GeminiEditorSettings = GeminiEditorSettings()
-    local: LocalEditorSettings = LocalEditorSettings()
+    gemini: GeminiEditorSettings | None = None
+    local: LocalEditorSettings | None = None
+    openai_images: OpenAIImagesEditorSettings | None = None
+
+
+class GeminiPlannerFallbackSettings(FrozenConfigModel):
+    """Optional, metered cloud fallback after the bounded Qwen attempts."""
+
+    enabled: StrictBool = False
+    model: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
+    transport_retries: Literal[0] = 0
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError(
+                "Gemini planner fallback profile must declare every setting explicitly"
+            )
+        return value
+
+    @field_validator("transport_retries", mode="before")
+    @classmethod
+    def require_zero_retries(cls, value: object) -> object:
+        if type(value) is not int or value != 0:
+            raise ValueError("Gemini planner does not permit automatic retries")
+        return value
+
+
+class RequirementPlannerSettings(FrozenConfigModel):
+    """Qwen-first requirement planning admission and fallback policy."""
+
+    enabled: Literal[True] = True
+    qwen_provider: Literal["configured_vision"] = "configured_vision"
+    max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=64)
+    max_queue_depth: StrictInt = Field(default=16, ge=0, le=1_024)
+    request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
+    cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, le=120)
+    max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=1_048_576)
+    gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
+    gemini_fallback: GeminiPlannerFallbackSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError("requirement planner profile must declare every setting explicitly")
+        return value
+
+    @model_validator(mode="after")
+    def cleanup_fits_absolute_deadline(self) -> RequirementPlannerSettings:
+        if self.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("planner cleanup timeout must be smaller than its absolute deadline")
+        return self
 
 
 class RetrievalSettings(FrozenConfigModel):
-    backend: Literal["local_semantic_index"] = "local_semantic_index"
-    device: Literal["cpu", "cuda"] = "cpu"
+    backend: Literal["local_semantic_index", "openai_embeddings"] = "local_semantic_index"
+    device: Literal["cpu", "cuda"] | None = "cpu"
     knowledge_path: str = "./data/knowledge.jsonl"
     embedding_model_path: str | None = None
+    external_protocol: Literal["openai_embeddings"] | None = None
+    protocol_revision: Literal["openai-3.13.0"] | None = None
+    endpoint_route: Literal["/embeddings"] | None = None
+    base_url: str | None = None
+    allow_remote_endpoint: StrictBool = False
+    service_api_key_file: str | None = None
+    embedding_model: str | None = None
+    embedding_dimensions: StrictInt | None = Field(default=None, ge=1, le=65_536)
+    encoding_format: Literal["float"] | None = None
+    max_batch_size: StrictInt | None = Field(default=None, ge=1, le=2_048)
+    max_concurrent_requests: StrictInt | None = Field(default=None, ge=2, le=1_024)
+    request_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=3_600)
+    max_input_characters: StrictInt | None = Field(default=None, ge=1, le=16_777_216)
+    max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
+    transport_retries: Literal[0] | None = None
+    backend_extension_policy: Literal["forbid"] | None = None
+
+    @field_validator("transport_retries", mode="before")
+    @classmethod
+    def require_zero_retries(cls, value: object) -> object:
+        if value is not None and (type(value) is not int or value != 0):
+            raise ValueError("external embeddings do not permit automatic retries")
+        return value
+
+    @field_validator("embedding_model", mode="before")
+    @classmethod
+    def reject_unsafe_raw_model_identity(cls, value: object) -> object:
+        if isinstance(value, str):
+            try:
+                validate_openai_model_identifier(value)
+            except ValueError:
+                raise ValueError("embedding model must be an explicit bounded identifier") from None
+        return value
+
+    @model_validator(mode="after")
+    def validate_backend(self) -> RetrievalSettings:
+        external = (
+            self.external_protocol,
+            self.protocol_revision,
+            self.endpoint_route,
+            self.base_url,
+            self.service_api_key_file,
+            self.embedding_model,
+            self.encoding_format,
+            self.max_batch_size,
+            self.max_concurrent_requests,
+            self.request_timeout_seconds,
+            self.max_input_characters,
+            self.max_response_bytes,
+            self.transport_retries,
+            self.backend_extension_policy,
+        )
+        if self.backend == "local_semantic_index":
+            if self.device is None:
+                raise ValueError("local semantic retrieval requires an explicit device")
+            if any(value is not None for value in external) or self.allow_remote_endpoint:
+                raise ValueError("local semantic retrieval cannot claim an external endpoint")
+            return self
+
+        from image_correction.qwen_client import validate_base_url
+
+        if self.device is not None or self.embedding_model_path is not None:
+            raise ValueError("external embeddings cannot claim a local device or model path")
+        if any(value is None for value in external):
+            raise ValueError("external embeddings require every protocol setting explicitly")
+        if not self.allow_remote_endpoint:
+            raise ValueError("external embeddings require remote endpoint approval")
+        assert self.base_url is not None
+        validate_base_url(self.base_url, allow_remote_endpoint=True)
+        assert self.embedding_model is not None
+        try:
+            validate_openai_model_identifier(self.embedding_model)
+        except ValueError:
+            raise ValueError("embedding model must be an explicit bounded identifier") from None
+        return self
 
 
 class PolicySettings(FrozenConfigModel):
@@ -800,15 +1318,31 @@ class RuntimeSettings(FrozenConfigModel):
     vision: VisionSettings = VisionSettings()
     segmentation: SegmentationSettings = SegmentationSettings()
     editor: EditorSettings = EditorSettings()
+    requirement_planner: RequirementPlannerSettings | None = None
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings()
     execution: ExecutionSettings = ExecutionSettings()
 
     @model_validator(mode="after")
     def validate_managed_qwen_topology(self) -> RuntimeSettings:
+        planner = self.requirement_planner
+        if planner is not None and planner.gemini_fallback.enabled and not self.policy.allow_cloud:
+            raise ValueError("Gemini planner fallback requires policy.allow_cloud")
+        if (
+            planner is not None
+            and planner.gemini_fallback.enabled
+            and (self.editor.gemini is None or not self.editor.gemini.enabled)
+        ):
+            raise ValueError("Gemini planner fallback requires the shared Gemini credential")
         vision = self.vision
         if vision.deployment_mode != "managed_local":
             return self
+        if planner is not None:
+            assert vision.shutdown_timeout_seconds is not None
+            if planner.cleanup_timeout_seconds <= vision.shutdown_timeout_seconds * 2:
+                raise ValueError(
+                    "planner cleanup timeout must exceed both managed Qwen stop phases"
+                )
         devices = vision.server_gpu_devices or (
             (vision.server_device,) if vision.server_device is not None else ()
         )
@@ -825,10 +1359,12 @@ class RuntimeSettings(FrozenConfigModel):
         if last_port > 65_535:
             raise ValueError("Qwen replica port range exceeds the loopback port limit")
         occupied_ports: set[int] = set()
-        for deployment_mode, base_url in (
-            (self.segmentation.deployment_mode, self.segmentation.base_url),
-            (self.editor.local.deployment_mode, self.editor.local.base_url),
-        ):
+        service_locations = [(self.segmentation.deployment_mode, self.segmentation.base_url)]
+        if self.editor.local is not None:
+            service_locations.append(
+                (self.editor.local.deployment_mode, self.editor.local.base_url)
+            )
+        for deployment_mode, base_url in service_locations:
             other = urlsplit(base_url)
             if (
                 deployment_mode == "managed_local"
@@ -884,22 +1420,36 @@ def resolve_runtime_settings(
 
     credentials = {
         "huggingface": _resolve_direct_secret(project_paths, settings.model_setup.hf_token_file),
-        "gemini": _resolve_direct_secret(project_paths, settings.editor.gemini.api_key_file),
     }
+    if settings.editor.gemini is not None:
+        credentials["gemini"] = _resolve_direct_secret(
+            project_paths,
+            settings.editor.gemini.api_key_file,
+        )
     components = {
         "knowledge": project_paths.resolve(
             settings.retrieval.knowledge_path,
             approved_directories={"data"},
         )
     }
+    if settings.requirement_planner is not None:
+        components["gemini_call_ledger"] = project_paths.resolve(
+            settings.requirement_planner.gemini_call_ledger_path,
+            approved_directories={".tmp", "runs"},
+        )
     optional_model_paths = {
         "vision_artifact_manifest": settings.vision.artifact_manifest_path,
         "vision_gguf": settings.vision.gguf_model_path,
         "vision_mmproj": settings.vision.mmproj_path,
         "segmentation_snapshot": settings.segmentation.model_snapshot_path,
         "embedding_model": settings.retrieval.embedding_model_path,
-        "editor_snapshot": settings.editor.local.model_snapshot_path,
     }
+    if settings.editor.local is not None:
+        optional_model_paths.update(
+            editor_snapshot=settings.editor.local.model_snapshot_path,
+            editor_transformer_gguf=settings.editor.local.transformer_gguf_path,
+            editor_text_encoder_gguf=settings.editor.local.text_encoder_gguf_path,
+        )
     for name, configured in optional_model_paths.items():
         if configured is not None:
             components[name] = project_paths.resolve(
@@ -921,10 +1471,34 @@ def resolve_runtime_settings(
             settings.segmentation.artifact_manifest_path,
             approved_directories={"configs"},
         )
-    if settings.editor.local.artifact_manifest_path is not None:
+    if (
+        settings.editor.local is not None
+        and settings.editor.local.artifact_manifest_path is not None
+    ):
         components["editor_artifact_manifest"] = project_paths.resolve(
             settings.editor.local.artifact_manifest_path,
             approved_directories={"configs"},
+        )
+    if settings.editor.local is not None:
+        for name, configured in (
+            (
+                "editor_transformer_artifact_manifest",
+                settings.editor.local.transformer_artifact_manifest_path,
+            ),
+            (
+                "editor_text_encoder_artifact_manifest",
+                settings.editor.local.text_encoder_artifact_manifest_path,
+            ),
+        ):
+            if configured is not None:
+                components[name] = project_paths.resolve(
+                    configured,
+                    approved_directories={"configs"},
+                )
+    if settings.editor.openai_images is not None:
+        components["openai_images_capability_evidence"] = project_paths.resolve(
+            settings.editor.openai_images.capability_evidence_path,
+            approved_directories={"configs", "runs"},
         )
     if settings.vision.service_api_key_file is not None:
         credentials["qwen_service"] = _resolve_direct_secret(
@@ -936,10 +1510,21 @@ def resolve_runtime_settings(
             project_paths,
             settings.segmentation.service_api_key_file,
         )
-    if settings.editor.local.service_api_key_file is not None:
+    if settings.editor.local is not None and settings.editor.local.service_api_key_file is not None:
         credentials["editor_service"] = _resolve_direct_secret(
             project_paths,
             settings.editor.local.service_api_key_file,
+        )
+    if settings.editor.openai_images is not None:
+        credentials["openai_images_service"] = _resolve_direct_secret(
+            project_paths,
+            settings.editor.openai_images.service_api_key_file,
+        )
+    if settings.retrieval.backend == "openai_embeddings":
+        assert settings.retrieval.service_api_key_file is not None
+        credentials["embedding_service"] = _resolve_direct_secret(
+            project_paths,
+            settings.retrieval.service_api_key_file,
         )
     return ResolvedRuntimeSettings(
         settings=settings,

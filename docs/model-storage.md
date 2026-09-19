@@ -42,6 +42,10 @@ Qwen GGUF requires its correct multimodal projector and relevant metadata. The s
 
 The approved first local editor is the exact 18-file SDXL Inpainting 0.1 FP16 Diffusers closure under `models/editors/sdxl-inpaint-<revision>/`. It excludes duplicate FP32 weights and example images. The manifest pins every file, a 40-character repository revision and the roughly 6.94 GB selected total. Normal inference is offline-only after verification.
 
+Sprint 5 also defines one exact FLUX.2 Klein private-evaluation bundle: the pinned Black Forest Labs component allowlist, an Unsloth Q4_K_M transformer GGUF and an Unsloth Qwen3-4B Q5_K_M text-encoder GGUF. Each of the three destinations is independently configurable below the project root and independently pinned by manifest identity, file size and SHA-256. Bootstrap downloads only those allowlists; it never clones either complete multi-quantization repository. This bundle does not become production-ready merely because it verifies or loads.
+
+The implemented Qwen, SAM, SDXL and FLUX bootstraps all follow the local-first rule. They relocate only manifest destinations, never artifact identity. Exact local files are adopted and marked atomically; missing files may download only under the explicit network/download/credential/license gates; non-empty invalid destinations fail closed. Normal runtimes remain offline-only.
+
 A Gemini-hosted model is accessed by configured remote model ID and has no local checkpoint download. Do not invent a local Gemini model folder or confuse it with the local editor requirement.
 
 ## Caches and implementation safeguards

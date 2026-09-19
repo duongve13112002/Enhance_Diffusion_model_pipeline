@@ -25,6 +25,12 @@ After candidate retrieval, apply deterministic provenance, rights and applicabil
 
 A generic landscape or play activity may need no external reference. A claim that a specific insignia or exact design is correct requires the appropriate approved source; the VLM's remembered knowledge is not a substitute.
 
+## External embedding transport
+
+The implemented transport can call an independently deployed OpenAI-compatible `/v1/embeddings` endpoint through synchronous or asynchronous clients. The profile declares the exact protocol/SDK revision, HTTPS base URL, opaque project-local credential path, model, optional dimensions, float encoding, batch and active-request limits, provider-transport timeout, input/response bounds and zero retries. The credential is loaded once only when the selected runtime transport is constructed; ambient OpenAI SDK configuration is rejected. External mode cannot claim a local embedding model path or device. The response must match the configured model, contain every input index exactly once and return consistent finite vectors of the configured or observed dimension.
+
+At least two active requests are required by project policy. Capacity is fail-fast before preflight: a caller above the configured active limit receives `embedding_overloaded` rather than joining an unbounded pending queue or scanning its input. Hostile `Sequence` objects are materialized through at most `max_batch_size + 1` items. Async input/response validation uses lifecycle-owned one-shot workers, while `request_timeout_seconds` bounds provider transport rather than bounded local validation. A timed-out or caller-cancelled transport remains counted until it actually exits, and close waits for it; synchronous transports rely on the SDK/provider honoring the forwarded timeout. Provider, response-access and credential errors are translated without preserving private payloads in normal exception tracebacks. These are CPU contract results with injected SDK seams; no external embedding server has been called and no production embedding model, corpus index or ranking threshold has been selected. Transport readiness therefore does not mean semantic retrieval is production-qualified.
+
 ## Selection and budgeting
 
 Explicit user-selected references bypass candidate search but still require applicability, provenance, permission and payload checks. References must be assigned to edits/requirements, not sent as an anonymous bundle. An activity illustration must not replace faces, clothing, background or participant count unless explicitly requested.

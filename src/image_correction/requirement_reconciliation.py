@@ -1,0 +1,274 @@
+"""Deterministic binding of Qwen observations to a trusted requirement ledger."""
+
+from __future__ import annotations
+
+from collections import Counter
+from enum import StrEnum
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from image_correction.audit_plan import (
+    AuditPlan,
+    NormalizedBox,
+    ObservationType,
+    Recommendation,
+    RequirementKind,
+    RequirementStatus,
+)
+from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+
+
+class ReconciliationModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class ObservationBinding(ReconciliationModel):
+    """Image evidence for exactly one pre-existing requirement ID."""
+
+    requirement_id: RegistryId
+    status: RequirementStatus
+    observation_type: ObservationType
+    evidence: Annotated[str, Field(min_length=1, max_length=2_048)]
+    boxes_xyxy_norm: Annotated[tuple[NormalizedBox, ...], Field(default=(), max_length=64)]
+
+    @field_validator("evidence")
+    @classmethod
+    def evidence_is_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("observation evidence must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def general_status_semantics_are_valid(self) -> Self:
+        if (self.status is RequirementStatus.NOT_APPLICABLE) != (
+            self.observation_type is ObservationType.NOT_APPLICABLE
+        ):
+            raise ValueError("not_applicable status and observation must be paired")
+        if (
+            self.observation_type
+            in {
+                ObservationType.OCCLUDED,
+                ObservationType.OUT_OF_FRAME,
+                ObservationType.TOO_SMALL,
+            }
+            and self.status is not RequirementStatus.UNVERIFIABLE
+        ):
+            raise ValueError("unclear image evidence must remain unverifiable")
+        return self
+
+
+class QwenObservationReport(ReconciliationModel):
+    """Qwen output that cannot redefine requirement meaning or provenance."""
+
+    contract_version: Literal["1"] = "1"
+    stage: Literal["requirement_observation"] = "requirement_observation"
+    ledger_sha256: Sha256Digest
+    observations: Annotated[tuple[ObservationBinding, ...], Field(max_length=512)]
+    recommendation: Recommendation
+    edit_requirement_ids: Annotated[tuple[RegistryId, ...], Field(default=(), max_length=512)]
+    coverage_notes: Annotated[str, Field(min_length=1, max_length=4_096)]
+
+    @field_validator("coverage_notes")
+    @classmethod
+    def coverage_notes_are_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("coverage notes must not be blank")
+        return value
+
+    @field_validator("edit_requirement_ids")
+    @classmethod
+    def edit_bindings_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("edit requirement bindings must be unique")
+        return value
+
+
+class ReconciliationOutcome(StrEnum):
+    NO_OP = "no_op"
+    EDIT = "edit"
+    NEEDS_REVIEW = "needs_review"
+
+
+class ObservationReconciliation(ReconciliationModel):
+    outcome: ReconciliationOutcome
+    reason_codes: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=128)]
+    covered_requirement_ids: Annotated[tuple[RegistryId, ...], Field(max_length=512)]
+    edit_authorized: bool
+    report: QwenObservationReport | None = None
+
+    @field_validator("reason_codes", "covered_requirement_ids")
+    @classmethod
+    def collections_are_unique(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("reconciliation identifiers must be unique")
+        return value
+
+    @model_validator(mode="after")
+    def authorization_requires_complete_edit_outcome(self) -> Self:
+        if self.edit_authorized != (self.outcome is ReconciliationOutcome.EDIT):
+            raise ValueError("only a complete edit reconciliation may authorize editing")
+        return self
+
+
+def reconcile_qwen_observations(
+    ledger: RequirementLedger,
+    payload: object,
+) -> ObservationReconciliation:
+    """Fail to review on schema, identity, coverage, conflict, or invention problems."""
+
+    if ledger.status is not LedgerStatus.COMPLETE:
+        return _review(("trusted_ledger_incomplete",))
+    try:
+        report = QwenObservationReport.model_validate(payload)
+    except ValidationError:
+        return _review(("observation_schema_invalid",))
+    if report.ledger_sha256 != ledger.sha256:
+        return _review(("observation_ledger_mismatch",), report=report)
+
+    expected = tuple(item.id for item in ledger.requirements)
+    expected_set = set(expected)
+    observed = tuple(item.requirement_id for item in report.observations)
+    counts = Counter(observed)
+    reasons: list[str] = []
+    if any(count > 1 for count in counts.values()):
+        reasons.append("observation_requirement_duplicate")
+    if expected_set - counts.keys():
+        reasons.append("observation_requirement_missing")
+    if counts.keys() - expected_set:
+        reasons.append("observation_requirement_invented")
+    if not set(report.edit_requirement_ids).issubset(expected_set):
+        reasons.append("edit_requirement_invented")
+    if reasons:
+        covered = tuple(identifier for identifier in expected if counts[identifier] == 1)
+        return _review(tuple(reasons), covered=covered, report=report)
+
+    requirement_by_id = {item.id: item for item in ledger.requirements}
+    binding_by_id = {item.requirement_id: item for item in report.observations}
+    for requirement_id in expected:
+        requirement = requirement_by_id[requirement_id]
+        binding = binding_by_id[requirement_id]
+        if not _kind_status_semantics_are_valid(requirement.kind, binding):
+            reasons.append("observation_semantic_conflict")
+        if binding.status in {
+            RequirementStatus.UNVERIFIABLE,
+            RequirementStatus.NOT_APPLICABLE,
+        }:
+            reasons.append("observation_unresolved")
+        if binding.status is RequirementStatus.SATISFIED and any(
+            binding_by_id[dependency].status is not RequirementStatus.SATISFIED
+            for dependency in requirement.depends_on
+        ):
+            reasons.append("observation_dependency_conflict")
+    if reasons:
+        return _review(tuple(dict.fromkeys(reasons)), covered=expected, report=report)
+
+    violated = {
+        item.requirement_id
+        for item in report.observations
+        if item.status is RequirementStatus.VIOLATED
+    }
+    edit_ids = set(report.edit_requirement_ids)
+    if violated:
+        if report.recommendation is not Recommendation.EDIT:
+            return _review(
+                ("observation_recommendation_conflict",), covered=expected, report=report
+            )
+        if edit_ids != violated:
+            return _review(
+                ("observation_edit_coverage_incomplete",), covered=expected, report=report
+            )
+        return ObservationReconciliation(
+            outcome=ReconciliationOutcome.EDIT,
+            reason_codes=("all_mandatory_observations_bound",),
+            covered_requirement_ids=expected,
+            edit_authorized=True,
+            report=report,
+        )
+    if report.recommendation is not Recommendation.UNCHANGED or edit_ids:
+        return _review(("observation_recommendation_conflict",), covered=expected, report=report)
+    return ObservationReconciliation(
+        outcome=ReconciliationOutcome.NO_OP,
+        reason_codes=("all_mandatory_requirements_satisfied",),
+        covered_requirement_ids=expected,
+        edit_authorized=False,
+        report=report,
+    )
+
+
+def reconcile_audit_plan(
+    ledger: RequirementLedger,
+    plan: AuditPlan,
+) -> ObservationReconciliation:
+    """Project an AuditPlan into the restricted observation contract and reconcile it."""
+
+    ledger_by_id = {item.id: item for item in ledger.requirements}
+    plan_ids = [item.id for item in plan.requirements]
+    if set(plan_ids) == set(ledger_by_id):
+        for item in plan.requirements:
+            trusted = ledger_by_id[item.id]
+            if (
+                item.kind is not trusted.kind
+                or item.text != trusted.text
+                or item.source.kind.value != "user_prompt"
+                or item.source.ref != "original_prompt"
+                or item.source.span != trusted.source.excerpt
+            ):
+                return _review(("audit_requirement_semantics_changed",))
+    edit_requirement_ids = tuple(
+        dict.fromkeys(identifier for edit in plan.edits for identifier in edit.requirement_ids)
+    )
+    payload = {
+        "contract_version": "1",
+        "stage": "requirement_observation",
+        "ledger_sha256": ledger.sha256,
+        "observations": [
+            {
+                "requirement_id": item.id,
+                "status": item.status.value,
+                "observation_type": item.observation_type.value,
+                "evidence": item.evidence,
+                "boxes_xyxy_norm": [],
+            }
+            for item in plan.requirements
+        ],
+        "recommendation": plan.recommendation.value,
+        "edit_requirement_ids": edit_requirement_ids,
+        "coverage_notes": plan.coverage_notes,
+    }
+    return reconcile_qwen_observations(ledger, payload)
+
+
+def _kind_status_semantics_are_valid(
+    kind: RequirementKind,
+    binding: ObservationBinding,
+) -> bool:
+    if kind is RequirementKind.NEGATIVE:
+        if binding.status is RequirementStatus.SATISFIED:
+            return binding.observation_type is ObservationType.NOT_OBSERVED
+        if binding.status is RequirementStatus.VIOLATED:
+            return binding.observation_type in {
+                ObservationType.VISIBLE,
+                ObservationType.INFERRED_RELATION,
+            }
+        return True
+    return not (
+        binding.status is RequirementStatus.SATISFIED
+        and binding.observation_type is ObservationType.NOT_OBSERVED
+    )
+
+
+def _review(
+    reasons: tuple[str, ...],
+    *,
+    covered: tuple[str, ...] = (),
+    report: QwenObservationReport | None = None,
+) -> ObservationReconciliation:
+    return ObservationReconciliation(
+        outcome=ReconciliationOutcome.NEEDS_REVIEW,
+        reason_codes=tuple(dict.fromkeys(reasons)),
+        covered_requirement_ids=covered,
+        edit_authorized=False,
+        report=report,
+    )

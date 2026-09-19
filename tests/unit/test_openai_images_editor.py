@@ -1,0 +1,1439 @@
+"""No-network contract tests for the OpenAI-compatible Images Edit adapter."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import threading
+import time
+import traceback
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from types import SimpleNamespace
+from typing import Any
+
+import openai
+import pytest
+from PIL import Image
+from pydantic import ValidationError
+
+from image_correction import openai_images_editor as images_module
+from image_correction.contracts import ImageSize
+from image_correction.edit_compiler import compile_edit_instruction
+from image_correction.editor_contracts import (
+    CancellationSupport,
+    CanvasMode,
+    CanvasRequest,
+    CapabilityEvidenceBinding,
+    ConcurrencyEvidence,
+    ConcurrencyMode,
+    EditBinding,
+    EditorCapabilities,
+    EditorReferenceBinding,
+    EditorRequest,
+    EditorResultStatus,
+    IdempotencySupport,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskExecutionEvidence,
+    MaskTransport,
+    NativeMaskBinding,
+    PreservationBinding,
+    PreservationMode,
+    ReferenceSupport,
+    RegionBinding,
+    RegionSupportKind,
+    RequirementBinding,
+    RequirementDisposition,
+)
+from image_correction.openai_images_editor import (
+    AsyncOpenAIImagesEditorAdapter,
+    OpenAIImagesEditCapabilityEvidence,
+    OpenAIImagesEditConfig,
+    OpenAIImagesEditorAdapter,
+    OpenAIImagesLifecycleError,
+)
+from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
+from image_correction.references import ReferenceRole
+
+SECRET = "unit-test-secret-never-expose"
+REPORT_SHA256 = "e" * 64
+
+
+def encoded_image(
+    image_format: str = "PNG",
+    *,
+    color: str = "black",
+    size: tuple[int, int] = (4, 3),
+) -> bytes:
+    image = Image.new("RGB", size, color)
+    with io.BytesIO() as output:
+        image.save(output, format=image_format)
+        return output.getvalue()
+
+
+def image_payload(
+    image_id: str,
+    role: ImageRole,
+    *,
+    color: str,
+    image_format: str = "PNG",
+    size: tuple[int, int] = (4, 3),
+) -> ImagePayload:
+    data = encoded_image(image_format, color=color, size=size)
+    media_type = {
+        "PNG": ImageMediaType.PNG,
+        "JPEG": ImageMediaType.JPEG,
+        "WEBP": ImageMediaType.WEBP,
+    }[image_format]
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=media_type,
+            size=ImageSize(width=size[0], height=size[1]),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
+    values: dict[str, Any] = {
+        "evidence_revision": "openai_images_edit_probe_v1",
+        "report_sha256": REPORT_SHA256,
+        "protocol": "openai_images_edit",
+        "protocol_revision": "openai-3.13.0",
+        "endpoint_route": "/images/edits",
+        "base_url": "https://images.internal.example:8443/v1",
+        "model": "reviewed-image-edit-model",
+        "provider_id": "openai-compatible",
+        "capability_id": "openai-images-native-mask-v1",
+        "backend_id": "reviewed-images-backend",
+        "model_revision": "reviewed-model-revision",
+        "runtime_revision": "reviewed-runtime-revision",
+        "mask_transport": MaskTransport.NATIVE_MASK,
+        "reference_support": ReferenceSupport.SINGLE,
+        "max_reference_images": 1,
+        "canvas_modes": frozenset({CanvasMode.SOURCE_SIZE}),
+        "fixed_output_size": None,
+        "cancellation": CancellationSupport.NONE,
+        "idempotency": IdempotencySupport.NONE,
+        "concurrency_mode": ConcurrencyMode.REQUEST_OVERLAP,
+        "output_format": "png",
+        "source_edit_tested": True,
+        "base64_output_tested": True,
+        "model_identity_verified": True,
+        "mask_empty_full_partial_tested": True,
+        "mask_source_canvas_tested": True,
+        "observed_reference_images": 1,
+        "observed_concurrent_requests": 2,
+    }
+    values.update(overrides)
+    return OpenAIImagesEditCapabilityEvidence.model_validate(values)
+
+
+def config(**overrides: Any) -> OpenAIImagesEditConfig:
+    selected_evidence = overrides.pop("capability_evidence", evidence())
+    values: dict[str, Any] = {
+        "protocol": "openai_images_edit",
+        "protocol_revision": "openai-3.13.0",
+        "endpoint_route": "/images/edits",
+        "base_url": "https://images.internal.example:8443/v1",
+        "model": "reviewed-image-edit-model",
+        "provider_id": "openai-compatible",
+        "output_format": "png",
+        "fixed_output_size": None,
+        "max_reference_images": 1,
+        "max_concurrent_requests": 2,
+        "request_timeout_seconds": 0.5,
+        "max_input_image_bytes": 1_024,
+        "max_total_input_bytes": 3_072,
+        "max_input_pixels": 100,
+        "max_response_bytes": 4_096,
+        "max_candidate_bytes": 1_024,
+        "max_output_pixels": 100,
+        "max_prompt_characters": 16_384,
+        "transport_retries": 0,
+        "backend_extension_policy": "forbid",
+        "capability_evidence": selected_evidence,
+    }
+    values.update(overrides)
+    return OpenAIImagesEditConfig.model_validate(values)
+
+
+def capabilities(**overrides: Any) -> EditorCapabilities:
+    binding = CapabilityEvidenceBinding(
+        evidence_id="openai-images-evidence",
+        report_sha256=REPORT_SHA256,
+        backend_id="reviewed-images-backend",
+        model_revision="reviewed-model-revision",
+        runtime_revision="reviewed-runtime-revision",
+    )
+    values: dict[str, Any] = {
+        "capability_id": "openai-images-native-mask-v1",
+        "backend_id": "reviewed-images-backend",
+        "provider_id": "openai-compatible",
+        "model_id": "reviewed-image-edit-model",
+        "model_revision": "reviewed-model-revision",
+        "runtime_revision": "reviewed-runtime-revision",
+        "mask_transport": MaskTransport.NATIVE_MASK,
+        "reference_support": ReferenceSupport.SINGLE,
+        "max_reference_images": 1,
+        "canvas_modes": frozenset({CanvasMode.SOURCE_SIZE}),
+        "cancellation": CancellationSupport.NONE,
+        "idempotency": IdempotencySupport.NONE,
+        "concurrency_mode": ConcurrencyMode.REQUEST_OVERLAP,
+        "max_concurrent_requests": 2,
+        "raw_candidate_output": True,
+        "mask_execution_evidence": MaskExecutionEvidence(
+            binding=binding,
+            convention="white pixels identify editable source pixels",
+            empty_full_partial_tested=True,
+            source_canvas_tested=True,
+        ),
+        "concurrency_evidence": ConcurrencyEvidence(
+            binding=binding,
+            mode=ConcurrencyMode.REQUEST_OVERLAP,
+            observed_concurrent_requests=2,
+        ),
+    }
+    values.update(overrides)
+    return EditorCapabilities.model_validate(values)
+
+
+def edit_request(**overrides: Any) -> EditorRequest:
+    source = image_payload("source-image", ImageRole.SOURCE, color="black")
+    reference = EditorReferenceBinding(
+        reference_id="reference-1",
+        image=image_payload("reference-image", ImageRole.REFERENCE, color="blue"),
+        role=ReferenceRole.COMPONENT_EVIDENCE,
+        role_description="Use only the reviewed emblem geometry.",
+        requirement_ids=("requirement-1",),
+        edit_ids=("edit-1",),
+        region_ids=("region-1",),
+        allowed_transfers=("emblem geometry",),
+        do_not_transfer=("face", "background", "camera angle"),
+    )
+    native_mask = NativeMaskBinding(
+        image=image_payload("mask-image", ImageRole.NATIVE_MASK, color="white"),
+        region_ids=("region-1",),
+        edit_ids=("edit-1",),
+    )
+    values: dict[str, Any] = {
+        "request_id": "request-1",
+        "plan_id": "plan-1",
+        "plan_sha256": "a" * 64,
+        "source": source,
+        "requirements": (
+            RequirementBinding(
+                requirement_id="requirement-1",
+                text="The cap has the reviewed emblem.",
+                disposition=RequirementDisposition.REPAIR,
+                mandatory=True,
+            ),
+            RequirementBinding(
+                requirement_id="requirement-2",
+                text="Identity remains recognizable.",
+                disposition=RequirementDisposition.PROTECT,
+                mandatory=True,
+            ),
+        ),
+        "preservation": (
+            PreservationBinding(
+                preservation_id="preserve-1",
+                text="Preserve the face and background.",
+                mandatory=True,
+            ),
+        ),
+        "regions": (
+            RegionBinding(
+                region_id="region-1",
+                support_kind=RegionSupportKind.VISIBLE,
+                requirement_ids=("requirement-1",),
+                edit_ids=("edit-1",),
+                source_sha256=source.descriptor.sha256,
+                description="Only the visible cap emblem area.",
+            ),
+        ),
+        "edits": (
+            EditBinding(
+                edit_id="edit-1",
+                requirement_ids=("requirement-1",),
+                region_ids=("region-1",),
+                reference_ids=("reference-1",),
+                preservation_ids=("preserve-1",),
+                change_instruction="Regenerate only the emblem.",
+            ),
+        ),
+        "references": (reference,),
+        "selected_mask_transport": MaskTransport.NATIVE_MASK,
+        "native_mask": native_mask,
+        "preservation_mode": PreservationMode.SEMANTIC,
+        "canvas": CanvasRequest(mode=CanvasMode.SOURCE_SIZE),
+        "capabilities": capabilities(),
+    }
+    values.update(overrides)
+    return EditorRequest.model_validate(values)
+
+
+def request_without_mask_or_references(
+    active_capabilities: EditorCapabilities,
+    canvas: CanvasRequest,
+) -> EditorRequest:
+    payload = edit_request().model_dump(mode="python")
+    payload["request_id"] = "request-without-mask"
+    payload["references"] = ()
+    payload["edits"][0]["reference_ids"] = ()
+    payload["selected_mask_transport"] = MaskTransport.NONE
+    payload["native_mask"] = None
+    payload["canvas"] = canvas
+    payload["capabilities"] = active_capabilities
+    return EditorRequest.model_validate(payload)
+
+
+def provider_response(
+    *,
+    items: tuple[dict[str, object], ...] | None = None,
+    candidate: bytes | None = None,
+    **extra: object,
+) -> dict[str, object]:
+    output = candidate or encoded_image("PNG", color="red")
+    return {
+        "data": list(
+            items
+            if items is not None
+            else ({"b64_json": base64.b64encode(output).decode("ascii"), "url": None},)
+        ),
+        **extra,
+    }
+
+
+class FakeTransport:
+    def __init__(
+        self,
+        result: object | None = None,
+        *,
+        failure: Exception | None = None,
+        delay: float = 0.0,
+    ) -> None:
+        self.result = result or provider_response()
+        self.failure = failure
+        self.delay = delay
+        self.calls: list[dict[str, object]] = []
+        self.active = 0
+        self.peak_active = 0
+        self.closed = 0
+
+    async def edit_image(self, **kwargs: Any) -> object:
+        self.calls.append(kwargs)
+        self.active += 1
+        self.peak_active = max(self.peak_active, self.active)
+        try:
+            if self.delay:
+                await asyncio.sleep(self.delay)
+            if self.failure is not None:
+                raise self.failure
+            return self.result
+        finally:
+            self.active -= 1
+
+    async def close(self) -> None:
+        self.closed += 1
+
+
+class FakeSyncTransport:
+    def __init__(self, *, delay: float = 0.0, failure: Exception | None = None) -> None:
+        self.delay = delay
+        self.failure = failure
+        self.calls: list[dict[str, object]] = []
+        self.active = 0
+        self.peak_active = 0
+        self.closed = 0
+        self.lock = threading.Lock()
+
+    def edit_image(self, **kwargs: Any) -> object:
+        with self.lock:
+            self.calls.append(kwargs)
+            self.active += 1
+            self.peak_active = max(self.peak_active, self.active)
+        try:
+            if self.delay:
+                time.sleep(self.delay)
+            if self.failure is not None:
+                raise self.failure
+            return provider_response()
+        finally:
+            with self.lock:
+                self.active -= 1
+
+    def close(self) -> None:
+        self.closed += 1
+
+
+def adapter(
+    transport: FakeTransport,
+    *,
+    settings: OpenAIImagesEditConfig | None = None,
+) -> AsyncOpenAIImagesEditorAdapter:
+    return AsyncOpenAIImagesEditorAdapter(
+        settings or config(),
+        lambda: SECRET,
+        transport=transport,
+    )
+
+
+def test_configuration_and_evidence_are_explicit_strict_and_identity_bound() -> None:
+    with pytest.raises(ValidationError):
+        OpenAIImagesEditConfig.model_validate({})
+    with pytest.raises(ValidationError):
+        config(base_url="http://remote.example:8080/v1")
+    with pytest.raises(ValidationError):
+        config(transport_retries=1)
+    with pytest.raises(ValidationError):
+        config(backend_extension_policy="allow")
+    with pytest.raises(ValidationError):
+        config(max_concurrent_requests=1)
+    with pytest.raises(ValidationError):
+        config(max_concurrent_requests=3)
+    with pytest.raises(ValidationError):
+        config(capability_evidence=evidence(model="other-model"))
+    with pytest.raises(ValidationError):
+        evidence(model_identity_verified=False)
+    with pytest.raises(ValidationError):
+        evidence(mask_empty_full_partial_tested=False)
+    with pytest.raises(ValidationError):
+        evidence(observed_reference_images=0)
+
+    overridden_evidence = evidence(observed_concurrent_requests=3)
+    overridden = config(
+        capability_evidence=overridden_evidence,
+        max_concurrent_requests=3,
+        request_timeout_seconds=1.25,
+        max_input_image_bytes=2_048,
+        max_total_input_bytes=6_144,
+        max_response_bytes=8_192,
+        max_candidate_bytes=2_048,
+    )
+    assert overridden.max_concurrent_requests == 3
+    assert overridden.request_timeout_seconds == 1.25
+
+    for invalid in (
+        {"model": ""},
+        {"max_reference_images": -1},
+        {"max_input_image_bytes": 0},
+        {"max_total_input_bytes": 1},
+        {"request_timeout_seconds": float("inf")},
+    ):
+        with pytest.raises(ValidationError):
+            config(**invalid)
+    with pytest.raises(ValidationError):
+        evidence(mask_transport=MaskTransport.VISUAL_HINT)
+    with pytest.raises(ValidationError):
+        evidence(source_edit_tested=False)
+    with pytest.raises(ValidationError):
+        evidence(observed_concurrent_requests=1)
+    with pytest.raises(ValidationError):
+        evidence(max_reference_images=2, observed_reference_images=1)
+    with pytest.raises(ValidationError):
+        evidence(concurrency_mode=ConcurrencyMode.MICRO_BATCH)
+    with pytest.raises(ValidationError):
+        evidence(cancellation=CancellationSupport.CONFIRMED)
+    with pytest.raises(ValidationError):
+        evidence(idempotency=IdempotencySupport.PROVIDER_KEY)
+    with pytest.raises(ValidationError):
+        config(model="org/model", capability_evidence=evidence(model="org/model"))
+    with pytest.raises(ValidationError):
+        config(max_input_image_bytes=67_108_865)
+    with pytest.raises(ValidationError):
+        config(max_candidate_bytes=67_108_865)
+    with pytest.raises(ValidationError):
+        config(capability_evidence=evidence(canvas_modes=frozenset({CanvasMode.FIXED_SIZE})))
+    with pytest.raises(ValidationError):
+        config(
+            fixed_output_size=ImageSize(width=4, height=3),
+            max_output_pixels=11,
+        )
+    fixed_evidence = evidence(
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
+        fixed_output_size=ImageSize(width=4, height=3),
+        mask_empty_full_partial_tested=False,
+        mask_source_canvas_tested=False,
+        observed_reference_images=0,
+    )
+    with pytest.raises(ValidationError, match="another endpoint profile"):
+        config(
+            capability_evidence=fixed_evidence,
+            fixed_output_size=ImageSize(width=5, height=3),
+            max_reference_images=0,
+        )
+
+
+def test_constructor_rejects_non_contract_inputs() -> None:
+    with pytest.raises(TypeError):
+        AsyncOpenAIImagesEditorAdapter(object(), lambda: SECRET)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        AsyncOpenAIImagesEditorAdapter(config(), None)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_valid_native_mask_reference_request_uses_ordered_memory_tuples() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    instance = adapter(transport)
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+
+    assert result.status is EditorResultStatus.COMPLETED
+    assert result.candidate is not None
+    assert result.candidate.descriptor.media_type is ImageMediaType.PNG
+    assert result.candidate.descriptor.size == request.source.descriptor.size
+    assert result.provenance is not None
+    assert result.provenance.client_postprocessing == "none"
+    call = transport.calls[0]
+    assert call["model"] == "reviewed-image-edit-model"
+    assert call["output_format"] == "png"
+    assert call["size"] == "4x3"
+    assert call["timeout_seconds"] == 0.5
+    images = call["images"]
+    assert isinstance(images, tuple) and len(images) == 2
+    assert images[0] == ("000-source.png", request.source.data, "image/png")
+    assert images[1][0] == "001-reference.png"
+    assert call["mask"] == ("000-native-mask.png", request.native_mask.image.data, "image/png")
+
+
+@pytest.mark.asyncio
+async def test_evidence_bound_instruction_only_fixed_canvas_profile() -> None:
+    selected_evidence = evidence(
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
+        fixed_output_size=ImageSize(width=4, height=3),
+        output_format="jpeg",
+        mask_empty_full_partial_tested=False,
+        mask_source_canvas_tested=False,
+        observed_reference_images=0,
+    )
+    active_capabilities = capabilities(
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
+        mask_execution_evidence=None,
+    )
+    settings = config(
+        capability_evidence=selected_evidence,
+        output_format="jpeg",
+        fixed_output_size=ImageSize(width=4, height=3),
+        max_reference_images=0,
+    )
+    request = request_without_mask_or_references(
+        active_capabilities,
+        CanvasRequest(mode=CanvasMode.FIXED_SIZE),
+    )
+    transport = FakeTransport(provider_response(candidate=encoded_image("JPEG", color="red")))
+    result = await adapter(transport, settings=settings).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+
+    assert result.status is EditorResultStatus.COMPLETED
+    assert result.candidate is not None
+    assert result.candidate.descriptor.media_type is ImageMediaType.JPEG
+    assert transport.calls[0]["mask"] is None
+    assert len(transport.calls[0]["images"]) == 1
+    assert transport.calls[0]["size"] == "4x3"
+
+
+@pytest.mark.asyncio
+async def test_evidence_bound_explicit_canvas_profile() -> None:
+    selected_evidence = evidence(
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.EXPLICIT_SIZE}),
+        mask_empty_full_partial_tested=False,
+        mask_source_canvas_tested=False,
+        observed_reference_images=0,
+    )
+    active_capabilities = capabilities(
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        canvas_modes=frozenset({CanvasMode.EXPLICIT_SIZE}),
+        mask_execution_evidence=None,
+    )
+    settings = config(
+        capability_evidence=selected_evidence,
+        max_reference_images=0,
+    )
+    request = request_without_mask_or_references(
+        active_capabilities,
+        CanvasRequest(
+            mode=CanvasMode.EXPLICIT_SIZE,
+            size=ImageSize(width=4, height=3),
+        ),
+    )
+    result = await adapter(FakeTransport(), settings=settings).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.status is EditorResultStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("items", "reason"),
+    [
+        ((), "openai_images_candidate_count_invalid"),
+        (
+            (
+                {"b64_json": base64.b64encode(encoded_image()).decode("ascii"), "url": None},
+                {"b64_json": base64.b64encode(encoded_image()).decode("ascii"), "url": None},
+            ),
+            "openai_images_candidate_count_invalid",
+        ),
+        (
+            ({"b64_json": None, "url": "https://result.invalid/image.png"},),
+            "openai_images_url_output_forbidden",
+        ),
+        (({"b64_json": "not-base64!", "url": None},), "openai_images_base64_output_invalid"),
+        (({"b64_json": None, "url": None},), "openai_images_base64_output_required"),
+    ],
+)
+async def test_missing_multiple_url_only_and_malformed_base64_fail(
+    items: tuple[dict[str, object], ...],
+    reason: str,
+) -> None:
+    request = edit_request()
+    result = await adapter(FakeTransport(provider_response(items=items))).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == (reason,)
+    assert result.candidate is None
+
+
+@pytest.mark.asyncio
+async def test_non_mapping_typed_response_and_unmeasurable_response_paths() -> None:
+    request = edit_request()
+    candidate = encoded_image("PNG", color="red")
+
+    class TypedResponse:
+        def __init__(self) -> None:
+            self.data = [
+                SimpleNamespace(
+                    b64_json=base64.b64encode(candidate).decode("ascii"),
+                    url=None,
+                )
+            ]
+
+        def model_dump_json(self) -> str:
+            return '{"data":[{"b64_json":"bounded","url":null}]}'
+
+    completed = await adapter(FakeTransport(TypedResponse())).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert completed.status is EditorResultStatus.COMPLETED
+
+    malformed = SimpleNamespace(data=[SimpleNamespace(b64_json={object()}, url=None)])
+    rejected = await adapter(FakeTransport(malformed)).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert rejected.reason_codes == ("openai_images_response_invalid",)
+
+    unbounded = SimpleNamespace(data=(item for item in ()))
+    rejected = await adapter(FakeTransport(unbounded)).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert rejected.reason_codes == ("openai_images_response_invalid",)
+
+
+@pytest.mark.asyncio
+async def test_oversized_response_and_candidate_fail_with_distinct_reasons() -> None:
+    request = edit_request()
+    oversized_response = provider_response(padding="x" * 5_000)
+    result = await adapter(FakeTransport(oversized_response)).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.reason_codes == ("openai_images_response_too_large",)
+
+    candidate = encoded_image("PNG", color="red")
+    settings = config(max_candidate_bytes=len(candidate) - 1)
+    instance = adapter(
+        FakeTransport(provider_response(candidate=candidate)),
+        settings=settings,
+    )
+    result = await instance.edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.reason_codes == ("openai_images_candidate_too_large",)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("candidate", "reason"),
+    [
+        (encoded_image("JPEG", color="red"), "openai_images_output_format_mismatch"),
+        (
+            encoded_image("PNG", color="red", size=(5, 3)),
+            "openai_images_output_geometry_mismatch",
+        ),
+        (b"not-an-image", "openai_images_candidate_invalid"),
+    ],
+)
+async def test_wrong_media_geometry_and_corrupt_candidate_fail(
+    candidate: bytes,
+    reason: str,
+) -> None:
+    request = edit_request()
+    result = await adapter(FakeTransport(provider_response(candidate=candidate))).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.reason_codes == (reason,)
+
+
+@pytest.mark.asyncio
+async def test_provider_model_and_capability_identity_mismatch_stop_before_transport() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    instance = adapter(transport)
+    cases = (
+        (
+            request.model_copy(
+                update={
+                    "capabilities": request.capabilities.model_copy(
+                        update={"provider_id": "another-provider"}
+                    )
+                }
+            ),
+            "openai_images_provider_mismatch",
+        ),
+        (
+            request.model_copy(
+                update={
+                    "capabilities": request.capabilities.model_copy(
+                        update={"model_id": "another-model"}
+                    )
+                }
+            ),
+            "openai_images_model_mismatch",
+        ),
+        (
+            request.model_copy(
+                update={
+                    "capabilities": request.capabilities.model_copy(
+                        update={"capability_id": "another-capability"}
+                    )
+                }
+            ),
+            "openai_images_capability_mismatch",
+        ),
+    )
+    for invalid, reason in cases:
+        result = await instance.edit(invalid, compile_edit_instruction(request))
+        assert result.status is EditorResultStatus.UNSUPPORTED
+        assert result.reason_codes == (reason,)
+    assert not transport.calls
+
+
+@pytest.mark.asyncio
+async def test_unsupported_profiles_stop_before_transport() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    instance = adapter(transport)
+    second_reference = request.references[0].model_copy(update={"reference_id": "reference-2"})
+    cases = (
+        (
+            request.model_copy(
+                update={"selected_mask_transport": MaskTransport.NONE, "native_mask": None}
+            ),
+            "openai_images_mask_profile_mismatch",
+        ),
+        (
+            request.model_copy(update={"native_mask": None}),
+            "openai_images_native_mask_required",
+        ),
+        (
+            request.model_copy(update={"references": (*request.references, second_reference)}),
+            "openai_images_reference_limit_exceeded",
+        ),
+        (
+            request.model_copy(
+                update={
+                    "canvas": CanvasRequest(
+                        mode=CanvasMode.EXPLICIT_SIZE,
+                        size=ImageSize(width=4, height=3),
+                    )
+                }
+            ),
+            "openai_images_canvas_unsupported",
+        ),
+        (request.model_copy(update={"seed": 7}), "openai_images_seed_unsupported"),
+        (
+            request.model_copy(update={"preservation_mode": PreservationMode.PIXEL_EXACT}),
+            "openai_images_pixel_exact_unsupported",
+        ),
+    )
+    for invalid, reason in cases:
+        result = await instance.edit(invalid, compile_edit_instruction(request))
+        assert result.status is EditorResultStatus.UNSUPPORTED
+        assert result.reason_codes == (reason,)
+    assert not transport.calls
+
+
+@pytest.mark.asyncio
+async def test_visual_guide_and_input_bounds_fail_before_transport() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    guide_request = request.model_copy(update={"region_guide": object()})
+    result = await adapter(transport).edit(guide_request, compile_edit_instruction(request))
+    assert result.reason_codes == ("openai_images_visual_guide_unsupported",)
+
+    per_image_settings = config(max_input_image_bytes=len(request.source.data) - 1)
+    result = await adapter(transport, settings=per_image_settings).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.reason_codes == ("openai_images_input_too_large",)
+
+    input_images = [request.source, request.references[0].image, request.native_mask.image]
+    max_input_size = max(len(image.data) for image in input_images)
+    total_size = sum(len(image.data) for image in input_images)
+    total_settings = config(
+        max_input_image_bytes=max_input_size,
+        max_total_input_bytes=total_size - 1,
+    )
+    result = await adapter(transport, settings=total_settings).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.reason_codes == ("openai_images_input_too_large",)
+    assert not transport.calls
+
+
+@pytest.mark.asyncio
+async def test_mask_format_geometry_and_output_pixel_bounds_fail_before_transport() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    jpeg_mask = image_payload(
+        "jpeg-mask",
+        ImageRole.NATIVE_MASK,
+        color="white",
+        image_format="JPEG",
+    )
+    wrong_format = request.model_copy(
+        update={"native_mask": request.native_mask.model_copy(update={"image": jpeg_mask})}
+    )
+    result = await adapter(transport).edit(wrong_format, compile_edit_instruction(wrong_format))
+    assert result.reason_codes == ("openai_images_mask_format_unsupported",)
+
+    wide_mask = image_payload(
+        "wide-mask",
+        ImageRole.NATIVE_MASK,
+        color="white",
+        size=(5, 3),
+    )
+    wrong_geometry = request.model_copy(
+        update={"native_mask": request.native_mask.model_copy(update={"image": wide_mask})}
+    )
+    result = await adapter(transport).edit(
+        wrong_geometry,
+        compile_edit_instruction(wrong_geometry),
+    )
+    assert result.reason_codes == ("openai_images_mask_geometry_invalid",)
+
+    pixel_settings = config(max_output_pixels=11)
+    result = await adapter(transport, settings=pixel_settings).edit(
+        request,
+        compile_edit_instruction(request),
+    )
+    assert result.reason_codes == ("openai_images_canvas_unsupported",)
+    assert not transport.calls
+
+
+@pytest.mark.asyncio
+async def test_invalid_instruction_and_input_bytes_fail_before_transport() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    instance = adapter(transport)
+    instruction = compile_edit_instruction(request)
+    wrong_instruction = replace(instruction, text=f"{instruction.text}\ninvented change")
+    result = await instance.edit(request, wrong_instruction)
+    assert result.reason_codes == ("openai_images_instruction_invalid",)
+
+    corrupt_source = request.source.model_copy(update={"data": b"not-an-image"})
+    corrupt_request = request.model_copy(update={"source": corrupt_source})
+    result = await instance.edit(corrupt_request, instruction)
+    assert result.reason_codes == ("openai_images_input_invalid",)
+    assert not transport.calls
+
+
+@pytest.mark.asyncio
+async def test_provider_exception_and_timeout_are_redacted_and_not_retried() -> None:
+    request = edit_request()
+    failed_transport = FakeTransport(failure=RuntimeError(SECRET))
+    failed = adapter(failed_transport)
+    result = await failed.edit(request, compile_edit_instruction(request))
+    assert result.reason_codes == ("openai_images_request_failed",)
+    assert SECRET not in repr(result) and SECRET not in repr(failed)
+    assert len(failed_transport.calls) == 1
+
+    timeout_transport = FakeTransport(failure=TimeoutError(SECRET))
+    timed = adapter(timeout_transport)
+    result = await timed.edit(request, compile_edit_instruction(request))
+    assert result.status is EditorResultStatus.TIMED_OUT
+    assert result.reason_codes == ("openai_images_timeout_ambiguous",)
+    assert SECRET not in repr(result)
+    assert len(timeout_transport.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_two_requests_overlap_and_concurrency_bound_is_enforced() -> None:
+    request = edit_request()
+    transport = FakeTransport(delay=0.05)
+    instance = adapter(transport)
+
+    results = await asyncio.gather(
+        *(instance.edit(request, compile_edit_instruction(request)) for _ in range(4))
+    )
+
+    assert sum(result.status is EditorResultStatus.COMPLETED for result in results) == 2
+    assert sum(result.reason_codes == ("openai_images_overloaded",) for result in results) == 2
+    assert transport.peak_active == 2
+    assert len(transport.calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancellation_releases_capacity_and_close_is_idempotent() -> None:
+    request = edit_request()
+    transport = FakeTransport(delay=0.2)
+    instance = adapter(transport)
+    task = asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+    await asyncio.sleep(0.02)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    transport.delay = 0.0
+    assert (
+        await instance.edit(request, compile_edit_instruction(request))
+    ).status is EditorResultStatus.COMPLETED
+    await instance.close()
+    await instance.close()
+    assert transport.closed == 1
+    closed_result = await instance.edit(request, compile_edit_instruction(request))
+    assert closed_result.reason_codes == ("openai_images_client_closed",)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_close_continues_one_shared_transport_shutdown() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowCloseTransport(FakeTransport):
+        async def close(self) -> None:
+            started.set()
+            await release.wait()
+            self.closed += 1
+
+    transport = SlowCloseTransport()
+    instance = adapter(transport)
+    closing = asyncio.create_task(instance.close())
+    await started.wait()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    release.set()
+    await instance.close()
+    assert transport.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_async_close_redacts_failure_and_retries_cleanup() -> None:
+    class FlakyCloseTransport(FakeTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_attempts = 0
+
+        async def close(self) -> None:
+            self.close_attempts += 1
+            if self.close_attempts == 1:
+                raise RuntimeError(SECRET)
+            self.closed += 1
+
+    transport = FlakyCloseTransport()
+    instance = adapter(transport)
+    with pytest.raises(OpenAIImagesLifecycleError) as caught:
+        await instance.close()
+    assert caught.value.code == "openai_images_close_failed"
+    assert caught.value.__cause__ is None
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+    await instance.close()
+    assert transport.close_attempts == 2
+    assert transport.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_close_waits_for_active_requests_and_rejects_queued_request() -> None:
+    request = edit_request()
+    transport = FakeTransport(delay=0.05)
+    instance = adapter(transport)
+    active = [
+        asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+        for _ in range(2)
+    ]
+    await asyncio.sleep(0.01)
+    overloaded = await instance.edit(request, compile_edit_instruction(request))
+    closing = asyncio.create_task(instance.close())
+
+    active_results = await asyncio.gather(*active)
+    assert all(result.status is EditorResultStatus.COMPLETED for result in active_results)
+    assert overloaded.reason_codes == ("openai_images_overloaded",)
+    await closing
+    assert transport.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_async_context_manager_closes_transport_and_rejects_wrong_types() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    async with adapter(transport) as instance:
+        assert (
+            await instance.edit(request, compile_edit_instruction(request))
+        ).status is EditorResultStatus.COMPLETED
+        with pytest.raises(TypeError):
+            await instance.edit(  # type: ignore[arg-type]
+                object(), compile_edit_instruction(request)
+            )
+        rejected = await instance.edit(request, object())  # type: ignore[arg-type]
+        assert rejected.reason_codes == ("openai_images_instruction_invalid",)
+    assert transport.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    instances: list[Any] = []
+    calls: list[dict[str, Any]] = []
+    credential_reads = 0
+
+    class Images:
+        def __init__(self, owner: Any) -> None:
+            self.owner = owner
+
+        async def edit(self, **kwargs: Any) -> object:
+            calls.append(kwargs)
+            assert self.owner.arguments["api_key"] == SECRET
+            return provider_response()
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            self.arguments = kwargs
+            self.images = Images(self)
+            self.closed = False
+            instances.append(self)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    def credential() -> str:
+        nonlocal credential_reads
+        credential_reads += 1
+        return SECRET
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
+    monkeypatch.setattr(
+        openai,
+        "DefaultAsyncHttpxClient",
+        lambda **kwargs: SimpleNamespace(arguments=kwargs),
+    )
+    transport = images_module._OfficialAsyncImagesEditTransport(config(), credential)
+    image = ("000-source.png", encoded_image(), "image/png")
+    mask = ("000-native-mask.png", encoded_image(color="white"), "image/png")
+    assert credential_reads == 1
+    await transport.edit_image(
+        images=(image,),
+        prompt="bounded unit-test prompt",
+        mask=mask,
+        model="reviewed-image-edit-model",
+        output_format="png",
+        size="4x3",
+        timeout_seconds=0.5,
+    )
+    await transport.edit_image(
+        images=(image,),
+        prompt="instruction-only prompt",
+        mask=None,
+        model="reviewed-image-edit-model",
+        output_format="png",
+        size="4x3",
+        timeout_seconds=0.5,
+    )
+    await transport.close()
+
+    assert credential_reads == 1
+    assert instances[0].arguments["max_retries"] == 0
+    assert instances[0].arguments["http_client"].arguments == {
+        "follow_redirects": False,
+        "trust_env": False,
+    }
+    assert calls == [
+        {
+            "image": [image],
+            "prompt": "bounded unit-test prompt",
+            "model": "reviewed-image-edit-model",
+            "n": 1,
+            "output_format": "png",
+            "response_format": "b64_json",
+            "size": "4x3",
+            "stream": False,
+            "timeout": 0.5,
+            "mask": mask,
+        },
+        {
+            "image": [image],
+            "prompt": "instruction-only prompt",
+            "model": "reviewed-image-edit-model",
+            "n": 1,
+            "output_format": "png",
+            "response_format": "b64_json",
+            "size": "4x3",
+            "stream": False,
+            "timeout": 0.5,
+        },
+    ]
+    assert all("extra_body" not in call and "extra_query" not in call for call in calls)
+    assert "mask" not in calls[1]
+    assert instances[0].closed
+
+
+def test_official_async_images_transport_redacts_eager_credential_load_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in FORBIDDEN_AMBIENT_OPENAI_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+    def credential() -> str:
+        raise RuntimeError(SECRET)
+
+    with pytest.raises(ValueError, match="could not load") as caught:
+        images_module._OfficialAsyncImagesEditTransport(config(), credential)
+    assert caught.value.__cause__ is None
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.asyncio
+async def test_async_deadline_and_overload_cover_transport_and_preflight_order() -> None:
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    slow_transport = FakeTransport(delay=0.2)
+    slow = adapter(
+        slow_transport,
+        settings=config(request_timeout_seconds=0.02),
+    )
+    timed = await slow.edit(request, instruction)
+    assert timed.status is EditorResultStatus.TIMED_OUT
+    assert timed.reason_codes == ("openai_images_timeout_ambiguous",)
+
+    overlap_transport = FakeTransport(delay=0.05)
+    overlap = adapter(overlap_transport)
+    active = tuple(asyncio.create_task(overlap.edit(request, instruction)) for _ in range(2))
+    await asyncio.sleep(0.01)
+    invalid = replace(instruction, text="x" * 16_385)
+    overloaded = await overlap.edit(request, invalid)
+    assert overloaded.reason_codes == ("openai_images_overloaded",)
+    assert all(
+        result.status is EditorResultStatus.COMPLETED for result in await asyncio.gather(*active)
+    )
+    await slow.close()
+    await overlap.close()
+
+
+@pytest.mark.asyncio
+async def test_async_deadline_returns_while_cancel_suppressing_edit_remains_owned() -> None:
+    class StubbornTransport(FakeTransport):
+        async def edit_image(self, **kwargs: Any) -> object:
+            self.calls.append(kwargs)
+            try:
+                await asyncio.sleep(1.0)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0.12)
+            return provider_response()
+
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    transport = StubbornTransport()
+    instance = adapter(transport, settings=config(request_timeout_seconds=0.02))
+    started = time.monotonic()
+    results = await asyncio.gather(
+        instance.edit(request, instruction),
+        instance.edit(request, instruction),
+    )
+    assert all(result.status is EditorResultStatus.TIMED_OUT for result in results)
+    assert time.monotonic() - started < 0.1
+    overloaded = await instance.edit(request, instruction)
+    assert overloaded.reason_codes == ("openai_images_overloaded",)
+
+    closing = asyncio.create_task(instance.close())
+    await asyncio.sleep(0.02)
+    assert not closing.done()
+    await closing
+    assert transport.closed == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_async_image_preflight_remains_owned_until_worker_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    started = threading.Event()
+    release = threading.Event()
+    transport = FakeTransport()
+    instance = adapter(transport)
+    original = instance._validate_request
+
+    def blocking_preflight(
+        active_request: EditorRequest,
+        active_instruction: Any,
+    ) -> str | None:
+        started.set()
+        assert release.wait(timeout=1.0)
+        return original(active_request, active_instruction)
+
+    monkeypatch.setattr(instance, "_validate_request", blocking_preflight)
+    active = asyncio.create_task(instance.edit(request, instruction))
+    deadline = time.monotonic() + 1.0
+    while not started.is_set() and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+    assert started.is_set()
+    active.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await active
+
+    closing = asyncio.create_task(instance.close())
+    await asyncio.sleep(0.02)
+    assert not closing.done()
+    release.set()
+    await closing
+    assert not transport.calls
+    assert transport.closed == 1
+
+
+def test_synchronous_editor_threads_overlap_and_enforce_bound() -> None:
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    transport = FakeSyncTransport(delay=0.05)
+    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: instance(request, instruction), range(4)))
+
+    assert sum(result.status is EditorResultStatus.COMPLETED for result in results) == 2
+    assert sum(result.reason_codes == ("openai_images_overloaded",) for result in results) == 2
+    assert transport.peak_active == 2
+    with instance:
+        assert instance.edit(request, instruction).status is EditorResultStatus.COMPLETED
+    assert transport.closed == 1
+    assert instance.edit(request, instruction).reason_codes == ("openai_images_client_closed",)
+
+
+def test_synchronous_overload_precedes_rejected_image_preflight() -> None:
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    transport = FakeSyncTransport(delay=0.1)
+    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        active = tuple(pool.submit(instance.edit, request, instruction) for _ in range(2))
+        deadline = time.monotonic() + 1.0
+        while transport.active != 2 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert transport.active == 2
+        invalid = replace(instruction, text="x" * 16_385)
+        overloaded = instance.edit(request, invalid)
+        assert overloaded.reason_codes == ("openai_images_overloaded",)
+        assert all(
+            call.result(timeout=1.0).status is EditorResultStatus.COMPLETED for call in active
+        )
+    instance.close()
+
+
+def test_synchronous_editor_redacts_provider_failures_without_retry() -> None:
+    request = edit_request()
+    transport = FakeSyncTransport(failure=RuntimeError(SECRET))
+    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    result = instance.edit(request, compile_edit_instruction(request))
+    assert result.reason_codes == ("openai_images_request_failed",)
+    assert SECRET not in repr(result) and SECRET not in repr(instance)
+    assert len(transport.calls) == 1
+
+
+def test_sync_close_waits_until_candidate_validation_finishes() -> None:
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    parse_started = threading.Event()
+    release_parse = threading.Event()
+    payload = provider_response()
+
+    class BlockingResponse:
+        data = payload["data"]
+
+        def model_dump_json(self) -> str:
+            parse_started.set()
+            assert release_parse.wait(timeout=2.0)
+            return json.dumps(payload)
+
+    class Transport(FakeSyncTransport):
+        def edit_image(self, **kwargs: Any) -> object:
+            self.calls.append(kwargs)
+            return BlockingResponse()
+
+    transport = Transport()
+    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        edit = pool.submit(instance.edit, request, instruction)
+        assert parse_started.wait(timeout=1.0)
+        closing = pool.submit(instance.close)
+        time.sleep(0.02)
+        assert not closing.done()
+        release_parse.set()
+        assert edit.result(timeout=1.0).status is EditorResultStatus.COMPLETED
+        closing.result(timeout=1.0)
+    assert transport.closed == 1
+
+
+def test_sync_close_redacts_failure_and_retries_cleanup() -> None:
+    class FlakyCloseTransport(FakeSyncTransport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.close_attempts = 0
+
+        def close(self) -> None:
+            self.close_attempts += 1
+            if self.close_attempts == 1:
+                raise RuntimeError(SECRET)
+            self.closed += 1
+
+    transport = FlakyCloseTransport()
+    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    with pytest.raises(OpenAIImagesLifecycleError) as caught:
+        instance.close()
+    assert caught.value.code == "openai_images_close_failed"
+    assert caught.value.__cause__ is None
+    assert SECRET not in "".join(traceback.format_exception(caught.value))
+
+    instance.close()
+    assert transport.close_attempts == 2
+    assert transport.closed == 1
+
+
+@pytest.mark.parametrize("credential", [None, "", 123, "bad\ncredential"])
+def test_sync_credential_callback_fails_closed(credential: object) -> None:
+    with pytest.raises(ValueError, match="invalid credential"):
+        images_module._validated_credential(credential)
+
+
+@pytest.mark.asyncio
+async def test_prompt_bound_fails_before_transport() -> None:
+    request = edit_request()
+    transport = FakeTransport()
+    instruction = replace(
+        compile_edit_instruction(request),
+        text="x" * 17,
+    )
+    result = await adapter(transport, settings=config(max_prompt_characters=16)).edit(
+        request,
+        instruction,
+    )
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("openai_images_prompt_too_large",)
+    assert not transport.calls
+
+
+def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    instances: list[Any] = []
+
+    class Images:
+        def __init__(self, owner: Any) -> None:
+            self.owner = owner
+
+        def edit(self, **kwargs: Any) -> object:
+            assert self.owner.arguments["api_key"] == SECRET
+            calls.append(kwargs)
+            return provider_response()
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs: Any) -> None:
+            self.arguments = kwargs
+            self.images = Images(self)
+            self.closed = False
+            instances.append(self)
+
+        def close(self) -> None:
+            self.closed = True
+
+    monkeypatch.setattr(openai, "OpenAI", FakeOpenAI)
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **kwargs: SimpleNamespace(arguments=kwargs),
+    )
+    transport = images_module._OfficialImagesEditTransport(config(), lambda: SECRET)
+    image = ("000-source.png", encoded_image(), "image/png")
+    transport.edit_image(
+        images=(image,),
+        prompt="bounded prompt",
+        mask=None,
+        model="reviewed-image-edit-model",
+        output_format="png",
+        size="4x3",
+        timeout_seconds=0.5,
+    )
+    transport.close()
+
+    assert instances[0].arguments["max_retries"] == 0
+    assert instances[0].arguments["http_client"].arguments == {
+        "follow_redirects": False,
+        "trust_env": False,
+    }
+    assert "extra_body" not in calls[0] and "extra_query" not in calls[0]
+    assert "mask" not in calls[0]
+    assert instances[0].closed
+
+
+def test_official_images_transports_reject_ambient_sdk_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in FORBIDDEN_AMBIENT_OPENAI_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_CUSTOM_HEADERS", f"Authorization: Bearer {SECRET}")
+
+    for transport in (
+        images_module._OfficialImagesEditTransport,
+        images_module._OfficialAsyncImagesEditTransport,
+    ):
+        with pytest.raises(RuntimeError, match="Ambient OpenAI SDK configuration"):
+            transport(config(), lambda: SECRET)

@@ -132,6 +132,7 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
         "cpu_threads": 1,
+        "max_process_rss_bytes": None,
     }
     values.update(updates)
     return EditorProcessConfig(**values)  # type: ignore[arg-type]
@@ -822,6 +823,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
     backend = backend_config(project_tmp, max_output_bytes=1_000)
     launch = {
         "project_root": str(project_tmp),
+        "backend_id": "sdxl_inpaint",
         "backend": {
             "project_root": str(project_tmp),
             "snapshot_path": str(backend.snapshot_path),
@@ -849,6 +851,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
         "cpu_threads": 1,
+        "max_process_rss_bytes": None,
     }
     state = {"oom": False, "unloads": 0, "registers": 0}
 

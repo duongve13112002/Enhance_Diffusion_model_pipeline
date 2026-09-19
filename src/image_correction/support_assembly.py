@@ -194,6 +194,7 @@ class SupportAssemblyRequest:
     evidence: SupportAssemblyEvidence | None
     expected_sam_provenance: SamProvenance | None
     max_image_pixels: int
+    editor_seed: int | None = None
     sam_timeout_seconds: float = 120.0
     deadline_monotonic: float | None = None
 
@@ -212,6 +213,10 @@ class SupportAssemblyRequest:
             raise ValueError("support assembly evidence is invalid")
         if type(self.max_image_pixels) is not int or self.max_image_pixels < 1:
             raise ValueError("support assembly pixel bound is invalid")
+        if self.editor_seed is not None and (
+            type(self.editor_seed) is not int or not 0 <= self.editor_seed <= 0x7FFF_FFFF_FFFF_FFFF
+        ):
+            raise ValueError("support assembly editor seed is invalid")
         if (
             isinstance(self.sam_timeout_seconds, bool)
             or not isinstance(self.sam_timeout_seconds, (int, float))
@@ -357,7 +362,7 @@ def _preflight(request: SupportAssemblyRequest) -> _SupportFailure | None:
         or evidence.source_image_id != request.source_image_id
         or evidence.source_sha256 != provenance.source_sha256
         or evidence.config_sha256 != provenance.config_sha256
-        or evidence.policy_sha256 != _policy_sha256(request.policy)
+        or evidence.policy_sha256 != policy_sha256(request.policy)
         or evidence.reviewed_by != provenance.reviewed_by
     ):
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_evidence_stale")
@@ -820,6 +825,7 @@ def _edit_request(
         preservation_mode=PreservationMode(request.policy.preservation_mode),
         canvas=_canvas_request(request.capabilities, source.descriptor.size),
         capabilities=request.capabilities,
+        seed=request.editor_seed,
     )
 
 
@@ -872,7 +878,11 @@ def _effective_region_ids(plan: AuditPlan) -> tuple[str, ...]:
     return tuple(effective)
 
 
-def _policy_sha256(policy: CorrectionPolicy) -> str:
+def policy_sha256(policy: CorrectionPolicy) -> str:
+    """Return the canonical policy identity used across reviewed support boundaries."""
+
+    if not isinstance(policy, CorrectionPolicy):
+        raise TypeError("policy hash requires a CorrectionPolicy")
     encoded = json.dumps(
         policy.model_dump(mode="json"),
         sort_keys=True,

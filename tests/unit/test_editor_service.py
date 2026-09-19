@@ -5,6 +5,7 @@ import time
 
 import httpx
 import pytest
+from test_flux2_editor import flux_capabilities
 from test_local_editor import capabilities, completed_result, failed_result, make_request
 
 from image_correction.concurrency import ServiceBusyError, ServiceDeadlineError
@@ -21,6 +22,7 @@ from image_correction.editor_service import (
     EditorServiceConfig,
     create_editor_app,
     editor_service_config_from_settings,
+    editor_service_from_settings,
 )
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem, LocalEditorError
 
@@ -129,6 +131,27 @@ def test_capacity_one_evidence_derives_a_truthful_single_request_service_config(
     assert config.max_batch_size == 1
     assert config.max_concurrent_requests == 1
     assert config.worker_count == 1
+
+
+def test_flux_service_rejects_capacity_one_and_selector_mismatch(project_root) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
+    payload = flux_capabilities().model_dump(mode="python")
+    payload.update(
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        max_concurrent_requests=1,
+        concurrency_evidence=None,
+    )
+    capacity_one = EditorCapabilities.model_validate(payload)
+
+    with pytest.raises(LocalEditorError, match="non-sequential concurrency") as caught:
+        editor_service_from_settings(resolved, capabilities=capacity_one)
+    assert caught.value.code == "unsupported"
+
+    with pytest.raises(LocalEditorError, match="identity differ") as mismatch:
+        editor_service_from_settings(resolved, capabilities=capabilities())
+    assert mismatch.value.code == "capability_mismatch"
 
 
 def test_qualification_only_authority_is_not_asgi_exposable() -> None:

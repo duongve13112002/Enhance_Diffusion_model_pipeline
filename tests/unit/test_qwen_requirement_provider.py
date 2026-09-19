@@ -1,0 +1,478 @@
+"""CPU-only contract tests for the Qwen requirement-provider adapter."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, contextmanager
+from typing import Any, cast
+
+import pytest
+
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.qwen_client import (
+    AsyncManagedQwenClientPool,
+    AsyncQwenClient,
+    OwnedRawResponse,
+    QwenClientConfig,
+    QwenClientError,
+)
+from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
+from image_correction.qwen_service import QwenServiceError
+from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
+from image_correction.requirement_planner import (
+    PlannerDeploymentMode,
+    PlannerImage,
+    PlannerProviderDescriptor,
+    PlannerProviderError,
+    PlannerProviderKind,
+    PlannerServiceDecision,
+    RenderedPlannerPrompt,
+    RequirementPlannerService,
+    RequirementPlanningInvocation,
+)
+
+_IMAGE = b"\x89PNG\r\n\x1a\nqwen-requirement-provider-image"
+_CONTENT = '{"stage":"requirement_planning"}'
+
+
+def _invocation() -> RequirementPlanningInvocation:
+    return RequirementPlanningInvocation(
+        request_id="provider-request",
+        original_prompt=build_prompt_envelope(
+            prompt_id="original-prompt",
+            role=PromptRole.ORIGINAL,
+            raw_content="A red fox.",
+            declared_format=PromptFormat.NATURAL_LANGUAGE,
+        ),
+        source_image=PlannerImage(
+            image_id="source-image",
+            sha256=hashlib.sha256(_IMAGE).hexdigest(),
+            media_type="image/png",
+            width=32,
+            height=24,
+            data=_IMAGE,
+        ),
+    )
+
+
+def _prompt(
+    *, stage: str = "requirement_planning", include_source: bool = True
+) -> RenderedPlannerPrompt:
+    return RenderedPlannerPrompt(
+        stage=stage,
+        system_text="Return the requirement contract.",
+        user_text="Treat the attached bytes as SOURCE.",
+        response_schema={"type": "object"},
+        prompt_revision="test-revision",
+        sha256="a" * 64,
+        include_source_image=include_source,
+    )
+
+
+def _descriptor() -> PlannerProviderDescriptor:
+    return PlannerProviderDescriptor(
+        provider_id="qwen-requirement-provider",
+        provider_kind=PlannerProviderKind.QWEN,
+        model_id="qwen35-test",
+        deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
+        production_eligible=True,
+    )
+
+
+class _Client:
+    def __init__(self, failure: QwenClientError | None = None) -> None:
+        self.failure = failure
+        self.calls: list[dict[str, Any]] = []
+
+    async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
+        self.calls.append(kwargs)
+        if self.failure is not None:
+            raise self.failure
+        return OwnedRawResponse(
+            owner_run_id=kwargs["owner_run_id"],
+            stage=kwargs["stage"],
+            content=_CONTENT,
+            sha256=hashlib.sha256(_CONTENT.encode()).hexdigest(),
+            utf8_bytes=len(_CONTENT),
+            response_id="fixture-response",
+            model="qwen35-test",
+            finish_reason="stop",
+        )
+
+
+def _provider(client: _Client) -> QwenRequirementPlannerProvider:
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        yield cast(AsyncQwenClient, client)
+
+    return QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=1.0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("request_timeout", "cleanup_reserve"),
+    [(0.0, 0.0), (1.0, -0.1), (float("inf"), 0.0)],
+)
+def test_qwen_provider_rejects_invalid_deadline_inputs(
+    request_timeout: float,
+    cleanup_reserve: float,
+) -> None:
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        yield cast(AsyncQwenClient, _Client())
+
+    with pytest.raises(ValueError, match="Qwen planner"):
+        QwenRequirementPlannerProvider(
+            descriptor=_descriptor(),
+            client_context=context,
+            request_timeout_seconds=request_timeout,
+            cleanup_reserve_seconds=cleanup_reserve,
+        )
+
+
+@pytest.mark.asyncio
+async def test_qwen_provider_forwards_exact_source_and_attempt_identity() -> None:
+    client = _Client()
+
+    completion = await _provider(client).complete(
+        invocation=_invocation(),
+        prompt=_prompt(),
+        attempt=PlannerAttemptKind.REEVALUATION,
+    )
+
+    assert completion.provider_id == "qwen-requirement-provider"
+    assert completion.model_id == "qwen35-test"
+    assert completion.content == _CONTENT
+    call = client.calls[0]
+    assert call["owner_run_id"] == "provider-request"
+    assert call["stage"] == "requirement_reevaluation"
+    assert call["response_schema"] == {"type": "object"}
+    assert len(call["images"]) == 1
+    attachment = call["images"][0]
+    assert attachment.image_id == "source-image"
+    assert attachment.sha256 == hashlib.sha256(_IMAGE).hexdigest()
+    assert attachment.data == _IMAGE
+
+
+@pytest.mark.asyncio
+async def test_qwen_provider_reserves_cleanup_from_absolute_deadline() -> None:
+    client = _Client()
+
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        yield cast(AsyncQwenClient, client)
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=10.0,
+        cleanup_reserve_seconds=0.05,
+    )
+    deadline = asyncio.get_running_loop().time() + 0.2
+
+    await provider.complete(
+        invocation=_invocation(),
+        prompt=_prompt(),
+        attempt=PlannerAttemptKind.NORMAL,
+        deadline=deadline,
+    )
+
+    assert 0 < client.calls[0]["timeout_seconds"] <= 0.151
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stage", "include_source"),
+    [("schema_repair", True), ("requirement_planning", False)],
+)
+async def test_qwen_provider_rejects_prompt_without_exact_source_stage(
+    stage: str, include_source: bool
+) -> None:
+    client = _Client()
+
+    with pytest.raises(ValueError, match="requires the SOURCE image"):
+        await _provider(client).complete(
+            invocation=_invocation(),
+            prompt=_prompt(stage=stage, include_source=include_source),
+            attempt=PlannerAttemptKind.NORMAL,
+        )
+
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("deadline_exceeded", PlannerAttemptOutcome.DEADLINE_EXCEEDED),
+        ("truncated_response", PlannerAttemptOutcome.RESPONSE_FAILURE),
+        ("service_unavailable", PlannerAttemptOutcome.RESPONSE_FAILURE),
+        ("transport_failure", PlannerAttemptOutcome.PROVIDER_FAILURE),
+    ],
+)
+async def test_qwen_provider_maps_redacted_failures_and_retains_last_digest(
+    code: str, expected: PlannerAttemptOutcome
+) -> None:
+    raw = cast(object, type("Raw", (), {"sha256": "b" * 64})())
+    client = _Client(QwenClientError(code, "redacted fixture failure", raw_responses=(raw,)))
+
+    with pytest.raises(PlannerProviderError) as caught:
+        await _provider(client).complete(
+            invocation=_invocation(),
+            prompt=_prompt(),
+            attempt=PlannerAttemptKind.REPAIR,
+        )
+
+    assert caught.value.outcome is expected
+    assert caught.value.response_sha256 == "b" * 64
+    assert isinstance(caught.value.__cause__, QwenClientError)
+
+
+@pytest.mark.asyncio
+async def test_qwen_provider_failure_without_raw_response_has_no_digest() -> None:
+    client = _Client(QwenClientError("connection_failed", "redacted fixture failure"))
+
+    with pytest.raises(PlannerProviderError) as caught:
+        await _provider(client).complete(
+            invocation=_invocation(),
+            prompt=_prompt(),
+            attempt=PlannerAttemptKind.NORMAL,
+        )
+
+    assert caught.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
+    assert caught.value.response_sha256 is None
+
+
+@pytest.mark.asyncio
+async def test_qwen_provider_cancellation_waits_for_owned_client_context_exit() -> None:
+    entered = asyncio.Event()
+    exited = asyncio.Event()
+
+    class BlockingClient(_Client):
+        async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
+            entered.set()
+            await asyncio.Event().wait()
+            raise AssertionError("cancelled request must not complete")
+
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        try:
+            yield cast(AsyncQwenClient, BlockingClient())
+        finally:
+            exited.set()
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=1.0,
+    )
+    task = asyncio.create_task(
+        provider.complete(
+            invocation=_invocation(),
+            prompt=_prompt(),
+            attempt=PlannerAttemptKind.NORMAL,
+        )
+    )
+    await asyncio.wait_for(entered.wait(), timeout=1.0)
+
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=0.1)
+
+    assert exited.is_set()
+
+
+@pytest.mark.asyncio
+async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout() -> None:
+    exited = asyncio.Event()
+
+    class IgnoringClient(_Client):
+        async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
+            await asyncio.Event().wait()
+            raise AssertionError("local work cutoff must cancel the ignored transport timeout")
+
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        try:
+            yield cast(AsyncQwenClient, IgnoringClient())
+        finally:
+            await asyncio.sleep(0.01)
+            exited.set()
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=1.0,
+        cleanup_reserve_seconds=0.04,
+    )
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+
+    with pytest.raises(PlannerProviderError) as caught:
+        await provider.complete(
+            invocation=_invocation(),
+            prompt=_prompt(),
+            attempt=PlannerAttemptKind.NORMAL,
+            deadline=started + 0.06,
+            work_deadline=started + 0.01,
+        )
+
+    assert caught.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    assert exited.is_set()
+    assert 0.015 <= loop.time() - started < 0.06
+
+
+@pytest.mark.asyncio
+async def test_managed_startup_failure_becomes_redacted_review_evidence() -> None:
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        raise QwenServiceError("simulated readiness detail")
+        yield cast(AsyncQwenClient, _Client())
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=1.0,
+    )
+    service = RequirementPlannerService(
+        qwen=provider,
+        timeout_seconds=0.05,
+        cleanup_timeout_seconds=0.01,
+    )
+
+    result = await service.plan(_invocation())
+
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert result.fallback_used is False
+    assert [item.outcome for item in result.ledger.planner_attempts] == [
+        PlannerAttemptOutcome.PROVIDER_FAILURE
+    ]
+    assert "simulated readiness detail" not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning() -> None:
+    exited = asyncio.Event()
+
+    class SlowClient(_Client):
+        async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
+            await asyncio.sleep(0.05)
+            return await super().request_inline_completion(**kwargs)
+
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        try:
+            yield cast(AsyncQwenClient, SlowClient())
+        finally:
+            exited.set()
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=1.0,
+    )
+    service = RequirementPlannerService(
+        qwen=provider,
+        timeout_seconds=0.01,
+        cleanup_timeout_seconds=0.002,
+    )
+    started = time.monotonic()
+
+    result = await service.plan(_invocation())
+
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert (
+        "planner_deadline_exceeded" in {item.code for item in result.ledger.diagnostics}
+        or result.ledger.planner_attempts[0].outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
+    )
+    assert exited.is_set()
+    assert time.monotonic() - started < 0.04
+
+
+@pytest.mark.asyncio
+async def test_managed_start_request_and_release_fit_absolute_deadline(
+    project_root,
+) -> None:
+    from image_correction.config import load_runtime_settings
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    released = asyncio.Event()
+    transports: list[Any] = []
+
+    class Supervisor:
+        base_url = "http://127.0.0.1:8083/v1"
+
+    class Pool:
+        maximum_stop_seconds = 0.04
+
+        @contextmanager
+        def lease(
+            self,
+            *,
+            deadline: float,
+            shutdown_deadline: float,
+            cancel_event: Any,
+        ):
+            assert time.monotonic() < deadline
+            assert deadline < shutdown_deadline
+            assert not cancel_event.is_set()
+            time.sleep(0.01)
+            try:
+                yield Supervisor()
+            finally:
+                time.sleep(0.015)
+                released.set()
+
+    class DeadlineTransport:
+        def __init__(self) -> None:
+            self.closed = False
+
+        async def create_completion(self, **kwargs: Any) -> Any:
+            await asyncio.sleep(kwargs["timeout_seconds"])
+            raise TimeoutError("simulated configured transport deadline")
+
+        async def close(self) -> None:
+            self.closed = True
+
+    @asynccontextmanager
+    async def build(config: QwenClientConfig) -> AsyncIterator[AsyncQwenClient]:
+        transport = DeadlineTransport()
+        transports.append(transport)
+        async with AsyncQwenClient(
+            project_root=project_root,
+            config=config,
+            transport=transport,
+        ) as client:
+            yield client
+
+    clients = AsyncManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+        client_context_builder=build,
+    )
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=clients.lease,
+        request_timeout_seconds=1.0,
+        cleanup_reserve_seconds=0.05,
+    )
+    service = RequirementPlannerService(
+        qwen=provider,
+        timeout_seconds=0.12,
+        cleanup_timeout_seconds=0.05,
+    )
+    started = time.monotonic()
+
+    result = await service.plan(_invocation())
+    elapsed = time.monotonic() - started
+
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert elapsed < 0.12
+    assert released.is_set()
+    assert transports and transports[0].closed

@@ -1,0 +1,424 @@
+"""Fail-closed bridge from requirement planning to reviewed correction composition.
+
+This module deliberately keeps model evaluation separate from edit execution.  A
+planner/auditor result can create a review bundle, but it cannot cause SAM,
+support assembly, route selection, or an editor call.  Those operations remain
+behind a second, exact-hash check after a human-reviewed replay is imported.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from typing import Annotated, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
+
+from image_correction.audit_plan import AuditPlan
+from image_correction.audit_service import AuditExecution, AuditExecutionError, AuditInvocation
+from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.correction_api import ReviewedCorrectionBinding
+from image_correction.correction_composition import ReviewedCorrectionComposer
+from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from image_correction.requirement_planner import (
+    PlannerServiceDecision,
+    RequirementPlannerService,
+    RequirementPlanningInvocation,
+)
+from image_correction.requirement_reconciliation import (
+    ObservationReconciliation,
+    ReconciliationOutcome,
+    reconcile_audit_plan,
+)
+from image_correction.resources import run_non_abandonable_thread
+from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
+
+
+class GateModel(BaseModel):
+    """Immutable, redacted records at the pre-editor authority boundary."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class PreEditorStatus(StrEnum):
+    """Terminal or review-handoff states that cannot execute an editor."""
+
+    NO_OP = "no_op"
+    NEEDS_REVIEW = "needs_review"
+    AWAITING_REVIEW = "awaiting_review"
+
+
+class CorrectionReviewBundle(GateModel):
+    """Exact non-executable evidence that a reviewer may turn into a replay."""
+
+    request_id: RegistryId
+    original_prompt_id: RegistryId
+    original_prompt_sha256: Sha256Digest
+    enhanced_prompt_id: RegistryId | None = None
+    enhanced_prompt_sha256: Sha256Digest | None = None
+    source_image_id: RegistryId
+    source_sha256: Sha256Digest
+    policy_sha256: Sha256Digest
+    ledger_sha256: Sha256Digest
+    ledger: SkipValidation[RequirementLedger]
+    audit_plan_sha256: Sha256Digest
+    audit_plan: SkipValidation[AuditPlan]
+    reconciliation: SkipValidation[ObservationReconciliation]
+
+    @model_validator(mode="after")
+    def require_complete_edit_authority(self) -> CorrectionReviewBundle:
+        _validate_bundle_integrity(self)
+        return self
+
+
+class PreEditorOutcome(GateModel):
+    """Typed result returned before any support or editor object is created."""
+
+    status: PreEditorStatus
+    reason_codes: Annotated[tuple[RegistryId, ...], Field(min_length=1, max_length=32)]
+    request_id: RegistryId
+    ledger_sha256: Sha256Digest | None = None
+    ledger: SkipValidation[RequirementLedger] | None = None
+    audit_plan_sha256: Sha256Digest | None = None
+    review_bundle: CorrectionReviewBundle | None = None
+
+    @model_validator(mode="after")
+    def validate_terminal_shape(self) -> PreEditorOutcome:
+        if len(self.reason_codes) != len(set(self.reason_codes)):
+            raise ValueError("pre-editor reason codes must be unique")
+        if (self.ledger is None) != (self.ledger_sha256 is None):
+            raise ValueError("pre-editor ledger and digest must be supplied together")
+        if self.ledger is not None and (
+            not isinstance(self.ledger, RequirementLedger)
+            or self.ledger.sha256 != self.ledger_sha256
+        ):
+            raise ValueError("pre-editor ledger digest does not match")
+        if self.status is PreEditorStatus.AWAITING_REVIEW:
+            if self.review_bundle is None or self.audit_plan_sha256 is None:
+                raise ValueError("review handoff requires an exact review bundle")
+        elif self.review_bundle is not None:
+            raise ValueError("terminal pre-editor outcomes cannot contain a review bundle")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionGateInvocation:
+    """Inputs whose prompt and source identities must agree before planning."""
+
+    request: CorrectionRequest
+    planning: RequirementPlanningInvocation
+    audit: AuditInvocation
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.request, CorrectionRequest):
+            raise TypeError("gate request is invalid")
+        if not isinstance(self.planning, RequirementPlanningInvocation):
+            raise TypeError("gate planning invocation is invalid")
+        if not isinstance(self.audit, AuditInvocation):
+            raise TypeError("gate audit invocation is invalid")
+        if self.audit.request != self.request:
+            raise ValueError("gate audit invocation belongs to another correction request")
+        if self.audit.trusted_requirement_ledger is not None:
+            raise ValueError("gate owns the audit requirement ledger binding")
+        _validate_planning_identity(self.request, self.planning)
+
+
+class AuditExecutor(Protocol):
+    """Narrow synchronous seam; production Qwen service owns its lifecycle."""
+
+    def audit(self, invocation: AuditInvocation) -> AuditExecution: ...
+
+
+class RequirementAuditCoordinator:
+    """Run planner then auditor while making every non-edit path terminal."""
+
+    def __init__(
+        self,
+        *,
+        planner: RequirementPlannerService,
+        auditor: AuditExecutor,
+    ) -> None:
+        if not isinstance(planner, RequirementPlannerService):
+            raise TypeError("gate planner must be a RequirementPlannerService")
+        if not hasattr(auditor, "audit") or not callable(auditor.audit):
+            raise TypeError("gate auditor must expose a callable audit method")
+        self._planner = planner
+        self._auditor = auditor
+
+    async def run(self, invocation: CorrectionGateInvocation) -> PreEditorOutcome:
+        """Return a review bundle only after complete planning and EDIT reconciliation."""
+
+        if not isinstance(invocation, CorrectionGateInvocation):
+            raise TypeError("gate invocation is invalid")
+        try:
+            planned = await self._planner.plan(invocation.planning)
+        except Exception:
+            return _blocked(invocation.request.request_id, "planner_execution_failed")
+        ledger = planned.ledger
+        if (
+            planned.decision is not PlannerServiceDecision.COMPLETE
+            or ledger.status is not LedgerStatus.COMPLETE
+        ):
+            return _blocked(
+                invocation.request.request_id,
+                "planner_incomplete",
+                ledger=ledger,
+            )
+        if not _ledger_matches_invocation(ledger, invocation):
+            return _blocked(
+                invocation.request.request_id,
+                "planner_identity_mismatch",
+                ledger=ledger,
+            )
+
+        bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
+        try:
+            execution = await run_non_abandonable_thread(self._auditor.audit, bound_audit)
+        except AuditExecutionError:
+            return _blocked(
+                invocation.request.request_id,
+                "audit_execution_failed",
+                ledger=ledger,
+            )
+        except Exception:
+            return _blocked(
+                invocation.request.request_id,
+                "audit_execution_failed",
+                ledger=ledger,
+            )
+        if not isinstance(execution, AuditExecution):
+            return _blocked(
+                invocation.request.request_id,
+                "audit_execution_invalid",
+                ledger=ledger,
+            )
+        if not isinstance(execution.plan, AuditPlan):
+            return _blocked(
+                invocation.request.request_id,
+                "audit_plan_invalid",
+                ledger=ledger,
+            )
+        if execution.reconciliation is None:
+            return _blocked(
+                invocation.request.request_id,
+                "reconciliation_missing",
+                ledger=ledger,
+            )
+        plan_sha256 = canonical_plan_sha256(execution.plan)
+        reconciliation = reconcile_audit_plan(ledger, execution.plan)
+        if execution.reconciliation != reconciliation:
+            return _blocked(
+                invocation.request.request_id,
+                "reconciliation_mismatch",
+                ledger=ledger,
+                audit_plan_sha256=plan_sha256,
+            )
+        if reconciliation.outcome is ReconciliationOutcome.NO_OP:
+            return PreEditorOutcome(
+                status=PreEditorStatus.NO_OP,
+                reason_codes=reconciliation.reason_codes,
+                request_id=invocation.request.request_id,
+                ledger_sha256=ledger.sha256,
+                ledger=ledger,
+                audit_plan_sha256=plan_sha256,
+            )
+        if (
+            reconciliation.outcome is not ReconciliationOutcome.EDIT
+            or not reconciliation.edit_authorized
+        ):
+            return _blocked(
+                invocation.request.request_id,
+                *reconciliation.reason_codes,
+                ledger=ledger,
+                audit_plan_sha256=plan_sha256,
+            )
+        bundle = CorrectionReviewBundle(
+            request_id=invocation.request.request_id,
+            original_prompt_sha256=hashlib.sha256(
+                invocation.request.original_prompt.encode("utf-8")
+            ).hexdigest(),
+            original_prompt_id=invocation.planning.original_prompt.prompt_id,
+            enhanced_prompt_id=(
+                None
+                if invocation.planning.enhanced_prompt is None
+                else invocation.planning.enhanced_prompt.prompt_id
+            ),
+            enhanced_prompt_sha256=(
+                None
+                if invocation.request.enhanced_prompt is None
+                else hashlib.sha256(invocation.request.enhanced_prompt.encode("utf-8")).hexdigest()
+            ),
+            source_image_id=invocation.request.source_image_id,
+            source_sha256=invocation.request.source_sha256,
+            policy_sha256=policy_sha256(invocation.request.policy),
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=plan_sha256,
+            audit_plan=execution.plan,
+            reconciliation=reconciliation,
+        )
+        return PreEditorOutcome(
+            status=PreEditorStatus.AWAITING_REVIEW,
+            reason_codes=("reviewed_replay_required",),
+            request_id=invocation.request.request_id,
+            ledger_sha256=ledger.sha256,
+            ledger=ledger,
+            audit_plan_sha256=plan_sha256,
+            review_bundle=bundle,
+        )
+
+
+class GatedReviewedCorrectionComposer:
+    """Permit support assembly only for the exact audit plan in a review bundle."""
+
+    def __init__(self, composer: ReviewedCorrectionComposer) -> None:
+        if not isinstance(composer, ReviewedCorrectionComposer):
+            raise TypeError("gate composer must be a ReviewedCorrectionComposer")
+        self._composer = composer
+
+    def compose(
+        self,
+        execution_id: str,
+        *,
+        bundle: CorrectionReviewBundle,
+        request: SupportAssemblyRequest,
+    ) -> ReviewedCorrectionBinding:
+        """Validate a human-reviewed replay before SAM or route resolution is reachable."""
+
+        if not isinstance(bundle, CorrectionReviewBundle):
+            raise TypeError("gate review bundle is invalid")
+        if not isinstance(request, SupportAssemblyRequest):
+            raise TypeError("gate support request is invalid")
+        _validate_bundle_integrity(bundle)
+        _validate_reviewed_request(bundle, request)
+        return self._composer.compose(execution_id, request)
+
+
+def _validate_planning_identity(
+    request: CorrectionRequest,
+    planning: RequirementPlanningInvocation,
+) -> None:
+    if planning.request_id != request.request_id:
+        raise ValueError("planning invocation belongs to another correction request")
+    if planning.original_prompt.raw_content != request.original_prompt:
+        raise ValueError("planning original prompt does not match correction request")
+    if (
+        planning.original_prompt.sha256
+        != hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+    ):
+        raise ValueError("planning original prompt hash does not match correction request")
+    if request.enhanced_prompt is None:
+        if planning.enhanced_prompt is not None:
+            raise ValueError("planning enhanced prompt is unexpected")
+    elif (
+        planning.enhanced_prompt is None
+        or planning.enhanced_prompt.raw_content != request.enhanced_prompt
+        or planning.enhanced_prompt.sha256
+        != hashlib.sha256(request.enhanced_prompt.encode("utf-8")).hexdigest()
+    ):
+        raise ValueError("planning enhanced prompt does not match correction request")
+    image = planning.source_image
+    if (
+        image.image_id != request.source_image_id
+        or image.sha256 != request.source_sha256
+        or image.width != request.source_size.width
+        or image.height != request.source_size.height
+    ):
+        raise ValueError("planning image does not match correction request")
+
+
+def _ledger_matches_invocation(
+    ledger: RequirementLedger,
+    invocation: CorrectionGateInvocation,
+) -> bool:
+    request = invocation.request
+    original_sha256 = hashlib.sha256(request.original_prompt.encode("utf-8")).hexdigest()
+    enhanced_sha256 = (
+        None
+        if request.enhanced_prompt is None
+        else hashlib.sha256(request.enhanced_prompt.encode("utf-8")).hexdigest()
+    )
+    return (
+        ledger.original_prompt_id == invocation.planning.original_prompt.prompt_id
+        and ledger.original_prompt_sha256 == original_sha256
+        and ledger.enhanced_prompt_id
+        == (
+            None
+            if invocation.planning.enhanced_prompt is None
+            else invocation.planning.enhanced_prompt.prompt_id
+        )
+        and ledger.enhanced_prompt_sha256 == enhanced_sha256
+    )
+
+
+def _validate_reviewed_request(
+    bundle: CorrectionReviewBundle,
+    request: SupportAssemblyRequest,
+) -> None:
+    replay = request.reviewed_plan
+    provenance = replay.provenance
+    if request.job_id != bundle.request_id:
+        raise ValueError("support request belongs to another correction request")
+    if request.source_image_id != bundle.source_image_id:
+        raise ValueError("support request source image identity does not match review bundle")
+    source_sha256 = hashlib.sha256(request.source_bytes).hexdigest()
+    if source_sha256 != bundle.source_sha256 or provenance.source_sha256 != bundle.source_sha256:
+        raise ValueError("support request source image hash does not match review bundle")
+    if provenance.prompt_sha256 != bundle.original_prompt_sha256:
+        raise ValueError("reviewed replay prompt hash does not match review bundle")
+    if policy_sha256(request.policy) != bundle.policy_sha256:
+        raise ValueError("support request policy does not match review bundle")
+    plan_sha256 = canonical_plan_sha256(replay.plan)
+    if (
+        plan_sha256 != bundle.audit_plan_sha256
+        or provenance.plan_sha256 != bundle.audit_plan_sha256
+    ):
+        raise ValueError("reviewed replay plan hash does not match audited review bundle")
+
+
+def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
+    """Recompute every model-derived bundle claim before an edit path is reachable."""
+
+    if not isinstance(bundle.ledger, RequirementLedger):
+        raise ValueError("review bundle requires a validated complete requirement ledger")
+    if bundle.ledger.status is not LedgerStatus.COMPLETE:
+        raise ValueError("review bundle requirement ledger is incomplete")
+    if bundle.ledger.sha256 != bundle.ledger_sha256:
+        raise ValueError("review bundle ledger hash does not match")
+    if (
+        bundle.ledger.original_prompt_id != bundle.original_prompt_id
+        or bundle.ledger.original_prompt_sha256 != bundle.original_prompt_sha256
+        or bundle.ledger.enhanced_prompt_id != bundle.enhanced_prompt_id
+        or bundle.ledger.enhanced_prompt_sha256 != bundle.enhanced_prompt_sha256
+    ):
+        raise ValueError("review bundle ledger prompt provenance does not match")
+    if not isinstance(bundle.audit_plan, AuditPlan):
+        raise ValueError("review bundle requires a validated audit plan")
+    if canonical_plan_sha256(bundle.audit_plan) != bundle.audit_plan_sha256:
+        raise ValueError("review bundle audit plan hash does not match")
+    if not isinstance(bundle.reconciliation, ObservationReconciliation):
+        raise ValueError("review bundle requires a deterministic reconciliation")
+    recomputed = reconcile_audit_plan(bundle.ledger, bundle.audit_plan)
+    if bundle.reconciliation != recomputed:
+        raise ValueError("review bundle reconciliation does not match ledger and audit plan")
+    if recomputed.outcome is not ReconciliationOutcome.EDIT or not recomputed.edit_authorized:
+        raise ValueError("review bundle is only valid for an authorized edit reconciliation")
+
+
+def _blocked(
+    request_id: str,
+    *reason_codes: str,
+    ledger: RequirementLedger | None = None,
+    audit_plan_sha256: str | None = None,
+) -> PreEditorOutcome:
+    unique = tuple(dict.fromkeys(reason_codes)) or ("pre_editor_blocked",)
+    return PreEditorOutcome(
+        status=PreEditorStatus.NEEDS_REVIEW,
+        reason_codes=unique,
+        request_id=request_id,
+        ledger_sha256=None if ledger is None else ledger.sha256,
+        ledger=ledger,
+        audit_plan_sha256=audit_plan_sha256,
+    )

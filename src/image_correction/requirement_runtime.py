@@ -1,0 +1,325 @@
+"""Production composition for Qwen-first requirement planning and auditing.
+
+Construction is intentionally inert: managed Qwen processes are leased only by
+the individual planner or audit call, and the Gemini credential is loaded only
+inside its conditional fallback transport.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    asynccontextmanager,
+    contextmanager,
+)
+from dataclasses import dataclass, field
+from pathlib import Path
+from threading import Lock
+
+from image_correction.audit_service import QwenAuditService
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_gate import RequirementAuditCoordinator
+from image_correction.gemini_call_ledger import (
+    GEMINI_IMAGE_EDIT_CALL_LIMIT,
+    GEMINI_PLANNER_CALL_LIMIT,
+    GeminiCallLedger,
+)
+from image_correction.gemini_flash_lite_planner import (
+    GeminiClientFactory,
+    GeminiFlashLitePlannerProvider,
+    GeminiFlashLitePlannerSettings,
+)
+from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
+from image_correction.qwen_client import (
+    AsyncManagedClientContextBuilder,
+    AsyncManagedQwenClientPool,
+    AsyncQwenClient,
+    ManagedClientContextBuilder,
+    ManagedQwenClientPool,
+    QwenClient,
+    QwenClientError,
+    async_managed_qwen_client_pool_from_settings,
+    async_qwen_client_from_settings,
+    managed_qwen_client_pool_from_settings,
+    qwen_client_from_settings,
+)
+from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
+from image_correction.qwen_service import QwenSupervisorPool
+from image_correction.requirement_planner import (
+    PlannerDeploymentMode,
+    PlannerProviderDescriptor,
+    PlannerProviderKind,
+    RequirementPlannerService,
+)
+from image_correction.secrets import SecretLoader
+from image_correction.vlm_prompts import VlmPromptRenderer
+
+ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
+AsyncClientContextFactory = Callable[
+    [float, float],
+    AbstractAsyncContextManager[AsyncQwenClient],
+]
+
+
+@dataclass(slots=True)
+class RequirementAuditRuntime:
+    """Owned pre-editor runtime with deterministic managed-service shutdown."""
+
+    coordinator: RequirementAuditCoordinator
+    planner: RequirementPlannerService
+    auditor: QwenAuditService
+    gemini_call_ledger: GeminiCallLedger
+    _managed_clients: ManagedQwenClientPool | None = field(repr=False, default=None)
+    _async_managed_clients: AsyncManagedQwenClientPool | None = field(repr=False, default=None)
+    _closed: bool = field(init=False, repr=False, default=False)
+    _close_lock: Lock = field(init=False, repr=False, default_factory=Lock)
+
+    def close(self) -> None:
+        """Stop any owned managed Qwen pool after its active leases drain."""
+
+        with self._close_lock:
+            if self._closed:
+                return
+            if self._managed_clients is not None:
+                self._managed_clients.stop()
+            self._closed = True
+
+    def __enter__(self) -> RequirementAuditRuntime:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    async def aclose(self) -> None:
+        """Drain cancellation cleanup without blocking the event loop, then stop."""
+
+        if self._async_managed_clients is not None:
+            await self._async_managed_clients.drain_cleanup()
+        await asyncio.to_thread(self.close)
+
+    async def __aenter__(self) -> RequirementAuditRuntime:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
+
+
+def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> GeminiCallLedger:
+    """Open the one configured project-local ledger shared by Gemini roles."""
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    planner = resolved.settings.requirement_planner
+    if planner is None:
+        raise ValueError("requirement planning is not configured")
+    gemini = resolved.settings.editor.gemini
+    image_edit_limit = (
+        gemini.max_calls_per_run if gemini is not None else GEMINI_IMAGE_EDIT_CALL_LIMIT
+    )
+    return GeminiCallLedger(
+        resolved.project_paths.root,
+        planner.gemini_call_ledger_path,
+        image_edit_limit=image_edit_limit,
+        planner_limit=GEMINI_PLANNER_CALL_LIMIT,
+    )
+
+
+def requirement_audit_runtime_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    qwen_client_context: ClientContextFactory | None = None,
+    qwen_planner_client_context: AsyncClientContextFactory | None = None,
+    managed_pool: QwenSupervisorPool | None = None,
+    managed_client_context_builder: ManagedClientContextBuilder | None = None,
+    async_managed_client_context_builder: AsyncManagedClientContextBuilder | None = None,
+    gemini_client_factory: GeminiClientFactory | None = None,
+    secret_loader: SecretLoader | None = None,
+) -> RequirementAuditRuntime:
+    """Compose the non-executable planner/audit gate without starting a service.
+
+    A supplied ``qwen_client_context`` is a test or embedding seam.  Production
+    callers omit it: a managed profile owns an inert supervisor pool, while an
+    external profile opens one configured HTTPS client per leased request.
+    """
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    settings = resolved.settings
+    planner_settings = settings.requirement_planner
+    if planner_settings is None:
+        raise ValueError("requirement planning is not configured")
+    if not planner_settings.enabled:
+        raise ValueError("requirement planning is disabled")
+
+    managed_clients: ManagedQwenClientPool | None = None
+    async_managed_clients: AsyncManagedQwenClientPool | None = None
+    client_context: ClientContextFactory
+    planner_client_context: AsyncClientContextFactory
+    if qwen_client_context is not None:
+        client_context = qwen_client_context
+    elif settings.vision.deployment_mode == "managed_local":
+        managed_clients = managed_qwen_client_pool_from_settings(
+            resolved,
+            pool=managed_pool,
+            client_context_builder=managed_client_context_builder,
+        )
+        client_context = managed_clients.lease
+    else:
+        client_context = _external_qwen_client_context_factory(resolved)
+
+    if qwen_planner_client_context is not None:
+        planner_client_context = qwen_planner_client_context
+        cleanup_reserve_seconds = planner_settings.cleanup_timeout_seconds
+    elif settings.vision.deployment_mode == "managed_local":
+        if managed_clients is None:
+            managed_clients = managed_qwen_client_pool_from_settings(
+                resolved,
+                pool=managed_pool,
+                client_context_builder=managed_client_context_builder,
+            )
+        async_managed_clients = async_managed_qwen_client_pool_from_settings(
+            resolved,
+            pool=managed_clients.pool,
+            client_context_builder=async_managed_client_context_builder,
+        )
+        planner_client_context = async_managed_clients.lease
+        if (
+            async_managed_clients.cleanup_reserve_seconds
+            >= planner_settings.cleanup_timeout_seconds
+        ):
+            raise ValueError("planner cleanup timeout cannot cover managed Qwen teardown")
+        cleanup_reserve_seconds = planner_settings.cleanup_timeout_seconds
+    else:
+        planner_client_context = _external_async_qwen_client_context_factory(resolved)
+        cleanup_reserve_seconds = planner_settings.cleanup_timeout_seconds
+
+    qwen = QwenRequirementPlannerProvider(
+        descriptor=_qwen_descriptor(resolved),
+        client_context=planner_client_context,
+        request_timeout_seconds=settings.vision.request_timeout_seconds,
+        cleanup_reserve_seconds=cleanup_reserve_seconds,
+    )
+    ledger = gemini_call_ledger_from_runtime(resolved)
+    fallback = None
+    if planner_settings.gemini_fallback.enabled:
+        gemini_settings = settings.editor.gemini
+        if gemini_settings is None:
+            raise ValueError("Gemini fallback requires configured editor credentials")
+        fallback = GeminiLedgerPlannerProvider(
+            provider=GeminiFlashLitePlannerProvider(
+                GeminiFlashLitePlannerSettings(
+                    model_id=planner_settings.gemini_fallback.model,
+                    secret_path=_secret_path(gemini_settings.api_key_file),
+                    timeout_seconds=planner_settings.request_timeout_seconds,
+                    max_response_bytes=planner_settings.max_response_bytes,
+                ),
+                secret_loader or SecretLoader(resolved.project_paths),
+                _gemini_descriptor(planner_settings.gemini_fallback.model),
+                client_factory=gemini_client_factory,
+            ),
+            call_ledger=ledger,
+        )
+    planner = RequirementPlannerService(
+        qwen=qwen,
+        fallback=fallback,
+        fallback_enabled=planner_settings.gemini_fallback.enabled,
+        max_concurrency=planner_settings.max_concurrent_requests,
+        max_queue_size=planner_settings.max_queue_depth,
+        timeout_seconds=planner_settings.request_timeout_seconds,
+        cleanup_timeout_seconds=planner_settings.cleanup_timeout_seconds,
+        max_response_bytes=planner_settings.max_response_bytes,
+    )
+    auditor = QwenAuditService(
+        paths=resolved.project_paths,
+        renderer=VlmPromptRenderer(resolved.project_paths.root),
+        client_context=client_context,
+    )
+    return RequirementAuditRuntime(
+        coordinator=RequirementAuditCoordinator(planner=planner, auditor=auditor),
+        planner=planner,
+        auditor=auditor,
+        gemini_call_ledger=ledger,
+        _managed_clients=managed_clients,
+        _async_managed_clients=async_managed_clients,
+    )
+
+
+def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:
+    vision = resolved.settings.vision
+    if vision.deployment_mode == "managed_local":
+        return PlannerProviderDescriptor(
+            provider_id="qwen-requirement-planner",
+            provider_kind=PlannerProviderKind.QWEN,
+            model_id=vision.model_alias,
+            deployment_mode=PlannerDeploymentMode.MANAGED_LOCAL,
+            production_eligible=True,
+        )
+    return PlannerProviderDescriptor(
+        provider_id="qwen-requirement-planner",
+        provider_kind=PlannerProviderKind.QWEN,
+        model_id=vision.model_alias,
+        deployment_mode=PlannerDeploymentMode.EXTERNAL,
+        production_eligible=True,
+        endpoint=vision.base_url,
+        credential_ref="qwen-service-key",
+    )
+
+
+def _gemini_descriptor(model_id: str) -> PlannerProviderDescriptor:
+    return PlannerProviderDescriptor(
+        provider_id="gemini-flash-lite-planner",
+        provider_kind=PlannerProviderKind.GEMINI_FLASH_LITE,
+        model_id=model_id,
+        deployment_mode=PlannerDeploymentMode.CLOUD_HOSTED,
+        production_eligible=True,
+        credential_ref="gemini-api-key",
+    )
+
+
+def _secret_path(configured_path: str) -> str:
+    """Normalize only the configured relative secret path; do not read it."""
+
+    return Path(configured_path).as_posix().removeprefix("./")
+
+
+def _external_qwen_client_context_factory(
+    resolved: ResolvedRuntimeSettings,
+) -> ClientContextFactory:
+    @contextmanager
+    def context() -> Iterator[QwenClient]:
+        with qwen_client_from_settings(resolved) as client:
+            yield client
+
+    return context
+
+
+def _external_async_qwen_client_context_factory(
+    resolved: ResolvedRuntimeSettings,
+) -> AsyncClientContextFactory:
+    @asynccontextmanager
+    async def context(
+        deadline: float,
+        _work_deadline: float,
+    ) -> AsyncIterator[AsyncQwenClient]:
+        client = async_qwen_client_from_settings(resolved)
+        try:
+            yield client
+        finally:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                raise QwenClientError(
+                    "deadline_exceeded",
+                    "No planner deadline remains for Qwen client cleanup.",
+                )
+            try:
+                await asyncio.wait_for(client.close(), timeout=remaining)
+            except TimeoutError as error:
+                raise QwenClientError(
+                    "deadline_exceeded",
+                    "Qwen client cleanup exceeded the planner deadline.",
+                ) from error
+
+    return context

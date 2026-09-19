@@ -1,0 +1,1120 @@
+"""Bounded OpenAI-compatible Images Edit adapter for external services."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import hashlib
+import json
+import math
+import threading
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from typing import Any, Literal, Protocol, cast
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
+
+from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
+from image_correction.editor_contracts import (
+    MAX_CANDIDATE_IMAGE_BYTES,
+    MAX_SOURCE_IMAGE_BYTES,
+    CancellationSupport,
+    CanvasMode,
+    ConcurrencyMode,
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    IdempotencySupport,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    PreservationMode,
+    RawCandidateProvenance,
+    ReferenceSupport,
+)
+from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
+from image_correction.openai_transport_safety import (
+    reject_ambient_openai_configuration,
+    submit_ephemeral_cpu_work,
+)
+from image_correction.qwen_client import CredentialProvider, validate_base_url
+
+OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
+OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
+OPENAI_IMAGES_EDIT_ROUTE: Literal["/images/edits"] = "/images/edits"
+OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v1"] = (
+    "openai_images_edit_probe_v1"
+)
+
+MultipartFile = tuple[str, bytes, str]
+OutputFormat = Literal["png", "jpeg", "webp"]
+
+
+class _ResponseTooLargeError(ValueError):
+    """Internal marker for a response that exceeded the configured byte budget."""
+
+
+class OpenAIImagesLifecycleError(RuntimeError):
+    """A fixed, redacted Images Edit transport lifecycle failure."""
+
+    code = "openai_images_close_failed"
+
+
+class OpenAIImagesEditCapabilityEvidence(BaseModel):
+    """Reviewed exercised behavior bound to one endpoint, model and capability profile."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    evidence_revision: Literal["openai_images_edit_probe_v1"]
+    report_sha256: Sha256Digest
+    protocol: Literal["openai_images_edit"]
+    protocol_revision: Literal["openai-3.13.0"]
+    endpoint_route: Literal["/images/edits"]
+    base_url: str
+    model: RegistryId
+    provider_id: RegistryId
+    capability_id: RegistryId
+    backend_id: RegistryId
+    model_revision: RegistryId
+    runtime_revision: RegistryId
+    mask_transport: MaskTransport
+    reference_support: ReferenceSupport
+    max_reference_images: StrictInt
+    canvas_modes: frozenset[CanvasMode] = Field(min_length=1)
+    fixed_output_size: ImageSize | None
+    cancellation: CancellationSupport
+    idempotency: IdempotencySupport
+    concurrency_mode: ConcurrencyMode
+    output_format: OutputFormat
+    source_edit_tested: StrictBool
+    base64_output_tested: StrictBool
+    model_identity_verified: StrictBool
+    mask_empty_full_partial_tested: StrictBool
+    mask_source_canvas_tested: StrictBool
+    observed_reference_images: StrictInt
+    observed_concurrent_requests: StrictInt
+
+    @field_validator("base_url")
+    @classmethod
+    def normalize_base_url(cls, value: str) -> str:
+        return validate_base_url(value, allow_remote_endpoint=True)
+
+    @model_validator(mode="after")
+    def validate_exercised_behavior(self) -> OpenAIImagesEditCapabilityEvidence:
+        if self.mask_transport not in {MaskTransport.NONE, MaskTransport.NATIVE_MASK}:
+            raise ValueError("OpenAI Images Edit evidence supports none or native-mask transport")
+        if not self.source_edit_tested or not self.base64_output_tested:
+            raise ValueError("capability evidence requires an exercised base64 source edit")
+        if not self.model_identity_verified:
+            raise ValueError("capability evidence must bind the exercised model identity")
+        if self.mask_transport is MaskTransport.NATIVE_MASK:
+            if not self.mask_empty_full_partial_tested or not self.mask_source_canvas_tested:
+                raise ValueError("native-mask evidence requires source-canvas control tests")
+        elif self.mask_empty_full_partial_tested or self.mask_source_canvas_tested:
+            raise ValueError("mask observations require a native-mask profile")
+        if not 0 <= self.max_reference_images <= 64:
+            raise ValueError("max_reference_images is outside its finite supported range")
+        if not 0 <= self.observed_reference_images <= 64:
+            raise ValueError("observed_reference_images is outside its finite supported range")
+        if self.reference_support is ReferenceSupport.NONE:
+            if self.max_reference_images != 0 or self.observed_reference_images != 0:
+                raise ValueError("reference-free evidence requires zero reference limits")
+        elif self.reference_support is ReferenceSupport.SINGLE:
+            if self.max_reference_images != 1 or self.observed_reference_images < 1:
+                raise ValueError("single-reference evidence requires one exercised reference")
+        elif self.max_reference_images < 2 or (
+            self.observed_reference_images < self.max_reference_images
+        ):
+            raise ValueError("multiple-reference evidence must exercise the advertised limit")
+        if self.cancellation is not CancellationSupport.NONE:
+            raise ValueError("OpenAI Images Edit transport does not advertise cancellation")
+        if self.idempotency is not IdempotencySupport.NONE:
+            raise ValueError("OpenAI Images Edit transport does not send an idempotency key")
+        if self.concurrency_mode is not ConcurrencyMode.REQUEST_OVERLAP or not (
+            2 <= self.observed_concurrent_requests <= 1_024
+        ):
+            raise ValueError("OpenAI Images Edit requires exercised request overlap")
+        if CanvasMode.FIXED_SIZE in self.canvas_modes:
+            if self.fixed_output_size is None:
+                raise ValueError("fixed-size evidence requires its exercised geometry")
+        elif self.fixed_output_size is not None:
+            raise ValueError("fixed output geometry requires fixed-size evidence")
+        return self
+
+
+class OpenAIImagesEditConfig(BaseModel):
+    """Explicit operational settings for one external Images Edit endpoint."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    protocol: Literal["openai_images_edit"]
+    protocol_revision: Literal["openai-3.13.0"]
+    endpoint_route: Literal["/images/edits"]
+    base_url: str
+    model: RegistryId
+    provider_id: RegistryId
+    output_format: OutputFormat
+    fixed_output_size: ImageSize | None
+    max_reference_images: StrictInt
+    max_concurrent_requests: StrictInt
+    request_timeout_seconds: StrictFloat
+    max_input_image_bytes: StrictInt
+    max_total_input_bytes: StrictInt
+    max_input_pixels: StrictInt
+    max_response_bytes: StrictInt
+    max_candidate_bytes: StrictInt
+    max_output_pixels: StrictInt
+    max_prompt_characters: StrictInt
+    transport_retries: StrictInt
+    backend_extension_policy: Literal["forbid"]
+    capability_evidence: OpenAIImagesEditCapabilityEvidence
+
+    @field_validator("base_url")
+    @classmethod
+    def normalize_base_url(cls, value: str) -> str:
+        return validate_base_url(value, allow_remote_endpoint=True)
+
+    @model_validator(mode="after")
+    def validate_operational_bounds(self) -> OpenAIImagesEditConfig:
+        integer_bounds = {
+            "max_reference_images": (self.max_reference_images, 0, 64),
+            "max_concurrent_requests": (self.max_concurrent_requests, 2, 1_024),
+            "max_input_image_bytes": (self.max_input_image_bytes, 1, MAX_SOURCE_IMAGE_BYTES),
+            "max_total_input_bytes": (self.max_total_input_bytes, 1, 536_870_912),
+            "max_input_pixels": (self.max_input_pixels, 1, 268_435_456),
+            "max_response_bytes": (self.max_response_bytes, 1, 268_435_456),
+            "max_candidate_bytes": (self.max_candidate_bytes, 1, MAX_CANDIDATE_IMAGE_BYTES),
+            "max_output_pixels": (self.max_output_pixels, 1, 268_435_456),
+            "max_prompt_characters": (self.max_prompt_characters, 1, 65_536),
+        }
+        for name, (value, lower, upper) in integer_bounds.items():
+            if not lower <= value <= upper:
+                raise ValueError(f"{name} is outside its finite supported range")
+        if self.max_total_input_bytes < self.max_input_image_bytes:
+            raise ValueError("total input budget cannot be smaller than the per-image budget")
+        if not math.isfinite(self.request_timeout_seconds) or not (
+            0.0 < self.request_timeout_seconds <= 3_600.0
+        ):
+            raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
+        if self.transport_retries != 0:
+            raise ValueError("automatic Images Edit transport retries are disabled")
+        if self.fixed_output_size is not None:
+            pixels = self.fixed_output_size.width * self.fixed_output_size.height
+            if pixels > self.max_output_pixels:
+                raise ValueError("fixed output size exceeds the configured pixel bound")
+
+        evidence = self.capability_evidence
+        identity = (
+            evidence.protocol == self.protocol
+            and evidence.protocol_revision == self.protocol_revision
+            and evidence.endpoint_route == self.endpoint_route
+            and evidence.base_url == self.base_url
+            and evidence.model == self.model
+            and evidence.provider_id == self.provider_id
+            and evidence.output_format == self.output_format
+            and evidence.max_reference_images == self.max_reference_images
+            and evidence.fixed_output_size == self.fixed_output_size
+        )
+        if not identity:
+            raise ValueError("capability evidence belongs to another endpoint profile")
+        if evidence.observed_concurrent_requests < self.max_concurrent_requests:
+            raise ValueError("configured concurrency exceeds observed capability evidence")
+        return self
+
+
+class AsyncImagesEditTransport(Protocol):
+    """Injectable seam matching the supported OpenAI async Images Edit shape."""
+
+    async def edit_image(
+        self,
+        *,
+        images: Sequence[MultipartFile],
+        prompt: str,
+        mask: MultipartFile | None,
+        model: str,
+        output_format: OutputFormat,
+        size: str,
+        timeout_seconds: float,
+    ) -> Any: ...
+
+    async def close(self) -> None: ...
+
+
+class ImagesEditTransport(Protocol):
+    """Injectable seam matching the supported OpenAI synchronous edit shape."""
+
+    def edit_image(
+        self,
+        *,
+        images: Sequence[MultipartFile],
+        prompt: str,
+        mask: MultipartFile | None,
+        model: str,
+        output_format: OutputFormat,
+        size: str,
+        timeout_seconds: float,
+    ) -> Any: ...
+
+    def close(self) -> None: ...
+
+
+class _OfficialImagesEditTransport:
+    """OpenAI 3.13.0 synchronous transport with unsafe HTTP behavior disabled."""
+
+    def __init__(
+        self,
+        config: OpenAIImagesEditConfig,
+        credential_provider: CredentialProvider,
+    ) -> None:
+        import openai
+        from openai import DefaultHttpxClient, OpenAI
+
+        if openai.__version__ != "3.13.0":
+            raise RuntimeError("installed OpenAI SDK revision does not match configuration")
+        reject_ambient_openai_configuration()
+
+        self._client: Any = OpenAI(
+            api_key=_load_validated_credential(credential_provider),
+            admin_api_key="",
+            organization="",
+            project="",
+            webhook_secret="",
+            base_url=config.base_url,
+            timeout=config.request_timeout_seconds,
+            max_retries=0,
+            default_headers={},
+            default_query={},
+            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+        )
+
+    def edit_image(
+        self,
+        *,
+        images: Sequence[MultipartFile],
+        prompt: str,
+        mask: MultipartFile | None,
+        model: str,
+        output_format: OutputFormat,
+        size: str,
+        timeout_seconds: float,
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "image": list(images),
+            "prompt": prompt,
+            "model": model,
+            "n": 1,
+            "output_format": output_format,
+            "response_format": "b64_json",
+            "size": size,
+            "stream": False,
+            "timeout": timeout_seconds,
+        }
+        if mask is not None:
+            kwargs["mask"] = mask
+        return self._client.images.edit(**kwargs)
+
+    def close(self) -> None:
+        self._client.close()
+
+
+class _OfficialAsyncImagesEditTransport:
+    """OpenAI 3.13.0 transport with redirects, ambient proxying and retries disabled."""
+
+    def __init__(
+        self,
+        config: OpenAIImagesEditConfig,
+        credential_provider: CredentialProvider,
+    ) -> None:
+        import openai
+        from openai import AsyncOpenAI, DefaultAsyncHttpxClient
+
+        if openai.__version__ != "3.13.0":
+            raise RuntimeError("installed OpenAI SDK revision does not match configuration")
+        reject_ambient_openai_configuration()
+
+        self._client: Any = AsyncOpenAI(
+            api_key=_load_validated_credential(credential_provider),
+            admin_api_key="",
+            organization="",
+            project="",
+            webhook_secret="",
+            base_url=config.base_url,
+            timeout=config.request_timeout_seconds,
+            max_retries=0,
+            default_headers={},
+            default_query={},
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+        )
+
+    async def edit_image(
+        self,
+        *,
+        images: Sequence[MultipartFile],
+        prompt: str,
+        mask: MultipartFile | None,
+        model: str,
+        output_format: OutputFormat,
+        size: str,
+        timeout_seconds: float,
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "image": list(images),
+            "prompt": prompt,
+            "model": model,
+            "n": 1,
+            "output_format": output_format,
+            "response_format": "b64_json",
+            "size": size,
+            "stream": False,
+            "timeout": timeout_seconds,
+        }
+        if mask is not None:
+            kwargs["mask"] = mask
+        return await self._client.images.edit(**kwargs)
+
+    async def close(self) -> None:
+        await self._client.close()
+
+
+class AsyncOpenAIImagesEditorAdapter:
+    """Execute one evidence-bound Images Edit request and retain its raw candidate."""
+
+    def __init__(
+        self,
+        config: OpenAIImagesEditConfig,
+        credential_provider: CredentialProvider,
+        *,
+        transport: AsyncImagesEditTransport | None = None,
+    ) -> None:
+        if not isinstance(config, OpenAIImagesEditConfig):
+            raise TypeError("config must be OpenAIImagesEditConfig")
+        if not callable(credential_provider):
+            raise TypeError("credential_provider must be callable")
+        self._config = config
+        self._transport = transport or _OfficialAsyncImagesEditTransport(
+            config,
+            credential_provider,
+        )
+        self._closed = False
+        self._transport_closed = False
+        self._active_requests = 0
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._close_lock = asyncio.Lock()
+        self._close_task: asyncio.Task[None] | None = None
+        self._detached_operations: set[asyncio.Future[Any]] = set()
+
+    def __repr__(self) -> str:
+        return (
+            "OpenAIImagesEditorAdapter("
+            f"protocol={self._config.protocol!r}, model={self._config.model!r}, "
+            f"capability_id={self._config.capability_evidence.capability_id!r})"
+        )
+
+    async def close(self) -> None:
+        self._closed = True
+        async with self._close_lock:
+            if self._transport_closed:
+                return
+            if self._close_task is None or self._close_task.done():
+                self._close_task = asyncio.create_task(self._close_transport_when_idle())
+            close_task = self._close_task
+        await asyncio.shield(close_task)
+
+    async def _close_transport_when_idle(self) -> None:
+        await self._idle.wait()
+        if not self._transport_closed:
+            try:
+                await self._transport.close()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                raise OpenAIImagesLifecycleError(
+                    "Images Edit transport could not be closed."
+                ) from None
+            self._transport_closed = True
+
+    async def __aenter__(self) -> AsyncOpenAIImagesEditorAdapter:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+    async def edit(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
+        """Send only reviewed multipart fields and validate one inline candidate."""
+
+        if not isinstance(request, EditRequest):
+            raise TypeError("request must be an EditRequest")
+        if not isinstance(instruction, CompiledEditorInstruction):
+            return _failed(request, EditorResultStatus.FAILED, "openai_images_instruction_invalid")
+        if self._closed:
+            return _failed(request, EditorResultStatus.FAILED, "openai_images_client_closed")
+        if self._active_requests >= self._config.max_concurrent_requests:
+            return _failed(request, EditorResultStatus.FAILED, "openai_images_overloaded")
+        self._active_requests += 1
+        self._idle.clear()
+        release_here = True
+        transport_task: asyncio.Task[Any] | None = None
+        try:
+            preflight_future = submit_ephemeral_cpu_work(
+                self._validate_request,
+                request,
+                instruction,
+            )
+            try:
+                rejection = await asyncio.shield(preflight_future)
+            except asyncio.CancelledError:
+                release_here = False
+                self._detach_operation(preflight_future, cancel=False)
+                raise
+            except Exception:
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_input_invalid",
+                )
+            if rejection is not None:
+                status = (
+                    EditorResultStatus.FAILED
+                    if rejection.endswith("instruction_invalid")
+                    or rejection.endswith("input_invalid")
+                    or rejection.endswith("too_large")
+                    else EditorResultStatus.UNSUPPORTED
+                )
+                return _failed(request, status, rejection)
+
+            images = [request.source]
+            images.extend(reference.image for reference in request.references)
+            multipart_images = tuple(
+                _multipart_file(image, order=index) for index, image in enumerate(images)
+            )
+            multipart_mask = (
+                _multipart_file(request.native_mask.image, order=0)
+                if request.native_mask is not None
+                else None
+            )
+            output_size = self._output_size(request)
+            transport_task = asyncio.create_task(
+                self._transport.edit_image(
+                    images=multipart_images,
+                    prompt=instruction.text,
+                    mask=multipart_mask,
+                    model=self._config.model,
+                    output_format=self._config.output_format,
+                    size=f"{output_size.width}x{output_size.height}",
+                    timeout_seconds=self._config.request_timeout_seconds,
+                )
+            )
+            try:
+                done, _ = await asyncio.wait(
+                    (transport_task,),
+                    timeout=self._config.request_timeout_seconds,
+                )
+            except asyncio.CancelledError:
+                if not transport_task.done():
+                    release_here = False
+                    self._detach_operation(transport_task, cancel=True)
+                else:
+                    with suppress(asyncio.CancelledError, Exception):
+                        transport_task.result()
+                raise
+            if not done:
+                release_here = False
+                self._detach_operation(transport_task, cancel=True)
+                return _failed(
+                    request,
+                    EditorResultStatus.TIMED_OUT,
+                    "openai_images_timeout_ambiguous",
+                )
+            try:
+                response = transport_task.result()
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                if _is_timeout_error(error):
+                    return _failed(
+                        request,
+                        EditorResultStatus.TIMED_OUT,
+                        "openai_images_timeout_ambiguous",
+                    )
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_request_failed",
+                )
+            try:
+                response_future = submit_ephemeral_cpu_work(
+                    self._parse_response,
+                    request,
+                    response,
+                    output_size=output_size,
+                )
+                try:
+                    return await asyncio.shield(response_future)
+                except asyncio.CancelledError:
+                    release_here = False
+                    self._detach_operation(response_future, cancel=False)
+                    raise
+            except _ResponseTooLargeError:
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_response_too_large",
+                )
+            except Exception:
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_response_invalid",
+                )
+        finally:
+            if release_here:
+                self._release_active_request()
+
+    def _detach_operation(self, operation: asyncio.Future[Any], *, cancel: bool) -> None:
+        self._detached_operations.add(operation)
+        operation.add_done_callback(self._finish_detached_operation)
+        if cancel:
+            operation.cancel()
+
+    def _finish_detached_operation(self, operation: asyncio.Future[Any]) -> None:
+        self._detached_operations.discard(operation)
+        with suppress(asyncio.CancelledError, Exception):
+            operation.result()
+        self._release_active_request()
+
+    def _release_active_request(self) -> None:
+        self._active_requests -= 1
+        if self._active_requests == 0:
+            self._idle.set()
+
+    def _validate_request(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> str | None:
+        evidence = self._config.capability_evidence
+        capabilities = request.capabilities
+        if capabilities.provider_id != self._config.provider_id:
+            return "openai_images_provider_mismatch"
+        if capabilities.model_id != self._config.model:
+            return "openai_images_model_mismatch"
+        if not _capability_identity_matches(capabilities, evidence):
+            return "openai_images_capability_mismatch"
+        if request.selected_mask_transport is not evidence.mask_transport:
+            return "openai_images_mask_profile_mismatch"
+        if request.selected_mask_transport not in {MaskTransport.NONE, MaskTransport.NATIVE_MASK}:
+            return "openai_images_mask_transport_unsupported"
+        if (
+            request.selected_mask_transport is MaskTransport.NATIVE_MASK
+            and request.native_mask is None
+        ):
+            return "openai_images_native_mask_required"
+        if (
+            request.selected_mask_transport is MaskTransport.NONE
+            and request.native_mask is not None
+        ):
+            return "openai_images_native_mask_forbidden"
+        if request.region_guide is not None:
+            return "openai_images_visual_guide_unsupported"
+        if len(request.references) > self._config.max_reference_images:
+            return "openai_images_reference_limit_exceeded"
+        if request.canvas.mode not in evidence.canvas_modes:
+            return "openai_images_canvas_unsupported"
+        if request.preservation_mode is not PreservationMode.SEMANTIC:
+            return "openai_images_pixel_exact_unsupported"
+        if request.seed is not None:
+            return "openai_images_seed_unsupported"
+        if len(instruction.text) > self._config.max_prompt_characters:
+            return "openai_images_prompt_too_large"
+        try:
+            if compile_edit_instruction(request) != instruction:
+                return "openai_images_instruction_invalid"
+        except (TypeError, ValueError):
+            return "openai_images_instruction_invalid"
+
+        input_images = [request.source]
+        input_images.extend(reference.image for reference in request.references)
+        if request.native_mask is not None:
+            input_images.append(request.native_mask.image)
+        if any(len(image.data) > self._config.max_input_image_bytes for image in input_images):
+            return "openai_images_input_too_large"
+        if sum(len(image.data) for image in input_images) > self._config.max_total_input_bytes:
+            return "openai_images_input_too_large"
+        try:
+            for image in input_images:
+                descriptor = image.descriptor
+                validate_encoded_image_header(
+                    image.data,
+                    expected_sha256=descriptor.sha256,
+                    expected_width=descriptor.size.width,
+                    expected_height=descriptor.size.height,
+                    expected_media_type=descriptor.media_type.value,
+                    max_image_pixels=self._config.max_input_pixels,
+                )
+            if request.native_mask is not None:
+                mask = request.native_mask.image.descriptor
+                if mask.media_type is not ImageMediaType.PNG:
+                    return "openai_images_mask_format_unsupported"
+                if mask.size != request.source.descriptor.size:
+                    return "openai_images_mask_geometry_invalid"
+            output_size = self._output_size(request)
+            if output_size.width * output_size.height > self._config.max_output_pixels:
+                return "openai_images_canvas_unsupported"
+        except ValueError:
+            return "openai_images_input_invalid"
+        return None
+
+    def _output_size(self, request: EditRequest) -> ImageSize:
+        if request.canvas.mode is CanvasMode.SOURCE_SIZE:
+            return request.source.descriptor.size
+        if request.canvas.mode is CanvasMode.EXPLICIT_SIZE:
+            if request.canvas.size is None:
+                raise ValueError("explicit canvas size is missing")
+            return request.canvas.size
+        if self._config.fixed_output_size is None:
+            raise ValueError("fixed output size is missing")
+        return self._config.fixed_output_size
+
+    def _parse_response(
+        self,
+        request: EditRequest,
+        response: Any,
+        *,
+        output_size: ImageSize,
+    ) -> EditorResult:
+        _validate_response_byte_bound(response, self._config.max_response_bytes)
+        data = _field(response, "data")
+        if not isinstance(data, (list, tuple)) or len(data) != 1:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_candidate_count_invalid",
+            )
+        item = data[0]
+        if _field(item, "url") is not None:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_url_output_forbidden",
+            )
+        encoded = _field(item, "b64_json")
+        if not isinstance(encoded, str) or not encoded:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_base64_output_required",
+            )
+        maximum_encoded_length = 4 * ((self._config.max_candidate_bytes + 2) // 3)
+        if len(encoded) > maximum_encoded_length:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_candidate_too_large",
+            )
+        try:
+            candidate_bytes = base64.b64decode(encoded, validate=True)
+        except (binascii.Error, ValueError):
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_base64_output_invalid",
+            )
+        if not candidate_bytes or len(candidate_bytes) > self._config.max_candidate_bytes:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_candidate_too_large",
+            )
+        try:
+            header = read_encoded_image_header(
+                candidate_bytes,
+                max_image_pixels=self._config.max_output_pixels,
+            )
+        except ValueError:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_candidate_invalid",
+            )
+        expected_media_type = _output_media_type(self._config.output_format)
+        if header.media_type != expected_media_type:
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_output_format_mismatch",
+            )
+        if (header.width, header.height) != (output_size.width, output_size.height):
+            return _failed(
+                request,
+                EditorResultStatus.FAILED,
+                "openai_images_output_geometry_mismatch",
+            )
+
+        digest = hashlib.sha256(candidate_bytes).hexdigest()
+        suffix = digest[:32]
+        candidate = ImagePayload(
+            descriptor=ImageDescriptor(
+                image_id=f"openai-images-candidate-{suffix}",
+                role=ImageRole.CANDIDATE,
+                sha256=digest,
+                media_type=ImageMediaType(expected_media_type),
+                size=ImageSize(width=header.width, height=header.height),
+                byte_count=len(candidate_bytes),
+            ),
+            data=candidate_bytes,
+        )
+        provenance = RawCandidateProvenance(
+            provenance_id=f"openai-images-provenance-{suffix}",
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            raw_candidate_image_id=candidate.descriptor.image_id,
+            raw_candidate_sha256=digest,
+            raw_candidate_byte_count=len(candidate_bytes),
+            raw_candidate_retained=True,
+        )
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            candidate=candidate,
+            provenance=provenance,
+        )
+
+
+class _OpenAIImagesValidationCore:
+    """Share the exact async adapter validation/parser implementation with sync callers."""
+
+    _config: OpenAIImagesEditConfig
+
+    def _validate_request(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> str | None:
+        return AsyncOpenAIImagesEditorAdapter._validate_request(
+            cast(AsyncOpenAIImagesEditorAdapter, self),
+            request,
+            instruction,
+        )
+
+    def _output_size(self, request: EditRequest) -> ImageSize:
+        return AsyncOpenAIImagesEditorAdapter._output_size(
+            cast(AsyncOpenAIImagesEditorAdapter, self),
+            request,
+        )
+
+    def _parse_response(
+        self,
+        request: EditRequest,
+        response: Any,
+        *,
+        output_size: ImageSize,
+    ) -> EditorResult:
+        return AsyncOpenAIImagesEditorAdapter._parse_response(
+            cast(AsyncOpenAIImagesEditorAdapter, self),
+            request,
+            response,
+            output_size=output_size,
+        )
+
+
+class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
+    """Synchronous Images Edit adapter implementing the correction EditorExecutor shape."""
+
+    def __init__(
+        self,
+        config: OpenAIImagesEditConfig,
+        credential_provider: CredentialProvider,
+        *,
+        transport: ImagesEditTransport | None = None,
+    ) -> None:
+        if not isinstance(config, OpenAIImagesEditConfig):
+            raise TypeError("config must be OpenAIImagesEditConfig")
+        if not callable(credential_provider):
+            raise TypeError("credential_provider must be callable")
+        self._config = config
+        self._sync_transport = transport or _OfficialImagesEditTransport(
+            config,
+            credential_provider,
+        )
+        self._sync_condition = threading.Condition()
+        self._sync_close_lock = threading.Lock()
+        self._sync_closed = False
+        self._sync_transport_closed = False
+        self._sync_active_requests = 0
+
+    def close(self) -> None:
+        with self._sync_close_lock:
+            if self._sync_transport_closed:
+                return
+            with self._sync_condition:
+                self._sync_closed = True
+                while self._sync_active_requests:
+                    self._sync_condition.wait()
+            try:
+                self._sync_transport.close()
+            except Exception:
+                raise OpenAIImagesLifecycleError(
+                    "Images Edit transport could not be closed."
+                ) from None
+            self._sync_transport_closed = True
+
+    def __enter__(self) -> OpenAIImagesEditorAdapter:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def edit(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
+        """Execute one bounded request for a synchronous correction caller."""
+
+        if not isinstance(request, EditRequest):
+            raise TypeError("request must be an EditRequest")
+        if not isinstance(instruction, CompiledEditorInstruction):
+            return _failed(request, EditorResultStatus.FAILED, "openai_images_instruction_invalid")
+        with self._sync_condition:
+            if self._sync_closed:
+                return _failed(request, EditorResultStatus.FAILED, "openai_images_client_closed")
+            if self._sync_active_requests >= self._config.max_concurrent_requests:
+                return _failed(request, EditorResultStatus.FAILED, "openai_images_overloaded")
+            self._sync_active_requests += 1
+        try:
+            try:
+                rejection = self._validate_request(request, instruction)
+            except Exception:
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_input_invalid",
+                )
+            if rejection is not None:
+                status = (
+                    EditorResultStatus.FAILED
+                    if rejection.endswith("instruction_invalid")
+                    or rejection.endswith("input_invalid")
+                    or rejection.endswith("too_large")
+                    else EditorResultStatus.UNSUPPORTED
+                )
+                return _failed(request, status, rejection)
+
+            images = [request.source]
+            images.extend(reference.image for reference in request.references)
+            multipart_images = tuple(
+                _multipart_file(image, order=index) for index, image in enumerate(images)
+            )
+            multipart_mask = (
+                _multipart_file(request.native_mask.image, order=0)
+                if request.native_mask is not None
+                else None
+            )
+            output_size = self._output_size(request)
+            try:
+                response = self._sync_transport.edit_image(
+                    images=multipart_images,
+                    prompt=instruction.text,
+                    mask=multipart_mask,
+                    model=self._config.model,
+                    output_format=self._config.output_format,
+                    size=f"{output_size.width}x{output_size.height}",
+                    timeout_seconds=self._config.request_timeout_seconds,
+                )
+            except Exception as error:
+                if _is_timeout_error(error):
+                    return _failed(
+                        request,
+                        EditorResultStatus.TIMED_OUT,
+                        "openai_images_timeout_ambiguous",
+                    )
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_request_failed",
+                )
+            try:
+                return self._parse_response(request, response, output_size=output_size)
+            except _ResponseTooLargeError:
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_response_too_large",
+                )
+            except Exception:
+                return _failed(
+                    request,
+                    EditorResultStatus.FAILED,
+                    "openai_images_response_invalid",
+                )
+        finally:
+            with self._sync_condition:
+                self._sync_active_requests -= 1
+                if self._sync_active_requests == 0:
+                    self._sync_condition.notify_all()
+
+    def __call__(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
+        return self.edit(request, instruction)
+
+
+def _capability_identity_matches(
+    capabilities: EditorCapabilities,
+    evidence: OpenAIImagesEditCapabilityEvidence,
+) -> bool:
+    if (
+        capabilities.capability_id != evidence.capability_id
+        or capabilities.backend_id != evidence.backend_id
+        or capabilities.provider_id != evidence.provider_id
+        or capabilities.model_id != evidence.model
+        or capabilities.model_revision != evidence.model_revision
+        or capabilities.runtime_revision != evidence.runtime_revision
+        or capabilities.mask_transport is not evidence.mask_transport
+        or capabilities.reference_support is not evidence.reference_support
+        or capabilities.max_reference_images != evidence.max_reference_images
+        or capabilities.canvas_modes != evidence.canvas_modes
+        or capabilities.cancellation is not evidence.cancellation
+        or capabilities.idempotency is not evidence.idempotency
+        or capabilities.concurrency_mode is not evidence.concurrency_mode
+    ):
+        return False
+    if (
+        capabilities.max_concurrent_requests < 2
+        or capabilities.max_concurrent_requests > evidence.observed_concurrent_requests
+    ):
+        return False
+    report_bindings = []
+    if capabilities.mask_execution_evidence is not None:
+        report_bindings.append(capabilities.mask_execution_evidence.binding)
+    if capabilities.concurrency_evidence is not None:
+        report_bindings.append(capabilities.concurrency_evidence.binding)
+    return all(binding.report_sha256 == evidence.report_sha256 for binding in report_bindings)
+
+
+def _multipart_file(image: ImagePayload, *, order: int) -> MultipartFile:
+    suffix = {
+        ImageMediaType.PNG: "png",
+        ImageMediaType.JPEG: "jpg",
+        ImageMediaType.WEBP: "webp",
+    }[image.descriptor.media_type]
+    role = image.descriptor.role.value.replace("_", "-")
+    return (
+        f"{order:03d}-{role}.{suffix}",
+        image.data,
+        image.descriptor.media_type.value,
+    )
+
+
+def _output_media_type(output_format: OutputFormat) -> str:
+    return {
+        "png": "image/png",
+        "jpeg": "image/jpeg",
+        "webp": "image/webp",
+    }[output_format]
+
+
+def _validate_response_byte_bound(response: Any, max_response_bytes: int) -> None:
+    try:
+        dump = getattr(response, "model_dump_json", None)
+        if callable(dump):
+            encoded = dump().encode("utf-8")
+        elif isinstance(response, Mapping):
+            encoded = json.dumps(
+                response,
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+        else:
+            data = _field(response, "data")
+            if not isinstance(data, (list, tuple)):
+                raise TypeError("Images Edit response data is invalid")
+            encoded = json.dumps(
+                {
+                    "data": [
+                        {
+                            "b64_json": _field(item, "b64_json"),
+                            "url": _field(item, "url"),
+                        }
+                        for item in data
+                    ]
+                },
+                ensure_ascii=False,
+                allow_nan=False,
+                separators=(",", ":"),
+            ).encode("utf-8")
+    except (TypeError, ValueError, UnicodeError):
+        raise ValueError("Images Edit response could not be measured safely") from None
+    if len(encoded) > max_response_bytes:
+        raise _ResponseTooLargeError("Images Edit response exceeds its configured byte budget")
+
+
+def _field(value: Any, name: str) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(name)
+    return getattr(value, name, None)
+
+
+def _failed(
+    request: EditRequest,
+    status: EditorResultStatus,
+    reason: str,
+) -> EditorResult:
+    return EditorResult(
+        request_id=request.request_id,
+        capability_id=request.capabilities.capability_id,
+        status=status,
+        reason_codes=(reason,),
+    )
+
+
+def _is_timeout_error(error: Exception) -> bool:
+    if isinstance(error, TimeoutError):
+        return True
+    try:
+        from openai import APITimeoutError
+    except ImportError:
+        return False
+    return isinstance(error, APITimeoutError)
+
+
+def _validated_credential(value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 8_192
+        or any(character in value for character in "\r\n\x00")
+    ):
+        raise ValueError("credential provider returned an invalid credential")
+    return value
+
+
+def _load_validated_credential(provider: CredentialProvider) -> str:
+    try:
+        value = provider()
+    except Exception:
+        raise ValueError("credential provider could not load the service credential") from None
+    return _validated_credential(value)

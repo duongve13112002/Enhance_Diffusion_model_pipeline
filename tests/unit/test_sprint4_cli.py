@@ -43,12 +43,49 @@ def test_editor_bootstrap_is_offline_verification_only(
 
     assert result == 0 and verified
     assert payload == {
+        "artifact_acquisition_permitted": False,
         "artifact_verified": True,
+        "credential_mode": "not_used",
         "model_loaded": False,
-        "offline_only": True,
-        "secrets_checked": False,
+        "runtime_offline_only": True,
+        "secrets_exposed": False,
         "status": "ok",
     }
+
+
+def test_flux_editor_bootstrap_requires_explicit_download_and_opaque_token_loader(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "bootstrap_flux2_artifact_bundle",
+        lambda _paths, **kwargs: calls.append(kwargs) or object(),
+    )
+
+    result = main(
+        [
+            "editor-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/flux2-klein-native-mask.example.yaml",
+            "--download",
+            "--use-hf-token",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 0 and len(calls) == 1
+    assert calls[0]["allow_download"] is True
+    assert calls[0]["use_hf_token"] is True
+    assert calls[0]["hf_token_path"] == "./.secrets/huggingface.token"
+    assert calls[0]["secret_loader"] is not None
+    assert payload["credential_mode"] == "token"
+    assert payload["secrets_exposed"] is False
 
 
 class FakeProjectPaths:
@@ -106,6 +143,62 @@ def test_editor_live_smoke_requires_confirmation_and_injected_hook(
     assert payload["concurrent_overlap_observed"] is True
     assert payload["service_stopped"] is True
     assert calls == [(Path("runs/request.json"), Path("runs/editor-smoke"))]
+
+
+def test_flux2_private_qualification_requires_two_explicit_acknowledgements(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(
+        cli_module,
+        "run_flux2_private_qualification",
+        lambda *_args, **_kwargs: calls.append("unexpected"),
+    )
+
+    result = main(
+        [
+            "flux2-private-qualification",
+            "--source-image",
+            "runs/source.png",
+            "--output-dir",
+            "runs/flux-private",
+        ]
+    )
+
+    assert result == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "flux2_private_qualification"
+    assert not calls
+
+
+def test_flux2_private_qualification_forwards_explicit_prompt(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: fake_resolved())
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    calls: list[dict[str, object]] = []
+
+    def run(_resolved: object, **kwargs: object) -> object:
+        calls.append(kwargs)
+        return SimpleNamespace(cases=(1, 2), compatible_two_item_microbatch_observed=True)
+
+    monkeypatch.setattr(cli_module, "run_flux2_private_qualification", run)
+    result = main(
+        [
+            "flux2-private-qualification",
+            "--source-image",
+            "runs/source.png",
+            "--prompt",
+            "replace only the masked region",
+            "--output-dir",
+            "runs/flux-private",
+            "--confirm-private-evaluation",
+            "--acknowledge-license-ambiguity",
+        ]
+    )
+
+    assert result == 0
+    assert calls[0]["prompt"] == "replace only the masked region"
+    assert json.loads(capsys.readouterr().out)["case_count"] == 2
 
 
 def test_verify_replay_is_bounded_injected_and_never_echoes_manifest_path(

@@ -17,7 +17,7 @@ import time
 import zipfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
 from threading import Event, RLock, Thread
@@ -490,6 +490,79 @@ def approved_qwen_manifest() -> ArtifactManifest:
             ),
         ),
     )
+
+
+def relocate_artifact_manifest(
+    paths: ProjectPaths,
+    manifest: ArtifactManifest,
+    configured_directory: str | Path,
+) -> ArtifactManifest:
+    """Rebind only an approved manifest destination to a project-local directory.
+
+    Callers must validate the source manifest's immutable repository, revision,
+    filenames, sizes, and hashes before relocation. The returned manifest keeps
+    that complete allowlist and changes only where the verified files live.
+    """
+
+    directory = paths.resolve(configured_directory, approved_directories={"models"})
+    relative = directory.relative_to(paths.root).as_posix()
+    return replace(manifest, destination=relative)
+
+
+def relocate_manifest_for_files(
+    paths: ProjectPaths,
+    manifest: ArtifactManifest,
+    configured_files: tuple[str | Path, ...],
+) -> ArtifactManifest:
+    """Relocate a flat manifest after binding every configured file exactly.
+
+    This is intended for GGUF bundles whose public configuration exposes file
+    paths rather than a snapshot directory. It rejects renamed files, split
+    directories, and any project-root escape before bootstrap or verification.
+    """
+
+    if manifest.archives or any("/" in item.filename for item in manifest.files):
+        raise ArtifactManifestError("file-path relocation requires a flat manifest")
+    if len(configured_files) != len(manifest.files):
+        raise ArtifactManifestError("configured artifact file count does not match manifest")
+    resolved = tuple(
+        paths.resolve(item, approved_directories={"models"}) for item in configured_files
+    )
+    parents = {item.parent for item in resolved}
+    if len(parents) != 1:
+        raise ArtifactManifestError("configured artifact files must share one directory")
+    if tuple(item.name for item in resolved) != tuple(item.filename for item in manifest.files):
+        raise ArtifactManifestError("configured artifact filenames do not match the pinned set")
+    return relocate_artifact_manifest(paths, manifest, resolved[0].parent)
+
+
+class _RejectingArtifactDownloader:
+    def download(self, _request: ArtifactDownloadRequest) -> Path:
+        raise AssertionError("offline artifact verification must not download")
+
+
+def verify_qwen_artifact_pair(
+    paths: ProjectPaths,
+    model_path: str | Path,
+    projector_path: str | Path,
+    *,
+    bootstrapper: ArtifactBootstrapper | None = None,
+) -> VerifiedArtifactSet:
+    """Verify the pinned Qwen GGUF/projector pair at configured file paths."""
+
+    manifest = relocate_manifest_for_files(
+        paths,
+        approved_qwen_manifest(),
+        (model_path, projector_path),
+    )
+    verifier = bootstrapper or ArtifactBootstrapper(
+        paths,
+        _RejectingArtifactDownloader(),
+        policy=DownloadPolicy(enabled=False),
+    )
+    if verifier.paths.root != paths.root or verifier.policy.enabled:
+        raise ValueError("Qwen offline verifier is not isolated")
+    return verifier.verify(manifest)
 
 
 def approved_llama_cpp_manifest(
@@ -993,10 +1066,17 @@ class ArtifactBootstrapper:
         try:
             return self.verify(manifest, downloaded=False)
         except ArtifactVerificationError:
-            if not self.policy.enabled:
-                raise ArtifactDownloadDisabledError(
-                    "Required model artifacts are missing or invalid and download is disabled."
-                ) from None
+            try:
+                return self._adopt_exact_local_files(manifest)
+            except ArtifactVerificationError:
+                if not self.policy.enabled:
+                    raise ArtifactDownloadDisabledError(
+                        "Required model artifacts are missing or invalid and download is disabled."
+                    ) from None
+                if self._configured_destination_has_content(manifest):
+                    raise ArtifactBootstrapError(
+                        "Configured local model artifacts are invalid; refusing to replace them."
+                    ) from None
 
         bootstrap_root = self.paths.resolve(".tmp/model-bootstrap", approved_directories={".tmp"})
         cache_directory = self.paths.resolve(
@@ -1107,6 +1187,48 @@ class ArtifactBootstrapper:
         assert self.secret_loader is not None
         assert self.policy.token_path is not None
         return self.secret_loader.load(self.policy.token_path)
+
+    def _adopt_exact_local_files(self, manifest: ArtifactManifest) -> VerifiedArtifactSet:
+        """Record provenance for an exact unmarked allowlist without downloading."""
+
+        try:
+            destination = self.paths.resolve(
+                manifest.destination,
+                approved_directories={"models"},
+            )
+            files = _verify_directory(destination, manifest, require_marker=False)
+            _write_manifest_marker(destination, manifest)
+        except ArtifactVerificationError:
+            raise
+        except OSError:
+            raise ArtifactBootstrapError(
+                "Exact local artifacts were found but their provenance marker "
+                "could not be recorded."
+            ) from None
+        return VerifiedArtifactSet(
+            manifest=manifest,
+            manifest_sha256=manifest.sha256,
+            directory=destination,
+            files=files,
+            downloaded=False,
+        )
+
+    def _configured_destination_has_content(self, manifest: ArtifactManifest) -> bool:
+        destination = self.paths.resolve(
+            manifest.destination,
+            approved_directories={"models"},
+        )
+        if not destination.exists():
+            return False
+        if destination.is_symlink() or not destination.is_dir():
+            return True
+        try:
+            next(destination.iterdir())
+        except StopIteration:
+            return False
+        except OSError:
+            return True
+        return True
 
     def _download_request(
         self,

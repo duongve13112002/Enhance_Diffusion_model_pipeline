@@ -1,5 +1,23 @@
 # Changelog
 
+## Documentation release 0.14: Sprint 5 configuration and recovery gates
+
+Promoted configuration review to a blocking task and release gate. Every runtime assignment now carries `Configuration impact`; every handoff includes a row-by-row audit linking operational values to validated schema, explicit profiles and non-default override or failure tests. Added a reusable agent task template and a persisted Sprint 5 configuration audit. AGENTS.md and CLAUDE.md remain byte-identical.
+
+Removed implicit editor activation from minimal runtime settings. Active Gemini and managed/external editor profiles must declare their complete configuration. External editor profiles no longer claim a local backend; reviewed request capabilities and response identity bind the compatible remote backend. Added effective configuration and failure coverage for Qwen readiness, CPU worker counts, shutdown deadlines, Gemini image/reference limits, editor prompt bounds, explicit seeds, FLUX RAM/VRAM budgets and process-tree enforcement.
+
+Implemented the Qwen-first trusted requirement ledger, bounded Gemini Flash-Lite fallback planning, shared crash-safe paid-call accounting and fail-closed correction gate. The repaired Gemini image adapter completed one diagnostic and one overlapping A/B pair within the approved budget, but geometry/text limitations keep those candidates evaluation-only.
+
+Hardened provider-authored semantic atomization so one binding cannot absorb unrelated content or duplicate another cue. Added one admitted planner deadline with a configurable cleanup reserve; queue wait, Qwen work and retry/fallback eligibility stop at the work cutoff, while managed startup failures become redacted review evidence.
+
+Added exact project-local FLUX.2 Klein component/GGUF manifests and a private native-mask adapter. Exact inspection fixed two mismapped timestep matrices and requires full 169-key coverage. The final explicit-prompt Windows/RTX 5070 run completed full/partial/empty cases and one true two-item batch under explicit 6 GiB total VRAM, 1 GiB reserve and 16 GiB process-tree RAM budgets; observed peaks were 4,868 MiB board use and 15,450,628,096 bytes process-tree RSS, followed by complete teardown. A separate live private service run admitted two independent callers into one compatible batch and also tore down cleanly. Pixel-exact preservation, WeeLLM redistribution licensing and a reviewed accepted full-flow edit remain open.
+
+Introduced the Sprint 5 multi-format package boundary for complete Diffusers snapshots and explicit Hugging Face/ComfyUI-style components. FLUX.2 and Qwen Image family/variant/task/format combinations remain separate capability units; unsupported or unqualified combinations fail before compute and are never silently converted or promoted.
+
+Added fail-closed managed editor resource admission with configurable physical minima, capacity fractions, aggregate host-worker accounting, common per-device VRAM limits and bounded Windows/Linux/NVIDIA probes. Added distinct concurrent OpenAI Embeddings and Images Edit transports with exact protocol identities, capability evidence, ambient-SDK isolation, bounded hostile-input handling and lifecycle-owned timeout/cancellation behavior. Independent adversarial QA covered the changed schema, resource, provider, security, concurrency, cancellation and cleanup surfaces beyond the authored fixtures.
+
+The post-repair local release command passes 1,530 tests with four expected Windows platform skips and 85.13% branch-aware coverage. Repository-wide Ruff check/format, Flake8, strict mypy across 80 source files, compileall, dependency integrity, diff checks and independent review pass; cross-platform CI remains a delivery gate. Sprint 5 remains `TESTING` because the reviewed accepted end-to-end quality criterion and private FLUX license gate are not complete.
+
 ## Documentation release 0.11: Sprint 4 editors and correction slice
 
 Implemented evidence-bound provider-neutral editor contracts, deterministic V06 instruction compilation, the real Google GenAI `gemini-3.1-flash-lite-image` adapter and the real Diffusers SDXL Inpainting 0.1 adapter. Added external HTTPS editor transport, transient process-backed managed SDXL execution, bounded batching/backpressure/deadlines, raw candidate retention and capability discovery that cannot advertise native-mask or concurrency behavior without exact live reports.

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +28,36 @@ class Transport:
     def post(self, **kwargs: object) -> MultipartResponse:
         self.calls.append(kwargs)
         return self.response
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class OverlapTransport:
+    def __init__(self) -> None:
+        self._barrier = threading.Barrier(2)
+        self._lock = threading.Lock()
+        self.active = 0
+        self.max_active = 0
+        self.closed = False
+
+    def post(self, **kwargs: object) -> MultipartResponse:
+        files = kwargs["files"]
+        metadata = json.loads(files[0][1][1])  # type: ignore[index]
+        with self._lock:
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+        try:
+            self._barrier.wait(timeout=2)
+            time.sleep(0.02)
+            return MultipartResponse(
+                200,
+                "application/json",
+                wire_result(metadata["request_id"]),
+            )
+        finally:
+            with self._lock:
+                self.active -= 1
 
     def close(self) -> None:
         self.closed = True
@@ -82,6 +114,48 @@ def test_external_client_sends_exact_bounded_multipart_without_paths_or_retry() 
     assert transport.closed
 
 
+def test_external_client_non_default_concurrency_allows_request_overlap() -> None:
+    transport = OverlapTransport()
+    client = EditorExternalClient(
+        config(max_concurrent_requests=2),
+        transport=transport,
+    )
+    results: list[str] = []
+    errors: list[BaseException] = []
+
+    def run(request_id: str) -> None:
+        try:
+            results.append(client.edit(make_request(request_id)).request_id)
+        except BaseException as error:
+            errors.append(error)
+
+    callers = [threading.Thread(target=run, args=(f"request-{index}",)) for index in (1, 2)]
+    try:
+        for caller in callers:
+            caller.start()
+        for caller in callers:
+            caller.join(timeout=3)
+        assert not errors
+        assert sorted(results) == ["request-1", "request-2"]
+        assert transport.max_active == 2
+    finally:
+        client.close()
+    assert transport.closed
+
+
+def test_external_client_non_default_prompt_bound_rejects_before_transport() -> None:
+    transport = Transport(MultipartResponse(200, "application/json", wire_result()))
+    client = EditorExternalClient(config(max_prompt_characters=1_024), transport=transport)
+    request = make_request()
+    long_edit = request.edits[0].model_copy(update={"change_instruction": "x" * 2_000})
+    oversized = request.model_copy(update={"edits": (long_edit,)})
+
+    with pytest.raises(EditorClientError, match="prompt") as caught:
+        client.edit(oversized)
+    assert caught.value.code == "request_too_large"
+    assert not transport.calls
+
+
 def test_external_client_separates_raw_candidate_and_encoded_response_bounds() -> None:
     candidate_bytes = len(
         completed_result(make_request()).candidate.data  # type: ignore[union-attr]
@@ -112,13 +186,17 @@ def test_external_client_rejects_response_capacity_below_encoded_candidate_bound
 def test_external_settings_map_output_to_raw_and_derive_wire_capacity() -> None:
     max_output_bytes = 16_777_216
     local = SimpleNamespace(
+        backend=None,
         deployment_mode="external",
+        external_protocol="project_editor_v1",
         base_url="https://editor.example:443/v1",
         request_deadline_seconds=30.0,
         max_image_bytes=16_777_216,
         max_image_pixels=16_777_216,
         max_request_body_bytes=67_108_864,
         max_output_bytes=max_output_bytes,
+        max_concurrent_requests=2,
+        max_prompt_characters=16_384,
     )
     resolved = SimpleNamespace(settings=SimpleNamespace(editor=SimpleNamespace(local=local)))
 
@@ -154,6 +232,7 @@ def test_external_client_rejects_redirect_error_and_malformed_responses(
         (429, "overloaded"),
         (429, "resource_limited"),
         (500, "runtime_failed"),
+        (500, "flux_non_finite_transformer"),
         (503, "setup_required"),
         (504, "deadline_exceeded"),
         (507, "out_of_memory"),

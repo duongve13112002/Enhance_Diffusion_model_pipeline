@@ -273,13 +273,29 @@ class QwenServerSupervisor:
     def parallel_slots(self) -> int:
         return self._config.parallel_slots
 
+    @property
+    def maximum_stop_seconds(self) -> float:
+        """Return the two configured terminate/kill wait windows."""
+
+        return self._config.shutdown_timeout_seconds * 2
+
     @contextmanager
-    def lease(self) -> Iterator[QwenServerSupervisor]:
+    def lease(
+        self,
+        *,
+        deadline: float | None = None,
+        shutdown_deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[QwenServerSupervisor]:
         """Keep one shared server alive until the last concurrent caller exits."""
 
         with self._lock:
             if self._leases == 0:
-                self.start()
+                self.start(
+                    deadline=deadline,
+                    shutdown_deadline=shutdown_deadline,
+                    cancel_event=cancel_event,
+                )
             self._leases += 1
         try:
             yield self
@@ -287,16 +303,24 @@ class QwenServerSupervisor:
             with self._lock:
                 self._leases -= 1
                 if self._leases == 0:
-                    self._stop_locked()
+                    self._stop_locked(deadline=shutdown_deadline)
 
-    def start(self) -> None:
+    def start(
+        self,
+        *,
+        deadline: float | None = None,
+        shutdown_deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> None:
         """Start and identify the configured service, or clean up on failure."""
 
         with self._lock:
             if self.running:
                 return
+            if cancel_event is not None and cancel_event.is_set():
+                raise QwenServiceError("Qwen service startup was cancelled")
             if self._process is not None:
-                self._stop_locked()
+                self._stop_locked(deadline=shutdown_deadline)
             self._require_available_port()
             environment = self._runtime_environment()
             try:
@@ -306,20 +330,30 @@ class QwenServerSupervisor:
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
-                deadline = self._clock() + self._config.startup_timeout_seconds
-                while self._clock() < deadline:
+                configured_deadline = self._clock() + self._config.startup_timeout_seconds
+                effective_deadline = (
+                    configured_deadline if deadline is None else min(configured_deadline, deadline)
+                )
+                while self._clock() < effective_deadline:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise QwenServiceError("Qwen service startup was cancelled")
                     if self._process.poll() is not None:
                         raise QwenServiceError("Qwen service exited before readiness")
+                    remaining = effective_deadline - self._clock()
+                    if remaining <= 0:
+                        break
                     if self._readiness_probe(
                         self._config.base_url,
                         self._config.model_alias,
-                        self._config.probe_timeout_seconds,
+                        min(self._config.probe_timeout_seconds, remaining),
                     ):
                         return
-                    self._wait(self._config.poll_interval_seconds)
+                    remaining = effective_deadline - self._clock()
+                    if remaining > 0:
+                        self._wait(min(self._config.poll_interval_seconds, remaining))
                 raise QwenServiceError("Qwen service did not become ready before its deadline")
             except BaseException:
-                self._stop_locked()
+                self._stop_locked(deadline=shutdown_deadline)
                 raise
 
     def stop(self) -> None:
@@ -330,7 +364,7 @@ class QwenServerSupervisor:
                 raise QwenServiceError("Qwen service still has active request leases")
             self._stop_locked()
 
-    def _stop_locked(self) -> None:
+    def _stop_locked(self, *, deadline: float | None = None) -> None:
         process = self._process
         if process is None:
             return
@@ -339,11 +373,21 @@ class QwenServerSupervisor:
             return
         try:
             process.terminate()
+            graceful_timeout = self._remaining_stop_timeout(deadline)
             try:
-                process.wait(timeout=self._config.shutdown_timeout_seconds)
+                if graceful_timeout <= 0:
+                    raise subprocess.TimeoutExpired("redacted", 0)
+                process.wait(timeout=graceful_timeout)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait(timeout=self._config.shutdown_timeout_seconds)
+                kill_timeout = self._remaining_stop_timeout(deadline)
+                if kill_timeout <= 0:
+                    if process.poll() is None:
+                        raise QwenServiceError(
+                            "Qwen service could not be reaped before its shutdown deadline"
+                        ) from None
+                else:
+                    process.wait(timeout=kill_timeout)
         except (OSError, subprocess.SubprocessError) as error:
             if process.poll() is not None:
                 self._process = None
@@ -352,6 +396,14 @@ class QwenServerSupervisor:
         if process.poll() is None:
             raise QwenServiceError("Qwen service did not stop after escalation")
         self._process = None
+
+    def _remaining_stop_timeout(self, deadline: float | None) -> float:
+        if deadline is None:
+            return self._config.shutdown_timeout_seconds
+        return min(
+            self._config.shutdown_timeout_seconds,
+            max(0.0, deadline - self._clock()),
+        )
 
     def _require_available_port(self) -> None:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as candidate:
@@ -425,8 +477,20 @@ class QwenSupervisorPool:
         with self._lock:
             return self._closed
 
+    @property
+    def maximum_stop_seconds(self) -> float:
+        """Return the largest deterministic replica teardown allowance."""
+
+        return max(item.maximum_stop_seconds for item in self._supervisors)
+
     @contextmanager
-    def lease(self) -> Iterator[QwenServerSupervisor]:
+    def lease(
+        self,
+        *,
+        deadline: float | None = None,
+        shutdown_deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> Iterator[QwenServerSupervisor]:
         """Reserve fairly, then start outside the pool lock and stop on release."""
 
         context = None
@@ -448,7 +512,15 @@ class QwenSupervisorPool:
                 raise QwenServiceError("No healthy managed Qwen replica is available")
             _active, selected, supervisor = min(candidates, key=lambda item: (item[0], item[1]))
             self._reservations[selected] += 1
-            context = supervisor.lease()
+            context = (
+                supervisor.lease()
+                if deadline is None and shutdown_deadline is None and cancel_event is None
+                else supervisor.lease(
+                    deadline=deadline,
+                    shutdown_deadline=shutdown_deadline,
+                    cancel_event=cancel_event,
+                )
+            )
         try:
             context.__enter__()
         except BaseException:
@@ -563,6 +635,13 @@ def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
         vision.server_parallel_slots is None
         or vision.server_gpu_layers is None
         or vision.mmproj_offload is None
+        or vision.context_size is None
+        or vision.image_min_tokens is None
+        or vision.image_max_tokens is None
+        or vision.startup_timeout_seconds is None
+        or vision.shutdown_timeout_seconds is None
+        or vision.readiness_poll_interval_seconds is None
+        or vision.readiness_probe_timeout_seconds is None
     ):
         raise ValueError("managed Qwen server settings are incomplete")
     if expected_os == "windows" and executable.suffix.casefold() != ".exe":
@@ -636,6 +715,13 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         vision.server_parallel_slots is None
         or vision.server_gpu_layers is None
         or vision.mmproj_offload is None
+        or vision.context_size is None
+        or vision.image_min_tokens is None
+        or vision.image_max_tokens is None
+        or vision.startup_timeout_seconds is None
+        or vision.shutdown_timeout_seconds is None
+        or vision.readiness_poll_interval_seconds is None
+        or vision.readiness_probe_timeout_seconds is None
     ):
         raise ValueError("managed Qwen server settings are incomplete")
     if expected_os == "windows" and executable.suffix.casefold() != ".exe":
@@ -657,5 +743,7 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         image_max_tokens=vision.image_max_tokens,
         startup_timeout_seconds=vision.startup_timeout_seconds,
         shutdown_timeout_seconds=vision.shutdown_timeout_seconds,
+        poll_interval_seconds=vision.readiness_poll_interval_seconds,
+        probe_timeout_seconds=vision.readiness_probe_timeout_seconds,
         mmproj_offload=vision.mmproj_offload,
     ).validate(paths)

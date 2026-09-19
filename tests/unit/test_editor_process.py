@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -7,8 +8,10 @@ import time
 from pathlib import Path
 
 import pytest
+from test_flux2_editor import backend_config as flux_backend_config
 from test_local_editor import backend_config, make_request
 
+import image_correction.editor_process as process_module
 from image_correction.concurrency import ServiceDeadlineError
 from image_correction.editor_process import (
     EditorProcessAdapter,
@@ -20,6 +23,7 @@ from image_correction.editor_worker_protocol import (
     minimum_result_frame_bytes,
 )
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
+from image_correction.resource_envelope import ResourceAdmissionError
 
 _FIXTURE_PROGRAM = r"""
 import sys
@@ -153,6 +157,98 @@ def test_process_config_reserves_entire_base64_result_batch(project_root: Path) 
         EditorProcessConfig(max_frame_bytes=required - 1, **values)  # type: ignore[arg-type]
 
 
+def test_flux_process_launch_serializes_backend_identity_and_all_local_paths(
+    project_tmp: Path,
+) -> None:
+    root = project_tmp / "flux-process"
+    executable = (
+        root / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    )
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"fixture")
+    (root / ".venv" / "pyvenv.cfg").write_text(
+        "include-system-site-packages = false\n", encoding="utf-8"
+    )
+    backend = flux_backend_config(root)
+    adapter = EditorProcessAdapter(
+        EditorProcessConfig(
+            project_root=root,
+            backend=backend,
+            max_image_bytes=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_frame_bytes=4_194_304,
+            max_output_bytes=1_000_000,
+            max_batch_size=2,
+            request_timeout_seconds=5.0,
+            shutdown_seconds=0.1,
+            kill_seconds=0.5,
+            cpu_threads=1,
+            max_process_rss_bytes=8 << 30,
+        )
+    )
+
+    command = adapter._command(1)
+    launch = json.loads(command[-1])
+
+    assert adapter.backend_id == "flux2_klein_native_mask"
+    assert launch["backend_id"] == "flux2_klein_native_mask"
+    assert launch["backend"]["transformer_gguf_path"].endswith("flux.gguf")
+    assert launch["backend"]["text_encoder_gguf_path"].endswith("qwen.gguf")
+    assert launch["max_process_rss_bytes"] == 8 << 30
+
+
+def test_process_ram_budget_is_explicit_and_bounded(project_root: Path) -> None:
+    values = {
+        "project_root": project_root,
+        "backend": backend_config(project_root, max_output_bytes=100_000),
+        "max_image_bytes": 1_000_000,
+        "max_request_body_bytes": 2_000_000,
+        "max_frame_bytes": 1_048_576,
+        "max_output_bytes": 100_000,
+        "max_batch_size": 2,
+        "request_timeout_seconds": 5.0,
+        "shutdown_seconds": 0.1,
+        "kill_seconds": 0.5,
+        "cpu_threads": 1,
+    }
+
+    assert EditorProcessConfig(**values, max_process_rss_bytes=8 << 30).max_process_rss_bytes
+    for invalid in (True, (1 << 30) - 1, (512 << 30) + 1):
+        with pytest.raises(ValueError, match="RAM budget"):
+            EditorProcessConfig(**values, max_process_rss_bytes=invalid)  # type: ignore[arg-type]
+
+
+def test_process_ram_watchdog_enforces_the_configured_tree_limit(
+    project_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    limit = 8 << 30
+    config = EditorProcessConfig(
+        project_root=project_root,
+        backend=backend_config(project_root, max_output_bytes=100_000),
+        max_image_bytes=1_000_000,
+        max_request_body_bytes=2_000_000,
+        max_frame_bytes=1_048_576,
+        max_output_bytes=100_000,
+        max_batch_size=2,
+        request_timeout_seconds=5.0,
+        shutdown_seconds=0.1,
+        kill_seconds=0.5,
+        cpu_threads=1,
+        max_process_rss_bytes=limit,
+    )
+    adapter = EditorProcessAdapter(config)
+    monkeypatch.setattr(adapter, "_owned_process_ids", lambda: (101, 202))
+    monkeypatch.setattr(process_module, "_process_tree_rss_bytes", lambda _: limit + 1)
+
+    with pytest.raises(LocalEditorError, match="RAM budget") as caught:
+        adapter._enforce_process_memory()
+    assert caught.value.code == "resource_limited"
+
+    monkeypatch.setattr(process_module, "_process_tree_rss_bytes", lambda _: limit - 1)
+    assert adapter._enforce_process_memory() == limit - 1
+
+
 def test_process_rejects_batch_above_trusted_capacity_without_starting_child(
     project_root: Path,
 ) -> None:
@@ -196,12 +292,23 @@ def test_worker_environment_is_offline_project_local_and_credential_free(
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "dummy-test-token")
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-test-key")
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "3")
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
     adapter = FixtureProcess(project_root)
+
+    with pytest.raises(ResourceAdmissionError, match="visibility remapping"):
+        project_editor_environment(adapter.config)
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    with pytest.raises(ResourceAdmissionError, match="PCI_BUS_ID"):
+        project_editor_environment(adapter.config)
+    monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
     environment = project_editor_environment(adapter.config)
 
     assert "HF_TOKEN" not in environment and "GEMINI_API_KEY" not in environment
     assert environment["HF_HUB_OFFLINE"] == "1"
     assert environment["DIFFUSERS_OFFLINE"] == "1"
+    assert "CUDA_VISIBLE_DEVICES" not in environment
+    assert environment["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
     if sys.platform == "win32":
         assert environment.get("PROGRAMFILES") == os.environ.get("PROGRAMFILES")
     assert all(

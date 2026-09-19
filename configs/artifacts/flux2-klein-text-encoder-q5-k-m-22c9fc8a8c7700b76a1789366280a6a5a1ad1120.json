@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "source": "hugging_face",
+  "repository": "unsloth/Qwen3-4B-GGUF",
+  "revision": "22c9fc8a8c7700b76a1789366280a6a5a1ad1120",
+  "destination": "models/editors/flux2-klein-native-mask/text-encoder",
+  "platform": null,
+  "files": [
+    {"role": "model", "filename": "Qwen3-4B-Q5_K_M.gguf", "sha256": "37edbd37f5b7a4d4e7a766400c57def1f790e809de03513b86bf11bb06979695", "size_bytes": 2889514272}
+  ],
+  "archives": []
+}

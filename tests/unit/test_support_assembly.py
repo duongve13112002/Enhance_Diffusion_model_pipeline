@@ -6,6 +6,7 @@ import base64
 import hashlib
 import io
 from dataclasses import replace
+from typing import cast
 
 import pytest
 from PIL import Image
@@ -309,6 +310,7 @@ def _request(
     reference: bool = False,
     evidence: SupportAssemblyEvidence | None = None,
     capabilities: EditorCapabilities | None = None,
+    editor_seed: int | None = None,
 ) -> SupportAssemblyRequest:
     approvals = {
         "approved_placement_region_ids": frozenset({"r-placement"})
@@ -326,7 +328,7 @@ def _request(
         source_image_id="source-1",
         source_sha256=replay.provenance.source_sha256,
         config_sha256=replay.provenance.config_sha256,
-        policy_sha256=assembly_module._policy_sha256(policy),
+        policy_sha256=assembly_module.policy_sha256(policy),
         reviewed_by=replay.provenance.reviewed_by,
         reviewed=True,
         frozen=True,
@@ -343,6 +345,7 @@ def _request(
         evidence=active_evidence,
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
+        editor_seed=editor_seed,
     )
 
 
@@ -421,7 +424,7 @@ def _approved(
 
 def test_visible_support_builds_exact_capability_and_plan_bound_request() -> None:
     executor = SamExecutor((_mask((1, 1, 5, 6)),))
-    request = _approved(_request(), executor)
+    request = _approved(_request(editor_seed=987_654_321), executor)
     work = assemble_correction_pipeline_input(request, sam_executor=executor)
 
     assert work.support_status is SupportStatus.READY and executor.calls == 1
@@ -429,11 +432,74 @@ def test_visible_support_builds_exact_capability_and_plan_bound_request() -> Non
     assert work.edit_request.plan_sha256 == work.reviewed_plan.provenance.plan_sha256
     assert work.edit_request.source.descriptor.sha256 == SOURCE_SHA
     assert work.edit_request.capabilities == _capabilities()
+    assert work.edit_request.seed == 987_654_321
     assert work.edit_request.regions[0].support_kind is RegionSupportKind.VISIBLE
     assert work.edit_request.native_mask.image.data == _mask((1, 1, 5, 6))
     assert work.requirements[0].requirement_id == "q1"
     assert work.preservation_goals[0].preservation_id.startswith("preserve-")
     assert _request_binding_problem(work, work.edit_request) is None
+
+
+def test_support_evidence_value_objects_reject_ambiguous_or_mutable_input() -> None:
+    with pytest.raises(ValueError, match="approval identity"):
+        CandidateApproval("", "a" * 64)
+    with pytest.raises(ValueError, match="response hash"):
+        CandidateApproval("candidate-1", "not-a-digest")
+    with pytest.raises(ValueError, match="identities"):
+        ReferenceImageEvidence("", "image-1", b"reference")
+    with pytest.raises(ValueError, match="contain bytes"):
+        ReferenceImageEvidence("reference-1", "image-1", b"")
+
+    request = _request()
+    assert request.evidence is not None
+    evidence = request.evidence
+    approval = CandidateApproval("candidate-1", "a" * 64)
+    reference = ReferenceImageEvidence("reference-1", "image-1", b"reference")
+
+    invalid_updates = (
+        {"accepted_candidates": {"": approval}},
+        {"reference_images": {"wrong-key": reference}},
+        {"protected_evidence_complete": cast(bool, 1)},
+        {"reviewed": False},
+        {"plan_sha256": "not-a-digest"},
+        {"protected_masks": (cast(bytes, "not-bytes"),)},
+        {"approved_placement_region_ids": cast(frozenset[str], set())},
+    )
+    for update in invalid_updates:
+        with pytest.raises(ValueError):
+            replace(evidence, **update)
+
+
+@pytest.mark.parametrize("seed", [True, -1, 0x8000_0000_0000_0000])
+def test_support_request_rejects_invalid_editor_seed(seed: int) -> None:
+    with pytest.raises(ValueError, match="editor seed"):
+        replace(_request(), editor_seed=seed)
+
+
+@pytest.mark.parametrize("timeout", [True, 0.0, 601.0])
+def test_support_request_rejects_invalid_sam_timeout(timeout: float) -> None:
+    with pytest.raises(ValueError, match="SAM timeout"):
+        replace(_request(), sam_timeout_seconds=timeout)
+
+
+def test_support_request_rejects_invalid_contract_inputs() -> None:
+    request = _request()
+    with pytest.raises(ValueError, match="identities"):
+        replace(request, job_id="")
+    with pytest.raises(ValueError, match="source bytes"):
+        replace(request, source_bytes=b"")
+    with pytest.raises(ValueError, match="reviewed plan"):
+        replace(request, reviewed_plan=cast(ReviewedPlanReplay, object()))
+    with pytest.raises(ValueError, match="capabilities"):
+        replace(request, capabilities=cast(EditorCapabilities, object()))
+    with pytest.raises(ValueError, match="policy"):
+        replace(request, policy=cast(CorrectionPolicy, object()))
+    with pytest.raises(ValueError, match="evidence"):
+        replace(request, evidence=cast(SupportAssemblyEvidence, object()))
+    with pytest.raises(ValueError, match="pixel bound"):
+        replace(request, max_image_pixels=0)
+    with pytest.raises(ValueError, match="deadline"):
+        replace(request, deadline_monotonic=float("inf"))
 
 
 def test_host_subregion_intersects_parent_and_excludes_parent_from_union() -> None:

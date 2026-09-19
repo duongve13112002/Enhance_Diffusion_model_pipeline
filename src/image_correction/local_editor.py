@@ -174,6 +174,7 @@ class SdxlBackendConfig:
     enable_model_cpu_offload: bool
     enable_vae_tiling: bool
     enable_vae_slicing: bool
+    max_prompt_characters: int = 16_384
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -201,6 +202,7 @@ class SdxlBackendConfig:
             self.source_max_pixels,
             self.source_size_multiple,
             self.inference_steps,
+            self.max_prompt_characters,
         ):
             if type(integer_value) is not int or integer_value < 1:
                 raise ValueError("SDXL integer settings must be positive")
@@ -216,6 +218,8 @@ class SdxlBackendConfig:
             or self.source_max_pixels > 67_108_864
             or self.source_size_multiple > 128
             or self.inference_steps > 100
+            or self.max_prompt_characters < 1_024
+            or self.max_prompt_characters > 65_536
         ):
             raise ValueError("SDXL geometry or step count exceeds its bound")
         for numeric_value in (self.guidance_scale, self.strength):
@@ -316,7 +320,7 @@ class SdxlDiffusersBackend:
         for item in items:
             if (
                 not item.prompt
-                or len(item.prompt) > 16_384
+                or len(item.prompt) > self.config.max_prompt_characters
                 or type(item.seed) is not int
                 or not 0 <= item.seed <= 0x7FFF_FFFF_FFFF_FFFF
                 or item.source.mode != "RGB"
@@ -517,6 +521,8 @@ def _decode_image(payload: ImagePayload, mode: str) -> Image.Image:
 
 
 def _request_seed(request: EditRequest) -> int:
+    if request.seed is not None:
+        return request.seed
     instruction = compile_edit_instruction(request)
     material = f"{request.request_id}:{request.plan_sha256}:{instruction.sha256}".encode()
     return int.from_bytes(hashlib.sha256(material).digest()[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF

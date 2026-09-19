@@ -19,11 +19,22 @@ from .config import (
     SAM3_MODEL_SNAPSHOT_PATH,
     SAM3_REPOSITORY,
     SAM3_REVISION,
+    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ConfigurationError,
     ResolvedRuntimeSettings,
     load_runtime_settings,
 )
-from .editor_artifacts import SdxlArtifactError, verify_sdxl_inpaint_snapshot
+from .editor_artifacts import (
+    SdxlArtifactError,
+    bootstrap_sdxl_inpaint_snapshot,
+    verify_sdxl_inpaint_snapshot,
+)
+from .flux2_artifacts import (
+    Flux2ArtifactError,
+    bootstrap_flux2_artifact_bundle,
+    verify_flux2_artifact_bundle,
+)
+from .flux2_smoke import Flux2PrivateEvaluationError, run_flux2_private_qualification
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
@@ -43,6 +54,8 @@ from .model_artifacts import (
     RuntimeOperatingSystem,
     approved_qwen_manifest,
     load_artifact_manifest,
+    relocate_artifact_manifest,
+    relocate_manifest_for_files,
 )
 from .qwen_service import QwenServiceError
 from .qwen_smoke import (
@@ -198,6 +211,16 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     editor_bootstrap.add_argument("--project-root", type=Path, default=Path.cwd())
     editor_bootstrap.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    editor_bootstrap.add_argument(
+        "--download",
+        action="store_true",
+        help="Permit only the selected FLUX artifact allowlist to be acquired",
+    )
+    editor_bootstrap.add_argument(
+        "--use-hf-token",
+        action="store_true",
+        help="Load the configured Hugging Face token only for an authorized FLUX download",
+    )
 
     editor_smoke = subparsers.add_parser(
         "editor-live-smoke",
@@ -208,6 +231,20 @@ def _build_parser() -> argparse.ArgumentParser:
     editor_smoke.add_argument("--request-manifest", type=Path, required=True)
     editor_smoke.add_argument("--output-dir", type=Path, required=True)
     editor_smoke.add_argument("--confirm-live", action="store_true")
+
+    flux2_private = subparsers.add_parser(
+        "flux2-private-qualification",
+        help="Run a bounded private FLUX.2 native-mask probe; never enable production service",
+    )
+    flux2_private.add_argument("--project-root", type=Path, default=Path.cwd())
+    flux2_private.add_argument(
+        "--config", type=Path, default=Path("configs/flux2-klein-native-mask.example.yaml")
+    )
+    flux2_private.add_argument("--source-image", type=Path, required=True)
+    flux2_private.add_argument("--prompt")
+    flux2_private.add_argument("--output-dir", type=Path, required=True)
+    flux2_private.add_argument("--confirm-private-evaluation", action="store_true")
+    flux2_private.add_argument("--acknowledge-license-ambiguity", action="store_true")
 
     verify_replay = subparsers.add_parser(
         "verify-replay",
@@ -306,6 +343,21 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
         )
         if configured_qwen != expected_qwen:
             raise ConfigurationError("Qwen config does not match the approved immutable pair")
+        qwen_model = resolved.component_paths.get("vision_gguf")
+        qwen_projector = resolved.component_paths.get("vision_mmproj")
+        qwen_marker = resolved.component_paths.get("vision_artifact_manifest")
+        if not all(isinstance(item, Path) for item in (qwen_model, qwen_projector, qwen_marker)):
+            raise ConfigurationError("Qwen model paths are incomplete")
+        assert isinstance(qwen_model, Path)
+        assert isinstance(qwen_projector, Path)
+        assert isinstance(qwen_marker, Path)
+        if qwen_marker != qwen_model.parent / ".artifact-manifest.json":
+            raise ConfigurationError("Qwen artifact marker must stay beside the configured files")
+        qwen_manifest = relocate_manifest_for_files(
+            resolved.project_paths,
+            qwen_manifest,
+            (qwen_model, qwen_projector),
+        )
 
         authentication = (
             DownloadAuthentication.TOKEN if args.use_hf_token else DownloadAuthentication.ANONYMOUS
@@ -425,7 +477,7 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
             segmentation.artifact_repository != SAM3_REPOSITORY
             or segmentation.artifact_revision != SAM3_REVISION
             or segmentation.artifact_manifest_path != SAM3_ARTIFACT_MANIFEST_PATH
-            or segmentation.model_snapshot_path != SAM3_MODEL_SNAPSHOT_PATH
+            or segmentation.model_snapshot_path is None
         ):
             raise ConfigurationError("SAM3 config does not match the approved immutable snapshot")
 
@@ -450,6 +502,14 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
             enabled=bool(args.download),
             authentication=authentication,
             token_path=setup.hf_token_file if args.use_hf_token else None,
+        )
+        configured_snapshot = resolved.component_paths.get("segmentation_snapshot")
+        if not isinstance(configured_snapshot, Path):
+            raise ConfigurationError("SAM3 snapshot path is incomplete")
+        manifest = relocate_artifact_manifest(
+            resolved.project_paths,
+            manifest,
+            configured_snapshot,
         )
         artifact_set = ArtifactBootstrapper(
             resolved.project_paths,
@@ -616,15 +676,74 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
 
 
 def _editor_bootstrap(args: argparse.Namespace) -> int:
-    """Verify only the pinned SDXL snapshot; never acquire or load it."""
+    """Verify only the selected local-editor artifacts; never acquire or load them."""
 
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        if resolved.settings.editor.local.deployment_mode != "managed_local":
+        local = resolved.settings.editor.local
+        if local is None:
+            raise ConfigurationError("selected config does not enable a local editor")
+        if local.deployment_mode != "managed_local":
             raise ConfigurationError("external editor does not own a local snapshot")
-        verify_sdxl_inpaint_snapshot(resolved.project_paths)
-    except (ConfigurationError, OSError, SdxlArtifactError, ValueError):
+        setup = resolved.settings.model_setup
+        if args.download and not (setup.download_missing and setup.allow_network):
+            raise ConfigurationError("selected config does not authorize artifact download")
+        if args.use_hf_token and not args.download:
+            raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        if local.backend == "flux2_klein_native_mask":
+            assert local.model_snapshot_path is not None
+            assert local.transformer_gguf_path is not None
+            assert local.text_encoder_gguf_path is not None
+            if args.download:
+                bootstrap_flux2_artifact_bundle(
+                    resolved.project_paths,
+                    allow_download=True,
+                    component_snapshot_path=local.model_snapshot_path,
+                    transformer_gguf_path=local.transformer_gguf_path,
+                    text_encoder_gguf_path=local.text_encoder_gguf_path,
+                    use_hf_token=bool(args.use_hf_token),
+                    hf_token_path=(setup.hf_token_file if args.use_hf_token else None),
+                    secret_loader=(
+                        SecretLoader(resolved.project_paths) if args.use_hf_token else None
+                    ),
+                )
+            else:
+                verify_flux2_artifact_bundle(
+                    resolved.project_paths,
+                    component_snapshot_path=local.model_snapshot_path,
+                    transformer_gguf_path=local.transformer_gguf_path,
+                    text_encoder_gguf_path=local.text_encoder_gguf_path,
+                )
+        else:
+            snapshot_path = local.model_snapshot_path
+            if snapshot_path is None:
+                raise ConfigurationError("SDXL snapshot path is missing")
+            if args.download:
+                bootstrap_sdxl_inpaint_snapshot(
+                    resolved.project_paths,
+                    allow_download=True,
+                    snapshot_path=snapshot_path,
+                    secret_loader=(
+                        SecretLoader(resolved.project_paths) if args.use_hf_token else None
+                    ),
+                    token_path=(setup.hf_token_file if args.use_hf_token else None),
+                )
+            elif snapshot_path == SDXL_INPAINT_MODEL_SNAPSHOT_PATH:
+                verify_sdxl_inpaint_snapshot(resolved.project_paths)
+            else:
+                verify_sdxl_inpaint_snapshot(
+                    resolved.project_paths,
+                    snapshot_path=snapshot_path,
+                )
+    except (
+        ArtifactBootstrapError,
+        ConfigurationError,
+        Flux2ArtifactError,
+        OSError,
+        SdxlArtifactError,
+        ValueError,
+    ):
         print(json.dumps({"status": "failed", "reason": "editor_artifact_verification"}))
         return 2
     print(
@@ -632,9 +751,13 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             {
                 "status": "ok",
                 "artifact_verified": True,
-                "offline_only": True,
+                "artifact_acquisition_permitted": bool(args.download),
+                "runtime_offline_only": True,
                 "model_loaded": False,
-                "secrets_checked": False,
+                "credential_mode": (
+                    "token" if args.use_hf_token else "anonymous" if args.download else "not_used"
+                ),
+                "secrets_exposed": False,
             },
             sort_keys=True,
         )
@@ -676,6 +799,42 @@ def _editor_live_smoke(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int
         )
     )
     return 0 if result.passed else 3
+
+
+def _flux2_private_qualification(args: argparse.Namespace) -> int:
+    """Run one opt-in evaluation without deriving a service capability."""
+
+    try:
+        if not args.confirm_private_evaluation or not args.acknowledge_license_ambiguity:
+            raise ConfigurationError(
+                "private FLUX qualification requires both explicit acknowledgements"
+            )
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        report = run_flux2_private_qualification(
+            resolved,
+            source_image=args.source_image,
+            output_directory=args.output_dir,
+            license_acknowledged=True,
+            prompt=args.prompt,
+        )
+    except (ConfigurationError, Flux2PrivateEvaluationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "flux2_private_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_type": "private_gpu_live",
+                "case_count": len(report.cases),
+                "microbatch_observed": report.compatible_two_item_microbatch_observed,
+                "production_capability_minted": False,
+                "service_concurrency_proven": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
 
 
 def _verify_replay(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int:
@@ -737,6 +896,8 @@ def main(
     active_hooks = hooks or ExplicitCliHooks()
     if args.command == "editor-live-smoke":
         return _editor_live_smoke(args, active_hooks)
+    if args.command == "flux2-private-qualification":
+        return _flux2_private_qualification(args)
     if args.command == "verify-replay":
         return _verify_replay(args, active_hooks)
     if args.command == "service-info":

@@ -1,5 +1,18 @@
 schema_version: "0.5"
 profile: external_sam3_example
+requirement_planner:
+  enabled: true
+  qwen_provider: configured_vision
+  max_concurrent_requests: 2
+  max_queue_depth: 16
+  request_timeout_seconds: 180.0
+  cleanup_timeout_seconds: 25.0
+  max_response_bytes: 1048576
+  gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
+  gemini_fallback:
+    enabled: false
+    model: gemini-3.1-flash-lite
+    transport_retries: 0
 segmentation:
   backend: transformers_sam3
   deployment_mode: external
@@ -32,6 +45,7 @@ segmentation:
   gpu_ids: null
   gpu_count: null
   max_gpu_workers: null
+  max_cpu_workers: null
   worker_shutdown_seconds: null
   worker_kill_seconds: null
   worker_max_frame_bytes: null

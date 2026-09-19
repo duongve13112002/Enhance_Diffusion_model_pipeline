@@ -4,6 +4,12 @@
 
 Confirm that the assigned scope is implemented, configuration is not hardcoded, public contracts match behavior, required functions are not placeholders, and real capability limits are reported. Review the diff for correctness, edge cases, security, readable English comments/docstrings and documentation consistency. Do not add decorative separator comments.
 
+Treat the configuration audit as a blocking release gate. Every changed operational value must be traceable through validated schema, relevant example/profile and a non-default override or failure test. Classify retained literals as protocol-bound, artifact-bound, safety-bound or test-only. Do not commit with an unclassified runtime literal, ignored configured field, hidden material default or missing `Configuration audit` handoff table.
+
+Use [AGENT_TASK_TEMPLATE.md](AGENT_TASK_TEMPLATE.md) for the final task evidence. `None` is acceptable only when its reason is recorded.
+
+For Sprint 5, reconcile the final diff against [SPRINT5_CONFIGURATION_AUDIT.md](SPRINT5_CONFIGURATION_AUDIT.md) and reopen S5-09 if a new operational setting or literal is not represented there.
+
 Verify that implementation/test commands used the project virtualenv. Run appropriate bounded CPU tests; list GPU/cloud/quality checks that remain unrun. Update README.md, AGENTS.md, CLAUDE.md, dependency manifests, research-note index, implementation-notes.md, progress and test reports.
 
 Check that AGENTS.md and CLAUDE.md are synchronized. Check the dependency convention: requirements.txt, or an explicitly documented existing requirement.txt workflow, with no conflicting duplicate list. Preserve legal/license notices.

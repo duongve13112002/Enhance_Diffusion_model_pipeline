@@ -15,23 +15,42 @@ from test_local_editor import capabilities, failed_result, make_request
 
 import image_correction.editor_service as service_module
 from image_correction.concurrency import ServiceBusyError, ServiceDeadlineError
-from image_correction.config import LocalEditorSettings
+from image_correction.config import (
+    SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+    SDXL_INPAINT_REPOSITORY,
+    SDXL_INPAINT_REVISION,
+    LocalEditorSettings,
+    load_runtime_settings,
+)
 from image_correction.editor_client import _request_metadata
 from image_correction.editor_service import (
     EditorManagedService,
     EditorServiceConfig,
     _registry_factory_from_settings,
     create_editor_app,
+    editor_resource_envelope_from_settings,
     editor_service_config_from_settings,
     editor_service_for_concurrency_qualification_from_settings,
     editor_service_from_settings,
 )
+from image_correction.flux2_artifacts import Flux2ArtifactBundle
+from image_correction.flux2_editor import FLUX2_BACKEND_ID, Flux2BackendConfig
 from image_correction.local_editor import (
     EditorBackendRegistry,
     EditorWorkItem,
     LocalEditorError,
 )
 from image_correction.paths import ProjectPaths
+from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+
+
+def _ample_resource_probe(_timeout: float, include_gpus: bool) -> ResourceInventory:
+    gib = 1 << 30
+    return ResourceInventory(
+        host=HostMemory(32 * gib, 32 * gib),
+        devices=(DeviceMemory(0, 16 * gib, 16 * gib),) if include_gpus else (),
+    )
 
 
 def test_managed_service_validates_every_request_boundary_before_admission() -> None:
@@ -247,6 +266,11 @@ async def test_editor_asgi_maps_bounded_service_errors_without_detail_leakage(
         (ServiceDeadlineError("private", work_continues=False), 504, "deadline_exceeded"),
         (LocalEditorError("out_of_memory", "private"), 507, "out_of_memory"),
         (LocalEditorError("setup_required", "private"), 503, "setup_required"),
+        (
+            LocalEditorError("flux_non_finite_decode", "private"),
+            500,
+            "flux_non_finite_decode",
+        ),
         (LocalEditorError("unknown", "private"), 422, "unknown"),
         (TimeoutError("private"), 504, "deadline_exceeded"),
         (RuntimeError("private"), 500, "runtime_failed"),
@@ -380,7 +404,32 @@ def test_settings_build_every_selected_gpu_worker_without_loading_models(
     root = project_tmp
     snapshot = root / "models" / "editors" / "snapshot"
     snapshot.mkdir(parents=True)
-    settings = LocalEditorSettings()
+    repository_root = Path(__file__).resolve().parents[2]
+    configured = load_runtime_settings("configs/dev.yaml", repository_root).settings.editor.local
+    assert configured is not None
+    payload = configured.model_dump(mode="python")
+    payload.update(
+        backend="sdxl_inpainting",
+        artifact_repository=SDXL_INPAINT_REPOSITORY,
+        artifact_revision=SDXL_INPAINT_REVISION,
+        artifact_manifest_path=SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
+        model_snapshot_path=SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+        transformer_artifact_repository=None,
+        transformer_artifact_revision=None,
+        transformer_artifact_manifest_path=None,
+        transformer_gguf_path=None,
+        text_encoder_artifact_repository=None,
+        text_encoder_artifact_revision=None,
+        text_encoder_artifact_manifest_path=None,
+        text_encoder_gguf_path=None,
+        weellm_revision=None,
+        weellm_prefetch=None,
+        weellm_cache_to_ram=None,
+        weellm_vram_budget_gb=None,
+        weellm_vram_reserve_gb=None,
+        weellm_ram_budget_gb=None,
+    )
+    settings = LocalEditorSettings.model_validate(payload)
     resolved = SimpleNamespace(
         project_paths=ProjectPaths(root),
         settings=SimpleNamespace(editor=SimpleNamespace(local=settings)),
@@ -397,18 +446,36 @@ def test_settings_build_every_selected_gpu_worker_without_loading_models(
     limited = editor_service_config_from_settings(resolved, capabilities=capacity_one)
     assert limited.max_batch_size == limited.max_concurrent_requests == limited.worker_count == 1
 
-    factory = _registry_factory_from_settings(resolved)
+    envelope = editor_resource_envelope_from_settings(
+        resolved,
+        resource_inventory_probe=_ample_resource_probe,
+    )
+    factory = _registry_factory_from_settings(resolved, resource_envelope=envelope)
     registry = factory(0)
     backend = registry.resolve("sdxl_inpaint")
     assert backend.config.backend.gpu_id == 0  # type: ignore[union-attr]
     registry.unload()
 
-    managed = editor_service_from_settings(resolved, capabilities=capabilities())
+    probe_calls: list[tuple[float, bool]] = []
+
+    def counted_probe(timeout: float, include_gpus: bool) -> ResourceInventory:
+        probe_calls.append((timeout, include_gpus))
+        return _ample_resource_probe(timeout, include_gpus)
+
+    managed = editor_service_from_settings(
+        resolved,
+        capabilities=capabilities(),
+        resource_inventory_probe=counted_probe,
+    )
+    assert managed.lifecycle_snapshot()["resource_envelope"] is not None
+    assert managed.lifecycle_snapshot()["resource_envelope"] is not None
+    assert probe_calls == [(5.0, True)]
     managed.close()
     qualified = editor_service_for_concurrency_qualification_from_settings(
         resolved,
         base_capabilities=capacity_one,
         batch_observer=lambda _: None,
+        resource_inventory_probe=_ample_resource_probe,
     )
     qualified.close()
 
@@ -422,3 +489,65 @@ def test_settings_build_every_selected_gpu_worker_without_loading_models(
         editor_service_config_from_settings(external)
     with pytest.raises(ValueError, match="external editor"):
         _registry_factory_from_settings(external)
+
+
+def test_non_default_flux_resource_budgets_reach_the_transient_process(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = project_tmp
+    component_snapshot = root / "models" / "components"
+    transformer = root / "models" / "transformer.gguf"
+    text_encoder = root / "models" / "text-encoder.gguf"
+    component_snapshot.mkdir(parents=True)
+    transformer.write_bytes(b"fixture")
+    text_encoder.write_bytes(b"fixture")
+    repository_root = Path(__file__).resolve().parents[2]
+    resolved_profile = load_runtime_settings(
+        "configs/flux2-klein-native-mask.example.yaml",
+        repository_root,
+    )
+    configured = resolved_profile.settings.editor.local
+    assert configured is not None
+    payload = configured.model_dump(mode="python")
+    payload.update(
+        weellm_prefetch=True,
+        weellm_vram_budget_gb=7.0,
+        weellm_vram_reserve_gb=1.5,
+        weellm_ram_budget_gb=12.0,
+        max_prompt_characters=4_096,
+    )
+    settings = LocalEditorSettings.model_validate(payload)
+    resolved = SimpleNamespace(
+        project_paths=ProjectPaths(root),
+        settings=SimpleNamespace(editor=SimpleNamespace(local=settings)),
+    )
+    monkeypatch.setattr(
+        service_module,
+        "verify_flux2_artifact_bundle",
+        lambda *_args, **_kwargs: Flux2ArtifactBundle(
+            component_snapshot=component_snapshot,
+            transformer_gguf=transformer,
+            text_encoder_gguf=text_encoder,
+        ),
+    )
+
+    gib = 1 << 30
+    envelope = editor_resource_envelope_from_settings(
+        resolved,
+        resource_inventory_probe=lambda _timeout, include_gpus: ResourceInventory(
+            host=HostMemory(12 * gib, 12 * gib),
+            devices=(DeviceMemory(0, 8 * gib, 8 * gib),) if include_gpus else (),
+        ),
+    )
+    registry = _registry_factory_from_settings(resolved, resource_envelope=envelope)(0)
+    adapter = registry.resolve(FLUX2_BACKEND_ID)
+    backend = adapter.config.backend  # type: ignore[union-attr]
+
+    assert isinstance(backend, Flux2BackendConfig)
+    assert backend.prefetch is True
+    assert backend.vram_budget_gb == pytest.approx(6.8)
+    assert backend.vram_reserve_gb == 1.5
+    assert backend.ram_budget_gb == pytest.approx(10.2)
+    assert backend.max_prompt_characters == 4_096
+    assert adapter.config.max_process_rss_bytes == int(12 * gib * 0.85)  # type: ignore[union-attr]

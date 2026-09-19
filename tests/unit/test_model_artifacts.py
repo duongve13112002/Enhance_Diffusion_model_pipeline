@@ -497,7 +497,7 @@ def test_interrupted_download_cleans_current_and_abandoned_staging(project_tmp: 
     assert not (root / "models" / "test-model").exists()
 
 
-def test_bootstrap_replaces_invalid_destination_only_after_staging_verifies(
+def test_bootstrap_refuses_to_replace_invalid_configured_destination(
     project_tmp: Path,
 ) -> None:
     root = _test_root(project_tmp)
@@ -506,10 +506,13 @@ def test_bootstrap_replaces_invalid_destination_only_after_staging_verifies(
     (destination / "model.gguf").write_bytes(b"old-invalid")
     payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
 
-    result = _enabled_bootstrapper(root, RecordingDownloader(payloads)).ensure(_manifest(payloads))
+    downloader = RecordingDownloader(payloads)
 
-    assert result.downloaded
-    assert (destination / "model.gguf").read_bytes() == b"model"
+    with pytest.raises(ArtifactBootstrapError, match="refusing to replace"):
+        _enabled_bootstrapper(root, downloader).ensure(_manifest(payloads))
+
+    assert not downloader.requests
+    assert (destination / "model.gguf").read_bytes() == b"old-invalid"
     assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.previous"))
 
 

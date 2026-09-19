@@ -7,14 +7,14 @@ import base64
 import binascii
 import hashlib
 from contextlib import suppress
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
-from httpx import TimeoutException
+from google.genai._gaos.lib import compat_errors as nextgen_errors
+from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
 from image_correction.contracts import ImageSize
@@ -39,19 +39,24 @@ from image_correction.editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
 )
+from image_correction.gemini_call_ledger import (
+    GeminiBudgetExhaustedError,
+    GeminiCallLedger,
+    GeminiCallReservation,
+    GeminiCallRole,
+)
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.secrets import SecretLoader
 
 GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
     "gemini-3.1-flash-lite-image"
 )
-GEMINI_MAX_PAID_CALLS = 6
 GEMINI_BACKEND_ID: Literal["gemini-interactions"] = "gemini-interactions"
 GEMINI_MODEL_REVISION: Literal["gemini-3.1-flash-lite-image-hosted"] = (
     "gemini-3.1-flash-lite-image-hosted"
 )
 GEMINI_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = "google-genai-2.23.0"
-GEMINI_MAX_REFERENCE_IMAGES = 4
+_NEXTGEN_ZERO_RETRY_ATTEMPTS = -1
 
 
 class GeminiEditorSettings(BaseModel):
@@ -62,8 +67,15 @@ class GeminiEditorSettings(BaseModel):
     model_id: Literal["gemini-3.1-flash-lite-image"] = GEMINI_FLASH_LITE_IMAGE_MODEL
     secret_path: str = Field(default=".secrets/gemini.api-key", min_length=1, max_length=512)
     thinking_level: Literal["minimal", "high"] = "minimal"
+    output_resolution: Literal[1024] = 1024
     timeout_seconds: StrictFloat = Field(default=120.0, gt=0.0, le=600.0)
     max_concurrency: StrictInt = Field(default=2, ge=2, le=32)
+    max_reference_images: StrictInt = Field(default=4, ge=0, le=4)
+    max_input_image_bytes: StrictInt = Field(
+        default=16_777_216,
+        ge=1,
+        le=134_217_728,
+    )
     max_candidate_bytes: StrictInt = Field(
         default=MAX_CANDIDATE_IMAGE_BYTES,
         ge=1,
@@ -75,38 +87,6 @@ class GeminiEditorSettings(BaseModel):
         ge=1,
         le=512 * 1024 * 1024,
     )
-
-
-class GeminiBudgetExhaustedError(RuntimeError):
-    """Raised before network work when the shared paid-call ceiling is exhausted."""
-
-
-@dataclass(slots=True)
-class GeminiCallBudget:
-    """Concurrency-safe process budget capped at six paid image-edit attempts."""
-
-    max_calls: int = GEMINI_MAX_PAID_CALLS
-    _used: int = field(default=0, init=False)
-    _lock: asyncio.Lock = field(default_factory=asyncio.Lock, init=False, repr=False)
-
-    def __post_init__(self) -> None:
-        if type(self.max_calls) is not int or not 1 <= self.max_calls <= GEMINI_MAX_PAID_CALLS:
-            raise ValueError("Gemini call budget must be between one and six")
-
-    @property
-    def used(self) -> int:
-        """Return reserved calls, including ambiguous failures that may incur cost."""
-
-        return self._used
-
-    async def reserve(self) -> int:
-        """Atomically reserve one attempt without locking the provider call itself."""
-
-        async with self._lock:
-            if self._used >= self.max_calls:
-                raise GeminiBudgetExhaustedError("Gemini paid-call budget is exhausted")
-            self._used += 1
-            return self._used
 
 
 class _AsyncInteractions(Protocol):
@@ -143,17 +123,17 @@ class GeminiEditorAdapter:
         self,
         settings: GeminiEditorSettings,
         secret_loader: SecretLoader,
-        call_budget: GeminiCallBudget,
+        call_ledger: GeminiCallLedger,
         *,
         client_factory: GeminiClientFactory | None = None,
     ) -> None:
         if not isinstance(settings, GeminiEditorSettings):
             raise TypeError("settings must be GeminiEditorSettings")
-        if not isinstance(call_budget, GeminiCallBudget):
-            raise TypeError("call_budget must be GeminiCallBudget")
+        if not isinstance(call_ledger, GeminiCallLedger):
+            raise TypeError("call_ledger must be GeminiCallLedger")
         self._settings = settings
         self._secret_loader = secret_loader
-        self._call_budget = call_budget
+        self._call_ledger = call_ledger
         self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
         self._semaphore = asyncio.Semaphore(settings.max_concurrency)
 
@@ -162,7 +142,7 @@ class GeminiEditorAdapter:
             "GeminiEditorAdapter("
             f"model_id={self._settings.model_id!r}, "
             f"max_concurrency={self._settings.max_concurrency}, "
-            f"budget_used={self._call_budget.used})"
+            "call_ledger=<redacted>)"
         )
 
     async def edit(
@@ -187,27 +167,48 @@ class GeminiEditorAdapter:
         input_bytes = _total_input_bytes(request)
         if input_bytes > self._settings.max_total_input_bytes:
             return _failed(request, EditorResultStatus.FAILED, "gemini_input_budget_exceeded")
+        input_images = [request.source]
+        input_images.extend(reference.image for reference in request.references)
+        if request.region_guide is not None:
+            input_images.append(request.region_guide.image)
+        if any(len(image.data) > self._settings.max_input_image_bytes for image in input_images):
+            return _failed(request, EditorResultStatus.FAILED, "gemini_input_image_too_large")
 
         async with self._semaphore:
             client: _GeminiClient | None = None
+            reservation: GeminiCallReservation | None = None
+            transport_claimed = False
+            ledger_outcome = "failed"
             try:
                 loaded = self._secret_loader.load(self._settings.secret_path)
                 client = self._client_factory(
                     api_key=loaded.value,
                     http_options=types.HttpOptions(
-                        retry_options=types.HttpRetryOptions(attempts=1),
+                        # google-genai 2.23.0 normalizes zero to one in its
+                        # legacy retry helper before the NextGen bridge sees it.
+                        # The inspected bridge treats -1 as no retry.
+                        retry_options=types.HttpRetryOptions(attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS),
                         client_args={"follow_redirects": False},
                         async_client_args={"follow_redirects": False},
                     ),
                 )
-                await self._call_budget.reserve()
+                reservation = await self._call_ledger.reserve(
+                    GeminiCallRole.IMAGE_EDIT,
+                    request.request_id,
+                )
+                transport_claimed = await self._call_ledger.claim_transport_attempt(reservation)
+                if not transport_claimed:
+                    return _failed(
+                        request,
+                        EditorResultStatus.FAILED,
+                        "gemini_call_already_attempted",
+                    )
                 response = await client.aio.interactions.create(
                     model=self._settings.model_id,
                     input=_input_blocks(request, instruction),
                     response_format={
                         "type": "image",
-                        "delivery": "inline",
-                        "image_size": "1K",
+                        "image_size": f"{self._settings.output_resolution // 1024}K",
                         "mime_type": "image/jpeg",
                     },
                     generation_config={"thinking_level": self._settings.thinking_level},
@@ -216,12 +217,22 @@ class GeminiEditorAdapter:
                     stream=False,
                     timeout=self._settings.timeout_seconds,
                 )
+                try:
+                    result = self._parse_response(request, response)
+                except Exception:
+                    return _failed(request, EditorResultStatus.FAILED, "gemini_response_invalid")
+                ledger_outcome = (
+                    "completed" if result.status is EditorResultStatus.COMPLETED else "failed"
+                )
+                return result
             except GeminiBudgetExhaustedError:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_call_budget_exhausted")
             except (TimeoutError, TimeoutException):
+                ledger_outcome = "timed_out"
                 return _failed(request, EditorResultStatus.TIMED_OUT, "gemini_timeout_ambiguous")
-            except genai_errors.APIError as error:
+            except (genai_errors.APIError, nextgen_errors.APIError) as error:
                 reason = _gemini_api_failure_reason(error)
+                ledger_outcome = "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
                 return _failed(
                     request,
                     (
@@ -231,18 +242,19 @@ class GeminiEditorAdapter:
                     ),
                     reason,
                 )
+            except NetworkError:
+                return _failed(request, EditorResultStatus.FAILED, "gemini_connection_failed")
             except asyncio.CancelledError:
+                ledger_outcome = "cancelled"
                 raise
             except Exception:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             finally:
+                if reservation is not None and transport_claimed:
+                    with suppress(Exception):
+                        await asyncio.shield(self._call_ledger.settle(reservation, ledger_outcome))
                 if client is not None:
                     await _close_client(client)
-
-        try:
-            return self._parse_response(request, response)
-        except Exception:
-            return _failed(request, EditorResultStatus.FAILED, "gemini_response_invalid")
 
     def _validate_request(
         self,
@@ -251,6 +263,8 @@ class GeminiEditorAdapter:
     ) -> str | None:
         if request.capabilities.provider_id != "gemini":
             return "gemini_provider_mismatch"
+        if len(request.references) > self._settings.max_reference_images:
+            return "gemini_reference_limit_exceeded"
         if request.capabilities.model_id != self._settings.model_id:
             return "gemini_model_mismatch"
         if request.capabilities.mask_transport is not request.selected_mask_transport:
@@ -477,10 +491,16 @@ def _failed(
     )
 
 
-def _gemini_api_failure_reason(error: genai_errors.APIError) -> str:
+def _gemini_api_failure_reason(error: object) -> str:
     """Classify provider status without persisting response text or details."""
 
-    code = error.code
+    if isinstance(error, nextgen_errors.APITimeoutError):
+        return "gemini_timeout_ambiguous"
+    if isinstance(error, nextgen_errors.APIConnectionError):
+        return "gemini_connection_failed"
+    code = _gemini_api_status_code(error)
+    if code is None:
+        return "gemini_api_failed"
     if code in {408, 504}:
         return "gemini_timeout_ambiguous"
     return {
@@ -489,14 +509,34 @@ def _gemini_api_failure_reason(error: genai_errors.APIError) -> str:
         403: "gemini_permission_denied",
         404: "gemini_model_unavailable",
         409: "gemini_request_conflict",
+        422: "gemini_request_unprocessable",
         429: "gemini_rate_limited",
-    }.get(code, "gemini_provider_unavailable" if 500 <= code < 600 else "gemini_api_failed")
+    }.get(
+        code,
+        "gemini_provider_unavailable" if 500 <= code < 600 else "gemini_api_failed",
+    )
+
+
+def _gemini_api_status_code(error: object) -> int | None:
+    """Read only an integer HTTP status from either installed SDK error family."""
+
+    for attribute in ("code", "status_code"):
+        value = getattr(error, attribute, None)
+        if type(value) is int and 100 <= value <= 599:
+            return value
+    response = getattr(error, "response", None)
+    value = getattr(response, "status_code", None)
+    if type(value) is int and 100 <= value <= 599:
+        return value
+    return None
 
 
 def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettings:
     """Map validated application settings to the exact adapter contract."""
 
     configured = resolved.settings.editor.gemini  # type: ignore[attr-defined]
+    if configured is None:
+        raise ValueError("Gemini Flash Lite editing is not configured")
     if not configured.enabled or configured.model != GEMINI_FLASH_LITE_IMAGE_MODEL:
         raise ValueError("Gemini Flash Lite editing is not enabled")
     if configured.transport_retries != 0 or genai.__version__ != "2.23.0":
@@ -506,10 +546,13 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         model_id=configured.model,
         secret_path=secret_path,
         thinking_level=configured.thinking_level,
+        output_resolution=configured.output_resolution,
         timeout_seconds=configured.request_timeout_seconds,
         max_concurrency=configured.max_concurrent_requests,
+        max_reference_images=configured.max_reference_images,
+        max_input_image_bytes=configured.max_image_bytes,
         max_candidate_bytes=configured.max_output_bytes,
-        max_output_pixels=4_194_304,
+        max_output_pixels=configured.max_output_pixels,
         max_total_input_bytes=configured.max_total_image_bytes,
     )
 
@@ -536,6 +579,13 @@ def gemini_editor_capabilities_from_settings(
         )
         evidence_suffix = concurrency_evidence.binding.report_sha256[:24]
     profile = "instruction-only" if mask_transport is MaskTransport.NONE else "soft-guide"
+    reference_support = (
+        ReferenceSupport.NONE
+        if settings.max_reference_images == 0
+        else ReferenceSupport.SINGLE
+        if settings.max_reference_images == 1
+        else ReferenceSupport.MULTIPLE
+    )
     return EditorCapabilities(
         capability_id=f"gemini-{profile}-{evidence_suffix}",
         backend_id=GEMINI_BACKEND_ID,
@@ -544,8 +594,8 @@ def gemini_editor_capabilities_from_settings(
         model_revision=GEMINI_MODEL_REVISION,
         runtime_revision=GEMINI_RUNTIME_REVISION,
         mask_transport=mask_transport,
-        reference_support=ReferenceSupport.MULTIPLE,
-        max_reference_images=GEMINI_MAX_REFERENCE_IMAGES,
+        reference_support=reference_support,
+        max_reference_images=settings.max_reference_images,
         canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
         cancellation=CancellationSupport.NONE,
         idempotency=IdempotencySupport.NONE,

@@ -485,6 +485,7 @@ class EditRequest(EditorContractModel):
     preservation_mode: PreservationMode
     canvas: CanvasRequest
     capabilities: EditorCapabilities
+    seed: StrictInt | None = Field(default=None, ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
 
     @model_validator(mode="after")
     def validate_bindings_and_capabilities(self) -> Self:

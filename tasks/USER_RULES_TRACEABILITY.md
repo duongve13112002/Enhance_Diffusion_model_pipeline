@@ -9,7 +9,7 @@ This checklist maps the latest user requirements to active English documents and
 | Research when needed and keep useful notes | Agent rules sections 2-3; docs/note/ with purpose/usage/status index and a note template. |
 | Read actual codebase before a detailed implementation plan | Agent rules section 3; tasks/IMPLEMENTATION_PLAN.md. |
 | Verify functions, arguments and library behavior | Agent rules section 3; SAM/VLM/editor docs; record exact-version evidence. |
-| No hardcoded operational settings | Agent rules section 5; configs/README.md; documented configurable defaults and validation. |
+| No hardcoded operational settings | Agent rules section 5 blocking configuration gate; every runtime task requires `Configuration impact`, a handoff audit table, validated schema, example/profile and non-default override/failure evidence. Unclassified literals block release; Sprint 5 evidence is persisted in [SPRINT5_CONFIGURATION_AUDIT.md](SPRINT5_CONFIGURATION_AUDIT.md). |
 | CPU-friendly tests; small smoke training when training applies | Agent rules section 7; tests/CPU_GPU_TEST_PLAN.md; no unnecessary training feature. |
 | Provide GPU smoke scripts | scripts/README.md; actual live output must be reported separately from mocks. |
 | Single-GPU and Multi-GPU support | Agent rules section 8; docs/gpu-execution.md; configuration/CLI changes only. |
