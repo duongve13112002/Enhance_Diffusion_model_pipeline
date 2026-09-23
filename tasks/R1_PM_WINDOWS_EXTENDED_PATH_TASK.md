@@ -22,9 +22,9 @@ None: this changes the interpretation of an operating-system path namespace alia
 ## Completion report
 
 - **Work completed:** Added a drive-letter-only extended namespace comparison helper and used it in foreign-drive and resolved containment checks. The resolved real path is returned unchanged; traversal, approved-directory and real target checks remain in place. Added equivalent-drive, other-drive, UNC/device namespace and real Windows resolver tests. Kept exception traceback diagnostics in the concurrent bootstrap regression.
-- **Result and evidence:** Focused path/bootstrap/probe tests passed 32 with one expected Windows symlink-permission skip. The formerly failing two-thread artifact-bootstrap test passed 40 consecutive Windows repetitions after the fix. The final full Windows suite passed 2,320 tests/16 expected skips/one upstream warning at exact 85.056283% branch-aware coverage; the separately targeted coverage report passed 85.056283%. Full Ruff check/format, Flake8, strict mypy on 109 source files, compileall and pip check passed. Cross-platform CI remains pending.
+- **Result and evidence:** Focused path/bootstrap/probe tests passed 32 with one expected Windows symlink-permission skip. The formerly failing two-thread artifact-bootstrap test passed 40 consecutive Windows repetitions after the fix. The final full Windows suite passed 2,320 tests/16 expected skips/one upstream warning at exact 85.056283% branch-aware coverage; the separately targeted coverage report passed 85.056283%. Full Ruff check/format, Flake8, strict mypy on 109 source files, compileall and pip check passed. Commit `11c98a8` was pushed; [Actions run `35840657909`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/35840657909) passed Windows/Ubuntu Python and both frontend jobs.
 - **Important changes and reasons:** Only `\\?\<letter>:\` is treated as the same drive spelling as `<letter>:\`; broad `\\?\` stripping would conflate device/UNC namespaces and is deliberately rejected. This repairs a real Windows API spelling race without weakening containment.
-- **Problems, risks and remaining work:** The observed bootstrap exception was intermittent; repetitions reduce but do not eliminate all concurrency risk. Linux CI must confirm no POSIX behavior changed. The first separate coverage command accidentally read the unrelated default `.coverage` and failed; rerunning with the aggregate's explicit project-local `COVERAGE_FILE` passed, without changing the test result or threshold.
+- **Problems, risks and remaining work:** The observed bootstrap exception was intermittent; repetitions plus the cross-platform CI pass reduce but do not eliminate all concurrency risk. The first separate coverage command accidentally read the unrelated default `.coverage` and failed; rerunning with the aggregate's explicit project-local `COVERAGE_FILE` passed, without changing the test result or threshold.
 
 ### Configuration audit
 
@@ -35,7 +35,7 @@ None: this changes the interpretation of an operating-system path namespace alia
 
 ## Handoff
 
-- **Current status:** REVIEWING; local focused, aggregate coverage and static gates pass, cross-platform CI pending.
-- **What was already done:** Root cause traced, narrow path comparison implemented, adversarial tests, 40 concurrency repetitions, full Windows aggregate and static gates passed.
-- **What the next agent must do:** PM completes diff/Git/Windows-Ubuntu CI review and delivery.
+- **Current status:** DONE for the bounded path fix; local and cross-platform CPU/contract gates pass.
+- **What was already done:** Root cause traced, narrow path comparison implemented, adversarial tests, 40 concurrency repetitions, full Windows aggregate, static checks, commit/push and four-job CI passed.
+- **What the next agent must do:** Continue Sprint 5 reference quality/service gates; no path-fix work remains unless new evidence appears.
 - **What must not be repeated:** Do not disable real-path containment or weaken global coverage.
