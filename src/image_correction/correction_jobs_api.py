@@ -190,12 +190,13 @@ class _OwnedRequestOperations:
         if len(self._tasks) >= self._capacity:
             awaitable.close()
             raise CorrectionRuntimeAdmissionError("correction request operation limit reached")
+        remaining = deadline_monotonic - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            awaitable.close()
+            raise TimeoutError
         task = asyncio.create_task(awaitable, name="correction-request-operation")
         self._tasks.add(task)
         task.add_done_callback(self._completed)
-        remaining = deadline_monotonic - asyncio.get_running_loop().time()
-        if remaining <= 0:
-            raise TimeoutError
         done, _pending = await asyncio.wait((task,), timeout=remaining)
         if not done:
             raise TimeoutError

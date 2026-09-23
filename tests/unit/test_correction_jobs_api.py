@@ -222,23 +222,20 @@ async def test_owned_request_capacity_and_deadline_retain_physical_work_until_cl
 
 
 @pytest.mark.asyncio
-async def test_owned_request_expired_deadline_drains_after_response_timeout() -> None:
+async def test_owned_request_expired_deadline_does_not_start_operation() -> None:
     operations = _OwnedRequestOperations(capacity=2, shutdown_timeout_seconds=0.01)
-    release = asyncio.Event()
-    finished = asyncio.Event()
+    started = asyncio.Event()
 
-    async def held() -> None:
-        await release.wait()
-        finished.set()
+    async def must_not_start() -> None:
+        started.set()
 
     with pytest.raises(TimeoutError):
         await operations.run(
-            held(),
+            must_not_start(),
             deadline_monotonic=asyncio.get_running_loop().time() - 1.0,
         )
-    release.set()
     await operations.close()
-    assert finished.is_set()
+    assert not started.is_set()
 
 
 async def wait_for_state(
@@ -1218,9 +1215,11 @@ async def test_api_request_deadline_wraps_the_complete_endpoint(project_tmp: Pat
         idempotency_key="submit-slow-import",
         evaluated_at=datetime.now(UTC),
     )
+    started_import = threading.Event()
     finished = threading.Event()
 
     def slow_import(*_args):  # type: ignore[no-untyped-def]
+        started_import.set()
         time.sleep(0.3)
         finished.set()
         return "authorization-1", True
@@ -1262,7 +1261,10 @@ async def test_api_request_deadline_wraps_the_complete_endpoint(project_tmp: Pat
         assert elapsed < 0.2
 
     assert response.json() == {"error": "correction_request_timeout"}
-    assert finished.is_set()
+    if started_import.is_set():
+        assert finished.is_set()
+    else:
+        assert not finished.is_set()
 
 
 @pytest.mark.asyncio
