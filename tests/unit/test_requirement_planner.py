@@ -711,6 +711,7 @@ async def test_absolute_deadline_starts_before_planner_queue_wait() -> None:
         def __init__(self) -> None:
             super().__init__(PlannerProviderKind.QWEN, [])
             self.entered = asyncio.Event()
+            self.release_first = asyncio.Event()
             self.remaining: list[float] = []
 
         async def complete(self, **kwargs: Any) -> PlannerProviderCompletion:
@@ -718,7 +719,7 @@ async def test_absolute_deadline_starts_before_planner_queue_wait() -> None:
             self.remaining.append(kwargs["deadline"] - asyncio.get_running_loop().time())
             if len(self.calls) == 1:
                 self.entered.set()
-                await asyncio.sleep(0.04)
+                await self.release_first.wait()
             output = valid_payload()
             return PlannerProviderCompletion(
                 provider_id=self.descriptor.provider_id,
@@ -728,22 +729,29 @@ async def test_absolute_deadline_starts_before_planner_queue_wait() -> None:
             )
 
     qwen = QueuedProvider()
+    planner_timeout = 0.5
     service = RequirementPlannerService(
         qwen=qwen,
         max_concurrency=1,
         max_queue_size=1,
-        timeout_seconds=0.1,
-        cleanup_timeout_seconds=0.02,
+        timeout_seconds=planner_timeout,
+        cleanup_timeout_seconds=0.05,
     )
     first = asyncio.create_task(service.plan(invocation("queue-first")))
     await asyncio.wait_for(qwen.entered.wait(), timeout=1.0)
-    started = asyncio.get_running_loop().time()
-    second = await service.plan(invocation("queue-second"))
-    await first
+    second_task = asyncio.create_task(service.plan(invocation("queue-second")))
+    try:
+        async with asyncio.timeout(1.0):
+            while service.snapshot().admitted < 2:
+                await asyncio.sleep(0)
+        assert service.snapshot().active == 1
+        await asyncio.sleep(0.06)
+    finally:
+        qwen.release_first.set()
+        second, _ = await asyncio.gather(second_task, first)
 
     assert second.decision is PlannerServiceDecision.COMPLETE
-    assert asyncio.get_running_loop().time() - started < 0.1
-    assert qwen.remaining[1] < qwen.remaining[0] - 0.02
+    assert qwen.remaining[1] < planner_timeout - 0.03
 
 
 @pytest.mark.asyncio

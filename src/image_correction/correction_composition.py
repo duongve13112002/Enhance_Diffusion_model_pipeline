@@ -92,10 +92,16 @@ class TechnicalVerificationProfile:
 class PipelineTechnicalVerifier:
     """Map an editor result into the deterministic technical verifier contract."""
 
-    def __init__(self, profile: TechnicalVerificationProfile) -> None:
+    def __init__(
+        self,
+        profile: TechnicalVerificationProfile,
+        *,
+        diagnostic_support_mask_png: bytes | None = None,
+    ) -> None:
         if not isinstance(profile, TechnicalVerificationProfile):
             raise TypeError("profile must be a TechnicalVerificationProfile")
         self._profile = profile
+        self._diagnostic_support_mask_png = diagnostic_support_mask_png
 
     def __call__(
         self,
@@ -107,7 +113,9 @@ class PipelineTechnicalVerifier:
             raise ValueError("technical verification requires one completed raw candidate")
         width, height = _expected_canvas(request, self._profile)
         native_mask = request.native_mask
-        support_mask = None if native_mask is None else native_mask.image.data
+        support_mask = (
+            native_mask.image.data if native_mask is not None else self._diagnostic_support_mask_png
+        )
         global_edit = any(
             region.support_kind is RegionSupportKind.GLOBAL for region in request.regions
         )
@@ -320,7 +328,14 @@ class ReviewedCorrectionComposer:
 
         pipeline = CorrectionPipeline(
             editor=route.editor,
-            technical_verifier=PipelineTechnicalVerifier(route.technical_profile),
+            technical_verifier=PipelineTechnicalVerifier(
+                route.technical_profile,
+                diagnostic_support_mask_png=(
+                    work.diagnostic_support_mask_png
+                    if route.capabilities.provider_id == "gemini"
+                    else None
+                ),
+            ),
             visual_verifier=route.visual_verifier,
             cancel_requested=cancel_requested,
         )

@@ -1,0 +1,411 @@
+"""Reviewed, request-owned Gemini candidate execution for evaluation routes."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+
+from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_composition import (
+    CorrectionEditorRoute,
+    ReviewedCorrectionComposer,
+    TechnicalVerificationProfile,
+    adapt_external_sam_executor,
+)
+from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.editor_contracts import (
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    MaskTransport,
+)
+from image_correction.gemini_editor import (
+    GeminiEditorAdapter,
+    gemini_adapter_settings_from_runtime,
+)
+from image_correction.requirement_runtime import gemini_call_ledger_from_runtime
+from image_correction.reviewed_authorizations import (
+    ReviewedExecutionAuthorization,
+    ReviewedExecutionRegistry,
+)
+from image_correction.sam3_client import Sam3ExternalClient
+from image_correction.secrets import SecretLoader
+from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+
+
+class GeminiCorrectionRouteError(RuntimeError):
+    """A reviewed cloud route lost an exact safety or lifecycle binding."""
+
+
+class _TransportGate:
+    """Share bounded hosted-call capacity across request-owned event loops."""
+
+    def __init__(self, capacity: int) -> None:
+        if type(capacity) is not int or capacity < 1:
+            raise ValueError("Gemini transport capacity is invalid")
+        self._capacity = capacity
+        self._active = 0
+        self._condition = threading.Condition()
+
+    def acquire(self, *, deadline: float, cancelled: Callable[[], bool]) -> bool:
+        with self._condition:
+            while self._active >= self._capacity:
+                if cancelled():
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(timeout=remaining)
+            if cancelled() or time.monotonic() >= deadline:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._condition:
+            if self._active < 1:
+                raise GeminiCorrectionRouteError("Gemini transport lease accounting changed")
+            self._active -= 1
+            self._condition.notify_all()
+
+    def wake(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+
+
+def gemini_logical_edit_id(job_id: str, service_id: str, ordinal: int) -> str:
+    """Bind one charged logical edit to the durable candidate cursor."""
+
+    if (
+        not isinstance(job_id, str)
+        or not job_id
+        or not isinstance(service_id, str)
+        or not service_id
+        or type(ordinal) is not int
+        or ordinal < 0
+    ):
+        raise ValueError("Gemini candidate identity is invalid")
+    digest = hashlib.sha256(
+        f"gemini-candidate-v1\0{job_id}\0{service_id}\0{ordinal}".encode()
+    ).hexdigest()
+    return f"gemini-edit-{digest}"
+
+
+@dataclass(slots=True)
+class _OwnedGeminiCall:
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    loop: asyncio.AbstractEventLoop | None = None
+    task: asyncio.Task[EditorResult] | None = None
+    wake_waiters: Callable[[], None] | None = None
+    close_callbacks: list[Callable[[], None]] = field(default_factory=list)
+
+    def own_cleanup(self, callback: Callable[[], None]) -> None:
+        with self.lock:
+            if not self.cancelled.is_set():
+                self.close_callbacks.append(callback)
+                return
+        callback()
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        if self.wake_waiters is not None:
+            self.wake_waiters()
+        with self.lock:
+            loop, task = self.loop, self.task
+            callbacks = tuple(reversed(self.close_callbacks))
+            self.close_callbacks.clear()
+        if loop is not None and task is not None and not task.done():
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+        first_error: Exception | None = None
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
+
+    def register(self, loop: asyncio.AbstractEventLoop, task: asyncio.Task[EditorResult]) -> None:
+        with self.lock:
+            self.loop, self.task = loop, task
+            cancelled = self.cancelled.is_set()
+        if cancelled:
+            task.cancel()
+
+    def clear(self) -> None:
+        with self.lock:
+            self.loop, self.task = None, None
+
+
+class GeminiCorrectionRouteExecutor:
+    """Execute an exact evaluated route while owning the async call to completion."""
+
+    def __init__(
+        self,
+        *,
+        resolved: ResolvedRuntimeSettings,
+        service_id: str,
+        capabilities: EditorCapabilities,
+        registry: ReviewedExecutionRegistry,
+        runtime_loader: Callable[[], DurableCorrectionRuntime],
+        technical_profile: TechnicalVerificationProfile,
+        sam_client_factory: Callable[[], Sam3ExternalClient],
+    ) -> None:
+        selected = resolved.settings.editor.services[service_id]
+        if (
+            selected.protocol != "gemini_interactions"
+            or not selected.enabled
+            or not selected.evaluation_only
+            or selected.production_eligible
+            or not resolved.settings.policy.allow_cloud
+            or capabilities.provider_id != "gemini"
+            or capabilities.model_id != selected.model_id
+            or capabilities.mask_transport.value != selected.gemini_mask_transport
+            or capabilities.mask_transport not in {MaskTransport.NONE, MaskTransport.VISUAL_HINT}
+        ):
+            raise GeminiCorrectionRouteError("Gemini route identity or cloud policy differs")
+        self._resolved = resolved
+        self._service_id = service_id
+        self._capabilities = capabilities
+        self._registry = registry
+        self._runtime_loader = runtime_loader
+        self._technical_profile = technical_profile
+        self._sam_client_factory = sam_client_factory
+        self._ledger = gemini_call_ledger_from_runtime(resolved)
+        gemini_settings = resolved.settings.editor.gemini
+        if gemini_settings is None:
+            raise GeminiCorrectionRouteError("Gemini editor settings are missing")
+        self._gemini_settings = gemini_settings
+        self._transport_slots = _TransportGate(
+            min(gemini_settings.max_concurrent_requests, capabilities.max_concurrent_requests)
+        )
+        self._lock = threading.Lock()
+        self._calls: dict[str, _OwnedGeminiCall] = {}
+
+    def supports(self, job_id: str) -> bool:
+        authorization = self._registry.for_job_route(job_id, self._service_id)
+        return authorization is not None and authorization.capability_id == (
+            self._capabilities.capability_id
+        )
+
+    def _revalidate(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        *,
+        source_sha256: str,
+    ) -> None:
+        assets = self._runtime_loader().load_request_assets(
+            authorization.job_id,
+            cloud_editor=True,
+            evaluated_at=datetime.now(UTC),
+        )
+        if (
+            not assets.request.policy.allow_cloud
+            or hashlib.sha256(assets.source_bytes).hexdigest() != source_sha256
+            or authorization.support_request.policy != assets.request.policy
+            or authorization.support_request.capabilities != self._capabilities
+        ):
+            raise GeminiCorrectionRouteError("Gemini source, policy or capability changed")
+        self._registry.validate_destination_now(
+            authorization,
+            destination_references=assets.references,
+        )
+
+    def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        authorization = self._registry.for_job_route(context.job_id, self._service_id)
+        execution = self._resolved.settings.execution
+        if (
+            authorization is None
+            or context.service_id != self._service_id
+            or authorization.authorization_id != context.authorization_id
+            or authorization.capability_id != context.capability_id
+            or context.capability_id != self._capabilities.capability_id
+            or context.max_logical_calls != 1
+            or context.max_safe_transport_attempts != 1
+            or context.retry_ambiguous_outcomes
+            or context.gpu_ids != execution.gpu_ids
+            or context.max_gpu_workers != execution.max_gpu_workers
+        ):
+            raise GeminiCorrectionRouteError("Gemini candidate controls or review changed")
+        if (
+            context.cancel_requested()
+            or time.monotonic() >= context.deadline_monotonic
+            or time.monotonic() >= context.support_deadline_monotonic
+        ):
+            raise GeminiCorrectionRouteError("Gemini candidate deadline is unavailable")
+        source_sha256 = authorization.support_request.reviewed_plan.provenance.source_sha256
+        self._revalidate(authorization, source_sha256=source_sha256)
+        owned = _OwnedGeminiCall(wake_waiters=self._transport_slots.wake)
+        with self._lock:
+            if context.job_id in self._calls:
+                raise GeminiCorrectionRouteError("Gemini job already owns a candidate call")
+            self._calls[context.job_id] = owned
+        sam: Sam3ExternalClient | None = None
+        visual = None
+        try:
+            sam = self._sam_client_factory()
+            owned.own_cleanup(sam.close)
+            visual = visual_pipeline_verifier_from_settings(
+                self._resolved, context=authorization.visual_context
+            )
+            owned.own_cleanup(visual.close)
+
+            def edit(request: EditRequest, instruction: CompiledEditorInstruction) -> EditorResult:
+                if owned.cancelled.is_set() or context.cancel_requested():
+                    return _cancelled_result(request)
+                if time.monotonic() >= context.deadline_monotonic:
+                    raise TimeoutError("Gemini candidate deadline expired before transport")
+                self._revalidate(authorization, source_sha256=request.source.descriptor.sha256)
+                if request.capabilities != self._capabilities:
+                    raise GeminiCorrectionRouteError("Gemini assembled capability changed")
+                if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
+                    if request.region_guide is None:
+                        raise GeminiCorrectionRouteError("Gemini reviewed guide is missing")
+                elif request.region_guide is not None or request.native_mask is not None:
+                    raise GeminiCorrectionRouteError("Gemini instruction-only route gained a mask")
+                bounded = min(
+                    self._gemini_settings.request_timeout_seconds,
+                    context.deadline_monotonic - time.monotonic(),
+                )
+                if bounded <= 0:
+                    raise TimeoutError("Gemini candidate deadline expired before transport")
+                settings = gemini_adapter_settings_from_runtime(self._resolved).model_copy(
+                    update={"timeout_seconds": float(bounded)}
+                )
+
+                def validate_dispatch() -> None:
+                    if owned.cancelled.is_set() or context.cancel_requested():
+                        raise GeminiCorrectionRouteError("Gemini candidate was cancelled")
+                    if time.monotonic() >= context.deadline_monotonic:
+                        raise GeminiCorrectionRouteError("Gemini candidate deadline expired")
+                    self._revalidate(
+                        authorization,
+                        source_sha256=request.source.descriptor.sha256,
+                    )
+
+                async def run_call() -> EditorResult:
+                    adapter = GeminiEditorAdapter(
+                        settings,
+                        SecretLoader(self._resolved.project_paths),
+                        self._ledger,
+                    )
+                    loop = asyncio.get_running_loop()
+                    task = asyncio.create_task(
+                        adapter.edit(
+                            request,
+                            instruction,
+                            pre_dispatch_validate=validate_dispatch,
+                        )
+                    )
+                    owned.register(loop, task)
+                    try:
+                        return await task
+                    except asyncio.CancelledError:
+                        return _cancelled_result(request)
+                    finally:
+                        owned.clear()
+
+                if not self._transport_slots.acquire(
+                    deadline=context.deadline_monotonic,
+                    cancelled=lambda: owned.cancelled.is_set() or context.cancel_requested(),
+                ):
+                    if owned.cancelled.is_set() or context.cancel_requested():
+                        return _cancelled_result(request)
+                    raise TimeoutError("Gemini transport capacity deadline expired")
+                try:
+                    if owned.cancelled.is_set() or context.cancel_requested():
+                        return _cancelled_result(request)
+                    self._revalidate(authorization, source_sha256=request.source.descriptor.sha256)
+                    return asyncio.run(run_call())
+                finally:
+                    self._transport_slots.release()
+
+            assert sam is not None and visual is not None
+            composer = ReviewedCorrectionComposer(
+                route_resolver=lambda capabilities: (
+                    CorrectionEditorRoute(
+                        capabilities=self._capabilities,
+                        editor=edit,
+                        technical_profile=self._technical_profile,
+                        visual_verifier=visual,
+                        cancel_and_cleanup=owned.cancel,
+                    )
+                    if capabilities == self._capabilities
+                    else None
+                ),
+                sam_executor=adapt_external_sam_executor(sam.segment),
+            )
+            support = replace(
+                authorization.support_request,
+                sam_timeout_seconds=min(
+                    authorization.support_request.sam_timeout_seconds,
+                    context.support_deadline_monotonic - time.monotonic(),
+                ),
+                deadline_monotonic=context.support_deadline_monotonic,
+            )
+            if support.sam_timeout_seconds <= 0:
+                raise GeminiCorrectionRouteError("Gemini support deadline expired")
+            binding = composer.compose(
+                context.authorization_id,
+                support,
+                external_cancel_requested=lambda: (
+                    owned.cancelled.is_set() or context.cancel_requested()
+                ),
+            )
+            work = binding.work
+            if work.edit_request is not None:
+                if work.diagnostic_support_mask_png is None:
+                    raise GeminiCorrectionRouteError("Gemini support diagnostics are missing")
+                if self._capabilities.mask_transport is MaskTransport.VISUAL_HINT and (
+                    work.edit_request.region_guide is None
+                    or work.edit_request.region_guide.image.data != work.diagnostic_support_mask_png
+                ):
+                    raise GeminiCorrectionRouteError("Gemini soft guide differs from support")
+                request = work.edit_request.model_copy(
+                    update={
+                        "request_id": gemini_logical_edit_id(
+                            context.job_id, context.service_id, context.ordinal
+                        )
+                    }
+                )
+                work = work.model_copy(update={"edit_request": request})
+            return binding.runner(work)
+        finally:
+            try:
+                owned.cancel()
+            finally:
+                with self._lock:
+                    self._calls.pop(context.job_id, None)
+
+    def cancel_and_cleanup(self, job_id: str) -> None:
+        with self._lock:
+            owned = self._calls.get(job_id)
+        if owned is not None:
+            owned.cancel()
+
+
+def _cancelled_result(request: EditRequest) -> EditorResult:
+    return EditorResult(
+        request_id=request.request_id,
+        capability_id=request.capabilities.capability_id,
+        status=EditorResultStatus.CANCELLED,
+        reason_codes=("gemini_candidate_cancelled",),
+    )
+
+
+__all__ = ["GeminiCorrectionRouteError", "GeminiCorrectionRouteExecutor", "gemini_logical_edit_id"]

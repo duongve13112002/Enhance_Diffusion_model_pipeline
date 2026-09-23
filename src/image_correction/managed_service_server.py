@@ -16,6 +16,10 @@ from fastapi import FastAPI
 
 from .editor_service import EditorManagedService, create_editor_app, editor_service_from_settings
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
+from .private_flux_evaluation import (
+    PrivateFluxEvaluationError,
+    private_flux_service_from_settings,
+)
 from .r1_cli_manifests import R1ManifestError
 from .sam3_service import Sam3ManagedService, create_sam3_app, sam3_service_from_settings
 
@@ -92,20 +96,21 @@ def serve_editor_service(
 ) -> None:
     """Serve one selected, evidence-qualified managed editor service."""
 
-    from image_correction.config import resolve_runtime_settings
+    from image_correction.config import ResolvedRuntimeSettings, resolve_runtime_settings
 
     settings = _required_attr(resolved, "settings")
     editor = _required_attr(settings, "editor")
     local_services = getattr(editor, "local_services", {})
     named = tuple(
-        local
-        for local in local_services.values()
+        (route_id, local)
+        for route_id, local in local_services.items()
         if local.service is not None and local.service.service_id == service_id
     )
     if len(named) > 1:
         raise ManagedServiceServerError("managed editor service ID is ambiguous")
+    selected_route_id: str | None = None
     if named:
-        local = named[0]
+        selected_route_id, local = named[0]
         route_settings = settings.model_copy(
             update={"editor": editor.model_copy(update={"local": local})}
         )
@@ -123,11 +128,28 @@ def serve_editor_service(
     if service_id != configured_service_id:
         raise ManagedServiceServerError("requested editor service is not configured")
     with managed_runtime_environment(resolved, configured_service_id):
-        capabilities = _load_editor_capabilities(resolved, local, api)
-        service = editor_service_from_settings(resolved, capabilities=capabilities)
+        private_evaluation_only = local.backend == "flux2_klein_native_mask"
+        if private_evaluation_only:
+            if selected_route_id is None:
+                raise ManagedServiceServerError("private FLUX requires a named evaluation route")
+            if not isinstance(resolved, ResolvedRuntimeSettings):
+                raise ManagedServiceServerError("private FLUX requires resolved project settings")
+            try:
+                service = private_flux_service_from_settings(resolved, selected_route_id)
+            except PrivateFluxEvaluationError as error:
+                raise ManagedServiceServerError(
+                    "private FLUX evaluation setup is invalid"
+                ) from error
+        else:
+            capabilities = _load_editor_capabilities(resolved, local, api)
+            service = editor_service_from_settings(resolved, capabilities=capabilities)
         try:
             composition = ManagedServiceComposition(
-                app=create_editor_app(service),
+                app=(
+                    create_editor_app(service, private_evaluation_only=True)
+                    if private_evaluation_only
+                    else create_editor_app(service)
+                ),
                 service=service,
                 service_id=configured_service_id,
                 api_settings=api,

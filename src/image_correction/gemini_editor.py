@@ -6,7 +6,7 @@ import asyncio
 import base64
 import binascii
 import hashlib
-from contextlib import suppress
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal, Protocol, cast
 
@@ -58,6 +58,14 @@ GEMINI_MODEL_REVISION: Literal["gemini-3.1-flash-lite-image-hosted"] = (
 )
 GEMINI_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = "google-genai-2.23.0"
 _NEXTGEN_ZERO_RETRY_ATTEMPTS = -1
+
+
+class GeminiPreDispatchRejectedError(RuntimeError):
+    """The reviewed destination changed after a charged attempt claim."""
+
+
+class GeminiClientCleanupError(RuntimeError):
+    """At least one distinct SDK transport failed to close after dispatch setup."""
 
 
 class GeminiEditorSettings(BaseModel):
@@ -151,6 +159,8 @@ class GeminiEditorAdapter:
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
+        *,
+        pre_dispatch_validate: Callable[[], None] | None = None,
     ) -> EditorResult:
         """Send ordered inline image blocks and retain exactly one raw image output."""
 
@@ -158,6 +168,8 @@ class GeminiEditorAdapter:
             raise TypeError("request must be an EditRequest")
         if not isinstance(instruction, CompiledEditorInstruction):
             return _failed(request, EditorResultStatus.FAILED, "gemini_instruction_invalid")
+        if pre_dispatch_validate is not None and not callable(pre_dispatch_validate):
+            raise TypeError("Gemini pre-dispatch validator must be callable")
         rejection = self._validate_request(request, instruction)
         if rejection is not None:
             status = (
@@ -180,6 +192,7 @@ class GeminiEditorAdapter:
             reservation: GeminiCallReservation | None = None
             transport_claimed = False
             ledger_outcome = "failed"
+            result: EditorResult | None = None
             try:
                 loaded = self._secret_loader.load(self._settings.secret_path)
                 reservation = await self._call_ledger.reserve(
@@ -209,10 +222,17 @@ class GeminiEditorAdapter:
                             async_client_args={"follow_redirects": False},
                         ),
                     )
+                    result = None
                     try:
+                        input_blocks = _input_blocks(request, instruction)
+                        if pre_dispatch_validate is not None:
+                            try:
+                                pre_dispatch_validate()
+                            except Exception as error:
+                                raise GeminiPreDispatchRejectedError() from error
                         response = await client.aio.interactions.create(
                             model=self._settings.model_id,
-                            input=_input_blocks(request, instruction),
+                            input=input_blocks,
                             response_format={
                                 "type": "image",
                                 "image_size": f"{self._settings.output_resolution // 1024}K",
@@ -224,6 +244,14 @@ class GeminiEditorAdapter:
                             stream=False,
                             timeout=self._settings.timeout_seconds,
                         )
+                        try:
+                            result = self._parse_response(request, response)
+                        except Exception:
+                            result = _failed(
+                                request,
+                                EditorResultStatus.FAILED,
+                                "gemini_response_invalid",
+                            )
                     except (genai_errors.APIError, nextgen_errors.APIError) as error:
                         reason = _gemini_api_failure_reason(error)
                         final_attempt = (
@@ -250,14 +278,7 @@ class GeminiEditorAdapter:
                         )
                     finally:
                         await _close_client(client)
-                    try:
-                        result = self._parse_response(request, response)
-                    except Exception:
-                        return _failed(
-                            request,
-                            EditorResultStatus.FAILED,
-                            "gemini_response_invalid",
-                        )
+                    assert result is not None
                     ledger_outcome = (
                         "completed" if result.status is EditorResultStatus.COMPLETED else "failed"
                     )
@@ -265,6 +286,12 @@ class GeminiEditorAdapter:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             except GeminiBudgetExhaustedError:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_call_budget_exhausted")
+            except GeminiPreDispatchRejectedError:
+                return _failed(
+                    request, EditorResultStatus.FAILED, "gemini_destination_revalidation_failed"
+                )
+            except GeminiClientCleanupError:
+                return _cleanup_failed(request, result)
             except (TimeoutError, TimeoutException):
                 ledger_outcome = "timed_out"
                 return _failed(request, EditorResultStatus.TIMED_OUT, "gemini_timeout_ambiguous")
@@ -277,11 +304,10 @@ class GeminiEditorAdapter:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             finally:
                 if reservation is not None and transport_claimed:
-                    with suppress(Exception):
-                        settlement = asyncio.create_task(
-                            self._call_ledger.settle(reservation, ledger_outcome)
-                        )
-                        await wait_non_abandonable_task(settlement)
+                    settlement = asyncio.create_task(
+                        self._call_ledger.settle(reservation, ledger_outcome)
+                    )
+                    await wait_non_abandonable_task(settlement)
 
     def _validate_request(
         self,
@@ -496,13 +522,20 @@ def _safe_provider_response_id(response: object) -> str | None:
 
 
 async def _close_client(client: _GeminiClient) -> None:
+    first_error: BaseException | None = None
     try:
         await client.aio.aclose()
-    except Exception:
-        pass
-    finally:
-        with suppress(Exception):
-            client.close()
+    except BaseException as error:
+        first_error = error
+    try:
+        client.close()
+    except BaseException as error:
+        if first_error is None:
+            first_error = error
+    if first_error is not None:
+        if not isinstance(first_error, (Exception, asyncio.CancelledError)):
+            raise first_error
+        raise GeminiClientCleanupError("Gemini SDK client cleanup is unverified") from first_error
 
 
 def _failed(
@@ -516,6 +549,19 @@ def _failed(
         status=status,
         reason_codes=(reason,),
     )
+
+
+def _cleanup_failed(request: EditRequest, result: EditorResult | None) -> EditorResult:
+    if result is not None and result.candidate is not None and result.provenance is not None:
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.FAILED,
+            candidate=result.candidate,
+            provenance=result.provenance,
+            reason_codes=("gemini_client_cleanup_unverified",),
+        )
+    return _failed(request, EditorResultStatus.FAILED, "gemini_client_cleanup_unverified")
 
 
 def _gemini_api_failure_reason(error: object) -> str:
@@ -614,6 +660,15 @@ def gemini_editor_capabilities_from_settings(
             resolved,
             concurrency_report_path,
         )
+        configured_digest = _configured_concurrency_report_digest(
+            resolved,
+            concurrency_report_path,
+        )
+        if (
+            configured_digest is not None
+            and concurrency_evidence.binding.report_sha256 != configured_digest
+        ):
+            raise ValueError("Gemini concurrency report differs from configured evidence")
         evidence_suffix = concurrency_evidence.binding.report_sha256[:24]
     profile = "instruction-only" if mask_transport is MaskTransport.NONE else "soft-guide"
     reference_support = (
@@ -645,3 +700,31 @@ def gemini_editor_capabilities_from_settings(
         raw_candidate_output=True,
         concurrency_evidence=concurrency_evidence,
     )
+
+
+def _configured_concurrency_report_digest(
+    resolved: object,
+    report_path: str | Path,
+) -> str | None:
+    """Bind a selected route's digest to the final parsed report identity."""
+
+    project_paths = resolved.project_paths  # type: ignore[attr-defined]
+    path = project_paths.resolve(
+        report_path,
+        approved_directories={"runs"},
+        require_exists=True,
+    )
+    components = resolved.component_paths  # type: ignore[attr-defined]
+    services = resolved.settings.editor.services  # type: ignore[attr-defined]
+    if not isinstance(components, Mapping):
+        raise ValueError("Gemini route evidence paths are unavailable")
+    digests = {
+        service.gemini_concurrency_evidence_sha256
+        for service_id, service in services.items()
+        if service.protocol == "gemini_interactions"
+        and service.gemini_concurrency_evidence_path is not None
+        and components.get(f"editor_route:{service_id}:gemini_concurrency_evidence") == path
+    }
+    if len(digests) > 1 or None in digests:
+        raise ValueError("Gemini route evidence identity is ambiguous")
+    return next(iter(digests)) if digests else None

@@ -175,6 +175,21 @@ class ReviewedExecutionRegistry:
         record = self._store.authorization_for_job_route(job_id, service_id)
         return None if record is None else self._load(record)
 
+    def validate_destination_now(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        *,
+        destination_references: BoundReferenceContext,
+    ) -> None:
+        """Recheck persisted review and current destination rights before transport."""
+
+        record = self._store.authorization_for_job_route(
+            authorization.job_id, authorization.service_id
+        )
+        if record is None or self._load(record) != authorization:
+            raise ReviewedAuthorizationError("reviewed route authorization changed")
+        self._validate(authorization, destination_references=destination_references)
+
     def _load(self, record: CorrectionAuthorizationRecord) -> ReviewedExecutionAuthorization:
         if record.config_sha256 != self._config_sha256:
             raise ReviewedAuthorizationError("authorization is stale for current configuration")

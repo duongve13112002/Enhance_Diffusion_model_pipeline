@@ -15,6 +15,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SkipValidation,
+    StrictBytes,
     StrictFloat,
     field_validator,
     model_validator,
@@ -98,6 +99,7 @@ class CorrectionPipelineInput(PipelineModel):
     support_status: SupportStatus
     support_reason_code: RegistryId | None = None
     edit_request: SkipValidation[EditRequest] | None = None
+    diagnostic_support_mask_png: StrictBytes | None = Field(default=None, repr=False)
     requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
     preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
     deadline_monotonic: StrictFloat | None = None

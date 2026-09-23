@@ -1,0 +1,1632 @@
+"""CPU contract checks; these never mint private HTTP GPU evidence."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import select
+import signal
+import subprocess
+import sys
+import time
+from contextlib import suppress
+from copy import deepcopy
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from test_local_editor import capabilities, completed_result, make_request, png
+
+from image_correction.config import (
+    EditorServiceSelectionSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
+from image_correction.flux2_private_http import (
+    PrivateFluxHttpError,
+    PrivateFluxHttpReport,
+    configuration_sha256,
+    implementation_sha256,
+    validate_private_flux_http_report,
+)
+
+
+def _report_payload() -> dict[str, object]:
+    first = "flux-http-a"
+    second = "flux-http-b"
+    return {
+        "schema_version": "0.1",
+        "evidence_type": "private_http_gpu_live",
+        "test": "flux2_private_two_http_callers",
+        "passed": True,
+        "private_evaluation_only": True,
+        "production_eligible": False,
+        "pixel_exact_supported": False,
+        "cloud_called": False,
+        "credential_loaded": False,
+        "route_id": "flux2-klein",
+        "protocol": "project_editor_v1",
+        "managed_service_id": "flux2-klein-editor",
+        "server_pid": 1234,
+        "base_url": "http://127.0.0.1:8101/v1",
+        "package_id": "flux2-klein-4b-distilled-native-mask-gguf-v1",
+        "capability_id": "flux2-private-evaluation-example",
+        "backend_id": "flux2_klein_native_mask",
+        "provider_id": "weellm_diffusers_private_evaluation",
+        "model_id": "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
+        "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+        "runtime_revision": "weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        "base_report_sha256": "1" * 64,
+        "service_report_sha256": "2" * 64,
+        "implementation_sha256": "3" * 64,
+        "configuration_sha256": "4" * 64,
+        "service_capacity_sha256": "c" * 64,
+        "transport_config_sha256": "d" * 64,
+        "prompt_sha256": "5" * 64,
+        "gpu_ids": [0],
+        "gpu_count": 1,
+        "worker_count": 1,
+        "max_concurrent_requests": 2,
+        "max_batch_size": 2,
+        "inputs": [
+            {
+                "request_id": first,
+                "source_sha256": "6" * 64,
+                "mask_sha256": "7" * 64,
+                "width": 64,
+                "height": 64,
+                "seed": 3,
+            },
+            {
+                "request_id": second,
+                "source_sha256": "6" * 64,
+                "mask_sha256": "8" * 64,
+                "width": 64,
+                "height": 64,
+                "seed": 5,
+            },
+        ],
+        "callers": [
+            {
+                "request_id": first,
+                "submitted_monotonic": 1.0,
+                "completed_monotonic": 3.0,
+                "outcome": "completed",
+            },
+            {
+                "request_id": second,
+                "submitted_monotonic": 1.5,
+                "completed_monotonic": 3.2,
+                "outcome": "completed",
+            },
+        ],
+        "observed_batch": {
+            "slot": 0,
+            "request_ids": [first, second],
+            "started_monotonic": 1.6,
+            "ended_monotonic": 3.0,
+            "outcome": "completed",
+        },
+        "candidates": [
+            {
+                "request_id": request_id,
+                "output_file": f"candidate-{request_id}.png",
+                "provenance_file": f"provenance-{request_id}.json",
+                "image_sha256": digest * 64,
+                "provenance_sha256": digest * 64,
+                "byte_count": 64,
+                "width": 64,
+                "height": 64,
+                "raw_candidate_retained": True,
+            }
+            for request_id, digest in ((first, "a"), (second, "b"))
+        ],
+        "scheduler_admitted": 2,
+        "scheduler_completed": 2,
+        "scheduler_rejected": 0,
+        "scheduler_max_batch_size": 2,
+        "wrong_capability_rejected": True,
+        "wrong_capability_admission_unchanged": True,
+        "model_resident_after": False,
+        "lifecycle_cleanup_verified": True,
+        "scheduler_worker_count_after": 0,
+        "baseline_gpu": {
+            "index": 0,
+            "name": "test-gpu",
+            "memory_total_mib": 1000,
+            "memory_used_mib": 10,
+            "driver_version": "test",
+        },
+        "peak_gpu_used_mib": 100,
+        "after_gpu": {
+            "index": 0,
+            "name": "test-gpu",
+            "memory_total_mib": 1000,
+            "memory_used_mib": 10,
+            "driver_version": "test",
+        },
+        "process_tree_peak_rss_bytes": 1,
+        "process_reaped": True,
+        "process_tree_reaped": True,
+        "resource_returned": True,
+        "teardown_complete": True,
+    }
+
+
+def test_report_requires_two_overlapping_callers_and_actual_batch() -> None:
+    valid = _report_payload()
+    PrivateFluxHttpReport.model_validate(valid)
+    mutations = []
+    sequential = deepcopy(valid)
+    sequential["callers"][0]["completed_monotonic"] = 1.4
+    mutations.append(sequential)
+    one_caller = deepcopy(valid)
+    one_caller["callers"].pop()
+    mutations.append(one_caller)
+    split_batch = deepcopy(valid)
+    split_batch["observed_batch"]["request_ids"] = ["flux-http-a"]
+    mutations.append(split_batch)
+    cpu = deepcopy(valid)
+    cpu["evidence_type"] = "cpu_contract"
+    mutations.append(cpu)
+    no_raw = deepcopy(valid)
+    no_raw["candidates"].pop()
+    mutations.append(no_raw)
+    duplicate_raw = deepcopy(valid)
+    duplicate_raw["candidates"][1]["request_id"] = "flux-http-a"
+    mutations.append(duplicate_raw)
+    no_teardown = deepcopy(valid)
+    no_teardown["process_tree_reaped"] = False
+    mutations.append(no_teardown)
+    high_vram = deepcopy(valid)
+    high_vram["after_gpu"]["memory_used_mib"] = 100
+    mutations.append(high_vram)
+    production = deepcopy(valid)
+    production["production_eligible"] = True
+    mutations.append(production)
+    duplicate_caller = deepcopy(valid)
+    duplicate_caller["callers"][1]["request_id"] = "flux-http-a"
+    mutations.append(duplicate_caller)
+    failed_caller = deepcopy(valid)
+    failed_caller["callers"][0]["outcome"] = "deadline_exceeded"
+    mutations.append(failed_caller)
+    wrong_artifact_name = deepcopy(valid)
+    wrong_artifact_name["candidates"][0]["output_file"] = "candidate-flux-http-b.png"
+    mutations.append(wrong_artifact_name)
+    same_masks = deepcopy(valid)
+    same_masks["inputs"][1]["mask_sha256"] = "7" * 64
+    mutations.append(same_masks)
+    foreign_source = deepcopy(valid)
+    foreign_source["inputs"][1]["source_sha256"] = "9" * 64
+    mutations.append(foreign_source)
+    changed_canvas = deepcopy(valid)
+    changed_canvas["candidates"][0]["width"] = 32
+    mutations.append(changed_canvas)
+    changed_gpu = deepcopy(valid)
+    changed_gpu["after_gpu"]["driver_version"] = "other-driver"
+    mutations.append(changed_gpu)
+    low_peak = deepcopy(valid)
+    low_peak["peak_gpu_used_mib"] = 0
+    mutations.append(low_peak)
+    wrong_rejection = deepcopy(valid)
+    wrong_rejection["wrong_capability_rejected"] = False
+    mutations.append(wrong_rejection)
+    for mutation in mutations:
+        with pytest.raises(ValueError):
+            PrivateFluxHttpReport.model_validate(mutation)
+
+
+def test_config_pair_topology_and_non_default_qualification_overrides(project_root: Path) -> None:
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    route = resolved.settings.editor.services["flux2-klein"]
+    assert route.private_http_evidence_path is None
+    assert route.http_qualification.startup_timeout_seconds == 120.0
+    original = route.model_dump(mode="python")
+    for changed in (
+        {"private_http_evidence_path": "./runs/test/evidence.json"},
+        {"private_http_evidence_sha256": "a" * 64},
+        {
+            "private_http_evidence_path": "./runs/test/evidence.json",
+            "private_http_evidence_sha256": "invalid",
+        },
+        {"http_qualification": None},
+    ):
+        with pytest.raises(ValueError):
+            EditorServiceSelectionSettings.model_validate({**original, **changed})
+    override = route.model_copy(
+        update={
+            "http_qualification": route.http_qualification.model_copy(
+                update={
+                    "output_directory": "./runs/private-http-override",
+                    "startup_timeout_seconds": 12.5,
+                    "readiness_poll_milliseconds": 50,
+                    "teardown_timeout_seconds": 9.5,
+                }
+            )
+        }
+    )
+    changed = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={"services": {**resolved.settings.editor.services, "flux2-klein": override}}
+            )
+        }
+    )
+    changed_resolved = resolve_runtime_settings(changed, project_root)
+    assert changed_resolved.component_paths["editor_route:flux2-klein:http_output"] == (
+        project_root / "runs" / "private-http-override"
+    )
+    outside = route.model_copy(
+        update={
+            "private_http_evidence_path": "./.tmp/not-a-report.json",
+            "private_http_evidence_sha256": "a" * 64,
+        }
+    )
+    outside_settings = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={"services": {**resolved.settings.editor.services, "flux2-klein": outside}}
+            )
+        }
+    )
+    with pytest.raises(ValueError):
+        resolve_runtime_settings(outside_settings, project_root)
+    alternate_root = resolved.settings.model_copy(
+        update={
+            "paths": resolved.settings.paths.model_copy(
+                update={"output_root": "./runs/alternate-output-root"}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="private HTTP output must be under"):
+        resolve_runtime_settings(alternate_root, project_root)
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(
+            {
+                **resolved.settings.model_dump(mode="python"),
+                "editor": {
+                    **resolved.settings.editor.model_dump(mode="python"),
+                    "services": {
+                        **resolved.settings.editor.model_dump(mode="python")["services"],
+                        "flux2-klein": {
+                            **original,
+                            "http_qualification": {
+                                **route.http_qualification.model_dump(),
+                                "startup_timeout_seconds": float("inf"),
+                            },
+                        },
+                    },
+                },
+            }
+        )
+
+
+def test_config_digest_excludes_only_its_own_report_pair(project_root: Path) -> None:
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    binding = SimpleNamespace(
+        route_id="flux2-klein",
+        base_report_sha256="1" * 64,
+        service_report_sha256="2" * 64,
+    )
+    baseline = configuration_sha256(resolved, binding)
+    route = resolved.settings.editor.services["flux2-klein"]
+    bound = route.model_copy(
+        update={
+            "private_http_evidence_path": "./runs/test/evidence.json",
+            "private_http_evidence_sha256": "a" * 64,
+        }
+    )
+    changed = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={"services": {**resolved.settings.editor.services, "flux2-klein": bound}}
+            )
+        }
+    )
+    assert (
+        configuration_sha256(resolve_runtime_settings(changed, project_root), binding) == baseline
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    altered = local.model_copy(update={"request_deadline_seconds": 42.0})
+    changed = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={
+                    "local_services": {
+                        **resolved.settings.editor.local_services,
+                        "flux2-klein": altered,
+                    }
+                }
+            )
+        }
+    )
+    assert (
+        configuration_sha256(resolve_runtime_settings(changed, project_root), binding) != baseline
+    )
+    assert len(implementation_sha256()) == 64
+
+
+def test_cpu_or_foreign_http_evidence_cannot_open_correction_gate(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.service is not None
+    caps = SimpleNamespace(
+        capability_id="flux2-private-evaluation-example",
+        backend_id="flux2_klein_native_mask",
+        provider_id="weellm_diffusers_private_evaluation",
+        model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
+        model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
+        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+    )
+    binding = SimpleNamespace(
+        route_id="flux2-klein",
+        managed_service_id="flux2-klein-editor",
+        base_url="http://127.0.0.1:8101/v1",
+        capabilities=caps,
+        base_report_sha256=local.service.capability_evidence_sha256,
+        service_report_sha256=local.service.concurrency_evidence_sha256,
+        source_sha256="6" * 64,
+        source_width=64,
+        source_height=64,
+        batch_a_mask_sha256="7" * 64,
+        batch_b_mask_sha256="8" * 64,
+    )
+    payload = _report_payload()
+    payload["base_report_sha256"] = binding.base_report_sha256
+    payload["service_report_sha256"] = binding.service_report_sha256
+    payload["configuration_sha256"] = configuration_sha256(resolved, binding)
+    payload["implementation_sha256"] = "e" * 64
+    monkeypatch.setattr(module, "implementation_sha256", lambda: "e" * 64)
+    monkeypatch.setattr(module, "_wire_config_digests", lambda *_args: ("c" * 64, "d" * 64))
+    report_path = project_tmp / "cpu-fixture-only.json"
+    monkeypatch.setattr(
+        module,
+        "_verified_evidence",
+        lambda *_args, **_kwargs: (report_path, json.dumps(payload).encode()),
+    )
+    payload["evidence_type"] = "cpu_contract"
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    image = png(64, 64, color=(3, 4, 5))
+    digest = hashlib.sha256(image).hexdigest()
+    first_candidate = payload["candidates"][0]
+    first_candidate["image_sha256"] = digest
+    first_candidate["byte_count"] = len(image)
+    (project_tmp / first_candidate["output_file"]).write_bytes(image)
+    provenance = json.dumps(
+        {
+            "provenance_id": "flux-http-a-provenance",
+            "request_id": "flux-http-a",
+            "capability_id": binding.capabilities.capability_id,
+            "raw_candidate_image_id": "flux-http-a-candidate",
+            "raw_candidate_sha256": digest,
+            "raw_candidate_byte_count": len(image),
+            "raw_candidate_retained": True,
+            "client_postprocessing": "none",
+        }
+    ).encode()
+    first_candidate["provenance_sha256"] = hashlib.sha256(provenance).hexdigest()
+    (project_tmp / first_candidate["provenance_file"]).write_bytes(provenance)
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    payload["evidence_type"] = "private_http_gpu_live"
+    for field, foreign in (
+        ("route_id", "foreign-private-route"),
+        ("base_url", "http://127.0.0.1:8199/v1"),
+        ("capability_id", "foreign-capability"),
+        ("model_id", "foreign-model"),
+        ("service_report_sha256", "f" * 64),
+        ("implementation_sha256", "f" * 64),
+        ("configuration_sha256", "f" * 64),
+    ):
+        original = payload[field]
+        payload[field] = foreign
+        with pytest.raises(PrivateFluxHttpError):
+            validate_private_flux_http_report(resolved, binding)
+        payload[field] = original
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    (project_tmp / "candidate-flux-http-a.png").write_bytes(b"x" * 64)
+    monkeypatch.setattr(module, "resolve_project_path", lambda _root, path, **_kwargs: Path(path))
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    (project_tmp / "candidate-flux-http-a.png").write_bytes(image)
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    provenance_path = project_tmp / first_candidate["provenance_file"]
+    provenance_path.write_bytes(b"x" * (module.MAX_PROVENANCE_BYTES + 1))
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    provenance_path.write_bytes(provenance)
+    import image_correction.safe_artifact_io as safe_io
+
+    candidate_path = project_tmp / first_candidate["output_file"]
+    real_open = os.open
+    real_replace = os.replace
+    swapped = False
+
+    def swap_candidate_before_open(name: object, flags: int, *args: object) -> int:
+        nonlocal swapped
+        if Path(name) == candidate_path and not swapped:
+            swapped = True
+            real_replace(candidate_path, project_tmp / "candidate-backup.png")
+            candidate_path.write_bytes(b"z" * len(image))
+        return real_open(name, flags, *args)
+
+    monkeypatch.setattr(safe_io.os, "open", swap_candidate_before_open)
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    assert swapped
+
+
+def test_http_caller_cancellation_reaps_owned_service_threads(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    released = Event()
+    events: list[str] = []
+
+    class Client:
+        def __init__(self, _config: object) -> None:
+            pass
+
+        def __enter__(self) -> Client:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            events.append("client_closed")
+
+        def edit(self, request: object) -> object:
+            assert released.wait(timeout=5)
+            events.append("caller_exited")
+            return None
+
+    monkeypatch.setattr(module, "EditorExternalClient", Client)
+    monkeypatch.setattr(module, "_require_wrong_capability_rejection", lambda *_args: None)
+    monkeypatch.setattr(module, "_service_info", lambda *_args: {"concurrency": {"admitted": 0}})
+    monkeypatch.setattr(
+        module,
+        "_sample_owned",
+        lambda *_args: (_ for _ in ()).throw(KeyboardInterrupt),
+    )
+
+    def stop(*_args: object) -> None:
+        events.append("owned_process_stopped")
+        released.set()
+
+    monkeypatch.setattr(module, "_stop_owned", stop)
+    caps = capabilities()
+    requests = {
+        request_id: make_request(request_id, active_capabilities=caps).model_copy(
+            update={"seed": seed}
+        )
+        for request_id, seed in (("flux-http-a", 3), ("flux-http-b", 5))
+    }
+    binding = SimpleNamespace(base_url="http://127.0.0.1:8101/v1")
+    process = SimpleNamespace(poll=lambda: None)
+    with pytest.raises(KeyboardInterrupt):
+        module._exercise_http_callers(
+            binding, local, requests, project_tmp, process, None, [], [], poll_seconds=0.05
+        )
+    assert events.count("caller_exited") == 2
+    assert events.index("owned_process_stopped") < events.index("client_closed")
+
+
+def test_injected_two_caller_transport_retains_raw_files_without_live_report(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+
+    class Client:
+        def __init__(self, _config: object) -> None:
+            pass
+
+        def __enter__(self) -> Client:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            pass
+
+        def edit(self, request: object) -> object:
+            time.sleep(0.02)
+            return completed_result(request)
+
+    monkeypatch.setattr(module, "EditorExternalClient", Client)
+    monkeypatch.setattr(module, "_require_wrong_capability_rejection", lambda *_args: None)
+    info = {"concurrency": {"admitted": 0}}
+    monkeypatch.setattr(module, "_service_info", lambda *_args: info)
+    sample = module.GpuSample(
+        index=0,
+        name="test-gpu",
+        memory_total_mib=8_000,
+        memory_used_mib=10,
+        driver_version="test",
+    )
+    monkeypatch.setattr(
+        module,
+        "_sample_owned",
+        lambda _p, _j, _l, samples, rss: (samples.append(sample), rss.append(1024)),
+    )
+    caps = capabilities()
+    requests = {
+        request_id: make_request(request_id, active_capabilities=caps).model_copy(
+            update={"seed": seed}
+        )
+        for request_id, seed in (("flux-http-a", 3), ("flux-http-b", 5))
+    }
+    binding = SimpleNamespace(base_url="http://127.0.0.1:8101/v1")
+    process = SimpleNamespace(poll=lambda: None)
+    result = module._exercise_http_callers(
+        binding, local, requests, project_tmp, process, None, [], [], poll_seconds=0.01
+    )
+    assert {item.request_id for item in result["callers"]} == {"flux-http-a", "flux-http-b"}
+    assert len(result["candidates"]) == 2
+    assert all((project_tmp / item.output_file).is_file() for item in result["candidates"])
+    assert all((project_tmp / item.provenance_file).is_file() for item in result["candidates"])
+    assert not (project_tmp / module.REPORT_NAME).exists()
+
+
+def test_owned_server_teardown_escalates_and_allows_fresh_restart() -> None:
+    import image_correction.flux2_private_http as module
+
+    events: list[str] = []
+
+    class Job:
+        def terminate(self) -> None:
+            events.append("job_terminated")
+
+    class Process:
+        def __init__(self, pid: int, delay: bool) -> None:
+            self.pid = pid
+            self.delay = delay
+            self.reaped = False
+
+        def wait(self, timeout: float) -> int:
+            assert timeout == 1.5
+            if self.delay:
+                self.delay = False
+                raise subprocess.TimeoutExpired("test-owned-server", timeout)
+            self.reaped = True
+            events.append(f"reaped-{self.pid}")
+            return 0
+
+    first = Process(101, delay=True)
+    module._stop_owned(first, Job(), 1.5)
+    assert first.reaped
+    assert events[:3] == ["job_terminated", "job_terminated", "reaped-101"]
+    second = Process(102, delay=False)
+    module._stop_owned(second, Job(), 1.5)
+    assert second.reaped and events[-2:] == ["job_terminated", "reaped-102"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux process group only")
+def test_linux_group_teardown_uses_owned_group_without_shell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    killed: list[tuple[int, object]] = []
+    monkeypatch.setattr(
+        module.os,
+        "killpg",
+        lambda pid, signum: killed.append((pid, signum)),
+        raising=False,
+    )
+
+    class Process:
+        pid = 207
+
+        def wait(self, timeout: float) -> int:
+            assert timeout == 2.5
+            return 0
+
+    module._stop_owned(Process(), None, 2.5)
+    assert killed == [(207, module.signal.SIGTERM)]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs")
+def test_linux_tracker_counts_new_session_child_and_rejects_lingering_teardown(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+    from image_correction.sam3_process_ownership import LinuxDescendantTracker
+
+    child_code = (
+        "import time; data=bytearray(8*1024*1024); "
+        "data[::4096]=b'x'*(len(data[::4096])); time.sleep(30)"
+    )
+    server_code = (
+        "import subprocess,sys,time; "
+        f"p=subprocess.Popen([sys.executable,'-c',{child_code!r}],start_new_session=True); "
+        "print(p.pid,flush=True); time.sleep(30)"
+    )
+    server = subprocess.Popen(
+        [sys.executable, "-c", server_code],
+        cwd=project_root,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    child_pid: int | None = None
+    try:
+        assert server.stdout is not None
+        ready, _, _ = select.select([server.stdout], [], [], 5.0)
+        assert ready
+        child_pid = int(server.stdout.readline())
+        tracker = LinuxDescendantTracker(server.pid)
+        deadline = time.monotonic() + 5.0
+        while child_pid not in tracker.process_ids() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert child_pid in tracker.process_ids()
+        from image_correction.qwen_smoke import _process_rss_bytes
+
+        server_rss = _process_rss_bytes(server.pid)
+        aggregate = module._process_tree_rss_bytes(tracker.process_ids())
+        assert server_rss is not None and aggregate is not None and aggregate > server_rss
+        resolved = load_runtime_settings(
+            "configs/r1-private-flux-evaluation.example.yaml", project_root
+        )
+        local = resolved.settings.editor.local_for_route("flux2-klein")
+        assert local is not None
+        gpu = module.GpuSample(
+            index=0,
+            name="test-gpu",
+            memory_total_mib=8000,
+            memory_used_mib=10,
+            driver_version="test",
+        )
+        monkeypatch.setattr(module, "_gpu_sample", lambda _id: gpu)
+        rss_samples: list[int] = []
+        module._sample_owned(server, tracker, local, [gpu], rss_samples)
+        assert rss_samples[-1] >= aggregate
+        monkeypatch.setattr(
+            module,
+            "_process_tree_rss_bytes",
+            lambda ids: (
+                int(local.weellm_ram_budget_gb * module.GIB_BYTES) + 1 if child_pid in ids else 0
+            ),
+        )
+        with pytest.raises(PrivateFluxHttpError, match="RAM budget"):
+            module._sample_owned(server, tracker, local, [gpu], rss_samples)
+        server.kill()
+        server.wait(timeout=5.0)
+        assert not module._owned_tree_gone(server.pid, tracker)
+    finally:
+        if child_pid is not None:
+            with suppress(ProcessLookupError):
+                os.kill(child_pid, signal.SIGKILL)
+        if server.poll() is None:
+            server.kill()
+        server.wait(timeout=5.0)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux-only fail-closed topology")
+def test_linux_http_live_qualification_is_unsupported_before_gpu(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    monkeypatch.setattr(
+        module,
+        "load_private_flux_evaluation_binding",
+        lambda *_a: SimpleNamespace(route_id="flux2-klein"),
+    )
+    monkeypatch.setattr(
+        module,
+        "_gpu_sample",
+        lambda *_a: (_ for _ in ()).throw(AssertionError("GPU probe must not run")),
+    )
+    with pytest.raises(PrivateFluxHttpError, match="cross-session process containment"):
+        module.run_private_flux_http_qualification(
+            resolved,
+            config_path=project_root / "configs/dev.yaml",
+            route_id="flux2-klein",
+            prompt="test",
+            seed_a=3,
+            seed_b=5,
+        )
+
+
+def test_linux_descendant_identity_tracking_fails_on_reuse_or_partial_scan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.sam3_process_ownership as ownership
+
+    scans = iter(
+        (
+            {100: (1, "S", 10), 101: (100, "S", 20)},
+            {100: (1, "S", 10), 101: (100, "S", 20)},
+            {100: (1, "S", 10), 101: (100, "S", 20)},
+            {100: (1, "Z", 10), 101: (1, "S", 20)},
+            {100: (1, "Z", 10), 101: (1, "S", 21)},
+        )
+    )
+    monkeypatch.setattr(ownership.sys, "platform", "linux")
+    monkeypatch.setattr(
+        ownership.LinuxDescendantTracker, "_scan", staticmethod(lambda: next(scans))
+    )
+    tracker = ownership.LinuxDescendantTracker(100)
+    assert tracker.process_ids() == (100, 101)
+    assert tracker.process_ids() == (101,)
+    with pytest.raises(ownership.ProcessOwnershipError, match="PID identity changed"):
+        tracker.process_ids()
+    monkeypatch.setattr(
+        ownership.LinuxDescendantTracker,
+        "_scan",
+        staticmethod(lambda: (_ for _ in ()).throw(ownership.ProcessOwnershipError("incomplete"))),
+    )
+    with pytest.raises(ownership.ProcessOwnershipError, match="incomplete"):
+        tracker.process_ids()
+
+
+def test_linux_procfs_identity_scan_is_bounded_and_rejects_malformed_entries(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.sam3_process_ownership as ownership
+
+    real_scandir = os.scandir
+    monkeypatch.setattr(ownership.os, "scandir", lambda _path: real_scandir(project_tmp))
+    numeric = project_tmp / "100"
+    numeric.mkdir()
+    (project_tmp / "nonnumeric").mkdir()
+    stat_file = numeric / "stat"
+
+    def stat_record(*, start: int = 123, malformed: bool = False) -> bytes:
+        if malformed:
+            return b"not a procfs stat record"
+        fields = [b"0"] * 20
+        fields[0] = b"S"
+        fields[1] = b"1"
+        fields[2] = b"100"
+        fields[3] = b"100"
+        fields[19] = str(start).encode()
+        return b"100 (test server with spaces) " + b" ".join(fields) + b"\n"
+
+    stat_file.write_bytes(stat_record())
+    assert ownership.LinuxDescendantTracker._scan()[100] == (1, "S", 123)
+    stat_file.write_bytes(stat_record(malformed=True))
+    with pytest.raises(ownership.ProcessOwnershipError, match="malformed"):
+        ownership.LinuxDescendantTracker._scan()
+    stat_file.write_bytes(b"x" * 4_097)
+    with pytest.raises(ownership.ProcessOwnershipError, match="exceeded its bound"):
+        ownership.LinuxDescendantTracker._scan()
+    stat_file.unlink()
+    assert ownership.LinuxDescendantTracker._scan() == {}
+    monkeypatch.setattr(
+        ownership.os,
+        "scandir",
+        lambda _path: (_ for _ in ()).throw(PermissionError("test-owned restricted procfs")),
+    )
+    with pytest.raises(ownership.ProcessOwnershipError, match="unavailable"):
+        ownership.LinuxDescendantTracker._scan()
+
+
+def test_windows_cleanup_falls_back_if_job_termination_fails() -> None:
+    import image_correction.flux2_private_http as module
+
+    events: list[str] = []
+
+    class Job:
+        def terminate(self) -> None:
+            events.append("job_terminate_failed")
+            raise RuntimeError("test-owned Job API failure")
+
+    class Process:
+        pid = 411
+        stopped = False
+
+        def poll(self) -> int | None:
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            events.append("direct_terminate")
+            self.stopped = True
+
+        def wait(self, timeout: float) -> int:
+            events.append("direct_wait")
+            assert self.stopped
+            return 0
+
+    with pytest.raises(PrivateFluxHttpError, match="job cleanup failed"):
+        module._stop_owned(Process(), Job(), 1.5)
+    assert events == ["job_terminate_failed", "direct_terminate", "direct_wait"]
+
+
+def test_http_wire_info_and_wrong_capability_parser_fail_closed(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    request = make_request("flux-http-wrong", active_capabilities=capabilities())
+    replies = [
+        httpx.Response(
+            422,
+            json={
+                "error": {
+                    "code": "capability_mismatch",
+                    "message": "Rejected",
+                    "retryable": False,
+                }
+            },
+        ),
+        httpx.Response(200, json={"accepted": True}),
+        httpx.Response(422, text="not-json"),
+        httpx.Response(
+            422,
+            json={
+                "error": {
+                    "code": "invalid_request",
+                    "message": "Rejected",
+                    "retryable": False,
+                }
+            },
+        ),
+        httpx.Response(422, content=b"x" * 4_097),
+        httpx.Response(422, json={"error": ["invalid"]}),
+        httpx.Response(
+            422,
+            json={
+                "error": {
+                    "code": "capability_mismatch",
+                    "retryable": True,
+                }
+            },
+        ),
+    ]
+    seen: list[str] = []
+
+    real_client = httpx.Client
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        if request.method == "GET":
+            return httpx.Response(200, stream=httpx.ByteStream(b'{"status":"configured"}'))
+        return replies.pop(0)
+
+    monkeypatch.setattr(
+        module.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    assert module._service_info("http://127.0.0.1:8101/v1", 2.0) == {"status": "configured"}
+    module._require_wrong_capability_rejection("http://127.0.0.1:8101/v1", request, 2.0)
+    for _ in range(6):
+        with pytest.raises(PrivateFluxHttpError):
+            module._require_wrong_capability_rejection("http://127.0.0.1:8101/v1", request, 2.0)
+    assert all(url.startswith("http://127.0.0.1:8101/v1/") for url in seen)
+    caps = capabilities()
+    binding = SimpleNamespace(capabilities=caps)
+    valid = {
+        "capabilities": caps.model_dump(mode="json"),
+        "evaluation_only": True,
+        "production_eligible": False,
+        "status": "configured",
+    }
+    module._require_service_info(valid, binding)
+    for field, value in (
+        ("evaluation_only", False),
+        ("production_eligible", True),
+        ("status", "closed"),
+    ):
+        changed = {**valid, field: value}
+        with pytest.raises(PrivateFluxHttpError):
+            module._require_service_info(changed, binding)
+    changed_capability = caps.model_copy(update={"capability_id": "foreign"})
+    with pytest.raises(PrivateFluxHttpError):
+        module._require_service_info(
+            {**valid, "capabilities": changed_capability.model_dump(mode="json")}, binding
+        )
+
+
+def test_service_info_rejects_non_success_oversize_and_non_object(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    response_values = [
+        (503, {"error": "unavailable"}),
+        (200, "x" * (4 * 1024 * 1024 + 1)),
+        (200, ["not-an-object"]),
+    ]
+
+    real_client = httpx.Client
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        status, body = response_values.pop(0)
+        return httpx.Response(status, stream=httpx.ByteStream(json.dumps(body).encode()))
+
+    monkeypatch.setattr(
+        module.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    with pytest.raises(httpx.HTTPStatusError):
+        module._service_info("http://127.0.0.1:8101/v1", 1.0)
+    with pytest.raises(ValueError, match="protocol bound"):
+        module._service_info("http://127.0.0.1:8101/v1", 1.0)
+    with pytest.raises(ValueError, match="service-info is invalid"):
+        module._service_info("http://127.0.0.1:8101/v1", 1.0)
+
+
+def test_service_info_stream_stops_at_bound_and_propagates_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    yielded = 0
+
+    class UnknownLengthStream(httpx.SyncByteStream):
+        def __iter__(self):
+            nonlocal yielded
+            for _ in range(100):
+                yielded += 1
+                yield b"x" * 65_536
+
+    real_client = httpx.Client
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=UnknownLengthStream())
+
+    monkeypatch.setattr(
+        module.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    with pytest.raises(ValueError, match="protocol bound"):
+        module._service_info("http://127.0.0.1:8101/v1", 1.0)
+    assert yielded <= 65
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("test-owned timeout", request=request)
+
+    monkeypatch.setattr(
+        module.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(timeout_handler), **kwargs),
+    )
+    with pytest.raises(httpx.ReadTimeout):
+        module._service_info("http://127.0.0.1:8101/v1", 1.0)
+
+
+def test_owned_ram_vram_sampling_and_report_publication_bounds(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    sample = module.GpuSample(
+        index=0,
+        name="test-gpu",
+        memory_total_mib=8_000,
+        memory_used_mib=10,
+        driver_version="test",
+    )
+    process = SimpleNamespace(pid=123)
+    job = SimpleNamespace(process_ids=lambda: (123,))
+    monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: 1024)
+    monkeypatch.setattr(module, "_gpu_sample", lambda _gpu_id: sample)
+    samples = [sample]
+    rss: list[int] = []
+    module._sample_owned(process, job, local, samples, rss)
+    assert rss == [1024] and len(samples) == 2
+    monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: None)
+    with pytest.raises(PrivateFluxHttpError, match="RAM sample"):
+        module._sample_owned(process, job, local, samples, rss)
+    monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: 32 * 1024**3)
+    with pytest.raises(PrivateFluxHttpError, match="RAM budget"):
+        module._sample_owned(process, job, local, samples, rss)
+    monkeypatch.setattr(module, "_process_tree_rss_bytes", lambda _ids: 1024)
+    high = sample.model_copy(update={"memory_used_mib": 7_000})
+    monkeypatch.setattr(module, "_gpu_sample", lambda _gpu_id: high)
+    with pytest.raises(PrivateFluxHttpError, match="VRAM budget"):
+        module._sample_owned(process, job, local, samples, rss)
+    path = project_tmp / "atomic-test.json"
+    module._publish_report(path, {"passed": False, "test_only": True}, project_root=project_root)
+    assert path.is_file() and not path.with_name(path.name + ".staging").exists()
+    with pytest.raises(PrivateFluxHttpError, match="already exists"):
+        module._publish_report(path, {"passed": False}, project_root=project_root)
+
+
+def test_input_gpu_and_process_identity_probes_fail_closed(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+    import image_correction.qwen_smoke as qwen_module
+
+    data = b"test-owned-input"
+    input_path = project_tmp / "input.bin"
+    input_path.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    assert module._read_input(input_path, digest, len(data), project_root=project_root) == data
+    with pytest.raises(PrivateFluxHttpError):
+        module._read_input(input_path, "0" * 64, len(data), project_root=project_root)
+    with pytest.raises(PrivateFluxHttpError):
+        module._read_input(input_path, digest, len(data) - 1, project_root=project_root)
+    with pytest.raises(PrivateFluxHttpError):
+        module._read_input(
+            project_tmp / "missing.bin", digest, len(data), project_root=project_root
+        )
+    sample = {
+        "index": 0,
+        "name": "test-gpu",
+        "memory_total_mib": 8_000,
+        "memory_used_mib": 10,
+        "driver_version": "test",
+    }
+    monkeypatch.setattr(module, "_gpu_memory_snapshot", lambda _ids: [sample])
+    assert module._gpu_sample(0).index == 0
+    monkeypatch.setattr(module, "_gpu_memory_snapshot", lambda _ids: [])
+    with pytest.raises(PrivateFluxHttpError):
+        module._gpu_sample(0)
+    job = SimpleNamespace(process_ids=lambda: (123, 124))
+    monkeypatch.setattr(qwen_module, "_process_rss_bytes", lambda _pid: None)
+    assert module._owned_tree_gone(123, job)
+    monkeypatch.setattr(qwen_module, "_process_rss_bytes", lambda _pid: 1024)
+    assert not module._owned_tree_gone(123, job)
+    monkeypatch.setattr(module, "linux_process_group_ids", lambda pid: (pid,))
+    monkeypatch.setattr(qwen_module, "_process_rss_bytes", lambda _pid: None)
+    assert module._owned_tree_gone(123, None)
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    binding = SimpleNamespace(
+        route_id="flux2-klein",
+        base_url=local.base_url,
+        capabilities=capabilities(),
+    )
+    client = module._client_config(binding, local)
+    assert client.timeout_seconds == local.request_deadline_seconds
+    capacity_digest, transport_digest = module._wire_config_digests(resolved, binding)
+    assert len(capacity_digest) == len(transport_digest) == 64
+
+
+def test_same_open_input_swap_and_oversize_fail_before_unbounded_read(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+    import image_correction.safe_artifact_io as safe_io
+
+    path = project_tmp / "input-swap.bin"
+    original = b"original-owned-input"
+    path.write_bytes(original)
+    expected = hashlib.sha256(original).hexdigest()
+    real_open = os.open
+    real_replace = os.replace
+    replaced = False
+
+    def swap_before_open(name: object, flags: int, *args: object) -> int:
+        nonlocal replaced
+        if Path(name) == path and not replaced:
+            replaced = True
+            real_replace(path, project_tmp / "original-input-backup.bin")
+            path.write_bytes(b"foreign-replacement")
+        return real_open(name, flags, *args)
+
+    monkeypatch.setattr(safe_io.os, "open", swap_before_open)
+    with pytest.raises(PrivateFluxHttpError):
+        module._read_input(path, expected, len(original), project_root=project_root)
+    assert replaced
+    monkeypatch.setattr(safe_io.os, "open", real_open)
+    oversize = project_tmp / "oversize-input.bin"
+    oversize.write_bytes(b"x" * 100)
+    with pytest.raises(PrivateFluxHttpError):
+        module._read_input(
+            oversize,
+            hashlib.sha256(b"x" * 100).hexdigest(),
+            10,
+            project_root=project_root,
+        )
+
+
+def test_report_publication_rejects_staging_substitution(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    target = project_tmp / "swapped-report.json"
+    staging = target.with_name(target.name + ".staging")
+    real_replace = os.replace
+    swapped = False
+
+    def replace_with_foreign(source: object, destination: object) -> None:
+        nonlocal swapped
+        if Path(source) == staging and Path(destination) == target:
+            swapped = True
+            real_replace(staging, project_tmp / "owned-stage-backup.json")
+            staging.write_bytes(b'{"foreign":true}')
+        real_replace(source, destination)
+
+    monkeypatch.setattr(module.os, "replace", replace_with_foreign)
+    with pytest.raises(PrivateFluxHttpError, match="identity changed"):
+        module._publish_report(
+            target, {"passed": False, "test_only": True}, project_root=project_root
+        )
+    assert swapped
+    assert target.read_bytes() == b'{"foreign":true}'
+    assert (project_tmp / "owned-stage-backup.json").is_file()
+    monkeypatch.setattr(module.os, "replace", real_replace)
+    second_target = project_tmp / "precheck-report.json"
+    second_staging = second_target.with_name(second_target.name + ".staging")
+    real_require = module._require_owned_artifact
+    checks = 0
+
+    def swap_before_precheck(path: Path, identity: object, *, project_root: Path) -> None:
+        nonlocal checks
+        checks += 1
+        if path == second_staging and checks == 2:
+            real_replace(second_staging, project_tmp / "precheck-owned-backup.json")
+            second_staging.write_bytes(b'{"foreign":true}')
+        real_require(path, identity, project_root=project_root)
+
+    monkeypatch.setattr(module, "_require_owned_artifact", swap_before_precheck)
+    with pytest.raises(PrivateFluxHttpError, match="identity changed"):
+        module._publish_report(
+            second_target,
+            {"passed": False, "test_only": True},
+            project_root=project_root,
+        )
+    assert checks >= 2 and not second_target.exists()
+    monkeypatch.setattr(module, "_require_owned_artifact", real_require)
+    third_target = project_tmp / "content-swap-report.json"
+    third_staging = third_target.with_name(third_target.name + ".staging")
+
+    def mutate_content_before_replace(source: object, destination: object) -> None:
+        if Path(source) == third_staging and Path(destination) == third_target:
+            original = third_staging.read_bytes()
+            third_staging.write_bytes(b"x" * len(original))
+        real_replace(source, destination)
+
+    monkeypatch.setattr(module.os, "replace", mutate_content_before_replace)
+    with pytest.raises(ValueError, match="identity does not match"):
+        module._publish_report(
+            third_target,
+            {"passed": False, "test_only": True},
+            project_root=project_root,
+        )
+    assert not third_target.exists()
+
+
+@pytest.mark.parametrize(
+    "failure_stage",
+    (
+        "startup_exit",
+        "sampler_failure",
+        "foreign_pid",
+        "capacity",
+        "dirty_start",
+        "transport",
+        "capacity_changed",
+        "foreign_pid_after",
+        "scheduler",
+        "resident_after",
+        "cleanup_after",
+        "missing_batch",
+        "process_not_reaped",
+        "tree_not_reaped",
+        "report_validation",
+        "assignment_failure",
+        "assignment_cleanup_failure",
+    ),
+)
+def test_injected_http_runner_failure_reaps_child_without_live_report(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    failure_stage: str,
+) -> None:
+    """Exercise owned runner control flow without a GPU, model or network request."""
+
+    import image_correction.flux2_private_http as module
+
+    if failure_stage.startswith("assignment_") and os.name != "nt":
+        pytest.skip("Windows Job assignment is Windows-only")
+
+    actual = load_runtime_settings("configs/r1-private-flux-evaluation.example.yaml", project_root)
+    source = png(64, 64, color=(15, 25, 35))
+    mask_a = png(64, 64, color=0)
+    mask_b = png(64, 64, color=255)
+    for name, data in (
+        ("source.png", source),
+        ("mask-batch_a.png", mask_a),
+        ("mask-batch_b.png", mask_b),
+    ):
+        (project_tmp / name).write_bytes(data)
+    base = SimpleNamespace(
+        source_file="source.png",
+        source_sha256=hashlib.sha256(source).hexdigest(),
+        source_width=64,
+        source_height=64,
+        cases=(
+            SimpleNamespace(name="batch_a", mask_sha256=hashlib.sha256(mask_a).hexdigest()),
+            SimpleNamespace(name="batch_b", mask_sha256=hashlib.sha256(mask_b).hexdigest()),
+        ),
+        resource_envelope=object(),
+    )
+    output = project_tmp / "owned-http-output"
+    component_paths = {
+        "editor_route:flux2-klein:http_output": output,
+        "editor_route:flux2-klein:capability_evidence": project_tmp / "base.json",
+    }
+    resolved = SimpleNamespace(
+        settings=actual.settings,
+        component_paths=component_paths,
+        project_paths=SimpleNamespace(root=project_root, resolve=lambda *_args, **_kw: output),
+    )
+    binding = SimpleNamespace(
+        route_id="flux2-klein",
+        managed_service_id="flux2-klein-editor",
+        base_url="http://127.0.0.1:8101/v1",
+        capabilities=capabilities(),
+        base_report_sha256="1" * 64,
+        service_report_sha256="2" * 64,
+    )
+    monkeypatch.setattr(module, "load_private_flux_evaluation_binding", lambda *_args: binding)
+    monkeypatch.setattr(module, "validate_flux2_private_qualification_report", lambda *_a: base)
+    monkeypatch.setattr(module, "verify_flux2_artifact_bundle", lambda *_a, **_k: object())
+    monkeypatch.setattr(
+        module,
+        "_recompute_reported_resource_envelope",
+        lambda *_a: SimpleNamespace(
+            effective_device_vram_bytes=6 * 1024**3,
+            per_worker_host_ram_bytes=16 * 1024**3,
+        ),
+    )
+    monkeypatch.setattr(module, "_backend_config", lambda *_a, **_k: object())
+    monkeypatch.setattr(module, "_process_config", lambda *_a: object())
+    monkeypatch.setattr(
+        module, "resolve_project_path", lambda *_a, **_k: project_root / "configs/dev.yaml"
+    )
+    monkeypatch.setattr(
+        module, "project_editor_python", lambda *_a: project_root / ".venv/Scripts/python.exe"
+    )
+    monkeypatch.setattr(module, "project_editor_environment", lambda *_a: {})
+    monkeypatch.setattr(module, "_creation_flags", lambda: 0)
+    monkeypatch.setattr(module, "_wire_config_digests", lambda *_a: ("c" * 64, "d" * 64))
+    monkeypatch.setattr(module, "_json_sha256", lambda *_a: "c" * 64)
+    monkeypatch.setattr(module, "_require_service_info", lambda *_a: None)
+    sample = module.GpuSample(
+        index=0,
+        name="test-gpu",
+        memory_total_mib=8_000,
+        memory_used_mib=10,
+        driver_version="test",
+    )
+    monkeypatch.setattr(module, "_gpu_sample", lambda *_a: sample)
+    events: list[str] = []
+
+    class Job:
+        def __init__(self) -> None:
+            events.append("job_created")
+
+        def assign(self, pid: int) -> None:
+            assert pid == 123
+            events.append("assigned")
+            if failure_stage.startswith("assignment_"):
+                raise RuntimeError("test-owned Job assignment failure")
+
+        def process_ids(self) -> tuple[int, ...]:
+            return (123,)
+
+        def close(self) -> None:
+            events.append("job_closed")
+
+    class Process:
+        pid = 123
+
+        def __init__(self) -> None:
+            self.stopped = False
+
+        def poll(self) -> int | None:
+            if failure_stage == "startup_exit":
+                return 1
+            return 0 if self.stopped else None
+
+        def terminate(self) -> None:
+            events.append("direct_terminate")
+            if failure_stage == "assignment_cleanup_failure":
+                raise OSError("test-owned first cleanup failure")
+            self.stopped = True
+
+        def kill(self) -> None:
+            events.append("direct_kill")
+            self.stopped = True
+
+        def wait(self, timeout: float) -> int:
+            events.append("direct_wait")
+            if not self.stopped:
+                raise subprocess.TimeoutExpired("test-owned child", timeout)
+            return 0
+
+    monkeypatch.setattr(module, "WindowsJob", Job)
+    child = Process()
+    monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: child)
+    monkeypatch.setattr(
+        module,
+        "_sample_owned",
+        lambda _p, _j, _l, samples, rss: (
+            (_ for _ in ()).throw(RuntimeError("sample unavailable"))
+            if failure_stage == "sampler_failure"
+            else (samples.append(sample), rss.append(1024))
+        ),
+    )
+    monkeypatch.setattr(module, "_owned_ids", lambda *_a: (123,))
+    before = {
+        "server_pid": 123,
+        "capacity": {},
+        "concurrency": {"admitted": 0},
+        "recent_batches": [],
+    }
+    after = {
+        "server_pid": 123,
+        "capacity": {},
+        "model_resident": False,
+        "concurrency": {
+            "admitted": 2,
+            "completed": 2,
+            "rejected": 0,
+            "max_batch_size": 2,
+            "worker_count": 0,
+        },
+        "lifecycle": {"cleanup_verified": True},
+        "recent_batches": [_report_payload()["observed_batch"]],
+    }
+    if failure_stage == "foreign_pid":
+        before["server_pid"] = 999
+    if failure_stage == "capacity":
+        monkeypatch.setattr(module, "_json_sha256", lambda *_a: "foreign-capacity")
+    if failure_stage == "dirty_start":
+        before["concurrency"]["admitted"] = 1
+    if failure_stage == "scheduler":
+        after["concurrency"]["completed"] = 1
+    if failure_stage == "missing_batch":
+        after["recent_batches"] = []
+    if failure_stage == "foreign_pid_after":
+        after["server_pid"] = 999
+    if failure_stage == "resident_after":
+        after["model_resident"] = True
+    if failure_stage == "cleanup_after":
+        after["lifecycle"]["cleanup_verified"] = False
+    if failure_stage == "capacity_changed":
+        digests = iter(("c" * 64, "foreign-capacity"))
+        monkeypatch.setattr(module, "_json_sha256", lambda *_a: next(digests))
+    info_calls = iter((before, after))
+    monkeypatch.setattr(module, "_service_info", lambda *_a: next(info_calls))
+    if failure_stage == "transport":
+
+        def fail_calls(*_args: object, **_kwargs: object) -> None:
+            raise RuntimeError("synthetic transport failure")
+
+        monkeypatch.setattr(module, "_exercise_http_callers", fail_calls)
+    else:
+        synthetic = _report_payload()
+        monkeypatch.setattr(
+            module,
+            "_exercise_http_callers",
+            lambda *_a, **_k: {
+                "inputs": synthetic["inputs"],
+                "callers": synthetic["callers"],
+                "candidates": synthetic["candidates"],
+            },
+        )
+        monkeypatch.setattr(module, "configuration_sha256", lambda *_a: "4" * 64)
+        if failure_stage == "report_validation":
+            monkeypatch.setattr(
+                module.PrivateFluxHttpReport,
+                "model_validate",
+                classmethod(
+                    lambda _cls, _payload: (_ for _ in ()).throw(ValueError("CPU fixture"))
+                ),
+            )
+
+    def stop_child(*_args: object) -> None:
+        child.stopped = failure_stage != "process_not_reaped"
+        events.append("stopped")
+
+    if not failure_stage.startswith("assignment_"):
+        monkeypatch.setattr(module, "_stop_owned", stop_child)
+    monkeypatch.setattr(module, "_owned_tree_gone", lambda *_a: failure_stage != "tree_not_reaped")
+    expected = (
+        "publication failed" if failure_stage == "report_validation" else "qualification failed"
+    )
+    with pytest.raises(PrivateFluxHttpError, match=expected):
+        module.run_private_flux_http_qualification(
+            resolved,
+            config_path=project_root / "configs/dev.yaml",
+            route_id="flux2-klein",
+            prompt="Improve local texture",
+            seed_a=3,
+            seed_b=5,
+        )
+    if failure_stage == "assignment_failure":
+        assert events == [
+            "job_created",
+            "assigned",
+            "direct_terminate",
+            "direct_wait",
+            "job_closed",
+        ]
+    elif failure_stage == "assignment_cleanup_failure":
+        assert events == [
+            "job_created",
+            "assigned",
+            "direct_terminate",
+            "direct_wait",
+            "direct_kill",
+            "direct_wait",
+            "job_closed",
+        ]
+    else:
+        assert events == ["job_created", "assigned", "stopped", "job_closed"]
+    assert (output / "private-http-failure.json").is_file()
+    assert not (output / module.REPORT_NAME).exists()
+
+
+def test_runner_preflight_rejects_unbounded_prompt_and_seed_without_gpu(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    monkeypatch.setattr(
+        module,
+        "load_private_flux_evaluation_binding",
+        lambda *_args: SimpleNamespace(route_id="flux2-klein"),
+    )
+    for prompt, seed in (("", 3), ("valid prompt", -1), ("valid prompt", True)):
+        with pytest.raises(PrivateFluxHttpError):
+            module.run_private_flux_http_qualification(
+                resolved,
+                config_path=project_root / "configs/dev.yaml",
+                route_id="flux2-klein",
+                prompt=prompt,
+                seed_a=seed,
+                seed_b=5,
+            )
+    route = resolved.settings.editor.services["flux2-klein"]
+    missing_qualification = route.model_copy(update={"http_qualification": None})
+    missing_settings = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={
+                    "services": {
+                        **resolved.settings.editor.services,
+                        "flux2-klein": missing_qualification,
+                    }
+                }
+            )
+        }
+    )
+    with pytest.raises(PrivateFluxHttpError, match="settings are absent"):
+        module.run_private_flux_http_qualification(
+            SimpleNamespace(settings=missing_settings),
+            config_path=project_root / "configs/dev.yaml",
+            route_id="flux2-klein",
+            prompt="valid",
+            seed_a=3,
+            seed_b=5,
+        )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    missing_artifact = local.model_copy(update={"model_snapshot_path": None})
+    incomplete_settings = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={
+                    "local_services": {
+                        **resolved.settings.editor.local_services,
+                        "flux2-klein": missing_artifact,
+                    }
+                }
+            )
+        }
+    )
+    with pytest.raises(PrivateFluxHttpError, match="artifact or GPU topology"):
+        module.run_private_flux_http_qualification(
+            SimpleNamespace(settings=incomplete_settings),
+            config_path=project_root / "configs/dev.yaml",
+            route_id="flux2-klein",
+            prompt="valid",
+            seed_a=3,
+            seed_b=5,
+        )
+    changed_paths = {
+        **resolved.component_paths,
+        "editor_route:flux2-klein:http_output": project_root / ".tmp/foreign-output",
+    }
+    with pytest.raises(PrivateFluxHttpError, match="output path changed"):
+        module.run_private_flux_http_qualification(
+            SimpleNamespace(
+                settings=resolved.settings,
+                component_paths=changed_paths,
+                project_paths=resolved.project_paths,
+            ),
+            config_path=project_root / "configs/dev.yaml",
+            route_id="flux2-klein",
+            prompt="valid",
+            seed_a=3,
+            seed_b=5,
+        )
+
+
+def test_qualification_child_entrypoint_checks_parent_without_starting_server(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.config as config_module
+    import image_correction.flux2_private_http as module
+    import image_correction.managed_service_server as server_module
+
+    events: list[str] = []
+    monkeypatch.setattr(config_module, "load_runtime_settings", lambda *_a: object())
+    monkeypatch.setattr(
+        server_module,
+        "serve_editor_service",
+        lambda _resolved, *, service_id: events.append(service_id),
+    )
+    if module.sys.platform == "linux":
+        monkeypatch.setattr(module, "establish_linux_parent_death", lambda _pid: None)
+    args = [
+        "flux2_private_http",
+        "--serve-child",
+        "--parent-pid",
+        str(os.getppid()),
+        "--project-root",
+        str(project_root),
+        "--config",
+        "configs/dev.yaml",
+        "--service-id",
+        "flux2-klein-editor",
+    ]
+    monkeypatch.setattr(module.sys, "argv", args)
+    assert module.main() == 0
+    assert events == ["flux2-klein-editor"]
+    args[3] = str(os.getppid() + 10_000)
+    monkeypatch.setattr(module.sys, "argv", args)
+    if module.sys.platform == "linux":
+
+        def reject_parent(_pid: int) -> None:
+            raise RuntimeError("test parent identity mismatch")
+
+        monkeypatch.setattr(module, "establish_linux_parent_death", reject_parent)
+        with pytest.raises(RuntimeError, match="parent identity mismatch"):
+            module.main()
+    else:
+        assert module.main() == 2
+    assert events == ["flux2-klein-editor"]

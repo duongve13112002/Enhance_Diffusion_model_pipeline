@@ -139,4 +139,13 @@ editor:
       enabled: true
       production_eligible: false
       evaluation_only: true
+      private_evaluation_enabled: true
+      private_license_ambiguity_acknowledged: true
+      private_http_evidence_path: null
+      private_http_evidence_sha256: null
+      http_qualification:
+        output_directory: ./runs/r1-private-flux-http-qualification
+        startup_timeout_seconds: 120.0
+        readiness_poll_milliseconds: 200
+        teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors

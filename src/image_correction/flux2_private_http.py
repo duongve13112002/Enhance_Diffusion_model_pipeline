@@ -1,0 +1,1192 @@
+"""Immutable wire qualification for the private FLUX evaluation route.
+
+CPU contract construction is not live qualification. Only a report produced by
+the owned HTTP runner with measured GPU and process teardown can pass this gate.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import signal
+import stat
+import subprocess
+import sys
+import threading
+import time
+from contextlib import suppress
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, Literal, Self
+
+import httpx
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+
+from .config import LocalEditorSettings, ResolvedRuntimeSettings, resolve_runtime_settings
+from .contracts import ImageSize
+from .editor_client import EditorExternalClient, EditorExternalClientConfig, _request_metadata
+from .editor_concurrency_smoke import ServiceBatchEvidence, ServiceCallerEvidence, _request
+from .editor_contracts import (
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    RawCandidateProvenance,
+)
+from .editor_process import (
+    _creation_flags,
+    _process_tree_rss_bytes,
+    project_editor_environment,
+    project_editor_python,
+)
+from .editor_service import editor_service_config_from_settings
+from .flux2_artifacts import verify_flux2_artifact_bundle
+from .flux2_smoke import (
+    GpuSample,
+    _backend_config,
+    _process_config,
+    _recompute_reported_resource_envelope,
+    _resources_returned,
+    validate_flux2_private_qualification_report,
+)
+from .image_headers import validate_encoded_image_header
+from .managed_service_server import ManagedServiceServerError, _verified_evidence
+from .paths import ProjectPathError, resolve_project_path
+from .private_flux_evaluation import (
+    PrivateFluxEvaluationBinding,
+    load_private_flux_evaluation_binding,
+)
+from .qwen_smoke import _gpu_memory_snapshot
+from .resource_envelope import GIB_BYTES
+from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
+from .sam3_process_ownership import (
+    WindowsJob,
+    establish_linux_parent_death,
+    linux_process_group_ids,
+)
+
+REPORT_NAME = "flux2-private-http-qualification.json"
+MAX_REPORT_BYTES = 4 * 1024 * 1024
+MAX_PROVENANCE_BYTES = 65_536
+CALLER_IDS = frozenset({"flux-http-a", "flux-http-b"})
+IMPLEMENTATION_FILES = (
+    "flux2_private_http.py",
+    "cli.py",
+    "config.py",
+    "private_flux_evaluation.py",
+    "managed_service_server.py",
+    "editor_service.py",
+    "editor_client.py",
+    "editor_contracts.py",
+    "editor_process.py",
+    "editor_worker.py",
+    "editor_worker_protocol.py",
+    "editor_concurrency_smoke.py",
+    "concurrency.py",
+    "flux2_smoke.py",
+    "flux2_service_concurrency_smoke.py",
+    "flux2_artifacts.py",
+    "flux2_editor.py",
+    "local_editor.py",
+    "image_headers.py",
+    "qwen_smoke.py",
+    "qwen_client.py",
+    "resources.py",
+    "resource_envelope.py",
+    "sam3_process_ownership.py",
+    "paths.py",
+    "safe_artifact_io.py",
+    "correction_production.py",
+    "correction_composition.py",
+    "candidate_coordinator.py",
+)
+
+
+class PrivateFluxHttpError(RuntimeError):
+    """The private wire route lacks current, complete live qualification."""
+
+
+class _Evidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class HttpRawCandidate(_Evidence):
+    request_id: Literal["flux-http-a", "flux-http-b"]
+    output_file: Literal["candidate-flux-http-a.png", "candidate-flux-http-b.png"]
+    provenance_file: Literal["provenance-flux-http-a.json", "provenance-flux-http-b.json"]
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    provenance_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    byte_count: StrictInt = Field(ge=1)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    raw_candidate_retained: Literal[True]
+
+
+class HttpInput(_Evidence):
+    request_id: Literal["flux-http-a", "flux-http-b"]
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
+
+
+class PrivateFluxHttpReport(_Evidence):
+    schema_version: Literal["0.1"]
+    evidence_type: Literal["private_http_gpu_live"]
+    test: Literal["flux2_private_two_http_callers"]
+    passed: Literal[True]
+    private_evaluation_only: Literal[True]
+    production_eligible: Literal[False]
+    pixel_exact_supported: Literal[False]
+    cloud_called: Literal[False]
+    credential_loaded: Literal[False]
+    route_id: str = Field(min_length=1, max_length=128)
+    protocol: Literal["project_editor_v1"]
+    managed_service_id: str = Field(min_length=1, max_length=128)
+    server_pid: StrictInt = Field(ge=1)
+    base_url: str = Field(min_length=1, max_length=2048)
+    package_id: Literal["flux2-klein-4b-distilled-native-mask-gguf-v1"]
+    capability_id: str = Field(min_length=1, max_length=128)
+    backend_id: Literal["flux2_klein_native_mask"]
+    provider_id: Literal["weellm_diffusers_private_evaluation"]
+    model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
+    model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
+    runtime_revision: Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"]
+    base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    service_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    configuration_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    service_capacity_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    transport_config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    gpu_ids: tuple[StrictInt, ...] = Field(min_length=1, max_length=1)
+    gpu_count: Literal[1]
+    worker_count: Literal[1]
+    max_concurrent_requests: Literal[2]
+    max_batch_size: Literal[2]
+    inputs: tuple[HttpInput, HttpInput]
+    callers: tuple[ServiceCallerEvidence, ServiceCallerEvidence]
+    observed_batch: ServiceBatchEvidence
+    candidates: tuple[HttpRawCandidate, HttpRawCandidate]
+    scheduler_admitted: Literal[2]
+    scheduler_completed: Literal[2]
+    scheduler_rejected: Literal[0]
+    scheduler_max_batch_size: Literal[2]
+    wrong_capability_rejected: Literal[True]
+    wrong_capability_admission_unchanged: Literal[True]
+    model_resident_after: Literal[False]
+    lifecycle_cleanup_verified: Literal[True]
+    scheduler_worker_count_after: Literal[0]
+    baseline_gpu: GpuSample
+    peak_gpu_used_mib: StrictInt = Field(ge=0)
+    after_gpu: GpuSample
+    process_tree_peak_rss_bytes: StrictInt = Field(ge=1)
+    process_reaped: Literal[True]
+    process_tree_reaped: Literal[True]
+    resource_returned: Literal[True]
+    teardown_complete: Literal[True]
+
+    @model_validator(mode="after")
+    def require_measured_two_callers(self) -> Self:
+        callers = {item.request_id: item for item in self.callers}
+        if set(callers) != CALLER_IDS or any(
+            item.outcome != "completed" for item in callers.values()
+        ):
+            raise ValueError("HTTP callers are incomplete")
+        if min(item.completed_monotonic for item in callers.values()) <= max(
+            item.submitted_monotonic for item in callers.values()
+        ):
+            raise ValueError("HTTP caller intervals did not overlap")
+        if (
+            self.observed_batch.outcome != "completed"
+            or set(self.observed_batch.request_ids) != CALLER_IDS
+            or len(self.observed_batch.request_ids) != 2
+        ):
+            raise ValueError("actual two-request service batch was not observed")
+        if {item.request_id for item in self.inputs} != CALLER_IDS or {
+            item.request_id for item in self.candidates
+        } != CALLER_IDS:
+            raise ValueError("HTTP input or raw candidate is missing")
+        inputs = {item.request_id: item for item in self.inputs}
+        candidates = {item.request_id: item for item in self.candidates}
+        if any(
+            candidate.output_file != f"candidate-{request_id}.png"
+            or candidate.provenance_file != f"provenance-{request_id}.json"
+            for request_id, candidate in candidates.items()
+        ):
+            raise ValueError("HTTP raw artifact names do not match callers")
+        if (
+            len({item.source_sha256 for item in inputs.values()}) != 1
+            or len({item.mask_sha256 for item in inputs.values()}) != 2
+        ):
+            raise ValueError("HTTP caller source or independent masks differ")
+        if any(
+            (item.width, item.height)
+            != (inputs[item.request_id].width, inputs[item.request_id].height)
+            for item in self.candidates
+        ):
+            raise ValueError("HTTP raw candidate canvas changed")
+        if (
+            self.baseline_gpu.index != self.after_gpu.index
+            or self.baseline_gpu.name != self.after_gpu.name
+            or self.baseline_gpu.driver_version != self.after_gpu.driver_version
+            or self.after_gpu.memory_used_mib > self.baseline_gpu.memory_used_mib + 64
+            or self.peak_gpu_used_mib
+            < max(self.baseline_gpu.memory_used_mib, self.after_gpu.memory_used_mib)
+        ):
+            raise ValueError("HTTP GPU teardown evidence is inconsistent")
+        return self
+
+
+def implementation_sha256() -> str:
+    """Bind the ASGI, wire, process and correction code, not mutable Git state."""
+
+    digest = hashlib.sha256()
+    for name in IMPLEMENTATION_FILES:
+        digest.update(name.encode("ascii") + b"\0")
+        digest.update(Path(__file__).with_name(name).read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def configuration_sha256(
+    resolved: ResolvedRuntimeSettings, binding: PrivateFluxEvaluationBinding
+) -> str:
+    """Exclude only the HTTP report's own path/hash from its configuration closure."""
+
+    route = resolved.settings.editor.services[binding.route_id]
+    local = resolved.settings.editor.local_for_route(binding.route_id)
+    if local is None:
+        raise PrivateFluxHttpError("private HTTP local route is absent")
+    projection = route.model_dump(mode="json")
+    projection.pop("private_http_evidence_path")
+    projection.pop("private_http_evidence_sha256")
+    material = {
+        "route_id": binding.route_id,
+        "route": projection,
+        "local": local.model_dump(mode="json"),
+        "managed_paths": {
+            name: str(resolved.managed_paths[name])
+            for name in ("cache_root", "temp_root", "output_root")
+        },
+        "base_report_sha256": binding.base_report_sha256,
+        "service_report_sha256": binding.service_report_sha256,
+        "service_offline_only": True,
+    }
+    return hashlib.sha256(
+        json.dumps(material, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def _json_sha256(value: object) -> str:
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
+
+
+def _client_config(
+    binding: PrivateFluxEvaluationBinding, local: LocalEditorSettings
+) -> EditorExternalClientConfig:
+    from .editor_client import editor_response_body_limit
+
+    return EditorExternalClientConfig(
+        base_url=binding.base_url,
+        authorization_value=None,
+        timeout_seconds=local.request_deadline_seconds,
+        max_image_bytes=local.max_image_bytes,
+        max_image_pixels=local.max_image_pixels,
+        max_request_body_bytes=local.max_request_body_bytes,
+        max_candidate_bytes=local.max_output_bytes,
+        max_response_bytes=editor_response_body_limit(local.max_output_bytes),
+        max_concurrent_requests=local.max_concurrent_requests,
+        max_prompt_characters=local.max_prompt_characters,
+        allow_loopback_http=True,
+    )
+
+
+def _wire_config_digests(
+    resolved: ResolvedRuntimeSettings, binding: PrivateFluxEvaluationBinding
+) -> tuple[str, str]:
+    local = resolved.settings.editor.local_for_route(binding.route_id)
+    if local is None:
+        raise PrivateFluxHttpError("private HTTP local route is absent")
+    route_settings = resolved.settings.model_copy(
+        update={"editor": resolved.settings.editor.model_copy(update={"local": local})}
+    )
+    route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
+    capacity = asdict(
+        editor_service_config_from_settings(route_resolved, capabilities=binding.capabilities)
+    )
+    transport = asdict(_client_config(binding, local))
+    return _json_sha256(capacity), _json_sha256(transport)
+
+
+def validate_private_flux_http_report(
+    resolved: ResolvedRuntimeSettings, binding: PrivateFluxEvaluationBinding
+) -> PrivateFluxHttpReport:
+    """Fail closed on absent, stale, foreign or incomplete live HTTP evidence."""
+
+    route = resolved.settings.editor.services[binding.route_id]
+    try:
+        path, raw = _verified_evidence(
+            resolved,
+            route,
+            "private_http_evidence",
+            component_key=f"editor_route:{binding.route_id}:private_http_evidence",
+        )
+        report = PrivateFluxHttpReport.model_validate_json(raw)
+        local = resolved.settings.editor.local_for_route(binding.route_id)
+        assert local is not None
+        capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding)
+        if (
+            report.route_id != binding.route_id
+            or report.protocol != route.protocol
+            or report.managed_service_id != binding.managed_service_id
+            or report.base_url != binding.base_url
+            or report.package_id != route.model_id
+            or report.capability_id != binding.capabilities.capability_id
+            or report.backend_id != binding.capabilities.backend_id
+            or report.provider_id != binding.capabilities.provider_id
+            or report.model_id != binding.capabilities.model_id
+            or report.model_revision != binding.capabilities.model_revision
+            or report.runtime_revision != binding.capabilities.runtime_revision
+            or report.base_report_sha256 != binding.base_report_sha256
+            or report.service_report_sha256 != binding.service_report_sha256
+            or report.implementation_sha256 != implementation_sha256()
+            or report.configuration_sha256 != configuration_sha256(resolved, binding)
+            or report.service_capacity_sha256 != capacity_sha256
+            or report.transport_config_sha256 != transport_sha256
+            or report.gpu_ids != local.gpu_ids
+            or report.gpu_count != local.gpu_count
+            or report.worker_count != local.max_gpu_workers
+            or report.max_concurrent_requests != local.max_concurrent_requests
+            or report.max_batch_size != local.max_batch_size
+            or report.baseline_gpu.index != local.gpu_ids[0]
+            or any(
+                item.source_sha256 != binding.source_sha256
+                or (item.width, item.height) != (binding.source_width, binding.source_height)
+                or item.mask_sha256
+                != (
+                    binding.batch_a_mask_sha256
+                    if item.request_id == "flux-http-a"
+                    else binding.batch_b_mask_sha256
+                )
+                for item in report.inputs
+            )
+        ):
+            raise ValueError("private HTTP qualification identity or code changed")
+        for candidate in report.candidates:
+            image_path = resolve_project_path(
+                resolved.project_paths.root,
+                path.parent / candidate.output_file,
+                approved_directories={"runs"},
+                require_exists=True,
+            )
+            if candidate.byte_count > local.max_output_bytes:
+                raise ValueError("private HTTP raw candidate changed")
+            image = read_bounded_project_file(
+                image_path,
+                max_bytes=local.max_output_bytes,
+                project_root=resolved.project_paths.root,
+                expected_bytes=candidate.byte_count,
+                expected_sha256=candidate.image_sha256,
+            )
+            validate_encoded_image_header(
+                image,
+                expected_sha256=candidate.image_sha256,
+                expected_width=candidate.width,
+                expected_height=candidate.height,
+                expected_media_type="image/png",
+                max_image_pixels=local.max_image_pixels,
+            )
+            provenance_path = resolve_project_path(
+                resolved.project_paths.root,
+                path.parent / candidate.provenance_file,
+                approved_directories={"runs"},
+                require_exists=True,
+            )
+            provenance_bytes = read_bounded_project_file(
+                provenance_path,
+                max_bytes=MAX_PROVENANCE_BYTES,
+                project_root=resolved.project_paths.root,
+                expected_sha256=candidate.provenance_sha256,
+            )
+            provenance = RawCandidateProvenance.model_validate_json(provenance_bytes)
+            if (
+                provenance.request_id != candidate.request_id
+                or provenance.capability_id != binding.capabilities.capability_id
+                or provenance.raw_candidate_sha256 != candidate.image_sha256
+                or provenance.raw_candidate_byte_count != candidate.byte_count
+            ):
+                raise ValueError("private HTTP raw provenance identity changed")
+        return report
+    except (ManagedServiceServerError, ProjectPathError, OSError, ValueError, KeyError) as error:
+        raise PrivateFluxHttpError("private FLUX HTTP qualification is unavailable") from error
+
+
+def run_private_flux_http_qualification(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    config_path: Path,
+    route_id: str,
+    prompt: str,
+    seed_a: int,
+    seed_b: int,
+) -> PrivateFluxHttpReport:
+    """Run two real multipart callers against an owned transient ASGI service."""
+
+    binding = load_private_flux_evaluation_binding(resolved, route_id)
+    route = resolved.settings.editor.services[route_id]
+    local = resolved.settings.editor.local_for_route(route_id)
+    if local is None or local.service is None or route.http_qualification is None:
+        raise PrivateFluxHttpError("private HTTP qualification settings are absent")
+    if (
+        local.model_snapshot_path is None
+        or local.transformer_gguf_path is None
+        or local.text_encoder_gguf_path is None
+        or local.gpu_ids is None
+        or len(local.gpu_ids) != 1
+    ):
+        raise PrivateFluxHttpError("private HTTP artifact or GPU topology is incomplete")
+    if sys.platform == "linux":
+        raise PrivateFluxHttpError(
+            "Linux private HTTP live qualification requires cross-session process containment"
+        )
+    gpu_id = local.gpu_ids[0]
+    if not prompt or len(prompt) > local.max_prompt_characters:
+        raise PrivateFluxHttpError("private HTTP prompt exceeds configured bound")
+    if any(
+        type(seed) is not int or not 0 <= seed <= 0x7FFF_FFFF_FFFF_FFFF for seed in (seed_a, seed_b)
+    ):
+        raise PrivateFluxHttpError("private HTTP seeds are invalid")
+    output = resolved.component_paths[f"editor_route:{route_id}:http_output"]
+    configured_output = resolved.project_paths.resolve(
+        route.http_qualification.output_directory, approved_directories={"runs"}
+    )
+    if output != configured_output:
+        raise PrivateFluxHttpError("private HTTP output path changed")
+    base_path = resolved.component_paths[f"editor_route:{route_id}:capability_evidence"]
+    base = validate_flux2_private_qualification_report(resolved, base_path)
+    by_name = {case.name: case for case in base.cases}
+    source = _read_input(
+        base_path.parent / base.source_file,
+        base.source_sha256,
+        local.max_image_bytes,
+        project_root=resolved.project_paths.root,
+    )
+    size = ImageSize(width=base.source_width, height=base.source_height)
+    masks = {
+        name: _read_input(
+            base_path.parent / f"mask-{name}.png",
+            by_name[name].mask_sha256,
+            local.max_image_bytes,
+            project_root=resolved.project_paths.root,
+        )
+        for name in ("batch_a", "batch_b")
+    }
+    requests = {}
+    for request_id, name, seed in (
+        ("flux-http-a", "batch_a", seed_a),
+        ("flux-http-b", "batch_b", seed_b),
+    ):
+        template = _request(request_id, source, masks[name], size, binding.capabilities)
+        request = template.model_copy(
+            update={
+                "requirements": (template.requirements[0].model_copy(update={"text": prompt}),),
+                "edits": (template.edits[0].model_copy(update={"change_instruction": prompt}),),
+                "seed": seed,
+            }
+        )
+        requests[request_id] = EditRequest.model_validate(request.model_dump())
+    bundle = verify_flux2_artifact_bundle(
+        resolved.project_paths,
+        component_snapshot_path=local.model_snapshot_path,
+        transformer_gguf_path=local.transformer_gguf_path,
+        text_encoder_gguf_path=local.text_encoder_gguf_path,
+    )
+    envelope = _recompute_reported_resource_envelope(local, base.resource_envelope)
+    assert envelope.effective_device_vram_bytes is not None
+    backend = _backend_config(
+        resolved.project_paths.root,
+        bundle,
+        local,
+        effective_ram_budget_gb=envelope.per_worker_host_ram_bytes / GIB_BYTES,
+        effective_vram_budget_gb=envelope.effective_device_vram_bytes / GIB_BYTES,
+    )
+    process_config = _process_config(resolved.project_paths.root, backend, local)
+    config_file = resolve_project_path(
+        resolved.project_paths.root,
+        config_path,
+        approved_directories={"configs"},
+        require_exists=True,
+    )
+    baseline = _gpu_sample(gpu_id)
+    capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding)
+    output.mkdir(parents=True, exist_ok=False)
+    samples = [baseline]
+    rss_samples: list[int] = []
+    process: subprocess.Popen[bytes] | None = None
+    job: WindowsJob | None = None
+    assigned_to_job = False
+    log = None
+    result_data: dict[str, Any] = {}
+    failure: BaseException | None = None
+    reaped = False
+    tree_reaped = False
+    try:
+        if sys.platform == "win32":
+            job = WindowsJob()
+        elif sys.platform != "linux":
+            raise PrivateFluxHttpError("private HTTP process ownership is unsupported")
+        log = (output / "private-http-server.log").open("xb")
+        process = subprocess.Popen(
+            [
+                str(project_editor_python(resolved.project_paths.root)),
+                "-m",
+                "image_correction.flux2_private_http",
+                "--serve-child",
+                "--parent-pid",
+                str(os.getpid()),
+                "--project-root",
+                str(resolved.project_paths.root),
+                "--config",
+                str(config_file),
+                "--service-id",
+                binding.managed_service_id,
+            ],
+            cwd=resolved.project_paths.root,
+            env=project_editor_environment(process_config),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=log,
+            shell=False,
+            close_fds=True,
+            creationflags=_creation_flags(),
+            start_new_session=sys.platform == "linux",
+        )
+        if job is not None:
+            job.assign(process.pid)
+            assigned_to_job = True
+        start_deadline = time.monotonic() + route.http_qualification.startup_timeout_seconds
+        while True:
+            _sample_owned(process, job, local, samples, rss_samples)
+            if process.poll() is not None:
+                raise PrivateFluxHttpError("private HTTP server exited before readiness")
+            try:
+                before = _service_info(
+                    binding.base_url, route.http_qualification.readiness_poll_milliseconds / 1_000
+                )
+                break
+            except (httpx.HTTPError, ValueError) as error:
+                if time.monotonic() >= start_deadline:
+                    raise PrivateFluxHttpError("private HTTP server readiness expired") from error
+                time.sleep(route.http_qualification.readiness_poll_milliseconds / 1_000)
+        _require_service_info(before, binding)
+        if _json_sha256(before.get("capacity")) != capacity_sha256:
+            raise PrivateFluxHttpError("private HTTP service capacity differs")
+        if before.get("server_pid") not in _owned_ids(process, job):
+            raise PrivateFluxHttpError("private HTTP endpoint is not the owned server")
+        if before["concurrency"]["admitted"] != 0 or before["recent_batches"]:
+            raise PrivateFluxHttpError("private HTTP service was not fresh")
+        result_data = _exercise_http_callers(
+            binding,
+            local,
+            requests,
+            output,
+            process,
+            job,
+            samples,
+            rss_samples,
+            poll_seconds=route.http_qualification.readiness_poll_milliseconds / 1_000,
+        )
+        after_info = _service_info(binding.base_url, local.request_deadline_seconds)
+        _require_service_info(after_info, binding)
+        if _json_sha256(after_info.get("capacity")) != capacity_sha256:
+            raise PrivateFluxHttpError("private HTTP service capacity changed")
+        if after_info.get("server_pid") not in _owned_ids(process, job):
+            raise PrivateFluxHttpError("private HTTP endpoint changed server ownership")
+        scheduler = after_info["concurrency"]
+        lifecycle = after_info["lifecycle"]
+        if (
+            scheduler["admitted"] != 2
+            or scheduler["completed"] != 2
+            or scheduler["rejected"] != 0
+            or scheduler["max_batch_size"] != 2
+            or scheduler["worker_count"] != 0
+            or after_info["model_resident"]
+            or not lifecycle["cleanup_verified"]
+        ):
+            raise PrivateFluxHttpError("private HTTP scheduler or idle cleanup differs")
+        batches = [
+            ServiceBatchEvidence.model_validate(item)
+            for item in after_info["recent_batches"]
+            if set(item["request_ids"]) == CALLER_IDS
+        ]
+        if len(batches) != 1:
+            raise PrivateFluxHttpError("private HTTP service did not observe one two-request batch")
+        result_data.update(scheduler=scheduler, lifecycle=lifecycle, observed_batch=batches[0])
+    except BaseException as error:
+        failure = error
+    finally:
+        try:
+            if process is not None:
+                _stop_owned(
+                    process,
+                    job if assigned_to_job else None,
+                    route.http_qualification.teardown_timeout_seconds,
+                )
+                reaped = process.poll() is not None
+                tree_reaped = reaped and (not assigned_to_job or _owned_tree_gone(process.pid, job))
+        except BaseException as error:
+            failure = failure or error
+        finally:
+            if job is not None:
+                try:
+                    job.close()
+                except BaseException as error:
+                    failure = failure or error
+            if log is not None:
+                try:
+                    log.close()
+                except BaseException as error:
+                    failure = failure or error
+    after_gpu = _gpu_sample(gpu_id)
+    samples.append(after_gpu)
+    return_deadline = time.monotonic() + route.http_qualification.teardown_timeout_seconds
+    while not _resources_returned(baseline, after_gpu) and time.monotonic() < return_deadline:
+        time.sleep(route.http_qualification.readiness_poll_milliseconds / 1_000)
+        after_gpu = _gpu_sample(gpu_id)
+        samples.append(after_gpu)
+    if (
+        failure is not None
+        or not reaped
+        or not tree_reaped
+        or not _resources_returned(baseline, after_gpu)
+    ):
+        _write_exclusive(
+            output / "private-http-failure.json",
+            {
+                "schema_version": "0.1",
+                "passed": False,
+                "error_type": type(failure).__name__
+                if failure is not None
+                else "resource_teardown",
+                "process_reaped": reaped,
+                "process_tree_reaped": tree_reaped,
+                "resource_returned": _resources_returned(baseline, after_gpu),
+            },
+        )
+        raise PrivateFluxHttpError("private HTTP qualification failed") from failure
+    payload = {
+        "schema_version": "0.1",
+        "evidence_type": "private_http_gpu_live",
+        "test": "flux2_private_two_http_callers",
+        "passed": True,
+        "private_evaluation_only": True,
+        "production_eligible": False,
+        "pixel_exact_supported": False,
+        "cloud_called": False,
+        "credential_loaded": False,
+        "route_id": route_id,
+        "protocol": route.protocol,
+        "managed_service_id": binding.managed_service_id,
+        "server_pid": after_info["server_pid"],
+        "base_url": binding.base_url,
+        "package_id": route.model_id,
+        "capability_id": binding.capabilities.capability_id,
+        "backend_id": binding.capabilities.backend_id,
+        "provider_id": binding.capabilities.provider_id,
+        "model_id": binding.capabilities.model_id,
+        "model_revision": binding.capabilities.model_revision,
+        "runtime_revision": binding.capabilities.runtime_revision,
+        "base_report_sha256": binding.base_report_sha256,
+        "service_report_sha256": binding.service_report_sha256,
+        "implementation_sha256": implementation_sha256(),
+        "configuration_sha256": configuration_sha256(resolved, binding),
+        "service_capacity_sha256": capacity_sha256,
+        "transport_config_sha256": transport_sha256,
+        "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+        "gpu_ids": local.gpu_ids,
+        "gpu_count": local.gpu_count,
+        "worker_count": local.max_gpu_workers,
+        "max_concurrent_requests": local.max_concurrent_requests,
+        "max_batch_size": local.max_batch_size,
+        "inputs": result_data["inputs"],
+        "callers": result_data["callers"],
+        "observed_batch": result_data["observed_batch"],
+        "candidates": result_data["candidates"],
+        "scheduler_admitted": result_data["scheduler"]["admitted"],
+        "scheduler_completed": result_data["scheduler"]["completed"],
+        "scheduler_rejected": result_data["scheduler"]["rejected"],
+        "scheduler_max_batch_size": result_data["scheduler"]["max_batch_size"],
+        "wrong_capability_rejected": True,
+        "wrong_capability_admission_unchanged": True,
+        "model_resident_after": False,
+        "lifecycle_cleanup_verified": True,
+        "scheduler_worker_count_after": 0,
+        "baseline_gpu": baseline,
+        "peak_gpu_used_mib": max(sample.memory_used_mib for sample in samples),
+        "after_gpu": after_gpu,
+        "process_tree_peak_rss_bytes": max(rss_samples),
+        "process_reaped": True,
+        "process_tree_reaped": True,
+        "resource_returned": True,
+        "teardown_complete": True,
+    }
+    try:
+        report = PrivateFluxHttpReport.model_validate(payload)
+        for candidate in report.candidates:
+            read_bounded_project_file(
+                output / candidate.output_file,
+                max_bytes=local.max_output_bytes,
+                project_root=resolved.project_paths.root,
+                expected_bytes=candidate.byte_count,
+                expected_sha256=candidate.image_sha256,
+            )
+            read_bounded_project_file(
+                output / candidate.provenance_file,
+                max_bytes=MAX_PROVENANCE_BYTES,
+                project_root=resolved.project_paths.root,
+                expected_sha256=candidate.provenance_sha256,
+            )
+        _publish_report(
+            output / REPORT_NAME,
+            report.model_dump(mode="json"),
+            project_root=resolved.project_paths.root,
+        )
+    except Exception as error:
+        _write_exclusive(
+            output / "private-http-failure.json",
+            {
+                "schema_version": "0.1",
+                "passed": False,
+                "error_type": type(error).__name__,
+                "process_reaped": reaped,
+                "process_tree_reaped": tree_reaped,
+                "resource_returned": True,
+            },
+        )
+        raise PrivateFluxHttpError("private HTTP report publication failed") from error
+    return report
+
+
+def _read_input(path: Path, expected_sha256: str, max_bytes: int, *, project_root: Path) -> bytes:
+    try:
+        data = read_bounded_project_file(
+            path,
+            max_bytes=max_bytes,
+            project_root=project_root,
+            expected_sha256=expected_sha256,
+        )
+    except (OSError, ValueError) as error:
+        raise PrivateFluxHttpError("private HTTP input is invalid") from error
+    if not data:
+        raise PrivateFluxHttpError("private HTTP input is empty")
+    return data
+
+
+def _gpu_sample(gpu_id: int) -> GpuSample:
+    samples = _gpu_memory_snapshot((gpu_id,))
+    if len(samples) != 1:
+        raise PrivateFluxHttpError("private HTTP GPU sample is unavailable")
+    return GpuSample.model_validate(samples[0])
+
+
+def _owned_ids(process: subprocess.Popen[bytes], job: WindowsJob | None) -> tuple[int, ...]:
+    return job.process_ids() if job is not None else linux_process_group_ids(process.pid)
+
+
+def _sample_owned(
+    process: subprocess.Popen[bytes],
+    job: WindowsJob | None,
+    local: LocalEditorSettings,
+    samples: list[GpuSample],
+    rss_samples: list[int],
+) -> None:
+    ids = _owned_ids(process, job)
+    rss = _process_tree_rss_bytes(ids)
+    if rss is None:
+        raise PrivateFluxHttpError("private HTTP process-tree RAM sample is unavailable")
+    assert local.weellm_ram_budget_gb is not None
+    assert local.gpu_ids is not None
+    assert local.weellm_vram_budget_gb is not None
+    if rss > int(local.weellm_ram_budget_gb * GIB_BYTES):
+        raise PrivateFluxHttpError("private HTTP process tree exceeded RAM budget")
+    rss_samples.append(rss)
+    sample = _gpu_sample(local.gpu_ids[0])
+    if sample.memory_used_mib > local.weellm_vram_budget_gb * 1_024 + samples[0].memory_used_mib:
+        raise PrivateFluxHttpError("private HTTP GPU exceeded VRAM budget")
+    samples.append(sample)
+
+
+def _service_info(base_url: str, timeout: float) -> dict[str, Any]:
+    with (
+        httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client,
+        client.stream(
+            "GET", f"{base_url}/service-info", headers={"Accept-Encoding": "identity"}
+        ) as response,
+    ):
+        response.raise_for_status()
+        payload = bytearray()
+        for chunk in response.iter_raw(chunk_size=65_536):
+            payload.extend(chunk)
+            if len(payload) > MAX_REPORT_BYTES:
+                raise ValueError("private HTTP service-info exceeded its protocol bound")
+        result = json.loads(payload)
+    if not isinstance(result, dict):
+        raise ValueError("private HTTP service-info is invalid")
+    return result
+
+
+def _require_service_info(info: dict[str, Any], binding: PrivateFluxEvaluationBinding) -> None:
+    caps = EditorCapabilities.model_validate(info["capabilities"])
+    if (
+        caps != binding.capabilities
+        or info.get("evaluation_only") is not True
+        or info.get("production_eligible") is not False
+        or info.get("status") != "configured"
+    ):
+        raise PrivateFluxHttpError("private HTTP service identity or policy differs")
+
+
+def _exercise_http_callers(
+    binding: PrivateFluxEvaluationBinding,
+    local: LocalEditorSettings,
+    requests: dict[str, EditRequest],
+    output: Path,
+    process: subprocess.Popen[bytes],
+    job: WindowsJob | None,
+    samples: list[GpuSample],
+    rss_samples: list[int],
+    *,
+    poll_seconds: float,
+) -> dict[str, Any]:
+    config = _client_config(binding, local)
+    result: dict[str, tuple[float, float, EditorResult]] = {}
+    errors: list[BaseException] = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+    with EditorExternalClient(config) as client:
+        wrong = requests["flux-http-a"].model_copy(
+            update={
+                "request_id": "flux-http-wrong",
+                "capabilities": requests["flux-http-a"].capabilities.model_copy(
+                    update={"capability_id": "flux-http-wrong-capability"}
+                ),
+            }
+        )
+        before_wrong = _service_info(binding.base_url, local.request_deadline_seconds)
+        _require_wrong_capability_rejection(binding.base_url, wrong, local.request_deadline_seconds)
+        after_wrong = _service_info(binding.base_url, local.request_deadline_seconds)
+        if after_wrong["concurrency"] != before_wrong["concurrency"]:
+            raise PrivateFluxHttpError("wrong capability changed scheduler admission")
+
+        def call(request_id: str) -> None:
+            try:
+                barrier.wait(timeout=local.request_deadline_seconds)
+                started = time.monotonic()
+                reply = client.edit(requests[request_id])
+                ended = time.monotonic()
+                with lock:
+                    result[request_id] = (started, ended, reply)
+            except BaseException as error:
+                with lock:
+                    errors.append(error)
+
+        threads = [
+            threading.Thread(target=call, args=(request_id,), daemon=False)
+            for request_id in sorted(CALLER_IDS)
+        ]
+        assert local.batch_window_milliseconds is not None
+        for thread in threads:
+            thread.start()
+        deadline = (
+            time.monotonic()
+            + local.request_deadline_seconds
+            + local.batch_window_milliseconds / 1_000
+        )
+        try:
+            while any(thread.is_alive() for thread in threads):
+                if time.monotonic() >= deadline or process.poll() is not None:
+                    raise PrivateFluxHttpError("private HTTP callers exceeded bounded deadline")
+                _sample_owned(process, job, local, samples, rss_samples)
+                for thread in threads:
+                    thread.join(timeout=poll_seconds)
+        finally:
+            if any(thread.is_alive() for thread in threads):
+                assert local.worker_shutdown_seconds is not None
+                assert local.worker_kill_seconds is not None
+                _stop_owned(
+                    process,
+                    job,
+                    float(local.worker_shutdown_seconds + local.worker_kill_seconds),
+                )
+                for thread in threads:
+                    thread.join(timeout=local.request_deadline_seconds)
+                if any(thread.is_alive() for thread in threads):
+                    raise PrivateFluxHttpError("private HTTP caller cleanup is unverified")
+        if errors or len(result) != 2:
+            raise PrivateFluxHttpError("private HTTP callers failed") from (
+                errors[0] if errors else None
+            )
+    callers = []
+    candidates = []
+    inputs = []
+    for request_id in sorted(CALLER_IDS):
+        started, ended, reply = result[request_id]
+        if (
+            reply.status is not EditorResultStatus.COMPLETED
+            or reply.candidate is None
+            or reply.provenance is None
+        ):
+            raise PrivateFluxHttpError("private HTTP raw candidate is unavailable")
+        request = requests[request_id]
+        assert request.native_mask is not None and request.seed is not None
+        callers.append(
+            ServiceCallerEvidence(
+                request_id=request_id,
+                submitted_monotonic=started,
+                completed_monotonic=ended,
+                outcome="completed",
+            )
+        )
+        inputs.append(
+            HttpInput.model_validate(
+                {
+                    "request_id": request_id,
+                    "source_sha256": request.source.descriptor.sha256,
+                    "mask_sha256": request.native_mask.image.descriptor.sha256,
+                    "width": request.source.descriptor.size.width,
+                    "height": request.source.descriptor.size.height,
+                    "seed": request.seed,
+                }
+            )
+        )
+        name = f"candidate-{request_id}.png"
+        _write_exclusive_bytes(output / name, reply.candidate.data)
+        provenance_name = f"provenance-{request_id}.json"
+        provenance_bytes = reply.provenance.model_dump_json().encode()
+        _write_exclusive_bytes(output / provenance_name, provenance_bytes)
+        candidates.append(
+            HttpRawCandidate.model_validate(
+                {
+                    "request_id": request_id,
+                    "output_file": name,
+                    "provenance_file": provenance_name,
+                    "image_sha256": reply.candidate.descriptor.sha256,
+                    "provenance_sha256": hashlib.sha256(provenance_bytes).hexdigest(),
+                    "byte_count": reply.candidate.descriptor.byte_count,
+                    "width": reply.candidate.descriptor.size.width,
+                    "height": reply.candidate.descriptor.size.height,
+                    "raw_candidate_retained": True,
+                }
+            )
+        )
+    return {"callers": tuple(callers), "candidates": tuple(candidates), "inputs": tuple(inputs)}
+
+
+def _require_wrong_capability_rejection(
+    base_url: str, request: EditRequest, timeout: float
+) -> None:
+    """Prove the actual ASGI parser rejects a foreign capability before admission."""
+
+    assert request.native_mask is not None
+    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+        response = client.post(
+            f"{base_url}/edit",
+            headers={"X-Editor-Contract-Version": request.schema_version},
+            files=[
+                ("metadata", ("request.json", _request_metadata(request), "application/json")),
+                ("source", ("source.bin", request.source.data, "image/png")),
+                ("mask", ("mask.bin", request.native_mask.image.data, "image/png")),
+            ],
+        )
+    if response.status_code != 422 or len(response.content) > 4_096:
+        raise PrivateFluxHttpError("wrong capability was not rejected as expected")
+    try:
+        error = response.json()["error"]
+    except (ValueError, KeyError, TypeError) as failure:
+        raise PrivateFluxHttpError("wrong-capability response is invalid") from failure
+    if (
+        not isinstance(error, dict)
+        or error.get("code") != "capability_mismatch"
+        or error.get("retryable") is not False
+    ):
+        raise PrivateFluxHttpError("wrong capability rejection reason differs")
+
+
+def _stop_owned(process: subprocess.Popen[bytes], job: WindowsJob | None, timeout: float) -> None:
+    if job is not None:
+        try:
+            job.terminate()
+        except Exception as error:
+            _stop_unassigned_windows_child(process, timeout)
+            raise PrivateFluxHttpError("private HTTP job cleanup failed") from error
+    elif sys.platform == "win32":
+        _stop_unassigned_windows_child(process, timeout)
+        return
+    else:
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGTERM)  # type: ignore[attr-defined]
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if job is not None:
+            try:
+                job.terminate()
+            except Exception as error:
+                _stop_unassigned_windows_child(process, timeout)
+                raise PrivateFluxHttpError("private HTTP job cleanup failed") from error
+        else:
+            with suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+        process.wait(timeout=timeout)
+
+
+def _stop_unassigned_windows_child(process: subprocess.Popen[bytes], timeout: float) -> None:
+    """Reap the exact newly launched child when Job assignment did not complete."""
+
+    deadline = time.monotonic() + timeout
+    if process.poll() is not None:
+        process.wait(timeout=0)
+        return
+    with suppress(Exception):
+        process.terminate()
+    try:
+        process.wait(timeout=max(0.0, min(timeout / 2, deadline - time.monotonic())))
+        return
+    except (subprocess.TimeoutExpired, OSError):
+        pass
+    process.kill()
+    process.wait(timeout=max(0.0, deadline - time.monotonic()))
+
+
+def _owned_tree_gone(pid: int, job: WindowsJob | None) -> bool:
+    from .qwen_smoke import _process_rss_bytes
+
+    ids = job.process_ids() if job is not None else linux_process_group_ids(pid)
+    return all(_process_rss_bytes(child_pid) is None for child_pid in ids)
+
+
+def _write_exclusive(path: Path, payload: dict[str, object]) -> None:
+    _write_exclusive_bytes(path, json.dumps(payload, sort_keys=True, indent=2).encode() + b"\n")
+
+
+def _publish_report(path: Path, payload: dict[str, object], *, project_root: Path) -> None:
+    """Publish only the owned, hash-verified staging inode after complete teardown."""
+
+    encoded = json.dumps(payload, sort_keys=True, indent=2).encode() + b"\n"
+    if not 0 < len(encoded) <= MAX_REPORT_BYTES:
+        raise PrivateFluxHttpError("private HTTP report exceeds its protocol bound")
+    digest = hashlib.sha256(encoded).hexdigest()
+    target = require_safe_project_artifact_path(path, project_root=project_root, must_exist=False)
+    staging = require_safe_project_artifact_path(
+        path.with_name(path.name + ".staging"),
+        project_root=project_root,
+        must_exist=False,
+    )
+    if target.exists() or staging.exists():
+        raise PrivateFluxHttpError("private HTTP report already exists")
+    identity: os.stat_result | None = None
+    published = False
+    verified = False
+    try:
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        descriptor = os.open(staging, flags, 0o600)
+        try:
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, staging.lstat()):
+                raise PrivateFluxHttpError("private HTTP staging identity changed")
+            with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                handle.write(encoded)
+                handle.flush()
+                os.fsync(descriptor)
+            identity = os.fstat(descriptor)
+            if not os.path.samestat(opened, identity) or identity.st_size != len(encoded):
+                raise PrivateFluxHttpError("private HTTP staging write changed")
+        finally:
+            os.close(descriptor)
+        _require_owned_artifact(staging, identity, project_root=project_root)
+        read_bounded_project_file(
+            staging,
+            max_bytes=MAX_REPORT_BYTES,
+            project_root=project_root,
+            expected_bytes=len(encoded),
+            expected_sha256=digest,
+        )
+        if target.exists():
+            raise PrivateFluxHttpError("private HTTP report appeared before publication")
+        _require_owned_artifact(staging, identity, project_root=project_root)
+        os.replace(staging, target)
+        published = True
+        _require_owned_artifact(target, identity, project_root=project_root)
+        read_bounded_project_file(
+            target,
+            max_bytes=MAX_REPORT_BYTES,
+            project_root=project_root,
+            expected_bytes=len(encoded),
+            expected_sha256=digest,
+        )
+        verified = True
+    finally:
+        if identity is not None:
+            _unlink_if_owned(staging, identity, project_root=project_root)
+            if published and not verified:
+                _unlink_if_owned(target, identity, project_root=project_root)
+
+
+def _require_owned_artifact(path: Path, identity: os.stat_result, *, project_root: Path) -> None:
+    safe = require_safe_project_artifact_path(path, project_root=project_root, must_exist=True)
+    if not os.path.samestat(identity, safe.lstat()):
+        raise PrivateFluxHttpError("private HTTP staging or publication identity changed")
+
+
+def _unlink_if_owned(path: Path, identity: os.stat_result, *, project_root: Path) -> None:
+    with suppress(OSError, ValueError):
+        safe = require_safe_project_artifact_path(path, project_root=project_root, must_exist=True)
+        if os.path.samestat(identity, safe.lstat()):
+            safe.unlink()
+
+
+def _write_exclusive_bytes(path: Path, data: bytes) -> None:
+    with path.open("xb") as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def main() -> int:
+    """Child entrypoint: enforce Linux parent-death before starting the server."""
+
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--serve-child", action="store_true")
+    parser.add_argument("--parent-pid", type=int, required=True)
+    parser.add_argument("--project-root", type=Path, required=True)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--service-id", required=True)
+    args = parser.parse_args()
+    if not args.serve_child:
+        return 2
+    if sys.platform == "linux":
+        establish_linux_parent_death(args.parent_pid)
+    elif os.getppid() != args.parent_pid:
+        return 2
+    from .config import load_runtime_settings
+    from .managed_service_server import serve_editor_service
+
+    resolved = load_runtime_settings(args.config, args.project_root)
+    serve_editor_service(resolved, service_id=args.service_id)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

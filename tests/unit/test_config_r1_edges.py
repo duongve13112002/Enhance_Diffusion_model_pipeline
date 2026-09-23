@@ -243,6 +243,7 @@ def _with_gemini_evaluation_route() -> dict[str, object]:
         "production_eligible": False,
         "evaluation_only": True,
         "resource_domain": "paid-cloud",
+        "gemini_mask_transport": "none",
     }
     return payload
 

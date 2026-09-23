@@ -1,0 +1,587 @@
+"""CPU-only boundaries for the reviewed Gemini evaluation route."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from test_candidate_coordinator import passed_result
+from test_gemini_editor import instruction_only_request
+from test_support_assembly import SOURCE, _png, _request
+
+import image_correction.gemini_correction_route as route_module
+import image_correction.gemini_smoke as gemini_smoke_module
+from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
+from image_correction.correction_composition import (
+    PipelineTechnicalVerifier,
+    TechnicalVerificationProfile,
+)
+from image_correction.correction_production import _load_route_capabilities
+from image_correction.editor_contracts import (
+    CapabilityEvidenceBinding,
+    ConcurrencyEvidence,
+    ConcurrencyMode,
+    EditorResult,
+    EditorResultStatus,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    RawCandidateProvenance,
+)
+from image_correction.gemini_correction_route import (
+    GeminiCorrectionRouteError,
+    GeminiCorrectionRouteExecutor,
+    _OwnedGeminiCall,
+    _TransportGate,
+    gemini_logical_edit_id,
+)
+from image_correction.gemini_editor import (
+    GEMINI_BACKEND_ID,
+    GEMINI_MODEL_REVISION,
+    GEMINI_RUNTIME_REVISION,
+    gemini_adapter_settings_from_runtime,
+    gemini_editor_capabilities_from_settings,
+)
+from image_correction.support_assembly import assemble_correction_pipeline_input
+from image_correction.technical_verifier import TechnicalCheckId, TechnicalCheckStatus
+
+
+def _profile():  # type: ignore[no-untyped-def]
+    root = Path(__file__).resolve().parents[2]
+    return load_runtime_settings(root / "configs/r1-c06-three-route-evaluation.example.yaml", root)
+
+
+def _profile_payload() -> dict[str, object]:
+    root = Path(__file__).resolve().parents[2]
+    with (root / "configs/r1-c06-three-route-evaluation.example.yaml").open(
+        encoding="utf-8"
+    ) as handle:
+        payload = yaml.safe_load(handle)
+    assert isinstance(payload, dict)
+    return payload
+
+
+def test_three_route_profile_is_explicit_and_does_not_load_evidence_or_secret() -> None:
+    resolved = _profile()
+    correction = resolved.settings.correction
+    assert correction is not None
+    assert correction.candidate_policy.ordered_service_ids == ("sdxl", "flux2-klein", "gemini-c06")
+    selected = resolved.settings.editor.services["gemini-c06"]
+    assert selected.evaluation_only and not selected.production_eligible
+    assert selected.gemini_mask_transport == "none"
+    assert correction.cloud_budget.max_safe_transport_attempts == 1
+    assert correction.technical_verification["gemini-c06"].fixed_canvas_width == 1536
+    assert correction.technical_verification["gemini-c06"].fixed_canvas_height == 1024
+    capability = _load_route_capabilities(resolved, "gemini-c06")
+    assert capability.provider_id == "gemini"
+    assert capability.mask_transport is MaskTransport.NONE
+    assert capability.max_concurrent_requests == 1
+
+
+def test_logical_edit_id_is_stable_and_route_ordinal_specific() -> None:
+    first = gemini_logical_edit_id("job-1", "gemini-c06", 2)
+    assert first == gemini_logical_edit_id("job-1", "gemini-c06", 2)
+    assert first != gemini_logical_edit_id("job-2", "gemini-c06", 2)
+    assert first != gemini_logical_edit_id("job-1", "gemini-c06", 1)
+    assert first != gemini_logical_edit_id("job-1", "other", 2)
+    with pytest.raises(ValueError, match="identity"):
+        gemini_logical_edit_id("job-1", "gemini-c06", -1)
+
+
+def test_gemini_route_profile_overrides_and_invalid_controls_fail_closed() -> None:
+    payload = _profile_payload()
+    payload["editor"]["services"]["gemini-c06"]["gemini_mask_transport"] = "visual_hint"
+    payload["editor"]["gemini"]["thinking_level"] = "high"
+    payload["editor"]["gemini"]["request_timeout_seconds"] = 77.5
+    payload["correction"]["technical_verification"]["gemini-c06"]["fixed_canvas_width"] = 1024
+    root = Path(__file__).resolve().parents[2]
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+    assert _load_route_capabilities(resolved, "gemini-c06").mask_transport is (
+        MaskTransport.VISUAL_HINT
+    )
+    adapter = gemini_adapter_settings_from_runtime(resolved)
+    assert adapter.thinking_level == "high"
+    assert adapter.timeout_seconds == 77.5
+    assert (
+        resolved.settings.correction.technical_verification["gemini-c06"].fixed_canvas_width == 1024
+    )  # type: ignore[union-attr]
+
+    payload["editor"]["services"]["gemini-c06"]["gemini_mask_transport"] = "native_mask"
+    with pytest.raises(ValueError, match="gemini_mask_transport"):
+        RuntimeSettings.model_validate(payload)
+    payload["editor"]["services"]["gemini-c06"]["gemini_mask_transport"] = "none"
+    payload["editor"]["services"]["gemini-c06"]["production_eligible"] = True
+    with pytest.raises(ValueError, match="production eligible"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_gemini_evidence_path_hash_pair_and_project_containment_are_required() -> None:
+    payload = _profile_payload()
+    selected = payload["editor"]["services"]["gemini-c06"]
+    selected["gemini_concurrency_evidence_path"] = "../outside.json"
+    with pytest.raises(ValueError, match="paired"):
+        RuntimeSettings.model_validate(payload)
+    selected["gemini_concurrency_evidence_sha256"] = "a" * 64
+    root = Path(__file__).resolve().parents[2]
+    with pytest.raises(ValueError, match="Path traversal"):
+        resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
+
+
+def test_second_read_report_substitution_cannot_mint_concurrency(
+    monkeypatch, project_tmp: Path
+) -> None:
+    from image_correction.correction_production import (
+        CorrectionProductionError,
+        _load_route_capabilities,
+    )
+
+    runs = project_tmp / "runs"
+    runs.mkdir()
+    report = runs / "gemini-qa-report.json"
+    first_bytes = b'{"report":"A"}'
+    report.write_bytes(first_bytes)
+    first_digest = hashlib.sha256(first_bytes).hexdigest()
+    second_digest = hashlib.sha256(b'{"report":"B"}').hexdigest()
+    payload = _profile_payload()
+    selected = payload["editor"]["services"]["gemini-c06"]
+    selected["gemini_concurrency_evidence_path"] = "runs/gemini-qa-report.json"
+    selected["gemini_concurrency_evidence_sha256"] = first_digest
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    second_read = ConcurrencyEvidence(
+        binding=CapabilityEvidenceBinding(
+            evidence_id="gemini-substituted-report",
+            report_sha256=second_digest,
+            backend_id=GEMINI_BACKEND_ID,
+            model_revision=GEMINI_MODEL_REVISION,
+            runtime_revision=GEMINI_RUNTIME_REVISION,
+        ),
+        mode=ConcurrencyMode.REQUEST_OVERLAP,
+        observed_concurrent_requests=2,
+    )
+    monkeypatch.setattr(
+        gemini_smoke_module,
+        "load_gemini_concurrency_evidence",
+        lambda *_a, **_k: second_read,
+    )
+    with pytest.raises(CorrectionProductionError, match="capability evidence"):
+        _load_route_capabilities(resolved, "gemini-c06")
+
+
+@pytest.mark.parametrize("mode", [MaskTransport.NONE, MaskTransport.VISUAL_HINT])
+def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTransport) -> None:
+    capabilities = gemini_editor_capabilities_from_settings(_profile(), mask_transport=mode)
+    work = assemble_correction_pipeline_input(_request(kind="placement", capabilities=capabilities))
+    assert work.support_status.value == "ready"
+    assert work.diagnostic_support_mask_png is not None
+    assert work.edit_request is not None
+    assert work.edit_request.native_mask is None
+    if mode is MaskTransport.NONE:
+        assert work.edit_request.region_guide is None
+    else:
+        assert work.edit_request.region_guide is not None
+        assert work.edit_request.region_guide.image.data == work.diagnostic_support_mask_png
+    candidate_bytes = _png((200, 20, 30))
+    digest = hashlib.sha256(candidate_bytes).hexdigest()
+    candidate = ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id="candidate-diagnostic",
+            role=ImageRole.CANDIDATE,
+            sha256=digest,
+            media_type=ImageMediaType.PNG,
+            size=work.edit_request.source.descriptor.size,
+            byte_count=len(candidate_bytes),
+        ),
+        data=candidate_bytes,
+    )
+    editor_result = EditorResult(
+        request_id=work.edit_request.request_id,
+        capability_id=capabilities.capability_id,
+        status=EditorResultStatus.COMPLETED,
+        candidate=candidate,
+        provenance=RawCandidateProvenance(
+            provenance_id="diagnostic-provenance",
+            request_id=work.edit_request.request_id,
+            capability_id=capabilities.capability_id,
+            raw_candidate_image_id=candidate.descriptor.image_id,
+            raw_candidate_sha256=digest,
+            raw_candidate_byte_count=len(candidate_bytes),
+            raw_candidate_retained=True,
+        ),
+    )
+    verifier = PipelineTechnicalVerifier(
+        TechnicalVerificationProfile(
+            max_candidate_bytes=1_000_000,
+            max_image_pixels=64,
+            fixed_canvas_width=8,
+            fixed_canvas_height=8,
+        ),
+        diagnostic_support_mask_png=work.diagnostic_support_mask_png,
+    )
+    report = verifier(work.edit_request, editor_result)
+    leakage = next(
+        item for item in report.checks if item.check_id is TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES
+    )
+    assert leakage.status is not TechnicalCheckStatus.UNVERIFIABLE
+
+
+def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untyped-def]
+    resolved = _profile()
+    capabilities = gemini_editor_capabilities_from_settings(
+        resolved, mask_transport=MaskTransport.NONE
+    )
+    support = _request(kind="global", capabilities=capabilities)
+    policy = support.policy.model_copy(update={"allow_cloud": True})
+    support = replace(support, policy=policy)
+    authorization = SimpleNamespace(
+        job_id="job-1",
+        service_id="gemini-c06",
+        authorization_id="authorization-1",
+        capability_id=capabilities.capability_id,
+        support_request=support,
+        visual_context=object(),
+    )
+
+    class Registry:
+        def __init__(self) -> None:
+            self.validations = 0
+
+        def for_job_route(self, job_id: str, service_id: str):  # type: ignore[no-untyped-def]
+            assert (job_id, service_id) == ("job-1", "gemini-c06")
+            return authorization
+
+        def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:
+            self.validations += 1
+            if not rights_ok:
+                raise ValueError("cloud rights expired")
+
+    class Runtime:
+        def load_request_assets(self, *_args, **kwargs):  # type: ignore[no-untyped-def]
+            assert kwargs["cloud_editor"] is True
+            return SimpleNamespace(
+                request=SimpleNamespace(policy=policy),
+                source_bytes=SOURCE,
+                references=object(),
+            )
+
+    registry = Registry()
+    monkeypatch.setattr(route_module, "gemini_call_ledger_from_runtime", lambda _r: object())
+    executor = GeminiCorrectionRouteExecutor(
+        resolved=resolved,
+        service_id="gemini-c06",
+        capabilities=capabilities,
+        registry=registry,  # type: ignore[arg-type]
+        runtime_loader=lambda: Runtime(),  # type: ignore[arg-type]
+        technical_profile=TechnicalVerificationProfile(
+            max_candidate_bytes=1_000_000,
+            max_image_pixels=4_194_304,
+            fixed_canvas_width=1536,
+            fixed_canvas_height=1024,
+        ),
+        sam_client_factory=lambda: SimpleNamespace(  # type: ignore[arg-type]
+            close=lambda: None,
+            segment=lambda _work: pytest.fail("fake support must not call SAM"),
+        ),
+    )
+    now = time.monotonic()
+    context = CandidateExecutionContext(
+        job_id="job-1",
+        ordinal=2,
+        service_id="gemini-c06",
+        capability_id=capabilities.capability_id,
+        authorization_id="authorization-1",
+        support_deadline_monotonic=now + 4,
+        deadline_monotonic=now + 5,
+        max_logical_calls=1,
+        max_safe_transport_attempts=1,
+        retry_ambiguous_outcomes=False,
+        gpu_ids=resolved.settings.execution.gpu_ids,
+        max_gpu_workers=resolved.settings.execution.max_gpu_workers,
+        cancel_requested=lambda: False,
+    )
+    return executor, context, registry, capabilities
+
+
+def _source_bound_request(capabilities):  # type: ignore[no-untyped-def]
+    request = instruction_only_request(capabilities)
+    source = request.source.model_copy(
+        update={
+            "data": SOURCE,
+            "descriptor": request.source.descriptor.model_copy(
+                update={
+                    "sha256": hashlib.sha256(SOURCE).hexdigest(),
+                    "byte_count": len(SOURCE),
+                }
+            ),
+        }
+    )
+    return request.model_copy(
+        update={
+            "source": source,
+            "regions": tuple(
+                item.model_copy(update={"source_sha256": source.descriptor.sha256})
+                for item in request.regions
+            ),
+        }
+    )
+
+
+def test_cloud_rights_failure_stops_before_support_secret_and_ledger(monkeypatch) -> None:
+    executor, context, registry, _ = _executor(monkeypatch, rights_ok=False)
+    monkeypatch.setattr(
+        route_module,
+        "visual_pipeline_verifier_from_settings",
+        lambda *_a, **_k: pytest.fail("visual work must not start"),
+    )
+    with pytest.raises(ValueError, match="cloud rights expired"):
+        executor.execute(context)
+    assert registry.validations == 1
+
+
+def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
+    executor, context, registry, capabilities = _executor(monkeypatch)
+    request = _source_bound_request(capabilities)
+    seen: list[str] = []
+    closed: list[str] = []
+
+    class Adapter:
+        def __init__(self, *_args) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+        async def edit(  # type: ignore[no-untyped-def]
+            self, request, _instruction, *, pre_dispatch_validate
+        ):
+            pre_dispatch_validate()
+            seen.append(request.request_id)
+            await asyncio.sleep(0)
+            return EditorResult(
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                status=EditorResultStatus.FAILED,
+                reason_codes=("dummy_provider_failure",),
+            )
+
+    class Work:
+        edit_request = request
+        diagnostic_support_mask_png = b"test-owned-support-mask"
+
+        def model_copy(self, *, update):  # type: ignore[no-untyped-def]
+            result = Work()
+            result.edit_request = update["edit_request"]
+            return result
+
+    class Composer:
+        def __init__(self, *, route_resolver, sam_executor):  # type: ignore[no-untyped-def]
+            self.route_resolver = route_resolver
+
+        def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
+            route = self.route_resolver(capabilities)
+            assert route is not None
+
+            def run(work):  # type: ignore[no-untyped-def]
+                from image_correction.edit_compiler import compile_edit_instruction
+
+                result = route.editor(
+                    work.edit_request, compile_edit_instruction(work.edit_request)
+                )
+                assert result.status is EditorResultStatus.FAILED
+                return passed_result("job-1")
+
+            return SimpleNamespace(work=Work(), runner=run)
+
+    class Visual:
+        def __call__(self, *_args):  # type: ignore[no-untyped-def]
+            return None
+
+        def close(self) -> None:
+            closed.append("visual")
+
+    monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+    monkeypatch.setattr(
+        route_module,
+        "visual_pipeline_verifier_from_settings",
+        lambda *_a, **_k: Visual(),
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
+    assert executor.execute(context).job_id == "job-1"
+    assert seen == [gemini_logical_edit_id("job-1", "gemini-c06", 2)]
+    assert registry.validations == 4
+    assert closed == ["visual"]
+    assert executor._calls == {}
+
+
+def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monkeypatch) -> None:
+    executor, context, _, capabilities = _executor(monkeypatch)
+    request = _source_bound_request(capabilities)
+    started = threading.Event()
+    settled = threading.Event()
+    closed = threading.Event()
+    finished = threading.Event()
+    results: list[object] = []
+
+    class Adapter:
+        def __init__(self, *_args) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+        async def edit(  # type: ignore[no-untyped-def]
+            self, _request, _instruction, *, pre_dispatch_validate
+        ):
+            pre_dispatch_validate()
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await asyncio.sleep(0.01)
+                settled.set()
+            raise AssertionError("cancelled adapter continued")
+
+    class Work:
+        edit_request = request
+        diagnostic_support_mask_png = b"test-owned-support-mask"
+
+        def model_copy(self, *, update):  # type: ignore[no-untyped-def]
+            value = Work()
+            value.edit_request = update["edit_request"]
+            return value
+
+    class Visual:
+        def __call__(self, *_args):  # type: ignore[no-untyped-def]
+            return None
+
+        def close(self) -> None:
+            closed.set()
+
+    class Composer:
+        def __init__(self, *, route_resolver, sam_executor):  # type: ignore[no-untyped-def]
+            self.route_resolver = route_resolver
+
+        def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
+            route = self.route_resolver(capabilities)
+            assert route is not None
+
+            def run(work):  # type: ignore[no-untyped-def]
+                from image_correction.edit_compiler import compile_edit_instruction
+
+                result = route.editor(
+                    work.edit_request, compile_edit_instruction(work.edit_request)
+                )
+                assert result.status is EditorResultStatus.CANCELLED
+                return passed_result("job-1")
+
+            return SimpleNamespace(work=Work(), runner=run)
+
+    monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
+
+    def run() -> None:
+        try:
+            results.append(executor.execute(context))
+        finally:
+            finished.set()
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(timeout=1)
+    executor.cancel_and_cleanup("job-1")
+    assert finished.wait(timeout=2)
+    worker.join(timeout=1)
+    assert settled.is_set() and closed.is_set()
+    assert executor._calls == {}
+    assert len(results) == 1
+
+
+def test_cloud_route_id_and_source_hash_cannot_change(monkeypatch) -> None:
+    executor, context, _, _ = _executor(monkeypatch)
+    with pytest.raises(GeminiCorrectionRouteError, match="controls"):
+        executor.execute(replace(context, service_id="other"))
+    with pytest.raises(GeminiCorrectionRouteError, match="controls"):
+        executor.execute(replace(context, max_safe_transport_attempts=2))
+    with pytest.raises(GeminiCorrectionRouteError, match="controls"):
+        executor.execute(replace(context, capability_id="other"))
+    assert hashlib.sha256(SOURCE).hexdigest() == (
+        executor._registry.for_job_route(
+            "job-1", "gemini-c06"
+        ).support_request.reviewed_plan.provenance.source_sha256
+    )
+
+
+def test_transport_gate_wakes_cancelled_waiter_and_bounds_overload() -> None:
+    gate = _TransportGate(1)
+    assert gate.acquire(deadline=time.monotonic() + 2, cancelled=lambda: False)
+    cancelled = threading.Event()
+    finished = threading.Event()
+    outcome: list[bool] = []
+
+    def wait_for_slot() -> None:
+        outcome.append(gate.acquire(deadline=time.monotonic() + 2, cancelled=cancelled.is_set))
+        finished.set()
+
+    worker = threading.Thread(target=wait_for_slot)
+    worker.start()
+    cancelled.set()
+    gate.wake()
+    assert finished.wait(timeout=0.5)
+    worker.join(timeout=0.5)
+    assert outcome == [False]
+    assert not gate.acquire(deadline=time.monotonic(), cancelled=lambda: False)
+    gate.release()
+    assert gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: False)
+    gate.release()
+
+
+def test_owned_async_call_drains_after_threadsafe_cancellation() -> None:
+    owned = _OwnedGeminiCall()
+    started = threading.Event()
+    settled = threading.Event()
+    closed: list[str] = []
+    owned.own_cleanup(lambda: closed.append("request-client"))
+
+    async def provider() -> EditorResult:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await asyncio.sleep(0.01)
+            settled.set()
+        raise AssertionError("provider cancellation was ignored")
+
+    def run() -> None:
+        async def call() -> None:
+            task = asyncio.create_task(provider())
+            owned.register(asyncio.get_running_loop(), task)
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            finally:
+                owned.clear()
+
+        asyncio.run(call())
+
+    worker = threading.Thread(target=run)
+    worker.start()
+    assert started.wait(timeout=0.5)
+    owned.cancel()
+    worker.join(timeout=1)
+    assert not worker.is_alive()
+    assert settled.is_set()
+    owned.cancel()
+    assert closed == ["request-client"]

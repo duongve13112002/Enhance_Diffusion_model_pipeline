@@ -329,6 +329,11 @@ def assemble_correction_pipeline_input(
             references,
             region_masks,
         )
+        diagnostic_support_mask_png = combine_masks(
+            tuple(region_masks[region_id].png for region_id in _effective_region_ids(plan)),
+            width=source.descriptor.size.width,
+            height=source.descriptor.size.height,
+        ).png
     except ValueError:
         return _pipeline_input(
             request,
@@ -345,6 +350,7 @@ def assemble_correction_pipeline_input(
         SupportStatus.READY,
         None,
         edit_request,
+        diagnostic_support_mask_png=diagnostic_support_mask_png,
     )
 
 
@@ -951,6 +957,8 @@ def _pipeline_input(
     status: SupportStatus,
     reason: str | None,
     edit_request: EditRequest | None,
+    *,
+    diagnostic_support_mask_png: bytes | None = None,
 ) -> CorrectionPipelineInput:
     return CorrectionPipelineInput(
         job_id=request.job_id,
@@ -959,6 +967,7 @@ def _pipeline_input(
         support_status=status,
         support_reason_code=reason,
         edit_request=edit_request,
+        diagnostic_support_mask_png=diagnostic_support_mask_png,
         requirements=requirements,
         preservation_goals=preservation,
         deadline_monotonic=request.deadline_monotonic,

@@ -17,6 +17,81 @@ class ProcessOwnershipError(RuntimeError):
 MAX_OWNED_PROCESSES = 4096
 
 
+class LinuxDescendantTracker:
+    """Diagnose cross-session descendants by stable procfs identity.
+
+    This is not a containment boundary: a child can fork and reparent between
+    observations. Callers must not use it alone to certify live ownership.
+    """
+
+    leader_pid: int
+
+    def __init__(self, leader_pid: int) -> None:
+        if sys.platform != "linux" or leader_pid <= 0:
+            raise ProcessOwnershipError("Linux descendant tracking is unavailable")
+        self.leader_pid = leader_pid
+        self._identities: dict[int, int] = {}
+        if leader_pid not in self._scan():
+            raise ProcessOwnershipError("Linux owned leader identity is unavailable")
+        self.process_ids()
+
+    @staticmethod
+    def _scan() -> dict[int, tuple[int, str, int]]:
+        found: dict[int, tuple[int, str, int]] = {}
+        try:
+            with os.scandir("/proc") as entries:
+                for count, entry in enumerate(entries):
+                    if count >= 131_072:
+                        raise ProcessOwnershipError("Linux process enumeration exceeded its bound")
+                    if not entry.name.isdecimal():
+                        continue
+                    try:
+                        with (Path(entry.path) / "stat").open("rb") as handle:
+                            raw = handle.read(4097)
+                    except (FileNotFoundError, ProcessLookupError):
+                        continue
+                    except OSError as error:
+                        raise ProcessOwnershipError(
+                            "Linux process enumeration is incomplete"
+                        ) from error
+                    if len(raw) > 4096:
+                        raise ProcessOwnershipError("Linux process identity exceeded its bound")
+                    try:
+                        fields = raw.rsplit(b")", 1)[1].split()
+                        pid = int(entry.name)
+                        found[pid] = (int(fields[1]), fields[0].decode("ascii"), int(fields[19]))
+                    except (IndexError, ValueError, UnicodeDecodeError) as error:
+                        raise ProcessOwnershipError(
+                            "Linux process identity is malformed"
+                        ) from error
+        except OSError as error:
+            raise ProcessOwnershipError("Linux process enumeration is unavailable") from error
+        return found
+
+    def process_ids(self) -> tuple[int, ...]:
+        """Include discovered new-session children, retaining identities after reparenting."""
+
+        found = self._scan()
+        for pid, start in self._identities.items():
+            if pid in found and found[pid][2] != start:
+                raise ProcessOwnershipError("Linux owned process PID identity changed")
+        owned: set[int] = set(self._identities)
+        owned.add(self.leader_pid)
+        changed = True
+        while changed:
+            previous = len(owned)
+            owned.update(pid for pid, (parent, _state, _start) in found.items() if parent in owned)
+            if len(owned) > MAX_OWNED_PROCESSES:
+                raise ProcessOwnershipError("Linux descendant count exceeded its bound")
+            changed = len(owned) != previous
+        for pid in owned:
+            if pid in found:
+                self._identities[pid] = found[pid][2]
+        return tuple(
+            sorted(pid for pid in owned if pid in found and found[pid][1] not in {"Z", "X"})
+        )
+
+
 def linux_process_group_ids(leader_pid: int) -> tuple[int, ...]:
     """Best-effort procfs group enumeration; the actual exec leader is always included."""
 

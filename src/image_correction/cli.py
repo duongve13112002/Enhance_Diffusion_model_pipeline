@@ -46,6 +46,7 @@ from .flux2_artifacts import (
     bootstrap_flux2_artifact_bundle,
     verify_flux2_artifact_bundle,
 )
+from .flux2_private_http import PrivateFluxHttpError, run_private_flux_http_qualification
 from .flux2_smoke import Flux2PrivateEvaluationError, run_flux2_private_qualification
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
@@ -285,6 +286,19 @@ def _build_parser() -> argparse.ArgumentParser:
     flux2_private.add_argument("--output-dir", type=Path, required=True)
     flux2_private.add_argument("--confirm-private-evaluation", action="store_true")
     flux2_private.add_argument("--acknowledge-license-ambiguity", action="store_true")
+
+    flux2_http = subparsers.add_parser(
+        "flux2-private-http-qualification",
+        help="Run bounded two-caller HTTP qualification for the private FLUX evaluation route",
+    )
+    flux2_http.add_argument("--project-root", type=Path, default=Path.cwd())
+    flux2_http.add_argument("--config", type=Path, required=True)
+    flux2_http.add_argument("--route-id", required=True)
+    flux2_http.add_argument("--prompt", required=True)
+    flux2_http.add_argument("--seed-a", type=int, required=True)
+    flux2_http.add_argument("--seed-b", type=int, required=True)
+    flux2_http.add_argument("--confirm-private-evaluation", action="store_true")
+    flux2_http.add_argument("--acknowledge-license-ambiguity", action="store_true")
 
     verify_replay = subparsers.add_parser(
         "verify-replay",
@@ -1002,6 +1016,38 @@ def _flux2_private_qualification(args: argparse.Namespace) -> int:
     return 0
 
 
+def _flux2_private_http_qualification(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_private_evaluation or not args.acknowledge_license_ambiguity:
+            raise PrivateFluxHttpError("private HTTP qualification requires both acknowledgements")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        report = run_private_flux_http_qualification(
+            resolved,
+            config_path=args.config,
+            route_id=args.route_id,
+            prompt=args.prompt,
+            seed_a=args.seed_a,
+            seed_b=args.seed_b,
+        )
+    except (ConfigurationError, PrivateFluxHttpError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "private_flux_http_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_type": report.evidence_type,
+                "two_http_callers_observed": True,
+                "production_eligible": False,
+                "pixel_exact_supported": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _verify_replay(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1182,6 +1228,8 @@ def main(
         return _editor_serve(args)
     if args.command == "flux2-private-qualification":
         return _flux2_private_qualification(args)
+    if args.command == "flux2-private-http-qualification":
+        return _flux2_private_http_qualification(args)
     if args.command == "verify-replay":
         return _verify_replay(args)
     if args.command == "knowledge-serve":

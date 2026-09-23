@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from collections.abc import Callable
@@ -60,10 +61,17 @@ from image_correction.editor_contracts import (
     MaskTransport,
     ReferenceSupport,
 )
+from image_correction.flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
+from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
+from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.managed_service_server import (
     ManagedServiceServerError,
     _load_editor_capabilities,
     _verified_evidence,
+)
+from image_correction.private_flux_evaluation import (
+    PrivateFluxEvaluationError,
+    load_private_flux_evaluation_binding,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
@@ -323,19 +331,31 @@ def correction_production_from_settings(
     capability_ids: dict[str, str] = {}
     for service_id in correction.candidate_policy.ordered_service_ids:
         selected = settings.editor.services[service_id]
-        if selected.protocol != "project_editor_v1":
+        if selected.protocol not in {"project_editor_v1", "gemini_interactions"}:
             raise CorrectionProductionError(
                 "configured correction route lacks a qualified production adapter"
             )
         capabilities = _load_route_capabilities(resolved, service_id)
         capability_id = capabilities.capability_id
-        executor = _RouteExecutor(
-            resolved=resolved,
-            service_id=service_id,
-            capabilities=capabilities,
-            registry=registry,
-            technical_profile=technical[service_id],
-        )
+        executor: _RouteExecutor | GeminiCorrectionRouteExecutor
+        if selected.protocol == "gemini_interactions":
+            executor = GeminiCorrectionRouteExecutor(
+                resolved=resolved,
+                service_id=service_id,
+                capabilities=capabilities,
+                registry=registry,
+                runtime_loader=lambda: runtime,
+                technical_profile=technical[service_id],
+                sam_client_factory=lambda: _sam_client(resolved),
+            )
+        else:
+            executor = _RouteExecutor(
+                resolved=resolved,
+                service_id=service_id,
+                capabilities=capabilities,
+                registry=registry,
+                technical_profile=technical[service_id],
+            )
         callbacks[service_id] = CandidateRouteCallbacks(
             capability_id=capability_id,
             supports=executor.supports,
@@ -549,6 +569,43 @@ def _load_route_capabilities(
 ) -> EditorCapabilities:
     settings = resolved.settings
     selected = settings.editor.services[service_id]
+    if getattr(selected, "protocol", "project_editor_v1") == "gemini_interactions":
+        mask_profile = getattr(selected, "gemini_mask_transport", None)
+        if mask_profile is None:
+            raise CorrectionProductionError(
+                "configured correction route lacks a qualified production adapter"
+            )
+        report_path = selected.gemini_concurrency_evidence_path
+        if report_path is not None:
+            try:
+                _, raw = _verified_evidence(
+                    resolved,
+                    selected,
+                    "gemini_concurrency_evidence",
+                    component_key=f"editor_route:{service_id}:gemini_concurrency_evidence",
+                )
+            except ManagedServiceServerError as error:
+                raise CorrectionProductionError("Gemini concurrency evidence is invalid") from error
+            if selected.gemini_concurrency_evidence_sha256 != hashlib.sha256(raw).hexdigest():
+                raise CorrectionProductionError("Gemini concurrency evidence changed")
+        try:
+            capabilities = gemini_editor_capabilities_from_settings(
+                resolved,
+                mask_transport=cast(
+                    Literal[MaskTransport.NONE, MaskTransport.VISUAL_HINT],
+                    MaskTransport(mask_profile),
+                ),
+                concurrency_report_path=report_path,
+            )
+        except Exception as error:
+            raise CorrectionProductionError("Gemini capability evidence is invalid") from error
+        if (
+            capabilities.model_id != selected.model_id
+            or capabilities.provider_id != "gemini"
+            or capabilities.mask_transport.value != selected.gemini_mask_transport
+        ):
+            raise CorrectionProductionError("Gemini capability identity changed")
+        return capabilities
     route_lookup = getattr(settings.editor, "local_for_route", None)
     local = cast(
         LocalEditorSettings | None,
@@ -557,31 +614,48 @@ def _load_route_capabilities(
     if local is None:
         raise CorrectionProductionError("editor route has no exact local settings binding")
     backend = getattr(selected, "backend", "sdxl_inpainting")
-    if backend == "flux2_klein_native_mask":
-        raise CorrectionProductionError(
-            "private FLUX evaluation requires a separately qualified service boundary; "
-            "normal project-editor capability and license gates remain closed"
+    route_resolved = resolved
+    if isinstance(resolved, ResolvedRuntimeSettings) and settings.editor.local is not local:
+        route_settings = settings.model_copy(
+            update={"editor": settings.editor.model_copy(update={"local": local})}
         )
+        route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
+    if backend == "flux2_klein_native_mask":
+        if not isinstance(route_resolved, ResolvedRuntimeSettings):
+            raise CorrectionProductionError("private FLUX requires exact resolved route settings")
+        try:
+            from .flux2_private_http import (
+                PrivateFluxHttpError,
+                validate_private_flux_http_report,
+            )
+
+            binding = load_private_flux_evaluation_binding(route_resolved, service_id)
+            validate_private_flux_http_report(route_resolved, binding)
+            capabilities = binding.capabilities
+        except (PrivateFluxEvaluationError, PrivateFluxHttpError) as error:
+            raise CorrectionProductionError(
+                "private FLUX HTTP qualification is unavailable"
+            ) from error
+        expected_model_id = FLUX2_MODEL_ID
     if backend == "external":
         capabilities = _load_external_route_capabilities(resolved, service_id)
-    else:
+        expected_model_id = selected.model_id
+    elif backend != "flux2_klein_native_mask":
         if local.service is None or selected.model_id != "sdxl-inpaint-1.0":
             raise CorrectionProductionError("SDXL route capability evidence is unavailable")
-        route_resolved = resolved
-        if settings.editor.local is not local:
-            route_settings = settings.model_copy(
-                update={"editor": settings.editor.model_copy(update={"local": local})}
-            )
-            route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
         try:
             capabilities = _load_editor_capabilities(route_resolved, local, local.service)
         except ManagedServiceServerError as error:
             raise CorrectionProductionError("editor qualification evidence is invalid") from error
+        expected_model_id = selected.model_id
     if not isinstance(capabilities, EditorCapabilities):
         raise CorrectionProductionError("editor qualification capability is invalid")
-    expected_backend = "sdxl_inpaint" if backend == "sdxl_inpainting" else None
+    expected_backend = {
+        "sdxl_inpainting": "sdxl_inpaint",
+        "flux2_klein_native_mask": FLUX2_BACKEND_ID,
+    }.get(backend)
     if isinstance(resolved, ResolvedRuntimeSettings) and (
-        capabilities.model_id != selected.model_id
+        capabilities.model_id != expected_model_id
         or (expected_backend is not None and capabilities.backend_id != expected_backend)
         or (
             capabilities.max_concurrent_requests != 1

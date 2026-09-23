@@ -1238,6 +1238,22 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         return self
 
 
+class PrivateHttpQualificationSettings(FrozenConfigModel):
+    """Finite, project-local HTTP qualification lifecycle settings."""
+
+    output_directory: str = Field(min_length=1)
+    startup_timeout_seconds: StrictFloat = Field(gt=0, le=300)
+    readiness_poll_milliseconds: StrictInt = Field(ge=10, le=1_000)
+    teardown_timeout_seconds: StrictFloat = Field(gt=0, le=120)
+
+    @field_validator("startup_timeout_seconds", "teardown_timeout_seconds")
+    @classmethod
+    def require_finite_timeout(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("private HTTP timeout must be finite")
+        return value
+
+
 class EditorServiceSelectionSettings(FrozenConfigModel):
     """One named editor route selected by the correction coordinator."""
 
@@ -1250,6 +1266,11 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     enabled: StrictBool
     production_eligible: StrictBool
     evaluation_only: StrictBool
+    private_evaluation_enabled: StrictBool = False
+    private_license_ambiguity_acknowledged: StrictBool = False
+    private_http_evidence_path: str | None = None
+    private_http_evidence_sha256: str | None = None
+    http_qualification: PrivateHttpQualificationSettings | None = None
     resource_domain: str = Field(min_length=1, max_length=128)
     capability_evidence_path: str | None = None
     capability_evidence_sha256: str | None = None
@@ -1257,6 +1278,9 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     expected_provider_id: str | None = None
     expected_model_revision: str | None = None
     expected_runtime_revision: str | None = None
+    gemini_mask_transport: Literal["none", "visual_hint"] | None = None
+    gemini_concurrency_evidence_path: str | None = None
+    gemini_concurrency_evidence_sha256: str | None = None
 
     @field_validator(
         "model_id",
@@ -1278,6 +1302,37 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     def validate_route(self) -> EditorServiceSelectionSettings:
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only editor service cannot be production eligible")
+        private_policy = (
+            self.private_evaluation_enabled,
+            self.private_license_ambiguity_acknowledged,
+        )
+        if self.backend == "flux2_klein_native_mask":
+            if (
+                self.protocol != "project_editor_v1"
+                or not all(private_policy)
+                or not self.evaluation_only
+                or self.production_eligible
+                or self.allow_remote_endpoint
+                or self.service_api_key_file is not None
+            ):
+                raise ValueError("private FLUX route requires explicit local evaluation policy")
+            if self.http_qualification is None:
+                raise ValueError("private FLUX route requires HTTP qualification settings")
+        elif any(private_policy):
+            raise ValueError("private FLUX policy cannot authorize another editor route")
+        elif (
+            self.private_http_evidence_path is not None
+            or self.private_http_evidence_sha256 is not None
+            or self.http_qualification is not None
+        ):
+            raise ValueError("private HTTP evidence belongs only to private FLUX")
+        if (self.private_http_evidence_path is None) != (self.private_http_evidence_sha256 is None):
+            raise ValueError("private HTTP evidence path and hash must be paired")
+        if (
+            self.private_http_evidence_sha256 is not None
+            and re.fullmatch(r"[0-9a-f]{64}", self.private_http_evidence_sha256) is None
+        ):
+            raise ValueError("private HTTP evidence hash is invalid")
         if self.protocol == "project_editor_v1":
             if self.backend not in {"sdxl_inpainting", "flux2_klein_native_mask", "external"}:
                 raise ValueError("project editor service backend is invalid")
@@ -1329,6 +1384,9 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
                 or self.base_url is not None
                 or self.allow_remote_endpoint
                 or self.service_api_key_file is not None
+                or self.gemini_mask_transport is None
+                or not self.evaluation_only
+                or self.production_eligible
             ):
                 raise ValueError("Gemini editor route must use its configured hosted boundary")
         else:
@@ -1348,6 +1406,21 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
             or self.expected_runtime_revision is not None
         ):
             raise ValueError("project editor evidence cannot bind a cloud route")
+        if self.protocol != "gemini_interactions" and (
+            self.gemini_mask_transport is not None
+            or self.gemini_concurrency_evidence_path is not None
+            or self.gemini_concurrency_evidence_sha256 is not None
+        ):
+            raise ValueError("Gemini route controls cannot bind another editor route")
+        if (self.gemini_concurrency_evidence_path is None) != (
+            self.gemini_concurrency_evidence_sha256 is None
+        ):
+            raise ValueError("Gemini concurrency evidence path and hash must be paired")
+        if (
+            self.gemini_concurrency_evidence_sha256 is not None
+            and re.fullmatch(r"[0-9a-f]{64}", self.gemini_concurrency_evidence_sha256) is None
+        ):
+            raise ValueError("Gemini concurrency evidence hash is invalid")
         return self
 
 
@@ -2582,6 +2655,19 @@ def resolve_runtime_settings(
             approved_directories={"configs", "runs"},
         )
     for service_id, service in settings.editor.services.items():
+        if service.http_qualification is not None:
+            http_output = project_paths.resolve(
+                service.http_qualification.output_directory,
+                approved_directories={"runs"},
+            )
+            if not http_output.is_relative_to(managed["output_root"]):
+                raise ConfigurationError("private HTTP output must be under paths.output_root")
+            components[f"editor_route:{service_id}:http_output"] = http_output
+        if service.private_http_evidence_path is not None:
+            components[f"editor_route:{service_id}:private_http_evidence"] = project_paths.resolve(
+                service.private_http_evidence_path,
+                approved_directories={"runs"},
+            )
         if service.capability_evidence_path is not None:
             components[f"editor_route:{service_id}:external_evidence"] = project_paths.resolve(
                 service.capability_evidence_path,
@@ -2591,6 +2677,13 @@ def resolve_runtime_settings(
             credentials[f"editor_route:{service_id}"] = _resolve_direct_secret(
                 project_paths,
                 service.service_api_key_file,
+            )
+        if service.gemini_concurrency_evidence_path is not None:
+            components[f"editor_route:{service_id}:gemini_concurrency_evidence"] = (
+                project_paths.resolve(
+                    service.gemini_concurrency_evidence_path,
+                    approved_directories={"runs"},
+                )
             )
     if settings.vision.service_api_key_file is not None:
         credentials["qwen_service"] = _resolve_direct_secret(

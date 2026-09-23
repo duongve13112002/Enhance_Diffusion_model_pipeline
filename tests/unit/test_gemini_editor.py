@@ -364,6 +364,184 @@ def adapter(
     return instance, factory, actual_loader, actual_ledger
 
 
+@pytest.mark.asyncio
+async def test_settlement_failure_cannot_return_a_successful_candidate_or_retry() -> None:
+    class FailingSettlementLedger(GeminiCallLedger):
+        async def settle(self, reservation, outcome: str) -> None:  # type: ignore[no-untyped-def]
+            raise RuntimeError("test-owned settlement failure")
+
+    request = edit_request()
+    transport = FakeInteractions(interaction())
+    ledger = FailingSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    instance, _, _, _ = adapter(transport, ledger=ledger)
+
+    with pytest.raises(RuntimeError, match="settlement failure"):
+        await instance.edit(request, compile_edit_instruction(request))
+    second = await instance.edit(request, compile_edit_instruction(request))
+
+    assert second.status is EditorResultStatus.FAILED
+    assert second.reason_codes == ("gemini_call_already_attempted",)
+    assert len(transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+@pytest.mark.asyncio
+async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_send() -> None:
+    class ExpiringLedger(GeminiCallLedger):
+        rights_valid = True
+
+        async def claim_transport_attempt(self, reservation: Any, *, max_attempts: int = 1) -> Any:
+            claimed = await super().claim_transport_attempt(reservation, max_attempts=max_attempts)
+            self.rights_valid = False
+            return claimed
+
+    request = edit_request()
+    transport = FakeInteractions(interaction())
+    ledger = ExpiringLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    instance, factory, _, _ = adapter(transport, ledger=ledger)
+
+    def validate_rights() -> None:
+        if not ledger.rights_valid:
+            raise ValueError("test-owned rights expired")
+
+    result = await instance.edit(
+        request,
+        compile_edit_instruction(request),
+        pre_dispatch_validate=validate_rights,
+    )
+    replay = await instance.edit(
+        request,
+        compile_edit_instruction(request),
+        pre_dispatch_validate=validate_rights,
+    )
+
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("gemini_destination_revalidation_failed",)
+    assert replay.reason_codes == ("gemini_call_already_attempted",)
+    assert len(transport.calls) == 0
+    assert len(factory.clients) == 1
+    assert factory.clients[0].closed and factory.clients[0].aio.closed
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+    reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
+    assert await ledger.attempts_used(reservation) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sync_close_fails", [False, True])
+async def test_any_unverified_sdk_transport_close_retains_raw_but_fails_candidate(
+    sync_close_fails: bool,
+) -> None:
+    request = edit_request()
+    transport = FakeInteractions(interaction())
+    close_calls: list[str] = []
+
+    class AsyncClient:
+        interactions = transport
+
+        async def aclose(self) -> None:
+            close_calls.append("async")
+            raise RuntimeError("test-owned async close failure")
+
+    class Client:
+        aio = AsyncClient()
+
+        def close(self) -> None:
+            close_calls.append("sync")
+            if sync_close_fails:
+                raise RuntimeError("test-owned sync close failure")
+
+    ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    instance = GeminiEditorAdapter(
+        GeminiEditorSettings(),
+        FakeSecretLoader(),  # type: ignore[arg-type]
+        ledger,
+        client_factory=lambda **_kwargs: Client(),  # type: ignore[arg-type]
+    )
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+    replay = await instance.edit(request, compile_edit_instruction(request))
+
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("gemini_client_cleanup_unverified",)
+    assert result.candidate is not None and result.provenance is not None
+    assert result.provenance.raw_candidate_sha256 == result.candidate.descriptor.sha256
+    assert close_calls == ["async", "sync"]
+    assert replay.reason_codes == ("gemini_call_already_attempted",)
+    assert len(transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+@pytest.mark.asyncio
+async def test_cancellation_during_sdk_close_attempts_both_and_keeps_charge() -> None:
+    request = edit_request()
+    transport = FakeInteractions(interaction())
+    close_started = asyncio.Event()
+    sync_closed: list[bool] = []
+
+    class AsyncClient:
+        interactions = transport
+
+        async def aclose(self) -> None:
+            close_started.set()
+            await asyncio.Event().wait()
+
+    class Client:
+        aio = AsyncClient()
+
+        def close(self) -> None:
+            sync_closed.append(True)
+
+    ledger = GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    instance = GeminiEditorAdapter(
+        GeminiEditorSettings(),
+        FakeSecretLoader(),  # type: ignore[arg-type]
+        ledger,
+        client_factory=lambda **_kwargs: Client(),  # type: ignore[arg-type]
+    )
+    task = asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+    await asyncio.wait_for(close_started.wait(), timeout=1)
+    task.cancel()
+    result = await asyncio.wait_for(task, timeout=2)
+
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("gemini_client_cleanup_unverified",)
+    assert result.candidate is not None and result.provenance is not None
+    assert sync_closed == [True]
+    assert len(transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
+@pytest.mark.asyncio
+async def test_cancellation_waits_for_ledger_settlement_without_second_send() -> None:
+    class SlowSettlementLedger(GeminiCallLedger):
+        def __init__(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+            super().__init__(*args, **kwargs)
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def settle(self, reservation, outcome: str) -> None:  # type: ignore[no-untyped-def]
+            self.started.set()
+            await self.release.wait()
+            await super().settle(reservation, outcome)
+
+    request = edit_request()
+    transport = FakeInteractions(interaction())
+    ledger = SlowSettlementLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get())
+    instance, _, _, _ = adapter(transport, ledger=ledger)
+    task = asyncio.create_task(instance.edit(request, compile_edit_instruction(request)))
+    await asyncio.wait_for(ledger.started.wait(), timeout=1)
+    task.cancel()
+    assert not task.done()
+    ledger.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    replay = await instance.edit(request, compile_edit_instruction(request))
+
+    assert replay.reason_codes == ("gemini_call_already_attempted",)
+    assert len(transport.calls) == 1
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
+
+
 def test_installed_interactions_api_and_retry_controls_match_adapter_contract() -> None:
     assert genai.__version__ == "2.23.0"
     assert "api_key" in inspect.signature(genai.Client).parameters

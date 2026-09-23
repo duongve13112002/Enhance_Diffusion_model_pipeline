@@ -1,7 +1,7 @@
-# R1 Gemini Evaluation Route Integration (Queued)
+# R1 Gemini Evaluation Route Integration (CPU slice complete)
 
 > [!IMPORTANT]
-> This is a queued pre-edit brief, not permission to spend the remaining C06 cloud call. Reconcile it with the completed named-route and candidate-progression handoffs before runtime edits. Never label Gemini evaluation output production-local acceptance.
+> This brief authorizes a CPU-tested route implementation, not expenditure of the remaining C06 cloud call. The three-route example retains stale local qualification evidence and remains closed to live C06 execution until separately requalified. Gemini evaluation output is not production-local acceptance.
 
 ## Task brief
 
@@ -34,20 +34,36 @@ Source of truth: `src/image_correction/config.py`; a dedicated C06 evaluation pr
 
 ## Completion report
 
-- **Work completed:** Read-only reconciliation of the route audit, candidate-progression handoff, configuration, Gemini adapter/ledger, reviewed authorization and technical verifier. Runtime implementation remains pending.
-- **Result and evidence:** Source inspection and documentation diff check only; no test, live edit or paid call was run for this design pass.
-- **Important changes and reasons:** Expanded the pre-edit configuration inventory and the five-part integration design so route identity, rights, ledger key, cancellation and soft-guide evidence are explicit before shared runtime edits.
-- **Problems, risks and remaining work:** Fresh CI and private FLUX boundary review precede shared-file edits. Generic cloud rights may need a separately approved vendor-specific contract if route-bound review is insufficient. A plan-derived edit request ID is not yet a durable job/route ledger identity. SDK settlement and cancellation failures must be tested, and the remaining approved C06 image call cannot be spent implicitly. The previous raw Gemini canvas failure remains negative evidence.
+- **Work completed:** Added an exact evaluation-only `gemini_interactions` route, `r1-c06-three-route-evaluation.example.yaml`, revalidated cloud destination rights before adapter creation and immediately before transport, assigned a deterministic job/route/ordinal logical call ID, used the existing shared SQLite ledger, and bridged the synchronous candidate worker to a request-owned Gemini async task. A thread-safe transport gate wakes cancelled waiters and stays leased through provider close and ledger settlement. The support union is retained as diagnostic evidence for instruction-only and soft-guide modes, without advertising a native hard mask.
+- **Result and evidence:** The focused six-module CPU set passed **218 tests**. Ruff check/format, Flake8 on changed source, strict mypy on 107 source files and `git diff --check` passed. No real secret, paid Gemini call, model/GPU inference or new live image was used. The old C06 Gemini raw canvas failure remains failed evidence.
+- **Important changes and reasons:** Route selection now requires explicit mask mode, evaluation-only status and exact capability/model identity. The adapter no longer suppresses ledger settlement errors, so a nominal candidate cannot pass after unsafe accounting. The example fixes C06 canvas expectations at 1536x1024 and sets a single transport attempt.
+- **Problems, risks and remaining work:** Existing SDXL and FLUX qualification reports are stale, so the real three-route service remains fail-closed pending fresh local qualification. Prelive Gemini capability advertises capacity one; no new overlap/canvas/quality evidence was generated. The actual hosted call remains subject to the last approved image-call budget and separate release review. Full Windows/Ubuntu aggregate and independent QA are PM-owned gates.
+
+### Pinned SDK verification
+
+The project `.venv` reports `google-genai==2.23.0`. Direct local introspection of a test-owned `genai.Client(api_key="dummy")` confirmed `Client(api_key, http_options)`, `client.aio.interactions.create(request=None, api_version=None, extra_headers=None, extra_query=None, extra_body=None, timeout=None, **body)`, `client.aio.aclose() -> None`, `client.close() -> None`, and `HttpRetryOptions` fields `attempts`, `initial_delay`, `max_delay`, `exp_base`, `jitter`, `http_status_codes`. Existing adapter tests inspect the SDK retry translation and assert `attempts=-1` means zero SDK retries in this pinned version. The adapter awaits async close and calls sync close in `finally`; CPU doubles exercise close and cancellation paths but do not prove remote cancellation or image quality.
 
 ### Configuration audit
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
 |---|---|---|---|---|---|
-| Pending implementation | Pending | Pending | Pending | Pending | Pending |
+| Route protocol/backend/model/evaluation status and resource domain | `editor.services.gemini-c06` | Cloud route validator and exact capability loader | C06 three-route example | Profile parse, wrong route/model/evaluation tests in `test_gemini_correction_route.py` and `test_config_r1_edges.py` | Configurable; protocol identity is protocol-bound |
+| Instruction-only versus soft-guide mode | `editor.services.gemini-c06.gemini_mask_transport` | Only `none` or `visual_hint`; no native mask | C06 example `none` | Non-default `visual_hint` and invalid `native_mask` tests | Configurable |
+| Concurrency qualification path/hash | `editor.services.gemini-c06.gemini_concurrency_evidence_*` | Paired hash, project-local `runs`, report identity and source hash | C06 example null/prelive | Missing pair and traversal tests; passing live report remains not_run | Configurable; fail-closed evidence limit |
+| Hosted model, key path, 1K output and thinking | `editor.gemini.model/api_key_file/output_resolution/thinking_level` | Exact hosted model and SDK 2.23.0, project-local secret, 1K literal, enum thinking | C06 example | `high` override, prior model/key/output validation tests | Model/output artifact-bound; thinking/key configurable |
+| Reference/image/output byte and pixel limits | `editor.gemini.max_reference_images/max_image_bytes/max_total_image_bytes/max_output_bytes/max_output_pixels` | Pydantic ranges and adapter preflight before reservation | C06 example | Existing `test_gemini_editor.py` oversized/reference failure tests | Configurable |
+| Hosted deadline and no SDK retry | `editor.gemini.request_timeout_seconds/transport_retries`; `correction.cloud_budget.max_safe_transport_attempts/retry_ambiguous_outcomes` | Positive bounded timeout; zero SDK retry; C06 requires one claimed attempt | C06 example | 77.5 second override, invalid retry and one-attempt coordinator tests | Configurable; ambiguous no-retry safety bound |
+| Shared call limit, SQLite path and busy deadline | `editor.gemini.max_calls_per_run`; `requirement_planner.gemini_call_ledger_path/gemini_ledger_busy_timeout_ms` | Project-local ledger and role-specific hard ceilings | C06 example | Existing ledger exhaustion/restart/concurrent tests; deterministic route ID test | Configurable; five-image ceiling is an approved safety bound |
+| Transport concurrency/backpressure and cleanup | `editor.gemini.max_concurrent_requests`, capability evidence and `correction.service.candidate_timeout_seconds/shutdown_timeout_seconds` | Executor-wide condition gate uses the lesser of configured and qualified capacity; cancel wakes waiters | C06 example | Gate overload/cancel/drain tests; hosted overlap remains not_run | Configurable; qualified-capacity ceiling safety-bound |
+| Cloud policy, destination rights and asset hashes | `policy.allow_cloud`, immutable reviewed authorization and schema 0.6 bundle rights | Source hash, cloud projection, expiry and exact references revalidated before transport | C06 example `true` | Rights failure prevents adapter/ledger; existing bundle/authorization tests | Safety-bound authorization |
+| Candidate order, review, rounds and canvas/quality checks | `correction.candidate_policy`, `correction.review`, `execution.max_edit_rounds`, `correction.technical_verification.gemini-c06` | Ordered three routes, always review, strict fixed canvas and bounded ratios | C06 example | Profile parse, 1024 width override, existing coordinator/technical tests | Configurable; C06 1536x1024 is profile-bound |
+| Cache/temp/output and GPU controls | `paths.*`, `correction.store.*`, `execution.gpu_ids/max_gpu_workers` | Project containment; hosted route checks execution identity but owns no GPU/model | C06 example | Existing project-path and candidate-control mismatch tests | Configurable; no hosted GPU allocation |
+
+Retained runtime literals are the versioned ledger-ID namespace (`gemini-candidate-v1`, protocol-bound), exact protocol/provider IDs (`gemini_interactions`, `gemini`, protocol-bound), one logical call and no ambiguous retry (safety-bound), and the route's two supported mask enum values (protocol-bound). No model path, secret, endpoint, quality threshold, resource budget or output geometry is embedded in the new route module.
 
 ## Handoff
 
-- **Current status:** Read-only integration design recorded; runtime/profile implementation queued after CI and conflict review. No paid call.
-- **What was already done:** Reconciled commit `f5082d3` handoffs with the current source, recorded configuration impact, exact integration boundaries and unresolved risks. Only this brief changed.
-- **What the next agent must do:** Recheck the post-CI shared-file state, verify the selected SDK API in the pinned environment, implement the scoped route, profile, focused tests and row-by-row configuration audit, then seek a separate live-call decision.
-- **What must not be repeated:** No earlier paid calls or false production/canvas claims.
+- **Current status:** Gemini CPU route implemented and focused-tested; independent QA and integrated CI remain open. No paid call.
+- **What was already done:** Exact route/profile, rights recheck, stable ledger ID, request-owned async bridge, thread-safe capacity gate, diagnostic support union and accounting-failure hardening.
+- **What the next agent must do:** Independently review cloud rights and cancellation/accounting races, run integrated Windows/Ubuntu gates, requalify stale local reports, then decide whether the remaining approved C06 hosted call is warranted.
+- **What must not be repeated:** Prior C06 paid calls, failed raw image as acceptance, Qwen embedding v9 or an inference that CPU doubles certify hosted concurrency/quality.

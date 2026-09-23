@@ -120,7 +120,7 @@ def test_named_local_route_rejects_endpoint_backend_and_credential_mismatch() ->
 
     route["base_url"] = "http://127.0.0.1:8102/v1"
     route["backend"] = "flux2_klein_native_mask"
-    with pytest.raises(ValueError, match="backend or model differs"):
+    with pytest.raises(ValueError, match="explicit local evaluation policy"):
         RuntimeSettings.model_validate(payload)
 
     route["backend"] = "sdxl_inpainting"
@@ -201,7 +201,7 @@ def test_editor_serve_selects_named_managed_service(monkeypatch) -> None:
         managed_server_module.serve_editor_service(resolved, service_id="unknown-editor")
 
 
-def test_private_flux_route_fails_before_evidence_or_compute() -> None:
+def test_private_flux_route_requires_resolved_settings_before_evidence_or_compute() -> None:
     selected = SimpleNamespace(backend="flux2_klein_native_mask")
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
@@ -211,7 +211,7 @@ def test_private_flux_route_fails_before_evidence_or_compute() -> None:
             )
         )
     )
-    with pytest.raises(CorrectionProductionError, match="separately qualified service boundary"):
+    with pytest.raises(CorrectionProductionError, match="exact resolved route settings"):
         _load_route_capabilities(resolved, "flux")  # type: ignore[arg-type]
 
 

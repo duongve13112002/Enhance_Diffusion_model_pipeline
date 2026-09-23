@@ -851,10 +851,12 @@ def candidate_routes_from_runtime(
     routes: list[CandidateRoute] = []
     for service_id in ordered:
         selected = resolved.settings.editor.services[service_id]
-        if selected.protocol != "project_editor_v1":
-            raise ValueError(
-                "cloud editor routes require a destination-specific reviewed authorization"
-            )
+        if selected.protocol not in {"project_editor_v1", "gemini_interactions"}:
+            raise ValueError("editor route lacks a destination-specific reviewed adapter")
+        if selected.protocol == "gemini_interactions" and (
+            selected.production_eligible or not selected.evaluation_only
+        ):
+            raise ValueError("Gemini candidate route is evaluation-only")
         callback = callbacks[service_id]
         routes.append(
             CandidateRoute(

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import re
 import threading
 import time
@@ -179,6 +180,7 @@ class EditorManagedService:
         self._closed = False
         self._unhealthy = False
         self._batch_observer = batch_observer
+        self._recent_batches: list[EditorBatchObservation] = []
         self._scheduler = ConcurrentBatchScheduler[EditorWorkItem, EditorResult, Hashable](
             self._process_batch,
             max_queue_size=config.max_queue_size,
@@ -242,6 +244,12 @@ class EditorManagedService:
 
     def snapshot(self) -> ConcurrencySnapshot:
         return self._scheduler.snapshot()
+
+    def recent_batch_observations(self) -> tuple[EditorBatchObservation, ...]:
+        """Expose bounded completed-batch evidence for private wire qualification."""
+
+        with self._lock:
+            return tuple(self._recent_batches)
 
     @property
     def closed(self) -> bool:
@@ -357,16 +365,18 @@ class EditorManagedService:
                 with self._lock:
                     if not self._unhealthy:
                         self._available_slots.append(slot)
+                observation = EditorBatchObservation(
+                    slot=slot,
+                    request_ids=tuple(item.request.request_id for item in work_items),
+                    started_monotonic=started,
+                    ended_monotonic=time.monotonic(),
+                    outcome=outcome,
+                )
+                with self._lock:
+                    self._recent_batches.append(observation)
+                    del self._recent_batches[:-8]
                 if self._batch_observer is not None:
-                    self._batch_observer(
-                        EditorBatchObservation(
-                            slot=slot,
-                            request_ids=tuple(item.request.request_id for item in work_items),
-                            started_monotonic=started,
-                            ended_monotonic=time.monotonic(),
-                            outcome=outcome,
-                        )
-                    )
+                    self._batch_observer(observation)
 
 
 def editor_service_config_from_settings(
@@ -547,6 +557,7 @@ def _registry_factory_from_settings(
     resolved: object,
     *,
     qualification_only: bool = False,
+    private_evaluation_only: bool = False,
     resource_envelope: ResourceEnvelope | None = None,
 ) -> Callable[[int], EditorBackendRegistry]:
     paths = resolved.project_paths  # type: ignore[attr-defined]
@@ -559,8 +570,13 @@ def _registry_factory_from_settings(
         raise ValueError("managed local editor backend is not configured")
     if resource_envelope is None:
         raise ValueError("managed local editor requires an admitted resource envelope")
-    if type(qualification_only) is not bool:
-        raise ValueError("editor qualification mode is invalid")
+    if (
+        type(qualification_only) is not bool
+        or type(private_evaluation_only) is not bool
+        or (qualification_only and private_evaluation_only)
+        or (private_evaluation_only and settings.backend != "flux2_klein_native_mask")
+    ):
+        raise ValueError("editor private evaluation mode is invalid")
     assert settings.source_min_side is not None
     assert settings.source_max_side is not None
     assert settings.source_max_pixels is not None
@@ -640,7 +656,8 @@ def _registry_factory_from_settings(
                 vram_reserve_gb=settings.weellm_vram_reserve_gb,
                 ram_budget_gb=effective_ram_budget_gb,
                 private_evaluation_only=(
-                    qualification_only and settings.backend == "flux2_klein_native_mask"
+                    (qualification_only or private_evaluation_only)
+                    and settings.backend == "flux2_klein_native_mask"
                 ),
             )
         else:
@@ -692,11 +709,23 @@ def create_editor_app(
     service: EditorManagedService,
     *,
     authorization_value: str | None = None,
+    private_evaluation_only: bool = False,
 ) -> Any:
     """Expose the same versioned contract used by compatible external services."""
 
     if service._concurrency_qualification:
         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
+    flux_backend = service.capabilities.backend_id == FLUX2_BACKEND_ID
+    is_private_flux = (
+        flux_backend and service.capabilities.provider_id == "weellm_diffusers_private_evaluation"
+    )
+    if (
+        type(private_evaluation_only) is not bool
+        or private_evaluation_only != is_private_flux
+        or (flux_backend and not is_private_flux)
+        or (is_private_flux and service.capabilities.supports_pixel_exact)
+    ):
+        raise ValueError("private FLUX service requires explicit evaluation-only exposure")
 
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import JSONResponse
@@ -733,7 +762,7 @@ def create_editor_app(
     @app.get("/v1/service-info")
     async def service_info(request: Request) -> dict[str, Any]:
         authorize(request)
-        return {
+        result: dict[str, Any] = {
             "schema_version": "0.1",
             "service": "local-editor",
             "status": "closed" if service.closed else "configured",
@@ -744,6 +773,14 @@ def create_editor_app(
             "concurrency": asdict(service.snapshot()),
             "lifecycle": service.lifecycle_snapshot(),
         }
+        if private_evaluation_only:
+            result.update(
+                evaluation_only=True,
+                production_eligible=False,
+                server_pid=os.getpid(),
+                recent_batches=[asdict(item) for item in service.recent_batch_observations()],
+            )
+        return result
 
     @app.post("/v1/edit")
     async def edit(request: Request) -> Any:
