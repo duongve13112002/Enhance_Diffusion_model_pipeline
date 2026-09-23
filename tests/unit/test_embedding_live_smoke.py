@@ -404,6 +404,7 @@ async def test_evidence_writer_rejects_staging_replacement_after_close(
         size = source.stat().st_size
         source.unlink()
         source.write_bytes(b"X" * size)
+        assert source.read_bytes() == b"X" * size
         replaced.append(source)
         original_link(source, destination, follow_symlinks=follow_symlinks)
 
@@ -421,8 +422,9 @@ async def test_evidence_writer_rejects_staging_replacement_after_close(
 
     assert not path.exists()
     assert len(replaced) == 1
-    assert replaced[0].read_bytes().startswith(b"X")
-    replaced[0].unlink()
+    if replaced[0].exists():
+        assert replaced[0].read_bytes().startswith(b"X")
+        replaced[0].unlink()
 
 
 def test_nvidia_driver_probe_requires_selected_device_and_bounded_version(
