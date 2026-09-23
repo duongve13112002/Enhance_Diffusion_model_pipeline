@@ -18,6 +18,7 @@ MAX_BATCH_ITEMS = 8
 MAX_GENERATION = 2**63 - 1
 RESULT_FRAME_ENVELOPE_BYTES = 4 * 1024
 RESULT_METADATA_BYTES_PER_ITEM = 32 * 1024
+REQUEST_METADATA_BYTES_PER_ITEM = 256 * 1024
 
 
 class EditorWorkerProtocolError(RuntimeError):
@@ -42,6 +43,23 @@ def minimum_result_frame_bytes(*, max_output_bytes: int, max_batch_size: int) ->
     encoded_candidate_bytes = 4 * ((max_output_bytes + 2) // 3)
     return RESULT_FRAME_ENVELOPE_BYTES + max_batch_size * (
         encoded_candidate_bytes + RESULT_METADATA_BYTES_PER_ITEM
+    )
+
+
+def minimum_reference_request_frame_bytes(
+    *, max_request_body_bytes: int, max_batch_size: int
+) -> int:
+    """Reserve space for Base64 input bytes and bounded request metadata."""
+
+    if (
+        type(max_request_body_bytes) is not int
+        or max_request_body_bytes < 1
+        or type(max_batch_size) is not int
+        or not 1 <= max_batch_size <= MAX_BATCH_ITEMS
+    ):
+        raise ValueError("editor worker reference frame bounds are invalid")
+    return RESULT_FRAME_ENVELOPE_BYTES + max_batch_size * (
+        4 * ((max_request_body_bytes + 2) // 3) + REQUEST_METADATA_BYTES_PER_ITEM
     )
 
 

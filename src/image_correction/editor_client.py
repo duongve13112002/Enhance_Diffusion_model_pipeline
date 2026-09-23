@@ -14,7 +14,14 @@ from urllib.parse import urlsplit
 from pydantic import ValidationError
 
 from .edit_compiler import compile_edit_instruction
-from .editor_contracts import MAX_CANDIDATE_IMAGE_BYTES, EditorResult, EditRequest
+from .editor_contracts import (
+    MAX_CANDIDATE_IMAGE_BYTES,
+    MAX_REFERENCES,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    reference_input_manifest,
+)
 from .image_headers import validate_encoded_image_header
 from .qwen_client import validate_base_url
 
@@ -87,6 +94,9 @@ class EditorExternalClientConfig:
     max_concurrent_requests: int = 2
     max_prompt_characters: int = 16_384
     allow_loopback_http: bool = False
+    reference_contract_version: str = "0.1"
+    reference_hard_limit: int = 0
+    max_total_reference_pixels: int = 1
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
@@ -142,6 +152,15 @@ class EditorExternalClientConfig:
             raise ValueError("external editor candidate bound exceeds the contract")
         if self.max_response_bytes < editor_response_body_limit(self.max_candidate_bytes):
             raise ValueError("external editor response bound cannot hold a candidate")
+        if (
+            self.reference_contract_version not in {"0.1", "0.2"}
+            or type(self.reference_hard_limit) is not int
+            or not 0 <= self.reference_hard_limit <= MAX_REFERENCES
+            or type(self.max_total_reference_pixels) is not int
+            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or (self.reference_contract_version == "0.1" and self.reference_hard_limit != 0)
+        ):
+            raise ValueError("external editor reference contract is invalid")
 
     def __repr__(self) -> str:
         return (
@@ -227,8 +246,17 @@ class EditorExternalClient:
                 "request_too_large",
                 "External editor prompt exceeds its bound.",
             )
-        if request.native_mask is None or request.references or request.region_guide is not None:
+        if request.native_mask is None or request.region_guide is not None:
             raise EditorClientError("unsupported", "External local editor request is unsupported.")
+        if (
+            len(request.references) > self.config.reference_hard_limit
+            or (request.references and self.config.reference_contract_version != "0.2")
+            or (request.references and request.schema_version != "0.2")
+            or (request.schema_version == "0.2" and self.config.reference_contract_version != "0.2")
+        ):
+            raise EditorClientError(
+                "unsupported", "External editor reference contract is unsupported."
+            )
         source = request.source.data
         mask = request.native_mask.image.data
         if (
@@ -241,7 +269,25 @@ class EditorExternalClient:
             or not 0 < len(mask) <= self.config.max_image_bytes
         ):
             raise EditorClientError("request_too_large", "External editor image exceeds its bound.")
-        for image in (request.source, request.native_mask.image):
+        if (
+            sum(
+                ref.image.descriptor.size.width * ref.image.descriptor.size.height
+                for ref in request.references
+            )
+            > self.config.max_total_reference_pixels
+        ):
+            raise EditorClientError(
+                "request_too_large", "External editor reference pixels exceed budget."
+            )
+        for image in (
+            request.source,
+            request.native_mask.image,
+            *(ref.image for ref in request.references),
+        ):
+            if len(image.data) > self.config.max_image_bytes:
+                raise EditorClientError(
+                    "request_too_large", "External editor image exceeds its bound."
+                )
             try:
                 validate_encoded_image_header(
                     image.data,
@@ -256,7 +302,13 @@ class EditorExternalClient:
                     "invalid_image", "External editor image is invalid."
                 ) from error
         metadata = _request_metadata(request)
-        if len(metadata) + len(source) + len(mask) > self.config.max_request_body_bytes:
+        if (
+            len(metadata)
+            + len(source)
+            + len(mask)
+            + sum(len(ref.image.data) for ref in request.references)
+            > self.config.max_request_body_bytes
+        ):
             raise EditorClientError(
                 "request_too_large", "External editor request exceeds its bound."
             )
@@ -278,6 +330,17 @@ class EditorExternalClient:
                 (
                     "mask",
                     ("mask.bin", mask, request.native_mask.image.descriptor.media_type.value),
+                ),
+                *(
+                    (
+                        f"reference-{index}",
+                        (
+                            f"reference-{index}.bin",
+                            reference.image.data,
+                            reference.image.descriptor.media_type.value,
+                        ),
+                    )
+                    for index, reference in enumerate(request.references)
                 ),
             ),
             timeout_seconds=self.config.timeout_seconds,
@@ -317,6 +380,17 @@ class EditorExternalClient:
         ):
             raise EditorClientError(
                 "invalid_response", "External editor response identity changed."
+            )
+        if (
+            request.references
+            and result.status is EditorResultStatus.COMPLETED
+            and (
+                result.provenance is None
+                or result.provenance.reference_inputs != reference_input_manifest(request)
+            )
+        ):
+            raise EditorClientError(
+                "invalid_response", "External editor reference provenance changed."
             )
         if result.candidate is not None:
             try:
@@ -372,6 +446,9 @@ def editor_client_config_from_settings(
         max_response_bytes=editor_response_body_limit(settings.max_output_bytes),
         max_concurrent_requests=settings.max_concurrent_requests,
         max_prompt_characters=settings.max_prompt_characters,
+        reference_contract_version=("0.2" if settings.reference_evaluation_enabled else "0.1"),
+        reference_hard_limit=settings.reference_hard_limit,
+        max_total_reference_pixels=settings.max_total_reference_pixels,
     )
 
 
@@ -424,6 +501,8 @@ def _request_metadata(request: EditRequest) -> bytes:
     payload["source"].pop("data")
     assert request.native_mask is not None
     payload["native_mask"]["image"].pop("data")
+    for reference in payload["references"]:
+        reference["image"].pop("data")
     return json.dumps(
         payload,
         ensure_ascii=True,

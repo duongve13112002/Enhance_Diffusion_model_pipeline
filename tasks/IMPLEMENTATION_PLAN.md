@@ -1,5 +1,15 @@
 # Implementation Roadmap and Planning Contract
 
+## R1 cross-platform CI closure (active 2026-09-23)
+
+Keep the private FLUX Linux live HTTP process-containment gate closed. Exercise the test-owned Windows fake-runner branches on Linux through a module-local platform surrogate while retaining the dedicated real Linux fail-closed and process-identity tests; never claim this simulation is Linux live qualification. The Gemini SQLite ledger's seven-process cold-start error was opaque in the first run and did not recur in diagnostic CI, so no runtime fix is justified yet. Retain bounded exception class/message evidence for recurrence, then implement only an evidence-backed, configured startup remedy without weakening the durable five-call ceiling, generation/identity checks or cancellation behavior. Any future ledger runtime task must use [the task template](AGENT_TASK_TEMPLATE.md), complete Configuration impact/audit and non-default/failure/concurrency tests before acceptance. Obtain fresh Windows/Ubuntu CI at the unchanged 85% branch threshold. No provider call, model, GPU or secret is needed.
+
+## R1 FLUX ordered reference CPU milestone (reviewing 2026-09-23)
+
+Implement [R1-FLUX-MULTIREF-CPU](R1_FLUX_MULTIREFERENCE_IMPLEMENTATION_TASK.md) against the exact pinned FLUX.2 Klein native-mask WeeLLM/Diffusers source inspected in [N018](../docs/note/N018-editor-reference-limits-and-evidence.md). Carry source, mask and every ordered reference through a versioned multipart contract and the FLUX backend's `image_reference` list. Reject mismatched hashes, roles, rights, sizes, geometry and unsupported runtime signatures before inference; never truncate references or filter an unknown runtime kwarg. Keep SDXL reference requests unsupported.
+
+Validated soft/hard extra-reference and strict/warning policy are implemented in explicit route/local profiles. Normal capability discovery remains zero. A separately configured, exact-identity private-evaluation reference mode exposes a positive *experimental* capability solely for later real qualification, with a distinct capability ID and no production eligibility. Existing resource, queue, batch, deadline and unload constraints remain, with aggregate reference bytes/pixels and worker-frame validation. CPU tests cover ordered call-spy arguments, v1 rejection, strict/warning/hard boundaries, tamper/role/size failures, SDXL rejection, provenance replay and non-default configuration. Local full Windows and static gates pass; feature-diff Windows/Ubuntu CI, fresh reports and real image/reference trials remain mandatory before any positive live capability claim. No model download, live GPU/cloud inference or capability qualification occurred in this CPU task.
+
 ## Approved R1 production-reachability remediation
 
 Approval status: explicitly authorized by the user on 2026-09-20 and resumed by the user on 2026-09-23. Execution state: `TESTING`. Sprint 5 and Sprint 6 remain `TESTING`; this remediation closes audited runtime reachability and configuration-consumption defects before any further quality claim.

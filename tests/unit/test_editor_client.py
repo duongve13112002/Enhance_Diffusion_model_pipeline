@@ -197,6 +197,9 @@ def test_external_settings_map_output_to_raw_and_derive_wire_capacity() -> None:
         max_output_bytes=max_output_bytes,
         max_concurrent_requests=2,
         max_prompt_characters=16_384,
+        reference_evaluation_enabled=False,
+        reference_hard_limit=0,
+        max_total_reference_pixels=1,
     )
     resolved = SimpleNamespace(settings=SimpleNamespace(editor=SimpleNamespace(local=local)))
 

@@ -197,6 +197,11 @@ editor:
     max_image_bytes: 16777216
     max_image_pixels: 16777216
     max_request_body_bytes: 67108864
+    reference_evaluation_enabled: false
+    reference_hard_limit: 0
+    reference_soft_limit: 0
+    reference_overflow_mode: strict
+    max_total_reference_pixels: 1
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: 16
@@ -290,6 +295,11 @@ editor:
       max_image_bytes: 16777216
       max_image_pixels: 16777216
       max_request_body_bytes: 67108864
+      reference_evaluation_enabled: true
+      reference_hard_limit: 3
+      reference_soft_limit: 1
+      reference_overflow_mode: warning
+      max_total_reference_pixels: 3145728
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -303,7 +313,7 @@ editor:
       max_cpu_workers: 1
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
-      worker_max_frame_bytes: 134217728
+      worker_max_frame_bytes: 268435456
       worker_cpu_threads: 2
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
@@ -347,6 +357,7 @@ editor:
       production_eligible: false
       evaluation_only: true
       private_evaluation_enabled: true
+      private_reference_evaluation_enabled: true
       private_license_ambiguity_acknowledged: true
       private_http_evidence_path: null
       private_http_evidence_sha256: null

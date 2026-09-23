@@ -60,7 +60,7 @@ from .masking import (
     select_candidate_masks,
     validate_mask_png,
 )
-from .references import BindingDecision, ReferenceBinding, ReferenceRole
+from .references import EDITOR_INPUT_ROLES, BindingDecision, ReferenceBinding
 from .sam3_contracts import (
     NormalizedBox,
     SamProvenance,
@@ -658,7 +658,7 @@ def _reference_bindings(
             return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_rights_rejected")
         if any(item.decision is not BindingDecision.ACCEPTED for item in candidates):
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "reference_rights_review")
-        if any(item.reference_role is ReferenceRole.VERIFICATION_ONLY for item in candidates):
+        if any(item.reference_role not in EDITOR_INPUT_ROLES for item in candidates):
             return _SupportFailure(SupportStatus.UNSUPPORTED, "reference_role_unsupported")
         binding = candidates[0]
         shared_identity = {
@@ -816,6 +816,7 @@ def _edit_request(
             else None
         )
     return EditRequest(
+        schema_version="0.2" if references else "0.1",
         request_id=f"edit-{request.reviewed_plan.provenance.plan_sha256[:24]}",
         plan_id=request.reviewed_plan.provenance.plan_id,
         plan_sha256=request.reviewed_plan.provenance.plan_sha256,

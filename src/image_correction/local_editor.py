@@ -58,6 +58,7 @@ class BackendCompatibilityKey:
     height: int
     mask_transport: MaskTransport
     prompt_revision: str
+    reference_identity: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

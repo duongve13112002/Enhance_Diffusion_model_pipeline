@@ -775,6 +775,45 @@ def test_reference_rights_gate_stops_before_sam(
     assert work.support_status is expected and executor.calls == 0
 
 
+@pytest.mark.parametrize(
+    ("role", "strength"),
+    [
+        (ReferenceRole.CONTEXT_REFERENCE, BindingStrength.CONTEXT_ONLY),
+        (ReferenceRole.NEGATIVE_EXAMPLE, BindingStrength.MUST_NOT_MATCH),
+        (ReferenceRole.VERIFICATION_ONLY, BindingStrength.VERIFY_ONLY),
+    ],
+)
+def test_non_editor_reference_role_stops_before_sam(
+    role: ReferenceRole, strength: BindingStrength
+) -> None:
+    reference = _png((80, 90, 100))
+    executor = SamExecutor((_mask((0, 0, 8, 8)),))
+    request = _request(
+        reference=True,
+        capabilities=_capabilities(references=ReferenceSupport.MULTIPLE),
+    )
+    assert request.evidence is not None
+    binding = _reference_binding(BindingDecision.ACCEPTED).model_copy(
+        update={"reference_role": role, "binding_strength": strength}
+    )
+    request = replace(
+        request,
+        evidence=replace(
+            request.evidence,
+            reference_bindings=(binding,),
+            reference_images={
+                "ref1": ReferenceImageEvidence("ref1", "reference-image-1", reference)
+            },
+        ),
+    )
+
+    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+
+    assert work.support_status is SupportStatus.UNSUPPORTED
+    assert work.support_reason_code == "reference_role_unsupported"
+    assert executor.calls == 0
+
+
 def test_accepted_reference_bytes_and_visual_guide_are_bound() -> None:
     reference = _png((80, 90, 100))
     capabilities = _capabilities(MaskTransport.VISUAL_HINT, ReferenceSupport.MULTIPLE)

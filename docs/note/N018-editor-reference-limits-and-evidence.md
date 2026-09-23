@@ -1,6 +1,10 @@
 # N018: Editor Reference Limits and Evidence Boundaries
 
-Status: primary-source and local-code research, not live qualification. Owner: project PM and AI Engineer/BA research. Created/updated: 2026-09-23. No note is superseded. The full exact-identity/configuration audit and source links are in [the task report](../../tasks/EDITOR_REFERENCE_LIMIT_RESEARCH_TASK.md).
+Status: primary-source and local-code research plus a later CPU-only implementation update, not live reference qualification. Owner: project PM and AI Engineer/BA research. Created/updated: 2026-09-23. No note is superseded. The full exact-identity/configuration audit and source links are in [the task report](../../tasks/EDITOR_REFERENCE_LIMIT_RESEARCH_TASK.md).
+
+## CPU implementation update (2026-09-23)
+
+The R1 FLUX CPU implementation now transports ordered extra references under edit-request schema `0.2` and passes them to the exact native-mask pipeline's `image_reference` argument. The normal FLUX/C06/SDXL routes retain a zero-reference capability. A separate explicit private-evaluation profile can expose a positive *experimental* count of up to three extras, interpreted conservatively as four total conditioned images including SOURCE. This is a provisional configured ceiling, not a measured model/runtime maximum. Its soft limit, strict/warning behavior, byte/pixel/frame bounds, warning reason code and one-reference-caller capacity are defined in the [implementation task](../../tasks/R1_FLUX_MULTIREFERENCE_IMPLEMENTATION_TASK.md). The old private reports become stale after the code/config change; fresh base, service and HTTP reports and reference-bearing live tests remain required. Historical current-adapter statements below describe the state at the original read-only source audit, not the later CPU implementation.
 
 ## Question, sources and evidence type
 

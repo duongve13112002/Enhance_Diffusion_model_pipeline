@@ -29,6 +29,7 @@ from image_correction.editor_contracts import (
     EditorResultStatus,
     EditRequest,
     editor_support_issues,
+    reference_input_manifest,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.result_gate import (
@@ -723,6 +724,14 @@ def _editor_result_problem(request: EditRequest, result: EditorResult) -> Regist
         return "editor_result_request_mismatch"
     if result.capability_id != request.capabilities.capability_id:
         return "editor_result_capability_mismatch"
+    if (
+        result.status is EditorResultStatus.COMPLETED
+        and request.capabilities.capability_id.startswith("flux2-private-reference-experiment-")
+    ) and (
+        result.provenance is None
+        or result.provenance.reference_inputs != reference_input_manifest(request)
+    ):
+        return "editor_result_reference_manifest_mismatch"
     return None
 
 

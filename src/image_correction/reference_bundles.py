@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_
 
 from image_correction.reference_retrieval import RequirementRetrievalResult, RetrievedReference
 from image_correction.references import (
+    EDITOR_INPUT_ROLES,
     BindingDecision,
     BindingStrength,
     ReferenceBinding,
@@ -23,15 +24,7 @@ from image_correction.references import (
 )
 from image_correction.requirement_ledger import RequirementLedger
 
-_EDITOR_ROLES = frozenset(
-    {
-        ReferenceRole.BINDING_STANDARD,
-        ReferenceRole.IDENTITY_REFERENCE,
-        ReferenceRole.COMPONENT_EVIDENCE,
-        ReferenceRole.ILLUSTRATION,
-        ReferenceRole.PLACEMENT_GUIDE,
-    }
-)
+_EDITOR_ROLES = EDITOR_INPUT_ROLES
 
 
 class ReferenceBundleError(RuntimeError):

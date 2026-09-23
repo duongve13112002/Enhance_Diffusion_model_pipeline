@@ -84,6 +84,7 @@ def load_private_flux_evaluation_binding(
         or not route.evaluation_only
         or route.production_eligible
         or not route.private_evaluation_enabled
+        or route.private_reference_evaluation_enabled != local.reference_evaluation_enabled
         or not route.private_license_ambiguity_acknowledged
         or route.allow_remote_endpoint
         or route.service_api_key_file is not None
@@ -153,7 +154,7 @@ def load_private_flux_evaluation_binding(
         raise PrivateFluxEvaluationError("private FLUX model or measured capability differs")
     assert service.capability_evidence_sha256 is not None
     assert service.concurrency_evidence_sha256 is not None
-    identity = {
+    identity: dict[str, object] = {
         "route_id": route_id,
         "managed_service_id": service.service_id,
         "base_url": route.base_url,
@@ -162,6 +163,13 @@ def load_private_flux_evaluation_binding(
         "base_report_sha256": service.capability_evidence_sha256,
         "service_report_sha256": service.concurrency_evidence_sha256,
     }
+    if local.reference_evaluation_enabled:
+        identity["reference_experiment"] = {
+            "hard_limit": local.reference_hard_limit,
+            "soft_limit": local.reference_soft_limit,
+            "overflow_mode": local.reference_overflow_mode,
+            "max_total_pixels": local.max_total_reference_pixels,
+        }
     identity_sha256 = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -180,15 +188,25 @@ def load_private_flux_evaluation_binding(
         runtime_revision=base.runtime_revision,
     )
     capabilities = EditorCapabilities(
-        capability_id=f"flux2-private-evaluation-{identity_sha256[:24]}",
+        capability_id=(
+            f"flux2-private-reference-experiment-{identity_sha256[:24]}"
+            if local.reference_evaluation_enabled
+            else f"flux2-private-evaluation-{identity_sha256[:24]}"
+        ),
         backend_id=FLUX2_BACKEND_ID,
         provider_id=base.provider_id,
         model_id=FLUX2_MODEL_ID,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
         mask_transport=MaskTransport.NATIVE_MASK,
-        reference_support=ReferenceSupport.NONE,
-        max_reference_images=0,
+        reference_support=(
+            ReferenceSupport.MULTIPLE
+            if local.reference_hard_limit > 1
+            else ReferenceSupport.SINGLE
+            if local.reference_hard_limit == 1
+            else ReferenceSupport.NONE
+        ),
+        max_reference_images=local.reference_hard_limit,
         canvas_modes=frozenset({CanvasMode.SOURCE_SIZE}),
         cancellation=CancellationSupport.BEST_EFFORT,
         idempotency=IdempotencySupport.NONE,

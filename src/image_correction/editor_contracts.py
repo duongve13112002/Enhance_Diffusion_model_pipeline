@@ -463,7 +463,7 @@ class PreservationMode(StrEnum):
 class EditRequest(EditorContractModel):
     """One validated, capability-bound edit request with ordered image roles."""
 
-    schema_version: Literal["0.1"] = EDITOR_SCHEMA_VERSION
+    schema_version: Literal["0.1", "0.2"] = EDITOR_SCHEMA_VERSION
     stage: Literal["edit_request"] = "edit_request"
     request_id: RegistryId
     plan_id: RegistryId
@@ -647,6 +647,16 @@ def editor_support_issues(request: EditRequest) -> tuple[EditorSupportCode, ...]
     return tuple(dict.fromkeys(issues))
 
 
+class ReferenceInputProvenance(EditorContractModel):
+    """One byte-free reference identity in native input order."""
+
+    order_index: StrictInt = Field(ge=0, lt=MAX_REFERENCES)
+    reference_id: RegistryId
+    image_id: RegistryId
+    role: ReferenceRole
+    sha256: Sha256Digest
+
+
 class RawCandidateProvenance(EditorContractModel):
     """Evidence that the retained bytes are the unmodified backend candidate."""
 
@@ -659,12 +669,36 @@ class RawCandidateProvenance(EditorContractModel):
     raw_candidate_byte_count: StrictInt = Field(ge=1, le=MAX_CANDIDATE_IMAGE_BYTES)
     raw_candidate_retained: StrictBool
     client_postprocessing: Literal["none"] = "none"
+    reference_inputs: Annotated[
+        tuple[ReferenceInputProvenance, ...], Field(max_length=MAX_REFERENCES)
+    ] = ()
 
     @model_validator(mode="after")
     def require_raw_retention(self) -> Self:
         if not self.raw_candidate_retained:
             raise ValueError("raw candidate provenance requires retained bytes")
+        if tuple(item.order_index for item in self.reference_inputs) != tuple(
+            range(len(self.reference_inputs))
+        ) or len({item.reference_id for item in self.reference_inputs}) != len(
+            self.reference_inputs
+        ):
+            raise ValueError("raw candidate reference provenance order or identity is invalid")
         return self
+
+
+def reference_input_manifest(request: EditRequest) -> tuple[ReferenceInputProvenance, ...]:
+    """Bind only ordered reference identity and digest, never image bytes."""
+
+    return tuple(
+        ReferenceInputProvenance(
+            order_index=index,
+            reference_id=reference.reference_id,
+            image_id=reference.image.descriptor.image_id,
+            role=reference.role,
+            sha256=reference.image.descriptor.sha256,
+        )
+        for index, reference in enumerate(request.references)
+    )
 
 
 class EditorResultStatus(StrEnum):

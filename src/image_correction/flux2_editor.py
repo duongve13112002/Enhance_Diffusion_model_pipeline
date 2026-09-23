@@ -35,6 +35,7 @@ from .editor_contracts import (
     MaskTransport,
     RawCandidateProvenance,
     ReferenceSupport,
+    reference_input_manifest,
 )
 from .local_editor import (
     BackendCompatibilityKey,
@@ -45,6 +46,7 @@ from .local_editor import (
     _request_seed,
 )
 from .paths import resolve_project_path, resolve_project_root
+from .references import EDITOR_INPUT_ROLES
 
 FLUX2_BACKEND_ID = "flux2_klein_native_mask"
 FLUX2_MODEL_ID = "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"
@@ -123,6 +125,11 @@ class Flux2BackendConfig:
     ram_budget_gb: float
     max_prompt_characters: int = 16_384
     private_evaluation_only: bool = False
+    reference_evaluation_enabled: bool = False
+    reference_hard_limit: int = 0
+    reference_soft_limit: int = 0
+    reference_overflow_mode: str = "strict"
+    max_total_reference_pixels: int = 1
 
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
@@ -207,11 +214,24 @@ class Flux2BackendConfig:
                     self.prefetch,
                     self.cache_to_ram,
                     self.private_evaluation_only,
+                    self.reference_evaluation_enabled,
                 )
             )
             or self.cache_to_ram
         ):
             raise ValueError("FLUX runtime booleans or cache policy are invalid")
+        if (
+            type(self.reference_hard_limit) is not int
+            or not 0 <= self.reference_hard_limit <= 3
+            or type(self.reference_soft_limit) is not int
+            or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
+            or type(self.max_total_reference_pixels) is not int
+            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or self.reference_overflow_mode not in {"strict", "warning"}
+            or (self.reference_evaluation_enabled and not self.private_evaluation_only)
+            or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
+        ):
+            raise ValueError("FLUX reference evaluation policy is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +240,7 @@ class Flux2RawInferenceItem:
     source: Image.Image
     mask: Image.Image
     seed: int
+    references: tuple[Image.Image, ...] = ()
 
 
 FluxPipelineLoader = Callable[[Flux2BackendConfig], tuple[Any, ModuleType]]
@@ -250,6 +271,10 @@ class Flux2KleinNativeMaskBackend:
             size.height,
             request.selected_mask_transport,
             request.prompt_revision,
+            tuple(
+                (ref.reference_id, ref.role.value, ref.image.descriptor.sha256)
+                for ref in request.references
+            ),
         )
 
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
@@ -263,13 +288,14 @@ class Flux2KleinNativeMaskBackend:
         for item in items:
             if item.deadline_monotonic is not None and item.deadline_monotonic <= now:
                 raise LocalEditorError("deadline_exceeded", "FLUX edit batch expired.")
-            source, mask = self._decode_inputs(item.request)
+            source, mask, references = self._decode_inputs(item.request)
             raw_items.append(
                 Flux2RawInferenceItem(
                     prompt=compile_edit_instruction(item.request).text,
                     source=source,
                     mask=mask,
                     seed=_request_seed(item.request),
+                    references=references,
                 )
             )
         images = self.infer_raw_batch(raw_items)
@@ -295,8 +321,18 @@ class Flux2KleinNativeMaskBackend:
                 or item.source.size != first_size
                 or item.mask.size != first_size
                 or set(item.mask.get_flattened_data()) - {0, 255}
+                or len(item.references) > self.config.reference_hard_limit
+                or (item.references and not self.config.reference_evaluation_enabled)
+                or sum(ref.width * ref.height for ref in item.references)
+                > self.config.max_total_reference_pixels
+                or any(ref.mode != "RGB" for ref in item.references)
             ):
                 raise LocalEditorError("invalid_image", "FLUX raw batch input is invalid.")
+        if len(items) > 1 and any(item.references for item in items):
+            raise LocalEditorError(
+                "incompatible_batch",
+                "FLUX reference conditioning is limited to one request per inference call.",
+            )
         self._validate_geometry(*first_size)
         pipeline, torch = self._load()
         generators = [
@@ -320,7 +356,9 @@ class Flux2KleinNativeMaskBackend:
             "callback_on_step_end": _finite_denoise_callback(torch),
             "callback_on_step_end_tensor_inputs": ["latents"],
         }
-        _validate_native_inpaint_call(pipeline)
+        if items[0].references:
+            kwargs["image_reference"] = list(items[0].references)
+        _validate_native_inpaint_call(pipeline, require_references=bool(items[0].references))
         if self._inference_consumed:
             raise LocalEditorError(
                 "lifecycle_reuse_unsupported",
@@ -363,7 +401,9 @@ class Flux2KleinNativeMaskBackend:
         try:
             loader = self.pipeline_loader or _load_pinned_weellm_pipeline
             pipeline, torch = loader(self.config)
-            _validate_native_inpaint_call(pipeline)
+            _validate_native_inpaint_call(
+                pipeline, require_references=self.config.reference_evaluation_enabled
+            )
             _install_finite_guards(pipeline, torch)
             self._pipeline = pipeline
             self._torch = torch
@@ -393,12 +433,23 @@ class Flux2KleinNativeMaskBackend:
                 else FLUX2_RUNTIME_REVISION
             )
             or capabilities.mask_transport is not MaskTransport.NATIVE_MASK
-            or capabilities.reference_support is not ReferenceSupport.NONE
+            or (
+                not self.config.reference_evaluation_enabled
+                and capabilities.reference_support is not ReferenceSupport.NONE
+            )
             or capabilities.supports_pixel_exact
             or request.selected_mask_transport is not MaskTransport.NATIVE_MASK
             or request.native_mask is None
             or request.native_mask.image.descriptor.media_type is not ImageMediaType.PNG
-            or request.references
+            or len(request.references) > self.config.reference_hard_limit
+            or (
+                request.references
+                and (
+                    not self.config.reference_evaluation_enabled
+                    or request.schema_version != "0.2"
+                    or capabilities.max_reference_images != self.config.reference_hard_limit
+                )
+            )
             or request.canvas.mode is not CanvasMode.SOURCE_SIZE
         ):
             raise LocalEditorError("unsupported", "FLUX request exceeds backend capabilities.")
@@ -406,6 +457,21 @@ class Flux2KleinNativeMaskBackend:
         if request.native_mask.image.descriptor.size != size:
             raise LocalEditorError("invalid_image", "FLUX source and mask geometry differs.")
         self._validate_geometry(size.width, size.height)
+        if (
+            len(request.references) > self.config.reference_soft_limit
+            and self.config.reference_overflow_mode == "strict"
+        ):
+            raise LocalEditorError("unsupported", "FLUX reference soft limit exceeded.")
+        if any(reference.role not in EDITOR_INPUT_ROLES for reference in request.references):
+            raise LocalEditorError("unsupported", "FLUX reference transfer is not approved.")
+        if (
+            sum(
+                ref.image.descriptor.size.width * ref.image.descriptor.size.height
+                for ref in request.references
+            )
+            > self.config.max_total_reference_pixels
+        ):
+            raise LocalEditorError("resource_limited", "FLUX reference pixels exceed budget.")
 
     def _validate_geometry(self, width: int, height: int) -> None:
         if (
@@ -417,16 +483,19 @@ class Flux2KleinNativeMaskBackend:
         ):
             raise LocalEditorError("invalid_image", "FLUX source geometry is invalid.")
 
-    def _decode_inputs(self, request: EditRequest) -> tuple[Image.Image, Image.Image]:
+    def _decode_inputs(
+        self, request: EditRequest
+    ) -> tuple[Image.Image, Image.Image, tuple[Image.Image, ...]]:
         assert request.native_mask is not None
         try:
             source = _decode_image(request.source, "RGB")
             mask = _decode_image(request.native_mask.image, "L")
+            references = tuple(_decode_image(ref.image, "RGB") for ref in request.references)
         except (OSError, ValueError) as error:
             raise LocalEditorError("invalid_image", "FLUX source or mask is invalid.") from error
         if set(mask.get_flattened_data()) - {0, 255}:
             raise LocalEditorError("invalid_mask", "FLUX native mask must be binary.")
-        return source, mask
+        return source, mask, references
 
     def _result(self, request: EditRequest, image: Image.Image) -> EditorResult:
         buffer = io.BytesIO()
@@ -441,6 +510,11 @@ class Flux2KleinNativeMaskBackend:
             request_id=request.request_id,
             capability_id=request.capabilities.capability_id,
             status=EditorResultStatus.COMPLETED,
+            reason_codes=(
+                ("reference_soft_limit_exceeded",)
+                if len(request.references) > self.config.reference_soft_limit
+                else ()
+            ),
             candidate=ImagePayload(
                 descriptor=ImageDescriptor(
                     image_id=image_id,
@@ -461,6 +535,7 @@ class Flux2KleinNativeMaskBackend:
                 raw_candidate_byte_count=len(data),
                 raw_candidate_retained=True,
                 client_postprocessing="none",
+                reference_inputs=reference_input_manifest(request),
             ),
         )
 
@@ -468,7 +543,7 @@ class Flux2KleinNativeMaskBackend:
         return f"cuda:{self.config.gpu_id}" if self.config.device == "cuda" else "cpu"
 
 
-def _validate_native_inpaint_call(pipeline: object) -> None:
+def _validate_native_inpaint_call(pipeline: object, *, require_references: bool = False) -> None:
     if not callable(pipeline):
         raise LocalEditorError("unsupported_runtime", "FLUX pipeline is not callable.")
     parameters = inspect.signature(pipeline).parameters
@@ -476,6 +551,10 @@ def _validate_native_inpaint_call(pipeline: object) -> None:
     if missing:
         raise LocalEditorError(
             "unsupported_runtime", "FLUX pipeline lacks native mask or strength controls."
+        )
+    if require_references and "image_reference" not in parameters:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX pipeline lacks native reference conditioning."
         )
 
 
@@ -630,7 +709,10 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
     pipeline_class = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
     if pipeline_class is None:
         raise LocalEditorError("unsupported_runtime", "Native FLUX inpaint class is unavailable.")
-    _validate_native_inpaint_call(pipeline_class.__new__(pipeline_class))
+    _validate_native_inpaint_call(
+        pipeline_class.__new__(pipeline_class),
+        require_references=config.reference_evaluation_enabled,
+    )
     base = getattr(weellm, "WeeImageToImagePipeline", None)
     if not isinstance(base, type):
         raise LocalEditorError("unsupported_runtime", "WeeLLM image pipeline is unavailable.")
@@ -657,7 +739,7 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
     if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
         raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct native inpainting.")
     _load_flux2_klein_gguf_aliases(pipeline, torch, device, getattr(torch, config.dtype))
-    _validate_native_inpaint_call(pipeline)
+    _validate_native_inpaint_call(pipeline, require_references=config.reference_evaluation_enabled)
     vae = getattr(pipeline, "vae", None)
     for enabled, enable_name, disable_name in (
         (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),

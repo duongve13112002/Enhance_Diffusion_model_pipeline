@@ -1,6 +1,6 @@
 # Project Context Snapshot
 
-Updated: 2026-09-23. Owner: project PM. Project state: Sprint 5 `TESTING`; Sprint 6 `TESTING`; R1 resumed in `TESTING`; Qwen-Image-2.1/pixel-exact additions queued in `PLANNING`.
+Updated: 2026-09-23. Owner: project PM. Project state: Sprint 5 `TESTING`; Sprint 6 `TESTING`; R1 pre-reference CPU baseline `DONE`; FLUX reference CPU slice `REVIEWING`; Qwen-Image-2.1/pixel-exact additions queued in `PLANNING`.
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
@@ -10,7 +10,16 @@ Build a production correction stage after an existing prompt-enhancement and ima
 
 The active Sprint 6 objective is a production-oriented knowledge/reference platform: immutable source/provenance/rights records, managed and external embedding service modes, requirement-level hybrid retrieval, frozen reference bundles, a versioned knowledge API, a React curator SPA and a controlled 400-record pilot spanning Vietnamese police/army/navy uniforms, Hanoi and other landmarks, and diverse foods. The user expanded the earlier two-domain proposal; source rights and human review still gate activation.
 
-## Immediate resume handoff
+## Latest checkpoint (supersedes historical handoffs below)
+
+- `main` commit `cbed79a` passed Windows/Ubuntu Python and both frontend jobs in Actions `35833645485`; this is the accepted deterministic **pre-reference** R1 baseline. A transient seven-process Gemini ledger error did not recur under diagnostic CI; no speculative runtime accounting change was made.
+- The FLUX.2 Klein ordered-reference CPU slice is in PM review. Normal FLUX/C06/SDXL still support zero extra references. An explicit private loopback experiment carries ordered editor request schema `0.2` references through the exact native-mask `image_reference` call with hard 3/soft 1/warning policy, one reference caller per worker, resource bounds and byte-free ordered provenance. The source-inclusive four-image ceiling is provisional, not a measured maximum.
+- Agent focused tests passed 336. PM's final full Windows suite passed 2,295 tests/16 expected skips/85.078467% branch-aware coverage; full Python static and synchronized-rule checks passed. Feature-diff Windows/Ubuntu CI has not yet run. No reference-bearing GGUF inference, GPU resource measurement, cloud call or image quality review was run.
+- Every historical private FLUX base/service/HTTP report becomes stale after this code/config change. Fresh bounded qualification and real reference-bearing images are required before advertising a positive capability. The private experiment stays outside durable correction routing. Direct private callers are operator-trusted; server-verified unexpired `USE_AS_EDITOR_INPUT` bundle authorization remains a production blocker.
+- Qwen-Image-2.1 and `pixel_exact` remain planning/preflight only; Qwen's exact components are not acquired and the installed Diffusers lacks its classes. The mandatory Qwen full-workflow live test remains a future gate. Sprint 5/C06 naturalness and Sprint 6 400-record curator activation also remain open; do not infer completion from CPU/CI.
+- Next: commit/review the FLUX CPU slice, verify Windows/Ubuntu CI, then attempt fresh bounded private reports and real 1/2/3-extra reference trials with teardown evidence before deciding any live maximum. Do not repeat source audit or use old mask-only reports as reference proof. Keep all artifacts/credentials project-local and opaque.
+
+## Historical handoffs (superseded where the latest checkpoint differs)
 
 - The user explicitly resumed implementation on 2026-09-23 and requested real pipeline end-to-end testing. Deterministic R1 Python/frontend gates are green; repair the audited editor-route reachability gap before real-image C06 qualification or the separately queued Qwen-Image-2.1 and `pixel_exact` runtime work. PM owns integration and evidence review.
 - New agent assignments use GPT-6 Luna for easy/medium work and GPT-6 Sol for hard work, with reasoning effort chosen and justified per task. GPT-6 Astra requires a documented unsuccessful Sol attempt on the specific task. The PM still handles small low-risk updates directly; historical GPT-5.6 outputs and already-running agents without an explicit effort override are not relabelled. See the current implementation plan and synchronized agent rules.

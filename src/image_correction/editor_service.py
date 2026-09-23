@@ -32,7 +32,15 @@ from .config import (
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
 )
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
-from .editor_contracts import EditorCapabilities, EditorResult, EditRequest, ImageRole
+from .editor_contracts import (
+    MAX_REFERENCES,
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    ImageRole,
+    reference_input_manifest,
+)
 from .editor_process import EditorProcessAdapter, EditorProcessConfig
 from .flux2_artifacts import verify_flux2_artifact_bundle
 from .flux2_editor import (
@@ -47,6 +55,7 @@ from .local_editor import (
     LocalEditorError,
     SdxlBackendConfig,
 )
+from .references import EDITOR_INPUT_ROLES
 from .resource_envelope import (
     GIB_BYTES,
     ResourceEnvelope,
@@ -114,6 +123,11 @@ class EditorServiceConfig:
     request_deadline_seconds: float
     worker_count: int
     shutdown_timeout_seconds: float = 5.0
+    reference_evaluation_enabled: bool = False
+    reference_hard_limit: int = 0
+    reference_soft_limit: int = 0
+    reference_overflow_mode: str = "strict"
+    max_total_reference_pixels: int = 1
 
     def __post_init__(self) -> None:
         integers = (
@@ -140,6 +154,18 @@ class EditorServiceConfig:
             raise ValueError("editor request deadline is invalid")
         if not 0 < self.shutdown_timeout_seconds <= 120:
             raise ValueError("editor shutdown timeout is invalid")
+        if (
+            type(self.reference_evaluation_enabled) is not bool
+            or type(self.reference_hard_limit) is not int
+            or not 0 <= self.reference_hard_limit <= MAX_REFERENCES
+            or type(self.reference_soft_limit) is not int
+            or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
+            or self.reference_overflow_mode not in {"strict", "warning"}
+            or type(self.max_total_reference_pixels) is not int
+            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
+        ):
+            raise ValueError("editor reference evaluation settings are invalid")
 
 
 class EditorManagedService:
@@ -157,6 +183,16 @@ class EditorManagedService:
     ) -> None:
         self.config = config
         self.capabilities = capabilities
+        if capabilities.max_reference_images > config.reference_hard_limit:
+            raise ValueError("editor reference capability exceeds configured experiment limit")
+        if config.reference_evaluation_enabled and (
+            capabilities.backend_id != FLUX2_BACKEND_ID
+            or capabilities.provider_id != "weellm_diffusers_private_evaluation"
+            or not capabilities.capability_id.startswith("flux2-private-reference-experiment-")
+            or capabilities.max_reference_images != config.reference_hard_limit
+            or config.reference_hard_limit > 3
+        ):
+            raise ValueError("editor reference experiment requires exact private FLUX capability")
         self.resource_envelope = resource_envelope
         self._concurrency_qualification = _concurrency_qualification
         if _concurrency_qualification:
@@ -177,6 +213,7 @@ class EditorManagedService:
         self._available_slots = list(self._registries)
         self._lock = threading.RLock()
         self._admission = threading.BoundedSemaphore(config.max_concurrent_requests)
+        self._reference_admission = threading.BoundedSemaphore(config.worker_count)
         self._closed = False
         self._unhealthy = False
         self._batch_observer = batch_observer
@@ -217,7 +254,17 @@ class EditorManagedService:
                 raise ServiceBusyError("editor service is unavailable")
         if not self._admission.acquire(blocking=False):
             raise ServiceBusyError("editor concurrent request limit is exhausted")
+        reference_admitted = bool(request.references)
+        if reference_admitted and not self._reference_admission.acquire(blocking=False):
+            self._admission.release()
+            raise ServiceBusyError("editor reference experiment capacity is exhausted")
         deferred_release = False
+
+        def release_admission() -> None:
+            self._admission.release()
+            if reference_admitted:
+                self._reference_admission.release()
+
         try:
             timeout = self.config.request_deadline_seconds
             if timeout_seconds is not None:
@@ -229,18 +276,20 @@ class EditorManagedService:
                     raise ValueError("editor remaining timeout is invalid")
                 timeout = float(timeout_seconds)
             key = self._registries[0].compatibility_key(request)
+            if reference_admitted:
+                key = (key, object())
             return self._scheduler.submit(
                 EditorWorkItem(request, time.monotonic() + timeout),
                 key=key,
                 timeout_seconds=timeout,
-                on_late_completion=self._admission.release,
+                on_late_completion=release_admission,
             )
         except ServiceDeadlineError as error:
             deferred_release = error.work_continues
             raise
         finally:
             if not deferred_release:
-                self._admission.release()
+                release_admission()
 
     def snapshot(self) -> ConcurrencySnapshot:
         return self._scheduler.snapshot()
@@ -332,10 +381,36 @@ class EditorManagedService:
         if request.native_mask.image.descriptor.byte_count > self.config.max_image_bytes:
             raise LocalEditorError("request_too_large", "Editor mask exceeds its bound.")
         if (
-            len(request.source.data) + len(request.native_mask.image.data)
+            len(request.source.data)
+            + len(request.native_mask.image.data)
+            + sum(len(ref.image.data) for ref in request.references)
             > self.config.max_request_body_bytes
         ):
             raise LocalEditorError("request_too_large", "Editor request exceeds its body bound.")
+        if (
+            len(request.references) > self.config.reference_hard_limit
+            or (request.references and not self.config.reference_evaluation_enabled)
+            or (
+                len(request.references) > self.config.reference_soft_limit
+                and self.config.reference_overflow_mode == "strict"
+            )
+        ):
+            raise LocalEditorError("unsupported", "Editor references exceed evaluation policy.")
+        if any(reference.role not in EDITOR_INPUT_ROLES for reference in request.references):
+            raise LocalEditorError("unsupported", "Editor reference transfer is not approved.")
+        if any(
+            ref.image.descriptor.byte_count > self.config.max_image_bytes
+            for ref in request.references
+        ):
+            raise LocalEditorError("request_too_large", "Editor reference exceeds its byte bound.")
+        if (
+            sum(
+                ref.image.descriptor.size.width * ref.image.descriptor.size.height
+                for ref in request.references
+            )
+            > self.config.max_total_reference_pixels
+        ):
+            raise LocalEditorError("resource_limited", "Editor references exceed pixel budget.")
         if request.source.descriptor.size != request.native_mask.image.descriptor.size:
             raise LocalEditorError("invalid_image", "Editor source and mask geometry differs.")
 
@@ -348,7 +423,21 @@ class EditorManagedService:
         started = time.monotonic()
         outcome = "completed"
         try:
-            return registry.edit_batch(work_items)
+            results = registry.edit_batch(work_items)
+            for item, result in zip(work_items, results, strict=True):
+                if (
+                    item.request.references
+                    and result.status is EditorResultStatus.COMPLETED
+                    and (
+                        result.provenance is None
+                        or result.provenance.reference_inputs
+                        != reference_input_manifest(item.request)
+                    )
+                ):
+                    raise LocalEditorError(
+                        "invalid_output", "Editor reference provenance does not match inputs."
+                    )
+            return results
         except BaseException as error:
             code = getattr(error, "code", None)
             outcome = code if isinstance(code, str) and code else "failed"
@@ -411,6 +500,11 @@ def editor_service_config_from_settings(
         request_deadline_seconds=settings.request_deadline_seconds,
         worker_count=worker_count,
         shutdown_timeout_seconds=(settings.worker_shutdown_seconds + settings.worker_kill_seconds),
+        reference_evaluation_enabled=settings.reference_evaluation_enabled,
+        reference_hard_limit=settings.reference_hard_limit,
+        reference_soft_limit=settings.reference_soft_limit,
+        reference_overflow_mode=settings.reference_overflow_mode,
+        max_total_reference_pixels=settings.max_total_reference_pixels,
     )
     if capabilities is not None and capabilities.max_concurrent_requests == 1:
         return replace(
@@ -659,6 +753,11 @@ def _registry_factory_from_settings(
                     (qualification_only or private_evaluation_only)
                     and settings.backend == "flux2_klein_native_mask"
                 ),
+                reference_evaluation_enabled=settings.reference_evaluation_enabled,
+                reference_hard_limit=settings.reference_hard_limit,
+                reference_soft_limit=settings.reference_soft_limit,
+                reference_overflow_mode=settings.reference_overflow_mode,
+                max_total_reference_pixels=settings.max_total_reference_pixels,
             )
         else:
             backend_config = SdxlBackendConfig(
@@ -764,6 +863,9 @@ def create_editor_app(
         authorize(request)
         result: dict[str, Any] = {
             "schema_version": "0.1",
+            "request_schema_versions": (
+                ["0.1", "0.2"] if service.config.reference_evaluation_enabled else ["0.1"]
+            ),
             "service": "local-editor",
             "status": "closed" if service.closed else "configured",
             "model_resident": service.model_resident,
@@ -779,6 +881,11 @@ def create_editor_app(
                 production_eligible=False,
                 server_pid=os.getpid(),
                 recent_batches=[asdict(item) for item in service.recent_batch_observations()],
+                reference_max_concurrent_requests=(
+                    service.config.worker_count
+                    if service.config.reference_evaluation_enabled
+                    else 0
+                ),
             )
         return result
 
@@ -790,10 +897,15 @@ def create_editor_app(
             return _error(JSONResponse, 429, "overloaded")
         try:
             async with asyncio.timeout_at(deadline):
-                metadata, source, mask, content_types = await _read_editor_multipart(
+                metadata, source, mask, references, content_types = await _read_editor_multipart(
                     request, service.config
                 )
-                edit_request = _restore_request(metadata, source, mask)
+                edit_request = _restore_request(metadata, source, mask, references)
+                version_headers = request.headers.getlist("x-editor-contract-version")
+                if edit_request.schema_version == "0.2" and version_headers != ["0.2"]:
+                    raise ValueError("editor v0.2 request requires matching version header")
+                if version_headers and version_headers != [edit_request.schema_version]:
+                    raise ValueError("editor contract header and request differ")
                 _validate_wire_roles(
                     edit_request,
                     content_types,
@@ -840,7 +952,7 @@ def create_editor_app(
 
 async def _read_editor_multipart(
     request: Request, config: EditorServiceConfig
-) -> tuple[bytes, bytes, bytes, dict[str, str]]:
+) -> tuple[bytes, bytes, bytes, tuple[bytes, ...], dict[str, str]]:
     from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
 
     values = request.headers.getlist("content-type")
@@ -856,6 +968,9 @@ async def _read_editor_multipart(
     ):
         raise ValueError("editor multipart content type is invalid")
     payloads = {"metadata": bytearray(), "source": bytearray(), "mask": bytearray()}
+    payloads.update(
+        {f"reference-{index}": bytearray() for index in range(config.reference_hard_limit)}
+    )
     media: dict[str, str] = {}
     header_field: list[bytes] = []
     header_value: list[bytes] = []
@@ -892,6 +1007,8 @@ async def _read_editor_multipart(
         disposition, parameters = parse_options_header(headers[b"content-disposition"])
         name = parameters.get(b"name", b"").decode("ascii")
         filename = parameters.get(b"filename", b"")
+        if re.fullmatch(r"reference-[0-9]+", name) and name not in payloads:
+            raise LocalEditorError("unsupported", "Editor references exceed the hard limit.")
         if (
             disposition != b"form-data"
             or set(parameters) != {b"name", b"filename"}
@@ -939,12 +1056,30 @@ async def _read_editor_multipart(
         if total > config.max_request_body_bytes or parser.write(chunk) != len(chunk):
             raise ValueError("editor multipart request exceeds its bound")
     parser.finalize()
-    if not ended or parser.state != MultipartState.END or seen != set(payloads):
+    required = {"metadata", "source", "mask"}
+    reference_names = sorted(
+        (name for name in seen if name.startswith("reference-")),
+        key=lambda value: int(value.removeprefix("reference-")),
+    )
+    if (
+        not ended
+        or parser.state != MultipartState.END
+        or not required.issubset(seen)
+        or reference_names != [f"reference-{index}" for index in range(len(reference_names))]
+    ):
         raise ValueError("editor multipart request is incomplete")
-    return bytes(payloads["metadata"]), bytes(payloads["source"]), bytes(payloads["mask"]), media
+    return (
+        bytes(payloads["metadata"]),
+        bytes(payloads["source"]),
+        bytes(payloads["mask"]),
+        tuple(bytes(payloads[name]) for name in reference_names),
+        media,
+    )
 
 
-def _restore_request(metadata: bytes, source: bytes, mask: bytes) -> EditRequest:
+def _restore_request(
+    metadata: bytes, source: bytes, mask: bytes, references: tuple[bytes, ...] = ()
+) -> EditRequest:
     payload = json.loads(
         metadata, object_pairs_hook=_unique_object, parse_constant=_reject_constant
     )
@@ -955,6 +1090,15 @@ def _restore_request(metadata: bytes, source: bytes, mask: bytes) -> EditRequest
     if not isinstance(native, dict) or not isinstance(native.get("image"), dict):
         raise ValueError("editor native mask metadata is invalid")
     native["image"]["data"] = mask
+    reference_metadata = payload.get("references", [])
+    if not isinstance(reference_metadata, list) or len(reference_metadata) != len(references):
+        raise ValueError("editor reference metadata and parts differ")
+    if references and payload.get("schema_version") != "0.2":
+        raise ValueError("reference-bearing editor wire requests require schema 0.2")
+    for item, data in zip(reference_metadata, references, strict=True):
+        if not isinstance(item, dict) or not isinstance(item.get("image"), dict):
+            raise ValueError("editor reference metadata is invalid")
+        item["image"]["data"] = data
     return EditRequest.model_validate(payload)
 
 
@@ -962,13 +1106,19 @@ def _validate_wire_roles(
     request: EditRequest, media: dict[str, str], *, max_image_pixels: int
 ) -> None:
     assert request.native_mask is not None
-    if (
-        media
-        != {
-            "metadata": "application/json",
-            "source": request.source.descriptor.media_type.value,
-            "mask": request.native_mask.image.descriptor.media_type.value,
+    expected_media = {
+        "metadata": "application/json",
+        "source": request.source.descriptor.media_type.value,
+        "mask": request.native_mask.image.descriptor.media_type.value,
+    }
+    expected_media.update(
+        {
+            f"reference-{index}": reference.image.descriptor.media_type.value
+            for index, reference in enumerate(request.references)
         }
+    )
+    if (
+        media != expected_media
         or request.source.descriptor.role is not ImageRole.SOURCE
         or request.native_mask.image.descriptor.role is not ImageRole.NATIVE_MASK
         or request.native_mask.image.descriptor.media_type.value != "image/png"
@@ -976,7 +1126,11 @@ def _validate_wire_roles(
         raise ValueError("editor multipart roles are invalid")
     if hashlib.sha256(request.source.data).hexdigest() != request.source.descriptor.sha256:
         raise ValueError("editor source digest changed")
-    for image in (request.source, request.native_mask.image):
+    for image in (
+        request.source,
+        request.native_mask.image,
+        *(reference.image for reference in request.references),
+    ):
         validate_encoded_image_header(
             image.data,
             expected_sha256=image.descriptor.sha256,

@@ -1,5 +1,18 @@
 # Implementation Status
 
+## 2026-09-23 R1 cross-platform CI closure
+
+- State: `DONE` for the pre-reference CPU baseline only. Commit `cbed79a` [Actions run `35833645485`](https://github.com/duongve13112002/Enhance_Diffusion_model_pipeline/actions/runs/35833645485) passed Windows Python (2,286 passed/four skips/85.06% branch coverage), Ubuntu Python (2,283 passed/seven skips/85.07% branch coverage) and both curator frontend jobs. It does not qualify FLUX references, real images, Linux live GPU or C06 quality.
+- The earlier seven-process Gemini ledger exception did not recur in diagnostic CI and its cause remains unproven. Independent Sol made no speculative runtime accounting change; the test now records bounded class/message on recurrence. Fake Windows owned-runner branches execute under a module-local surrogate on Linux CPU while the real Linux live HTTP route still fails closed before model/GPU setup.
+
+## 2026-09-23 R1 FLUX ordered references
+
+- State: `REVIEWING` for the bounded CPU implementation in [R1-FLUX-MULTIREF-CPU](R1_FLUX_MULTIREFERENCE_IMPLEMENTATION_TASK.md). Positive-reference live qualification remains `not_run`.
+- Versioned `0.2` multipart transport, ordered source/mask/references, exact FLUX `image_reference` call, private experimental hard/soft/strict/warning policy, source-inclusive provisional ceiling and aggregate byte/pixel/frame gates are implemented. Normal FLUX/C06/SDXL capability remains zero; the private experiment is barred from durable correction routing.
+- Exact Diffusers 0.40.0 list semantics block positive-reference micro-batching: the backend rejects it, and the service admits one reference caller per worker with explicit capacity rejection. CPU scheduler tests cover one and two workers without a physical multi-GPU claim.
+- Focused Windows CPU tests: 336 passed in the agent handoff. PM's final full Windows run on the integrated diff passed **2,295 tests/16 expected skips/85.078467% branch coverage**; full Ruff/format, Flake8, strict mypy (108 source files), compileall, pip check and synchronized rules passed. Feature-diff Windows/Ubuntu CI and live GPU/model/cloud tests have not run. Existing hash-bound FLUX base/service/HTTP reports are stale after source/config changes; fresh reports and an actual reference-bearing trial are required before any positive quality/capability claim. PM owns Git delivery.
+- Direct private-service reference metadata is operator-trusted and self-attested. Empty property-copy scope remains valid; editor-suitable roles are a conservative admission check, not server-verified `USE_AS_EDITOR_INPUT` rights or expiry. A trusted frozen-bundle authorization proof remains an open production blocker; experimental mode cannot enter durable correction routing.
+
 At handoff: Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and the bounded Sprint 4 editor/correction release are delivered. Sprint 5 and Sprint 6 remain `TESTING`. R1 production-reachability source integration resumed on 2026-09-23 and remains in `TESTING`; its unchanged 85% branch-aware coverage and Windows/Ubuntu CI gates passed. Named local/external editor bindings now work in CPU contract tests, but the approved SDXL -> private FLUX -> Gemini evaluation chain is not yet reachable. No previous quality limitation has been promoted or hidden.
 
 | Milestone | Current status | Evidence required from implementation |

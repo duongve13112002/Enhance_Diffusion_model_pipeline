@@ -623,6 +623,10 @@ def _load_route_capabilities(
     if backend == "flux2_klein_native_mask":
         if not isinstance(route_resolved, ResolvedRuntimeSettings):
             raise CorrectionProductionError("private FLUX requires exact resolved route settings")
+        if selected.private_reference_evaluation_enabled:
+            raise CorrectionProductionError(
+                "private FLUX reference experiment is not qualified for correction routing"
+            )
         try:
             from .flux2_private_http import (
                 PrivateFluxHttpError,
@@ -740,6 +744,11 @@ def _editor_client(
             max_concurrent_requests=local.max_concurrent_requests,
             max_prompt_characters=local.max_prompt_characters,
             allow_loopback_http=loopback and not selected.allow_remote_endpoint,
+            reference_contract_version=(
+                "0.2" if selected.private_reference_evaluation_enabled else "0.1"
+            ),
+            reference_hard_limit=local.reference_hard_limit,
+            max_total_reference_pixels=local.max_total_reference_pixels,
         )
     )
 

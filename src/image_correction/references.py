@@ -88,6 +88,17 @@ class ReferenceRole(StrEnum):
     PLACEMENT_GUIDE = "placement_guide"
 
 
+EDITOR_INPUT_ROLES = frozenset(
+    {
+        ReferenceRole.BINDING_STANDARD,
+        ReferenceRole.IDENTITY_REFERENCE,
+        ReferenceRole.COMPONENT_EVIDENCE,
+        ReferenceRole.ILLUSTRATION,
+        ReferenceRole.PLACEMENT_GUIDE,
+    }
+)
+
+
 class AssertionStatus(StrEnum):
     OFFICIAL = "official"
     EXPERT_CURATED = "expert_curated"

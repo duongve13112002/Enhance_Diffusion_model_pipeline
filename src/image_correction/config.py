@@ -802,6 +802,11 @@ class LocalEditorSettings(FrozenConfigModel):
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_image_pixels: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_request_body_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
+    reference_evaluation_enabled: StrictBool = False
+    reference_hard_limit: StrictInt = Field(default=0, ge=0, le=64)
+    reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
+    reference_overflow_mode: Literal["strict", "warning"] = "strict"
+    max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
     max_queue_depth: StrictInt | None = Field(default=16, ge=2, le=1_024)
@@ -882,6 +887,19 @@ class LocalEditorSettings(FrozenConfigModel):
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("editor request budget cannot be smaller than one image")
+        if self.reference_soft_limit > self.reference_hard_limit:
+            raise ValueError("editor reference soft limit exceeds hard limit")
+        if self.reference_evaluation_enabled:
+            if (
+                self.backend != "flux2_klein_native_mask"
+                or self.deployment_mode != "managed_local"
+                or self.reference_hard_limit == 0
+            ):
+                raise ValueError("reference experiment requires managed FLUX")
+            if self.reference_hard_limit > 3:
+                raise ValueError("reference_hard_limit exceeds provisional FLUX ceiling")
+        elif self.reference_hard_limit or self.reference_soft_limit:
+            raise ValueError("reference limits require explicit private evaluation mode")
         if self.max_batch_size is not None and self.max_batch_size > self.max_concurrent_requests:
             raise ValueError("editor batch size cannot exceed concurrency")
         local_artifacts = (
@@ -1083,13 +1101,24 @@ class LocalEditorSettings(FrozenConfigModel):
             ):
                 raise ValueError("editor source-canvas bounds are contradictory")
             assert self.worker_max_frame_bytes is not None
-            from image_correction.editor_worker_protocol import minimum_result_frame_bytes
+            from image_correction.editor_worker_protocol import (
+                minimum_reference_request_frame_bytes,
+                minimum_result_frame_bytes,
+            )
 
             if self.worker_max_frame_bytes < minimum_result_frame_bytes(
                 max_output_bytes=self.max_output_bytes,
                 max_batch_size=self.max_batch_size,
             ):
                 raise ValueError("editor worker frame cannot contain a maximum result batch")
+            if self.reference_evaluation_enabled and (
+                self.worker_max_frame_bytes
+                < minimum_reference_request_frame_bytes(
+                    max_request_body_bytes=self.max_request_body_bytes,
+                    max_batch_size=self.max_batch_size,
+                )
+            ):
+                raise ValueError("editor worker frame cannot contain a reference input batch")
             if len(set(self.gpu_ids)) != len(self.gpu_ids):
                 raise ValueError("editor gpu_ids must be unique")
             if self.gpu_count != len(self.gpu_ids):
@@ -1267,6 +1296,7 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     production_eligible: StrictBool
     evaluation_only: StrictBool
     private_evaluation_enabled: StrictBool = False
+    private_reference_evaluation_enabled: StrictBool = False
     private_license_ambiguity_acknowledged: StrictBool = False
     private_http_evidence_path: str | None = None
     private_http_evidence_sha256: str | None = None
@@ -1316,8 +1346,12 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
                 or self.service_api_key_file is not None
             ):
                 raise ValueError("private FLUX route requires explicit local evaluation policy")
+            if self.private_reference_evaluation_enabled and not self.private_evaluation_enabled:
+                raise ValueError("reference experiment requires private FLUX evaluation")
             if self.http_qualification is None:
                 raise ValueError("private FLUX route requires HTTP qualification settings")
+        elif self.private_reference_evaluation_enabled:
+            raise ValueError("reference experiment is only valid on private FLUX")
         elif any(private_policy):
             raise ValueError("private FLUX policy cannot authorize another editor route")
         elif (

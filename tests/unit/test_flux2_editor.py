@@ -65,7 +65,7 @@ def test_installed_diffusers_source_exposes_exact_native_inpaint_api() -> None:
     parameters = {argument.arg for argument in (*call.args.posonlyargs, *call.args.args)}
     documentation = ast.get_docstring(call) or ""
 
-    assert {"image", "mask_image", "strength"} <= parameters
+    assert {"image", "mask_image", "image_reference", "strength"} <= parameters
     assert "White pixels in the mask" in documentation
     assert "black pixels are preserved" in documentation
 
