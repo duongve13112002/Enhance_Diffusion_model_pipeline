@@ -75,8 +75,8 @@ def _cold_start_reserve_worker(
 
     try:
         queue.put(asyncio.run(reserve()))
-    except BaseException:
-        queue.put("error")
+    except BaseException as error:
+        queue.put(f"error:{type(error).__name__}:{str(error)[:200]}")
 
 
 def _claim_then_crash_worker(project_root: str, ledger_path: str, logical_call_id: str) -> None:
@@ -294,8 +294,8 @@ def test_spawned_processes_cold_start_and_contend_without_exceeding_hard_ceiling
     outcomes = [queue.get(timeout=5) for _ in workers]
 
     assert outcomes.count("reserved") == GEMINI_IMAGE_EDIT_CALL_LIMIT
-    assert outcomes.count("exhausted") == 2
-    assert "error" not in outcomes
+    assert outcomes.count("exhausted") == 2, outcomes
+    assert not any(outcome.startswith("error:") for outcome in outcomes), outcomes
 
 
 @pytest.mark.asyncio
