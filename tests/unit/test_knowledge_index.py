@@ -1375,6 +1375,7 @@ async def test_external_close_timeout_waits_for_owned_transport_exit() -> None:
     release = asyncio.Event()
     transport_cancelled = asyncio.Event()
     transport_finished = asyncio.Event()
+    close_timeout_started = asyncio.Event()
 
     class ReleaseControlledTransport:
         closed = False
@@ -1401,7 +1402,15 @@ async def test_external_close_timeout_waits_for_owned_transport_exit() -> None:
         lambda: "dummy-test-secret",
         transport=transport,
     )
-    runtime = knowledge_production._ExternalEmbeddingRuntime(
+
+    class ObservedExternalRuntime(knowledge_production._ExternalEmbeddingRuntime):
+        async def _drain_close_task(self, close_task: asyncio.Task[None]) -> None:
+            assert close_task.cancelling()
+            assert not close_task.done()
+            close_timeout_started.set()
+            await super()._drain_close_task(close_task)
+
+    runtime = ObservedExternalRuntime(
         settings,
         settings.instruction,
         lambda: client,
@@ -1416,13 +1425,11 @@ async def test_external_close_timeout_waits_for_owned_transport_exit() -> None:
     assert client._detached_operations
 
     closing = asyncio.create_task(runtime.close())
-    for _ in range(20):
-        if client._close_task is not None:
-            break
-        await asyncio.sleep(0)
+    await asyncio.wait_for(close_timeout_started.wait(), timeout=1.0)
     assert client._close_task is not None
     assert not closing.done()
     assert not transport_finished.is_set()
+    assert client._detached_operations
 
     release.set()
     with pytest.raises(KnowledgeApiError) as close_error:
@@ -2676,7 +2683,10 @@ async def test_post_start_bundle_parent_symlink_swap_is_rejected_on_read(
         except OSError:
             await service.close()
             pytest.skip("directory symlinks are unavailable on this test host")
-        with pytest.raises(ValueError, match="link or junction"):
+        with pytest.raises(
+            ValueError,
+            match=r"link or junction|knowledge production directory path or identity changed",
+        ):
             await service.get_bundle(f"bundle-{'a' * 24}")
     finally:
         if paths.bundles.is_symlink():
@@ -2718,7 +2728,10 @@ async def test_post_start_snapshot_parent_symlink_swap_is_rejected_on_write(
         except OSError:
             await service.close()
             pytest.skip("directory symlinks are unavailable on this test host")
-        with pytest.raises(ValueError, match="link or junction"):
+        with pytest.raises(
+            ValueError,
+            match=r"link or junction|knowledge production directory path or identity changed",
+        ):
             await service.start_index_build(
                 actor_id="curator-1",
                 idempotency_key="post-start-link-swap",

@@ -325,7 +325,8 @@ async def test_qwen_provider_enforces_work_cutoff_when_client_ignores_timeout() 
 
     assert caught.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
     assert exited.is_set()
-    assert 0.015 <= loop.time() - started < 0.06
+    elapsed = loop.time() - started
+    assert 0.015 - 1e-6 <= elapsed < 0.06
 
 
 @pytest.mark.asyncio

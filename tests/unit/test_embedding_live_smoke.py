@@ -409,7 +409,10 @@ async def test_evidence_writer_rejects_staging_replacement_after_close(
 
     monkeypatch.setattr(smoke_module.os, "link", replace_before_link)
 
-    with pytest.raises(EmbeddingLiveSmokeError, match="path changed"):
+    with pytest.raises(
+        EmbeddingLiveSmokeError,
+        match=r"embedding evidence (?:path|content) changed",
+    ):
         smoke_module._write_new_evidence(
             path,
             evidence,

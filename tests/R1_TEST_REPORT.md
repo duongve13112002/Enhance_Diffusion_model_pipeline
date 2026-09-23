@@ -1,6 +1,6 @@
 # R1 Production-Reachability CPU and Frontend Verification
 
-Status: Windows local deterministic gates passed on 2026-09-23. GitHub Actions Windows/Ubuntu matrix, real-image quality, reviewed corpus and external live deployments remain separate and are not certified by this report.
+Status: Windows local deterministic gates passed on 2026-09-23. First GitHub Actions run `35802237758` failed test-portability and close-timeout assertions; remediation is in progress. Real-image quality, reviewed corpus and external live deployments remain separate and are not certified by this report.
 
 ## Windows local evidence
 
@@ -16,7 +16,9 @@ Status: Windows local deterministic gates passed on 2026-09-23. GitHub Actions W
 
 ## Open gates and distinctions
 
-- Ubuntu and Windows Actions results after this change are **not yet observed**. Linux/H200 and physical multi-GPU inference remain `not_run`.
+- First post-push Actions run `35802237758` passed Node 24 frontend jobs on Windows and Ubuntu. Python Windows failed two symlink error-message assertions and one floating-point edge in a Qwen cutoff assertion; Python Ubuntu failed the same two symlink assertions, an embedding staging error-message assertion and an external close-timeout test race. Both CPU suites reached at least 85.0% coverage; these are still functional test failures, not a green CI. The assertions are being corrected only where independent fail-closed semantics or event order are proven. Linux/H200 and physical multi-GPU inference remain `not_run`.
+- The close-timeout race was independently diagnosed: the old test released a blocked transport at close-task creation, before its configured 10 ms deadline. A new event at the owned timeout-drain boundary keeps the transport blocked until the deadline has actually fired and still asserts physical draining before close returns. It passed 21 focused Windows runs; Linux verification awaits the next Actions run. The symlink and staging tests now accept only two precise fail-closed detector outcomes, and the Qwen cutoff test uses a 1-microsecond floating-point tolerance without relaxing its upper deadline.
+- After these test-only CI repairs, the full Windows Python suite was rerun from scratch: **2,181 passed, 13 expected skips**, exact branch-aware coverage **85.057862%** and separate coverage report exit zero. Ruff/format (229 files), Flake8, strict source mypy (105 files), compileall and pip check all pass. This is local evidence; the second Windows/Ubuntu Actions run has not yet completed.
 - R1's SDXL -> FLUX -> evaluation-only Gemini route still needs an explicit three-route profile and live qualification. The earlier C06 SDXL/Gemini raw candidates did not satisfy semantic/canvas requirements, and no new Gemini logical call was spent here.
 - Sprint 5 remains `TESTING` until a raw production-eligible local edit passes all mandatory and preservation checks plus human naturalness review. `pixel_exact` remains unsupported until the separate planned implementation and real-image evidence.
 - Sprint 6 remains `TESTING`: no 400-record corpus has been activated, curator review/benchmark are outstanding, and external live embedding qualification is not represented by managed CPU contract tests.
