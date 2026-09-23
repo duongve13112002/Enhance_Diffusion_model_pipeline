@@ -181,12 +181,13 @@ def test_configuration_is_explicit_strict_and_rejects_unsafe_policy() -> None:
     with pytest.raises(ValidationError):
         EmbeddingProbeEvidence.model_validate(
             {
-                "probe_revision": "openai_embeddings_probe_v1",
+                "probe_revision": "openai_embeddings_probe_v2",
                 "protocol": "openai_embeddings",
                 "protocol_revision": "openai-3.13.0",
                 "endpoint_route": "/embeddings",
                 "base_url": "https://embeddings.internal.example:8443/v1",
                 "model": "reviewed-embedding-model",
+                "backend_revision": "backend-2026-09",
                 "dimensions": 3,
                 "encoding_format": "float",
                 "observed_batch_size": 1,
@@ -195,20 +196,23 @@ def test_configuration_is_explicit_strict_and_rejects_unsafe_policy() -> None:
         )
 
     valid_probe = {
-        "probe_revision": "openai_embeddings_probe_v1",
+        "probe_revision": "openai_embeddings_probe_v2",
         "protocol": "openai_embeddings",
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/embeddings",
         "base_url": "https://embeddings.internal.example:8443/v1",
         "model": "reviewed-embedding-model",
+        "backend_revision": "backend-2026-09",
         "dimensions": 3,
         "encoding_format": "float",
         "observed_batch_size": 1,
         "response_sha256": "a" * 64,
     }
     for update in (
+        {"probe_revision": "openai_embeddings_probe_v1"},
         {"base_url": "not-a-url"},
         {"model": ""},
+        {"backend_revision": ""},
         {"dimensions": -1},
         {"observed_batch_size": 0},
     ):
@@ -229,13 +233,14 @@ async def test_valid_batch_is_ordered_and_probe_binds_observed_identity() -> Non
     instance = client(transport)
 
     result = await instance.embed(("first", "second"))
-    evidence = await instance.probe(("first", "second"))
+    evidence = await instance.probe(("first", "second"), backend_revision="backend-2026-09")
 
     assert result.model == "reviewed-embedding-model"
     assert result.dimensions == 3
     assert result.vectors == ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0))
     assert evidence.base_url == "https://embeddings.internal.example:8443/v1"
     assert evidence.model == result.model and evidence.dimensions == result.dimensions
+    assert evidence.backend_revision == "backend-2026-09"
     assert evidence.observed_batch_size == 2
     assert evidence.response_sha256 == result.response_sha256
     assert transport.calls[0] == {
@@ -479,9 +484,11 @@ async def test_cancelled_close_continues_one_shared_transport_shutdown() -> None
     closing = asyncio.create_task(instance.close())
     await started.wait()
     closing.cancel()
+    await asyncio.sleep(0.01)
+    assert not closing.done()
     with pytest.raises(asyncio.CancelledError):
+        release.set()
         await closing
-    release.set()
     await instance.close()
     assert transport.closed == 1
 
@@ -726,6 +733,45 @@ async def test_async_deadline_returns_while_cancel_suppressing_transport_remains
 
 
 @pytest.mark.asyncio
+async def test_repeated_close_cancellation_never_abandons_owned_transport() -> None:
+    release = asyncio.Event()
+    transport_finished = asyncio.Event()
+
+    class ReleaseControlledTransport(FakeTransport):
+        async def create_embeddings(self, **kwargs: Any) -> object:
+            self.calls.append(kwargs)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                await release.wait()
+            transport_finished.set()
+            return response()
+
+    transport = ReleaseControlledTransport()
+    instance = client(transport, settings=config(request_timeout_seconds=0.02))
+    with pytest.raises(OpenAIEmbeddingError) as request_error:
+        await instance.embed(("first", "second"))
+    assert request_error.value.code == "embedding_timeout"
+
+    closing = asyncio.create_task(instance.close())
+    await asyncio.sleep(0.01)
+    closing.cancel()
+    await asyncio.sleep(0)
+    closing.cancel()
+    await asyncio.sleep(0.01)
+    assert not closing.done()
+    assert not transport_finished.is_set()
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    assert transport_finished.is_set()
+    assert not instance._detached_operations
+    assert instance._close_task is not None and instance._close_task.done()
+    assert transport.closed == 1
+
+
+@pytest.mark.asyncio
 async def test_cancelled_async_preflight_remains_owned_until_ephemeral_worker_exits() -> None:
     started = threading.Event()
     release = threading.Event()
@@ -818,7 +864,9 @@ def test_synchronous_client_threads_overlap_and_enforce_bound() -> None:
     )
     assert transport.peak_active == 2
     with instance:
-        assert instance.probe(("first", "second")).dimensions == 3
+        assert (
+            instance.probe(("first", "second"), backend_revision="backend-2026-09").dimensions == 3
+        )
     assert transport.closed == 1
     with pytest.raises(OpenAIEmbeddingError) as caught:
         instance.embed(("first", "second"))

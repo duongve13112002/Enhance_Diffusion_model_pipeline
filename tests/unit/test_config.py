@@ -25,11 +25,22 @@ from image_correction.config import (
 )
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
+from tests.config_factories import managed_segmentation_settings
 
 
 def _profile_payload(path: str) -> dict[str, object]:
     root = Path(__file__).resolve().parents[2]
     return load_runtime_settings(path, root).settings.model_dump(mode="python")
+
+
+def test_managed_segmentation_requires_explicit_service_runner_settings() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    segmentation = payload["segmentation"]
+    assert isinstance(segmentation, dict)
+    segmentation.pop("service")
+
+    with pytest.raises(ValueError, match="requires service runner settings"):
+        RuntimeSettings.model_validate(payload)
 
 
 def test_editor_backend_selector_keeps_sdxl_explicit_and_flux_artifacts_disjoint() -> None:
@@ -72,7 +83,10 @@ def test_editor_backend_selector_keeps_sdxl_explicit_and_flux_artifacts_disjoint
 
 
 def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> None:
-    payload = RuntimeSettings(profile="qwen-topology").model_dump(mode="python")
+    payload = RuntimeSettings(
+        profile="qwen-topology",
+        segmentation=managed_segmentation_settings(),
+    ).model_dump(mode="python")
     vision = payload["vision"]
     vision.update(
         {
@@ -107,6 +121,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "profile": "tensor-main-gpu",
+                "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vision": {
                     "server_strategy": "sharded",
                     "server_gpu_devices": ("CUDA0", "CUDA1"),
@@ -122,6 +137,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
             RuntimeSettings.model_validate(
                 {
                     "profile": "invalid-device-selector",
+                    "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                     "vision": {"server_gpu_devices": devices, "server_device": devices[0]},
                 }
             )
@@ -129,6 +145,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "profile": "device-mismatch",
+                "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vision": {"server_gpu_devices": ("CUDA0", "CUDA1")},
             }
         )
@@ -136,6 +153,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
         RuntimeSettings.model_validate(
             {
                 "profile": "port-collision",
+                "segmentation": managed_segmentation_settings().model_dump(mode="python"),
                 "vision": {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
                 "execution": {
                     "gpu_ids": tuple(range(11)),
@@ -154,7 +172,8 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.settings.execution.resource_residency == "unload_when_idle"
     assert resolved.credential_paths["huggingface"].name == "huggingface.token"
     assert resolved.credential_paths["gemini"].name == "gemini.api-key"
-    assert resolved.component_paths["knowledge"].is_relative_to(project_root)
+    assert "knowledge" not in resolved.component_paths
+    assert resolved.component_paths["knowledge_database"].is_relative_to(project_root)
     assert resolved.settings.vision.artifact_revision == (
         "f6d5376be1edb4d416d56da11e5397a961aca8ae"
     )
@@ -237,8 +256,12 @@ def test_flux_package_identity_cannot_be_relabelled_by_configuration(
 
 
 def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
-    assert RuntimeSettings(profile="no-editor-selected").editor.local is None
-    assert RuntimeSettings(profile="no-editor-selected").requirement_planner is None
+    defaults = RuntimeSettings(
+        profile="no-editor-selected",
+        segmentation=managed_segmentation_settings(),
+    )
+    assert defaults.editor.local is None
+    assert defaults.requirement_planner is None
     payload = _profile_payload("configs/flux2-klein-native-mask.example.yaml")
     defaults = RuntimeSettings.model_validate(payload)
     assert defaults.editor.local is not None
@@ -396,7 +419,11 @@ def test_sdxl_manifest_pin_describes_only_the_fp16_diffusers_snapshot(
 
 
 def test_config_rejects_path_outside_project(project_root: Path) -> None:
-    settings = RuntimeSettings(profile="bad", paths=PathSettings(model_root="C:/outside"))
+    settings = RuntimeSettings(
+        profile="bad",
+        paths=PathSettings(model_root="C:/outside"),
+        segmentation=managed_segmentation_settings(),
+    )
 
     with pytest.raises(ValueError):
         resolve_runtime_settings(settings, project_root)
@@ -406,7 +433,10 @@ def test_config_rejects_component_model_path_outside_project(project_root: Path)
     settings = RuntimeSettings.model_validate(
         {
             "profile": "bad-component",
-            "segmentation": {"model_snapshot_path": "C:/outside/sam3"},
+            "segmentation": {
+                **managed_segmentation_settings().model_dump(mode="python"),
+                "model_snapshot_path": "C:/outside/sam3",
+            },
         }
     )
     with pytest.raises(ValueError):
@@ -523,6 +553,7 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
         {
             "profile": "sam3-frame-boundary",
             "segmentation": {
+                **managed_segmentation_settings().model_dump(mode="python"),
                 "worker_max_frame_bytes": required,
                 "worker_max_response_bytes": required,
             },
@@ -733,6 +764,12 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
         RuntimeSettings.model_validate(payload)
 
     payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_ledger_busy_timeout_ms"] = 777
+    configured = RuntimeSettings.model_validate(payload)
+    assert configured.requirement_planner is not None
+    assert configured.requirement_planner.gemini_ledger_busy_timeout_ms == 777
+
+    payload = _profile_payload("configs/dev.yaml")
     del payload["requirement_planner"]["gemini_fallback"]["model"]
     with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
         RuntimeSettings.model_validate(payload)
@@ -772,7 +809,6 @@ def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_bo
             "device": None,
             "dtype": None,
             "attention_backend": None,
-            "image_resolution": None,
             "gpu_ids": None,
             "gpu_count": None,
             "max_gpu_workers": None,
@@ -846,6 +882,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
     settings = RuntimeSettings.model_validate(
         {
             "profile": "cpu-qwen",
+            "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": {
                 "placement": "cpu",
                 "server_gpu_layers": 0,
@@ -860,3 +897,125 @@ def test_cpu_vision_placement_is_authoritative() -> None:
 
     with pytest.raises(ValueError, match="cannot allocate GPU"):
         RuntimeSettings.model_validate({"profile": "bad-cpu-qwen", "vision": {"placement": "cpu"}})
+
+
+def test_correction_profile_consumes_non_default_service_and_store_overrides(
+    project_tmp: Path,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    correction = payload["correction"]
+    execution = payload["execution"]
+    assert isinstance(correction, dict)
+    assert isinstance(execution, dict)
+    service = correction["service"]
+    store = correction["store"]
+    review = correction["review"]
+    assert isinstance(service, dict)
+    assert isinstance(store, dict)
+    assert isinstance(review, dict)
+    service["port"] = 8071
+    service["request_timeout_seconds"] = 45.0
+    service["max_concurrent_jobs"] = 3
+    store["database_path"] = "./runs/test-correction/jobs.sqlite3"
+    store["artifact_root"] = "./runs/test-correction/artifacts"
+    review["mode"] = "always_review"
+    execution["max_concurrent_requests"] = 3
+
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+
+    assert resolved.settings.correction is not None
+    assert resolved.settings.correction.service.port == 8071
+    assert resolved.settings.correction.service.request_timeout_seconds == 45.0
+    assert resolved.settings.correction.review.mode == "always_review"
+    assert resolved.component_paths["correction_database"].is_relative_to(project_tmp)
+    assert resolved.component_paths["correction_artifact_root"].is_relative_to(project_tmp)
+
+
+@pytest.mark.parametrize(
+    ("boundary", "origin", "error"),
+    [
+        ("knowledge", "*", "origin is invalid"),
+        ("knowledge", "http://127.0.0.1:5173/", "origin is invalid"),
+        ("knowledge", "HTTP://127.0.0.1:5173", "origin must be normalized"),
+        ("correction", "null", "origin is invalid"),
+        ("correction", "http://EXAMPLE.test", "origin must be normalized"),
+        ("correction", "https://user@example.test", "origin is invalid"),
+    ],
+)
+def test_api_profiles_reject_unsafe_or_noncanonical_origins(
+    boundary: str,
+    origin: str,
+    error: str,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    if boundary == "knowledge":
+        payload["knowledge"]["api"]["allowed_origins"] = [origin]
+    else:
+        payload["correction"]["service"]["allowed_origins"] = [origin]
+    with pytest.raises(ValueError, match=error):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("boundary", ["knowledge", "correction"])
+def test_development_identity_rejects_non_loopback_origin(boundary: str) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    if boundary == "knowledge":
+        payload["knowledge"]["api"]["allowed_origins"] = ["https://curator.example.test"]
+    else:
+        payload["correction"]["service"]["allowed_origins"] = ["https://correction.example.test"]
+    with pytest.raises(ValueError, match="origins must be loopback"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_correction_request_timeout_is_explicit_and_bounded() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["correction"]["service"]["request_timeout_seconds"]
+    with pytest.raises(ValueError, match="request_timeout_seconds"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["service"]["request_timeout_seconds"] = 1200.0
+    with pytest.raises(ValueError, match="smaller than the job deadline"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_correction_profile_rejects_unknown_route_and_undercut_admission() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    correction = payload["correction"]
+    assert isinstance(correction, dict)
+    candidate = correction["candidate_policy"]
+    assert isinstance(candidate, dict)
+    candidate["ordered_service_ids"] = ("missing",)
+    with pytest.raises(ValueError, match="unknown editor service"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    correction = payload["correction"]
+    assert isinstance(correction, dict)
+    service = correction["service"]
+    assert isinstance(service, dict)
+    service["max_concurrent_jobs"] = 3
+    with pytest.raises(ValueError, match="execution concurrency"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_managed_service_runner_rejects_identity_evidence_and_bind_mismatch() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    segmentation = payload["segmentation"]
+    assert isinstance(segmentation, dict)
+    service = segmentation["service"]
+    assert isinstance(service, dict)
+    service["port"] = 8091
+    with pytest.raises(ValueError, match="service bind"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    editor = payload["editor"]
+    assert isinstance(editor, dict)
+    local = editor["local"]
+    assert isinstance(local, dict)
+    service = local["service"]
+    assert isinstance(service, dict)
+    service["capability_evidence_sha256"] = None
+    with pytest.raises(ValueError, match="path and hash"):
+        RuntimeSettings.model_validate(payload)

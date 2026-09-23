@@ -11,6 +11,7 @@ from image_correction.reference_bundles import (
     FrozenReferenceBundle,
     FrozenReferenceEntry,
 )
+from image_correction.references import ReferenceBinding
 
 
 class ReferencePipelineError(ValueError):
@@ -28,6 +29,8 @@ class BoundReferenceContext:
     editor_references: tuple[FrozenReferenceEntry, ...]
     verifier_references: tuple[FrozenReferenceEntry, ...]
     automatic_retrieval_used: bool
+    destination_bindings: tuple[ReferenceBinding, ...] = ()
+    expires_at: datetime | None = None
 
 
 def bind_schema_05_request(request: CorrectionRequest) -> BoundReferenceContext:
@@ -43,6 +46,7 @@ def bind_schema_05_request(request: CorrectionRequest) -> BoundReferenceContext:
         editor_references=(),
         verifier_references=(),
         automatic_retrieval_used=False,
+        expires_at=None,
     )
 
 
@@ -77,6 +81,7 @@ def bind_schema_06_request(
             editor_references=(),
             verifier_references=(),
             automatic_retrieval_used=False,
+            expires_at=None,
         )
     if bundle is None:
         raise ReferencePipelineError("the identified reference bundle is unavailable")
@@ -98,6 +103,7 @@ def bind_schema_06_request(
     if not set(request.explicit_reference_ids).issubset(selected_asset_ids):
         raise ReferencePipelineError("explicit references did not pass frozen bundle gates")
     editor = bundle.cloud_editor_projection if cloud_editor else bundle.editor_projection
+    destination_binding_ids = {item.binding_id for item in editor}
     return BoundReferenceContext(
         correction_request=_to_schema_05(request),
         bundle_id=bundle.bundle_id,
@@ -108,6 +114,10 @@ def bind_schema_06_request(
             bundle.cloud_verifier_projection if cloud_editor else bundle.verifier_projection
         ),
         automatic_retrieval_used=True,
+        destination_bindings=tuple(
+            item for item in bundle.evaluated_bindings if item.binding_id in destination_binding_ids
+        ),
+        expires_at=bundle.expires_at,
     )
 
 

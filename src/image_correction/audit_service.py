@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Lock
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -168,6 +169,8 @@ class QwenAuditService:
         self._client_context = client_context
         self._service_context = service_context or (lambda: nullcontext())
         self._artifacts = artifact_registry or ArtifactRegistry()
+        self._active_lock = Lock()
+        self._active_clients: dict[str, QwenClient] = {}
 
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         """Execute one bounded audit and stop its owned service on every path."""
@@ -198,15 +201,27 @@ class QwenAuditService:
         )
         try:
             with self._service_context(), self._client_context() as client:
-                result = client.request_validated(
-                    prompt=prompt,
-                    images=invocation.images,
-                    owner_run_id=invocation.request.request_id,
-                    validator=lambda payload: AuditPlan.validate_payload(payload, context=context),
-                    repair_renderer=self._renderer,
-                    expected_schema=AuditPlan.model_json_schema(),
-                    extra_call_budget=invocation.request.policy.max_extra_vlm_calls,
-                )
+                request_id = invocation.request.request_id
+                with self._active_lock:
+                    if request_id in self._active_clients:
+                        raise AuditExecutionError("duplicate-active-audit")
+                    self._active_clients[request_id] = client
+                try:
+                    result = client.request_validated(
+                        prompt=prompt,
+                        images=invocation.images,
+                        owner_run_id=request_id,
+                        validator=lambda payload: AuditPlan.validate_payload(
+                            payload,
+                            context=context,
+                        ),
+                        repair_renderer=self._renderer,
+                        expected_schema=AuditPlan.model_json_schema(),
+                        extra_call_budget=invocation.request.policy.max_extra_vlm_calls,
+                    )
+                finally:
+                    with self._active_lock:
+                        self._active_clients.pop(request_id, None)
         except QwenClientError as error:
             artifacts = self._persist_raw_responses_redacted(
                 invocation.request,
@@ -229,6 +244,14 @@ class QwenAuditService:
             repaired=result.repaired,
             reconciliation=reconciliation,
         )
+
+    def cancel(self, request_id: str) -> None:
+        """Interrupt only the HTTP client owned by one active audit request."""
+
+        with self._active_lock:
+            client = self._active_clients.get(request_id)
+        if client is not None:
+            client.close()
 
     def _persist_raw_responses_redacted(
         self,

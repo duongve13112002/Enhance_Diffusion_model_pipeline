@@ -24,6 +24,7 @@ from image_correction.qwen_embedding_artifacts import (
     QWEN3_EMBEDDING_MANIFEST_PATH,
     QWEN3_EMBEDDING_MANIFEST_SHA256,
     QwenEmbeddingArtifactError,
+    bootstrap_qwen3_embedding_snapshot,
     verify_qwen3_embedding_snapshot,
 )
 
@@ -55,6 +56,7 @@ def _settings(root: Path) -> ManagedEmbeddingSettings:
             "batch_window_seconds": 0.0,
             "idle_timeout_seconds": 0.0,
             "max_ram_bytes": 4_000_000_000,
+            "idle_ram_tolerance_bytes": 64_000_000,
             "max_vram_bytes_per_worker": 0,
             "resource_probe_timeout_seconds": 1.0,
             "cache_path": root / ".cache/embedding-test",
@@ -155,6 +157,37 @@ def test_verifier_accepts_only_complete_exact_snapshot(
     (settings.snapshot_path / "model.safetensors").write_bytes(b"changed")
     with pytest.raises(QwenEmbeddingArtifactError):
         verify_qwen3_embedding_snapshot(settings)
+
+
+def test_bootstrap_requires_explicit_policy_then_acquires_exact_fixture(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    manifest, payloads = _fixture_manifest()
+    monkeypatch.setattr(artifacts, "load_artifact_manifest", lambda *_args: manifest)
+    monkeypatch.setattr(artifacts, "QWEN3_EMBEDDING_MANIFEST_SHA256", manifest.sha256)
+    monkeypatch.setattr(
+        artifacts,
+        "QWEN3_EMBEDDING_SNAPSHOT_BYTES",
+        sum(len(value) for value in payloads.values()),
+    )
+    settings = _settings(project_tmp)
+
+    with pytest.raises(QwenEmbeddingArtifactError):
+        bootstrap_qwen3_embedding_snapshot(
+            settings,
+            policy=DownloadPolicy(enabled=False),
+            downloader=_Downloader(payloads),
+        )
+
+    verified = bootstrap_qwen3_embedding_snapshot(
+        settings,
+        policy=DownloadPolicy(enabled=True),
+        downloader=_Downloader(payloads),
+    )
+    assert verified.downloaded is True
+    assert verified.directory == settings.snapshot_path.resolve()
+    assert verify_qwen3_embedding_snapshot(settings) == verified.directory
 
 
 @pytest.mark.parametrize("mutation", ["missing", "extra", "symlink"])

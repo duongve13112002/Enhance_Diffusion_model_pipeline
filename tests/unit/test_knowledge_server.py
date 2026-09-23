@@ -47,9 +47,9 @@ def test_composition_serves_same_origin_config_without_loading_models(
     assert body["features"] == {
         "assetRegions": False,
         "conflicts": False,
-        "index": False,
-        "retrieval": False,
-        "bundles": False,
+        "index": True,
+        "retrieval": True,
+        "bundles": True,
         "auditHistory": True,
     }
     assert composition.store.database_path.is_relative_to(project_tmp)
@@ -87,7 +87,35 @@ def test_trusted_gateway_profile_requires_injected_authorizer(
         compose_curator_service(resolved)
 
 
-def test_unavailable_features_cannot_be_advertised(
+def test_trusted_gateway_profile_reaches_runner_with_injected_authorizer(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    api = knowledge["api"]
+    assert isinstance(api, dict)
+    api["trusted_gateway_required"] = True
+    api["development_actor_id"] = None
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+    calls: list[dict[str, Any]] = []
+
+    def runner(_app: object, **kwargs: Any) -> None:
+        calls.append(kwargs)
+
+    serve_curator_service(
+        resolved,
+        authorizer=DevelopmentLoopbackAuthorizer("injected-curator"),
+        run_server=runner,
+    )
+
+    assert len(calls) == 1
+
+
+def test_enabled_production_features_compose_the_concrete_service(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
@@ -103,8 +131,20 @@ def test_unavailable_features_cannot_be_advertised(
     api["enable_index"] = True
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
 
-    with pytest.raises(ValueError, match="production service availability"):
-        compose_curator_service(resolved)
+    composition = compose_curator_service(resolved)
+
+    with TestClient(composition.app) as client:
+        response = client.get("/runtime-config.json")
+
+    assert response.status_code == 200
+    assert response.json()["features"] == {
+        "assetRegions": False,
+        "conflicts": False,
+        "index": True,
+        "retrieval": True,
+        "bundles": True,
+        "auditHistory": True,
+    }
 
 
 @pytest.mark.parametrize("flag", ["enable_asset_regions", "enable_conflicts"])
@@ -144,7 +184,7 @@ def test_server_runner_receives_every_operational_value(
             "port": 8092,
             "workers": 1,
             "backlog": 256,
-            "limit_concurrency": 16,
+            "limit_concurrency": 17,
             "timeout_keep_alive": 5,
             "timeout_graceful_shutdown": 20,
             "access_log": True,

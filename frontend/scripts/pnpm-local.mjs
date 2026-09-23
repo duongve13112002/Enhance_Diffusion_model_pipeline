@@ -12,6 +12,8 @@ const environment = {
   TMP: resolve(root, ".tmp"),
   XDG_CACHE_HOME: resolve(root, ".cache"),
   npm_config_cache: resolve(root, ".npm-cache"),
+  pnpm_config_store_dir: resolve(root, ".pnpm-store"),
+  pnpm_config_virtual_store_dir: resolve(root, "node_modules", ".pnpm"),
   PLAYWRIGHT_BROWSERS_PATH: resolve(root, ".cache", "playwright-browsers"),
 };
 const version = spawnSync("pnpm", ["--version"], { cwd: root, encoding: "utf8", env: environment, shell: process.platform === "win32" });
@@ -26,14 +28,7 @@ if (!command) {
 }
 const result = spawnSync(
   "pnpm",
-  [
-    command,
-    "--store-dir",
-    resolve(root, ".pnpm-store"),
-    "--virtual-store-dir",
-    resolve(root, "node_modules", ".pnpm"),
-    ...commandArguments,
-  ],
+  [command, ...commandArguments],
   { cwd: root, env: environment, stdio: "inherit", shell: process.platform === "win32" },
 );
 process.exit(result.status ?? 1);

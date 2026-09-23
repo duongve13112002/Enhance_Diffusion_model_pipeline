@@ -38,7 +38,7 @@
 
 ### Result
 
-The implemented component and service surface passes local CPU/static/browser verification. Sprint 6 remains `TESTING`, not `DONE`: the curator-reviewed 300–800-record pilot, labelled retrieval benchmark, real managed/external embedding evidence and real cross-stack browser/API test remain open. Sprint 5 also remains `TESTING` because neither C06 raw candidate passed every deterministic and human criterion.
+The implemented component and service surface passes local CPU/static/browser verification. Sprint 6 remains `TESTING`, not `DONE`: the later user-approved curator-reviewed 400-record multi-domain pilot, labelled retrieval benchmark, real managed/external embedding evidence and real cross-stack browser/API test remain open. Sprint 5 also remains `TESTING` because neither C06 raw candidate passed every deterministic and human criterion.
 
 ### Decision reasons and risks
 

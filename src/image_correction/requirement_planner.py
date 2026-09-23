@@ -204,12 +204,16 @@ class PlannerProviderError(RuntimeError):
         outcome: PlannerAttemptOutcome,
         *,
         response_sha256: str | None = None,
+        retry_safe: bool = False,
     ) -> None:
         if outcome is PlannerAttemptOutcome.SUCCEEDED:
             raise ValueError("provider failures cannot use a succeeded outcome")
         super().__init__("Requirement planner provider failed.")
         self.outcome = outcome
         self.response_sha256 = response_sha256
+        if type(retry_safe) is not bool:
+            raise TypeError("provider retry safety must be boolean")
+        self.retry_safe = retry_safe
 
 
 class PlannerProvider(Protocol):

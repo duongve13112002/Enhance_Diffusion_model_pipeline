@@ -2,11 +2,11 @@
 
 ## Current capability boundary
 
-Sprint 6 implements the production-oriented contracts and component boundaries for immutable reference knowledge, review, hybrid retrieval and frozen reference bundles. The checked-in development service currently enables the curator/store/audit surface only. Index, retrieval and bundle routes remain disabled in the public runtime profile until a durable production adapter is composed with a reviewed active corpus and a qualified embedding index. Asset-region mutation and conflict-registry mutation also remain disabled because `knowledge-v1` does not yet define durable records for those operations.
+Sprint 6 implements the production-oriented contracts and component boundaries for immutable reference knowledge, review, hybrid retrieval and frozen reference bundles. The current R1 development profile enables index, retrieval and bundle routes through a concrete knowledge service in addition to the curator/store/audit surface. Route availability is not data or model quality certification: without curator-approved active records and an activated qualified index, the operations fail closed. Asset-region mutation and conflict-registry mutation remain disabled because `knowledge-v1` does not yet define durable records for those operations.
 
-This is a truthful staged deployment, not a mock production service. The React curator contains all planned screens, but unavailable workflows are hidden by the same-origin runtime feature document. Test fixtures may enable every screen; production code never converts those fixtures into capabilities.
+This is a truthful staged deployment, not a mock production service. The React curator follows the same-origin runtime feature document: the R1 development profile exposes the wired index/retrieval/bundle workflows, while disabled asset-region/conflict workflows stay hidden. Test fixtures may exercise every screen; they never supply production knowledge or capability evidence.
 
-The pilot corpus target remains 300–800 non-dummy records across Vietnamese uniforms and Hanoi landmarks. No source record becomes `active` without curator approval. The repository does not fabricate records or rights decisions to satisfy the count target, so corpus production and the Vietnamese retrieval benchmark remain release gates.
+The user superseded the earlier two-domain pilot with exactly 400 non-dummy, source-bound records spanning Vietnamese police/army/navy uniform variants, landmarks in Hanoi and other places, and diverse food types. Record counts must be reported by category and lifecycle state; no per-category quota has been approved. No source record becomes `active` without curator approval. The repository does not fabricate records or rights decisions to satisfy the count target, so corpus production and the bilingual, multi-format retrieval benchmark remain release gates.
 
 ## Implemented components
 
@@ -23,9 +23,9 @@ The pilot corpus target remains 300–800 non-dummy records across Vietnamese un
 | Curator SPA | `frontend/` | React/TypeScript/Vite screens, strict same-origin public config, typed mapping, keyboard navigation, unit tests and Playwright flows. |
 | Application schema | `contracts.py`, `reference_pipeline.py` | Schema 0.5 semantics remain unchanged; additive schema 0.6 binds prompt evidence and an optional exact frozen-bundle identity. A 0.5 request never enables retrieval implicitly. |
 
-## Running the store-backed curator service
+## Running the development knowledge service
 
-Use the project Python 3.12 virtual environment. Configuration loading validates paths but never reads credential contents and this store-only command does not load embedding/editor models.
+Use the project Python 3.12 virtual environment. Configuration loading validates paths but never reads credential contents. Service startup does not load embedding/editor models; an admitted index or retrieval operation may lazily load the configured embedding provider and must release owned resources when its queue drains.
 
 ```powershell
 .venv\Scripts\python.exe -m image_correction knowledge-serve --project-root . --config configs/dev.yaml

@@ -1,6 +1,37 @@
 import { defineConfig, devices } from "@playwright/test";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
-const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH;
+function isContained(root: string, candidate: string): boolean {
+  const suffix = relative(root, candidate);
+  return suffix !== ".." && !suffix.startsWith(`..${sep}`) && !isAbsolute(suffix);
+}
+
+export function projectLocalBrowserExecutable(
+  configured: string | undefined = process.env.PLAYWRIGHT_EXECUTABLE_PATH,
+): string | undefined {
+  if (configured === undefined) return undefined;
+
+  try {
+    const projectRoot = realpathSync(import.meta.dirname);
+    const cacheRoot = realpathSync(resolve(projectRoot, ".cache", "playwright-browsers"));
+    const executable = realpathSync(configured);
+    if (
+      !isContained(projectRoot, cacheRoot) ||
+      !isContained(cacheRoot, executable) ||
+      !statSync(executable).isFile()
+    ) {
+      throw new Error("outside project-local browser cache");
+    }
+    return executable;
+  } catch {
+    throw new Error(
+      "PLAYWRIGHT_EXECUTABLE_PATH must be a regular file under the project-local browser cache",
+    );
+  }
+}
+
+const executablePath = projectLocalBrowserExecutable();
 
 export default defineConfig({
   testDir: "./e2e",
@@ -14,7 +45,7 @@ export default defineConfig({
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
-    launchOptions: executablePath ? { executablePath } : undefined,
+    ...(executablePath ? { launchOptions: { executablePath } } : {}),
   },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },

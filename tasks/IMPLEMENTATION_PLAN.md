@@ -1,5 +1,97 @@
 # Implementation Roadmap and Planning Contract
 
+## Approved R1 production-reachability remediation
+
+Approval status: explicitly authorized by the user on 2026-09-20 and resumed by the user on 2026-09-23. Execution state: `TESTING`. Sprint 5 and Sprint 6 remain `TESTING`; this remediation closes audited runtime reachability and configuration-consumption defects before any further quality claim.
+
+- Build a durable asynchronous `correction-serve` composition root with SQLite WAL job/review/audit state, immutable artifacts, idempotency, optimistic concurrency, cancellation, restart recovery and bounded concurrent admission.
+- Keep `CorrectionPipeline` atomic and single-editor. Add a configured coordinator above it for `single`, `ordered` and `capability_aware` policies. The approved C06 route is SDXL, then FLUX, then evaluation-only Gemini. A verified failure or unsupported result may advance; pass/review pauses for review; accept terminates; reject resumes without rerunning completed stages.
+- Preserve Qwen-first planning with at most one repair. Evaluation-only Gemini planning may run only after the configured Qwen failure trigger and must produce both the complete requirement ledger and `AuditPlan`. Cloud attempt accounting follows the durable ledger: one logical planner and one logical image call, each with at most three safe transport attempts; ambiguous timeout/disconnect is charged and never retried.
+- Bind schema 0.6 reference bundles in the production request path. Schema 0.5 never enables retrieval implicitly. Technical, rights, provenance, canvas and provider-identity failures remain non-overridable.
+- Add independently deployable `sam3-serve` and `editor-serve --service-id` commands and replace empty installed smoke/replay hooks with real config-driven paths.
+- Compose the concrete knowledge production service into `knowledge-serve`; make managed/external embedding selection operational, and test external compatibility through two real loopback processes rather than an in-process double.
+- Reconcile ignored/duplicated configuration before release. Shared settings and profiles are PM-owned; each runtime workstream has a pre-edit task brief and must return the mandatory row-by-row audit.
+- Use independent jobs concurrently, compatible micro-batching per service and dynamic per-device scheduling. Do not co-reside incompatible heavy models on one constrained GPU. Release all owned workers/models/processes when queues drain.
+- After CPU/static/configuration gates pass, generate ordinary and adversarial source images, run bounded local full-flow cases, and retain raw outputs. Sprint 5 closes only from a production-eligible Qwen-led local-editor result that passes automated checks plus PM and independent QA review. Gemini-only success proves orchestration but does not close Sprint 5.
+
+Task briefs: [correction runtime](R1_CORRECTION_RUNTIME_TASK.md), [service and CLI](R1_SERVICE_CLI_TASK.md), and [knowledge production](R1_KNOWLEDGE_PRODUCTION_TASK.md).
+
+Resume briefs: [Python runtime and coverage](R1_RESUME_RUNTIME_TASK.md) and [frontend Playwright](R1_RESUME_FRONTEND_TASK.md). The PM independently reviews both results, validates integrated configuration and performs real full-pipeline qualification after the deterministic gates pass.
+
+After R1 acceptance, use the [real-image E2E brief](REAL_FLOW_E2E_TASK.md) for bounded service-level qualification and truthful case-by-case evidence; hard defects receive their own runtime task instead of being hidden in a test script.
+
+### Agent assignment for future work
+
+The user changed the model assignment policy on 2026-09-23. For newly delegated easy or medium tasks, use GPT-6 Luna; for hard tasks, use GPT-6 Sol. Select reasoning effort per task from its actual uncertainty, risk and acceptance depth, and record the chosen effort with a short reason; do not assume one effort for every task on a given model. Escalate a specific task to GPT-6 Astra only after Sol has attempted it and recorded concrete failure/blocker evidence. Historical GPT-5.6 task rows and evaluation artifacts retain their original model identity; already-running assignments without an explicit effort override are not relabelled. The PM handles short low-risk updates directly and records model, difficulty, effort, scope, Configuration impact and four-part handoff in every new delegated task.
+
+- R1 resume: PM owns the plan, state, configuration audit and delivery. GPT-6 Luna may handle bounded coverage tests, frontend E2E setup or focused QA. GPT-6 Sol owns any hard runtime, concurrency, lifecycle, security or cross-service defect that remains after inspection. Independent review must remain independent of the implementation owner.
+- Qwen-Image-2.1 and `pixel_exact`: GPT-6 Sol owns model-package compatibility, managed service/concurrency and exact-pixel contract changes; GPT-6 Luna may handle bounded profiles, fixtures, API contract tests and documentation. The PM coordinates candidate policy, evidence and final review.
+- Sprint 6 remaining corpus/retrieval gates: GPT-6 Luna may prepare bounded source records, benchmark fixtures and curator workflows; GPT-6 Sol owns difficult provenance/rights, retrieval or external-provider integration defects. Human curator approval and live qualification are still required.
+
+The user explicitly resumed implementation on 2026-09-23. R1 runtime and frontend closure is active; new Qwen-Image-2.1/`pixel_exact` runtime assignments wait for the separate R1 baseline and their own configuration-impact briefs, not for another `start` command.
+
+## Approved queued additions: pixel-exact output and Qwen-Image-2.1 validation
+
+Approval status: product direction confirmed by the user on 2026-09-21 and execution authorized on 2026-09-23. Execution state: `PLANNING`, queued behind R1 baseline closure. This section extends the approved R1/Sprint 5/Sprint 6 plan; dependency installation, artifact acquisition, service startup, GPU work and provider calls must follow its explicit validation and resource gates.
+
+### Objective and ordering
+
+- Add Qwen-Image-2.1 as an additional real editor candidate for checking whether the correction pipeline produces a valid, natural result after the existing deterministic gates. It must not replace retained SDXL/FLUX/Gemini evidence or turn an evaluation result into a release claim.
+- Finish the resumed R1 baseline and its release gates before changing this runtime path. Implement the Qwen route and the previously approved `pixel_exact` work as separate reviewed changes so baseline defects cannot be hidden by a new model.
+- Candidate selection remains explicit and authorization-bound. A new reviewed evaluation policy may place Qwen-Image-2.1 after local FLUX and before paid Gemini, but the existing C06 authorization is not silently rewritten and no route is an implicit fallback.
+- The Qwen Research License permits this selected path only for private non-commercial research/evaluation unless separate commercial rights are recorded. The WeeLLM repository's missing license text also keeps the managed route evaluation-only. It cannot close a production-eligibility gate under the current evidence.
+
+### Immutable package and runtime identity
+
+- Use official base `Qwen/Qwen-Image-2.1` revision `b3179ad355be050328e483a9dfdd9e60cd62adfa` for `model_index.json`, processor, scheduler and architecture configuration.
+- Use `abenzerps/Qwen-Image-2.1-Uncensored-GGUF` revision `9413f0d899d055df39504a93561ca4671d11e3b6` only as the approved component source. The label `Uncensored` is repository naming; the model card describes an original-upstream quantization without an added safety checker, not a separately trained uncensored model.
+- Select only `qwen-image-2.1-Q4_K_M.gguf` (`4,604,557,984` bytes, SHA-256 `833439e91bc1152d28f37aa198c7f6f4218b7de95754c2f7a318a2422ab4b2f8`), `text_encoders/qwen3vl_8b_int8_convrot.safetensors` (`9,350,798,360` bytes, SHA-256 `8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f`) and `vae/qwen_image_2.1_vae_bf16.safetensors` (`675,509,688` bytes, SHA-256 `bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9`). Do not acquire Q4_0 or the other quantizations.
+- Pin WeeLLM revision `d833211e8f307282db2147dc2c9a92bf4363bf5b` for the first compatibility evaluation. Build an architecture-component package under `models/editors/qwen-image-2.1/`; a bare GGUF file is not a complete runnable model.
+- Reuse the project `.venv` unless a documented dependency/ABI conflict proves isolation necessary. Every model, dependency, cache, temporary file, build artifact and output remains under the project root.
+
+### Service and reference contract
+
+- Add a managed `qwen_image_21_weellm` image-edit microservice with the same provider-neutral editor semantics as the existing service boundary. Its network facade must support the versioned multipart OpenAI Images Edit shape used for SGLang Diffusion and vLLM-Omni, without shared filesystem paths.
+- Preserve separate provider profiles for managed WeeLLM, external SGLang Diffusion and external vLLM-Omni. Each profile binds exact runtime/model revisions, supported fields, output/canvas behavior, concurrency evidence and the number of images actually exercised. No provider is silently aliased to another.
+- Keep the application contract ceiling of 64 references as a vendor-neutral safety bound. Qwen-Image-2.1 officially permits at most ten condition images total; because correction always has one source image, this route permits at most nine additional references. The effective limit is `min(application policy, 9, runtime evidence, byte budget, pixel budget)`.
+- A runtime limit counts all condition images. For example, a four-input vLLM-Omni qualification yields one source plus at most three additional references. Fifteen references are rejected unless a different future model and exact runtime evidence establish that capability.
+- Preserve the ordered mapping `source`, then `reference 1..N`; prompt labels, hashes and roles must bind to that order. Reject duplicate identities, missing bytes, ambiguous role bindings, unsupported media, excessive aggregate pixels/bytes and any capability mismatch before model work.
+- Start with semantic, instruction/multi-reference editing. Native mask, transparent RGBA, fixed/source canvas and `pixel_exact` are separate capabilities and remain disabled for this route until each has direct evidence.
+
+### Concurrency, resources and lifecycle
+
+- The managed service must use validated configuration for model/package paths, endpoint, device/GPU IDs, dtype, resolution, steps, guidance, seed, reference/image budgets, VRAM/RAM budgets, workers, batch/concurrency limits, deadlines and lifecycle. The development starting envelope remains the existing 6 GiB total VRAM and 16 GiB process-tree RAM profile, subject to the configurable lower/upper admission rules and live calibration.
+- On one RTX 5070, prove either safe overlap or compatible micro-batching for at least two independent callers. A queue that accepts both and runs them strictly one after another does not pass. If the pinned WeeLLM/Diffusers path cannot batch distinct reference sets or overlap safely, report capacity rejection and keep the route disabled rather than claiming compliant concurrency.
+- On multiple selected GPUs, assign independent compatible batches dynamically to one isolated worker per device. Do not split one edit across masks merely to occupy GPUs. SGLang/vLLM model sharding is an external advertised capability and needs separate topology evidence.
+- Load on demand and unload/terminate immediately when the owned queue drains. Success, validation failure, timeout, cancellation, worker crash and test teardown must release child processes, file handles, RAM, pinned memory and GPU allocations.
+
+### Pixel-exact extension
+
+- Implement two explicit strategies: `native_only` and `deterministic_composite`. Never silently fall back between them.
+- Canonicalize the source after EXIF handling to RGBA8 and produce a lossless PNG. Exact acceptance requires zero decoded-pixel mismatch outside the final approved binary support mask.
+- `native_only` retains the backend candidate as the final candidate and is enabled only for an exact runtime/model/topology that passes the strict test. Qwen-Image-2.1 does not receive this claim from editing quality, mask support or HTTP success.
+- `deterministic_composite` retains the raw backend candidate separately, composites only inside the approved support mask and records source, mask, raw and final hashes. Source-pixel reuse is permitted only through this user-selected, provenance-visible strategy; it remains forbidden as a hidden repair that conceals backend leakage.
+- Wrong canvas, implicit crop/resize, missing provenance or any outside-mask mismatch fails. Empty mask is a verified no-op; a full/global mask is unsupported because no protected outside region remains.
+
+### Validation and release gates
+
+- CPU/contract tests cover immutable manifests and complete package closure, local-first acquisition, hash/size/license failures, offline startup, ordered multi-reference transport, all configured limits, unsupported field rejection, request cancellation and full cleanup.
+- Bounded Windows/RTX 5070 qualification progresses through total input counts `1, 2, 4, 8, 10` rather than jumping to the maximum. It records raw candidates, latency, disk activity, process-tree RAM, board VRAM, teardown and whether output quality degrades with more references.
+- Real-image cases cover single-source correction, person/product identity, uniform/component transfer, multi-object composition, food, landmark/context references, mixed aspect ratios, alpha input, duplicate/conflicting references, prompt ordering, fine text, protected regions and adversarial oversized/malformed inputs.
+- At least two independent requests must prove non-sequential execution or compatible batching. External SGLang and vLLM-Omni profiles repeat protocol, reference-limit, concurrency and topology qualification instead of inheriting WeeLLM evidence.
+- Automated requirement/preservation verification and PM plus independent human naturalness review are both required. A useful Qwen candidate may demonstrate orchestration and quality, but under the current licenses it remains private evaluation evidence and cannot by itself close the production release gate.
+- The `pixel_exact` matrix uses real raster images for native and deterministic-composite paths and requires zero outside-mask mismatch, valid hashes/provenance, no seam/halo/distortion, human naturalness approval and complete cleanup.
+
+### Configuration impact
+
+- Planning/documentation only in this change; the queued runtime work must first close R1 and issue its own pre-edit configuration-impact brief.
+- The future runtime task must add explicit model/package identity, project-local component paths, provider/deployment mode, OpenAI Images Edit endpoint/profile, reference/image budgets, inference controls, resource topology, concurrency/deadline/lifecycle settings and `pixel_exact` strategy/evidence settings to validated schema and example profiles.
+- Every future operational field requires a non-default override or failure test and a row in the applicable configuration audit. Unpinned Git dependencies, hidden model downloads, ignored reference limits and unclassified literals block handoff.
+
+Research basis: [N016](../docs/note/N016-qwen-image-2-1-weellm-service-planning.md).
+
+Queued pre-edit briefs: [Qwen-Image-2.1 editor](QWEN21_EDITOR_TASK.md) and [pixel-exact preservation](PIXEL_EXACT_TASK.md). They require a precise Configuration impact amendment after R1 closure and fresh upstream verification before runtime edits.
+
 This is a detailed starting roadmap for the coding agent, not completed implementation. Before code changes, adapt it to the actual repository after requirements analysis, clarification, code inspection and necessary research. Keep [status](STATUS.md), [research index](../docs/note/README.md), and [implementation notes](../implementation-notes.md) current.
 
 ## Confirmed discovery context for the next implementation command
@@ -679,7 +771,7 @@ Approval status: explicitly authorized by the user on 2026-09-19. Execution stat
 
 ### Sprint 6 objective and work packages
 
-Build a versioned knowledge/reference platform with immutable provenance, rights and review state; a project-local managed development embedding service and compatible external OpenAI Embeddings mode; hybrid requirement-level retrieval; frozen reference bundles; a knowledge API; a React/TypeScript curator SPA; and correction-pipeline integration. Curate 300-800 non-dummy versioned records across reviewed Vietnamese-uniform and Hanoi-landmark pilot domains. Only human-reviewed active records may authorize correction behavior.
+Build a versioned knowledge/reference platform with immutable provenance, rights and review state; a project-local managed development embedding service and compatible external OpenAI Embeddings mode; hybrid requirement-level retrieval; frozen reference bundles; a knowledge API; a React/TypeScript curator SPA; and correction-pipeline integration. The user superseded the initial two-domain, 300-800-record proposal with a 400-record source-bound pilot spanning Vietnamese police/army/navy uniform variants, landmarks in Hanoi and other places, and varied food types. Report category and lifecycle counts without inventing a per-category quota. Only human-reviewed active records may authorize correction behavior.
 
 | Work package | Responsible role | Required output |
 |---|---|---|
@@ -689,7 +781,7 @@ Build a versioned knowledge/reference platform with immutable provenance, rights
 | S6-03 hybrid retrieval and frozen bundles | AI Engineer/Developer, GPT-5.6 Sol | FTS5 plus exact-cosine retrieval, deterministic rights/applicability decisions, atomic snapshots, editor/verifier projections and requirement-level integration. |
 | S6-04 knowledge API and schema 0.6 adapter | Developer, GPT-5.6 Terra | `knowledge-v1` API, idempotent/ETag mutations, v0.5 compatibility and additive v0.6 bundle/prompt-evidence boundary. |
 | S6-05 curator SPA | Frontend Developer, GPT-5.6 Terra | React/TypeScript/Vite SPA, same-origin runtime configuration, review/index/retrieval/bundle/audit workflows and frontend tests. |
-| S6-06 corpus and evaluation set | BA/QA, GPT-5.6 Terra | 300-800 source-bound records, explicit lifecycle counts, bilingual/multi-format queries and hard negatives; no unreviewed record described as production-active. |
+| S6-06 corpus and evaluation set | BA/QA, historical GPT-5.6 Terra assignment; future bounded tasks use GPT-6 Luna | 400 source-bound records across the user-expanded uniform, landmark and food scope; category/lifecycle counts, bilingual/multi-format queries and hard negatives; no unreviewed record described as production-active. |
 | S6-07 integration, adversarial QA and delivery | PM + independent QA | Pipeline integration, configuration audit, Windows/Linux CI, live evidence boundaries, docs, manifest, commit and push. |
 
 ### Interfaces and behavior
@@ -698,7 +790,7 @@ Build a versioned knowledge/reference platform with immutable provenance, rights
 - Store metadata and audit events in project-local SQLite WAL files. Store assets below a validated project-local blob root. Every mutation creates a new version; optimistic concurrency and idempotency keys prevent lost/duplicate changes.
 - Import only versioned JSONL plus bounded asset bundles. Reject path traversal, junction/symlink escape, archive expansion abuse, unsupported media, duplicate identity, hash mismatch, graph cycles, invalid revision chains and arbitrary network locators.
 - Managed development embeddings use `Qwen/Qwen3-Embedding-0.6B` at immutable revision `97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3`. The service implements the same OpenAI-compatible `/v1/embeddings` request/response contract as external mode, supports configured CPU/CUDA devices, selected GPUs, dynamic compatible micro-batching, bounded overlap/backpressure and stop-on-idle teardown. Production may select an external SGLang/vLLM-Omni-compatible endpoint without changing retrieval orchestration.
-- Use SQLite FTS5 for lexical candidates and exact float32 cosine search for the 300-800-record pilot. Query per requirement, never once for the entire prompt. Similarity proposes candidates only; deterministic provenance, lifecycle, applicability, negation, identity, version and rights gates decide eligibility.
+- Use SQLite FTS5 for lexical candidates and exact float32 cosine search for the 400-record pilot. Query per requirement, never once for the entire prompt. Similarity proposes candidates only; deterministic provenance, lifecycle, applicability, negation, identity, version and rights gates decide eligibility.
 - Build an immutable staging index and atomically activate it. Cache embeddings by model/revision/dimension/instruction-template/text hashes. Concurrent queries retain their original snapshot.
 - Freeze decisions into a hash-bound `ReferenceBundle` with accepted/rejected/review candidates, matched/conflicting/unknown facts, scores, reason codes, index/model/template revisions and distinct editor-visible versus verification/context projections. Missing cloud rights prevents cloud projection.
 - Add a separate `knowledge-v1` API for imports, versioned records/assets, reviews/rights, index build/status, retrieval, bundles and audit events. Add an explicit schema 0.6 adapter without changing v0.5 semantics; legacy requests never enable retrieval silently.
@@ -714,8 +806,8 @@ Build a versioned knowledge/reference platform with immutable provenance, rights
 
 ### Acceptance and evidence
 
-- Ingest 300-800 non-dummy, source/version/provenance-bound records across both domains and report `active`, `draft`, `rejected`, `superseded` and `withdrawn` counts separately. Only active human-reviewed records enter production retrieval metrics.
-- The bilingual/multi-format evaluation set must achieve candidate Recall@20 of at least 95% and all-mandatory-covered@20 of at least 90%. Unsafe automatic acceptance of wrong-version, denied-rights, negated or wrong-identity candidates must be zero; mandatory unknown facts return review.
+- Ingest 400 non-dummy, source/version/provenance-bound records across Vietnamese police/army/navy uniforms, Hanoi and non-Hanoi landmarks, and diverse foods. Report counts by category and by `active`, `draft`, `rejected`, `superseded` and `withdrawn` state; no per-category minimum is inferred without source-feasibility research. Only active human-reviewed records enter production retrieval metrics.
+- The bilingual/multi-format evaluation set must include hard negatives from every pilot category and achieve candidate Recall@20 of at least 95% and all-mandatory-covered@20 of at least 90%, with per-category results reported separately. Unsafe automatic acceptance of wrong-version, denied-rights, negated or wrong-identity candidates must be zero; mandatory unknown facts return review.
 - At least two embedding requests and two retrieval requests demonstrate real overlap or compatible micro-batching. Concurrent index activation is atomic. Overload, timeout, cancellation, worker failure and shutdown are bounded, and managed model/worker/GPU residency returns to zero after queue drain.
 - Unit/property/security tests cover record/version/graph/rights/import boundaries, prompt-injection-shaped data, poisoned graphs, hostile collections, path containment, stale ETags, idempotency, snapshot races and every changed configuration value. Windows/Linux CPU CI must pass without inferring unavailable live hardware.
 - Vitest/React Testing Library and Playwright cover import -> review -> activate -> index -> retrieve -> freeze, stale edits, rejected rights, gateway failure, keyboard navigation and secret non-disclosure. All frontend caches and browser artifacts remain project-local.

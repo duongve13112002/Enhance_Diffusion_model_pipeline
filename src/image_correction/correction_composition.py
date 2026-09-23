@@ -132,6 +132,32 @@ class PipelineTechnicalVerifier:
         )
 
 
+def technical_profiles_from_runtime(
+    resolved: object,
+) -> dict[str, TechnicalVerificationProfile]:
+    """Map every configured route's deterministic candidate limits exactly."""
+
+    from image_correction.config import ResolvedRuntimeSettings
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    correction = resolved.settings.correction
+    if correction is None:
+        raise ValueError("correction runtime is not configured")
+    return {
+        service_id: TechnicalVerificationProfile(
+            max_candidate_bytes=profile.max_candidate_bytes,
+            max_image_pixels=profile.max_image_pixels,
+            max_outside_support_change_ratio=(profile.max_outside_support_change_ratio),
+            max_protected_change_ratio=profile.max_protected_change_ratio,
+            pixel_change_threshold=profile.pixel_change_threshold,
+            fixed_canvas_width=profile.fixed_canvas_width,
+            fixed_canvas_height=profile.fixed_canvas_height,
+        )
+        for service_id, profile in correction.technical_verification.items()
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class CorrectionEditorRoute:
     """One exact capability route with request-scoped lifecycle controls."""
@@ -228,6 +254,8 @@ class ReviewedCorrectionComposer:
         self,
         execution_id: str,
         request: SupportAssemblyRequest,
+        *,
+        external_cancel_requested: Callable[[], bool] | None = None,
     ) -> ReviewedCorrectionBinding:
         """Assemble trusted support and return an exact pre-registered API binding."""
 
@@ -235,11 +263,19 @@ class ReviewedCorrectionComposer:
             raise ValueError("execution ID is invalid")
         if not isinstance(request, SupportAssemblyRequest):
             raise TypeError("request must be a SupportAssemblyRequest")
+        if external_cancel_requested is not None and not callable(external_cancel_requested):
+            raise TypeError("external cancellation predicate is invalid")
         cancelled = threading.Event()
+
+        def cancel_requested() -> bool:
+            return cancelled.is_set() or (
+                external_cancel_requested is not None and external_cancel_requested()
+            )
+
         work = assemble_correction_pipeline_input(
             request,
             sam_executor=self._sam_executor,
-            cancel_requested=cancelled.is_set,
+            cancel_requested=cancel_requested,
         )
         edit_request = work.edit_request
         if edit_request is None:
@@ -247,7 +283,7 @@ class ReviewedCorrectionComposer:
                 editor=cast(EditorExecutor, _unreachable_editor),
                 technical_verifier=cast(TechnicalVerifier, _unreachable_technical_verifier),
                 visual_verifier=cast(VisualVerifier, _unreachable_visual_verifier),
-                cancel_requested=cancelled.is_set,
+                cancel_requested=cancel_requested,
             )
             return ReviewedCorrectionBinding(execution_id, work, pipeline.run)
 
@@ -264,7 +300,7 @@ class ReviewedCorrectionComposer:
                 editor=cast(EditorExecutor, _unreachable_editor),
                 technical_verifier=cast(TechnicalVerifier, _unreachable_technical_verifier),
                 visual_verifier=cast(VisualVerifier, _unreachable_visual_verifier),
-                cancel_requested=cancelled.is_set,
+                cancel_requested=cancel_requested,
             )
             return ReviewedCorrectionBinding(execution_id, work, pipeline.run)
         if route.capabilities != edit_request.capabilities:
@@ -286,7 +322,7 @@ class ReviewedCorrectionComposer:
             editor=route.editor,
             technical_verifier=PipelineTechnicalVerifier(route.technical_profile),
             visual_verifier=route.visual_verifier,
-            cancel_requested=cancelled.is_set,
+            cancel_requested=cancel_requested,
         )
         return ReviewedCorrectionBinding(
             execution_id,

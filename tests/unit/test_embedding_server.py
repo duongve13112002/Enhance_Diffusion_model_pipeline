@@ -258,6 +258,7 @@ def test_concurrent_requests_microbatch_without_http_serialization(
     assert all(response.status_code == 200 for response in responses)
     assert factory.calls == [2]
     assert composition.service.snapshot().max_observed_batch_inputs == 2
+    assert composition.service.snapshot().max_observed_batch_requests == 2
 
 
 def test_request_and_response_bounds_fail_closed(
@@ -316,7 +317,7 @@ def test_server_runner_receives_all_configured_values(
             "port": 8093,
             "workers": 1,
             "backlog": 128,
-            "limit_concurrency": 4,
+            "limit_concurrency": 5,
             "timeout_keep_alive": 5,
             "timeout_graceful_shutdown": 10,
             "access_log": True,
@@ -369,7 +370,7 @@ def test_non_default_server_values_reach_runner(
         "port": 18093,
         "workers": 1,
         "backlog": 192,
-        "limit_concurrency": 3,
+        "limit_concurrency": 4,
         "timeout_keep_alive": 7,
         "timeout_graceful_shutdown": 12,
         "access_log": False,

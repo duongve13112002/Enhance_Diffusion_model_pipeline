@@ -61,21 +61,31 @@ class Sam3ExternalClientConfig:
     """Explicit endpoint and finite binary payload limits."""
 
     base_url: str
-    authorization_value: str
+    authorization_value: str | None
     timeout_seconds: float = 120.0
     max_image_bytes: int = 16_777_216
     max_image_pixels: int = 16_777_216
     max_request_body_bytes: int = 33_554_432
     max_response_bytes: int = 134_217_728
+    allow_loopback_http: bool = False
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
-        if urlsplit(normalized).scheme != "https":
+        parsed = urlsplit(normalized)
+        loopback_http = (
+            self.allow_loopback_http
+            and parsed.scheme == "http"
+            and parsed.hostname in {"127.0.0.1", "::1"}
+        )
+        if parsed.scheme != "https" and not loopback_http:
             raise ValueError("external SAM 3 endpoint must use HTTPS")
         object.__setattr__(self, "base_url", normalized)
-        if (
-            not isinstance(self.authorization_value, str)
-            or not self.authorization_value
+        if type(self.allow_loopback_http) is not bool:
+            raise TypeError("SAM loopback HTTP policy must be boolean")
+        if self.authorization_value is None and not loopback_http:
+            raise ValueError("external SAM 3 authorization is required")
+        if self.authorization_value is not None and (
+            not self.authorization_value
             or len(self.authorization_value) > 8_192
             or any(character in self.authorization_value for character in "\r\n\x00")
         ):
@@ -193,13 +203,15 @@ class Sam3ExternalClient:
             raise Sam3ClientError(
                 "request_too_large", "External SAM 3 request exceeded its body bound."
             )
+        headers = {
+            "Accept": "application/json",
+            "X-SAM3-Contract-Version": work_item.request.schema_version,
+        }
+        if self.config.authorization_value is not None:
+            headers["Authorization"] = self.config.authorization_value
         response = self._transport.post(
             url=f"{self.config.base_url}/segment",
-            headers={
-                "Accept": "application/json",
-                "Authorization": self.config.authorization_value,
-                "X-SAM3-Contract-Version": work_item.request.schema_version,
-            },
+            headers=headers,
             files=(
                 ("metadata", ("request.json", metadata, "application/json")),
                 ("image", (image_filename, work_item.image_bytes, image_media_type)),

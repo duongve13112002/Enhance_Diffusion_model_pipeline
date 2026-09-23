@@ -30,6 +30,7 @@ from image_correction.qwen_service import (
     managed_qwen_supervisor_pool,
     qwen_replica_configs,
 )
+from tests.config_factories import managed_segmentation_settings
 
 
 class FakeProcess:
@@ -378,7 +379,10 @@ def test_managed_factory_selects_current_windows_runtime(
 ) -> None:
     root = project_tmp / "managed-factory"
     root.mkdir(exist_ok=True)
-    settings = RuntimeSettings(profile="managed-factory")
+    settings = RuntimeSettings(
+        profile="managed-factory",
+        segmentation=managed_segmentation_settings(),
+    )
     resolved = resolve_runtime_settings(settings, root)
     for name in ("vision_runtime_executable", "vision_gguf", "vision_mmproj"):
         path = resolved.component_paths[name]
@@ -403,6 +407,7 @@ def test_managed_factory_honors_cpu_placement(
     settings = RuntimeSettings.model_validate(
         {
             "profile": "managed-cpu-factory",
+            "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": {
                 "placement": "cpu",
                 "server_gpu_layers": 0,
@@ -435,6 +440,7 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
     settings = RuntimeSettings.model_validate(
         {
             "profile": "managed-replicas",
+            "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": {
                 "server_gpu_devices": ("CUDA0", "CUDA1"),
                 "readiness_poll_interval_seconds": 0.25,
@@ -479,7 +485,13 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
     with pytest.raises(ValueError, match="external"):
         managed_qwen_server_config(external)
 
-    resolved = resolve_runtime_settings(RuntimeSettings(profile="cross-os"), root)
+    resolved = resolve_runtime_settings(
+        RuntimeSettings(
+            profile="cross-os",
+            segmentation=managed_segmentation_settings(),
+        ),
+        root,
+    )
     monkeypatch.setattr(service_module.platform, "system", lambda: "Linux")
     with pytest.raises(ValueError, match="operating system"):
         managed_qwen_server_config(resolved)
@@ -519,7 +531,13 @@ def test_managed_factory_rejects_unknown_os_and_missing_components(
 ) -> None:
     root = project_tmp / "managed-invalid-host"
     root.mkdir(exist_ok=True)
-    resolved = resolve_runtime_settings(RuntimeSettings(profile="invalid-host"), root)
+    resolved = resolve_runtime_settings(
+        RuntimeSettings(
+            profile="invalid-host",
+            segmentation=managed_segmentation_settings(),
+        ),
+        root,
+    )
     monkeypatch.setattr(service_module.platform, "system", lambda: "Darwin")
     with pytest.raises(ValueError, match="operating system"):
         managed_qwen_server_config(resolved)
@@ -632,7 +650,7 @@ def test_stop_cannot_interrupt_an_active_lease(project_tmp: Path) -> None:
 def test_replica_configs_cover_one_two_four_devices_and_reject_port_overflow(
     project_tmp: Path,
 ) -> None:
-    base = service_config(project_tmp)
+    base = replace(service_config(project_tmp), port=65_532)
     for count in (1, 2, 4):
         devices = tuple(f"CUDA{index}" for index in range(count))
         replicas = qwen_replica_configs(base, devices)

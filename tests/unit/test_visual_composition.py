@@ -434,7 +434,7 @@ def test_builder_preserves_reviewed_bindings_and_default_deny_reference_role() -
         "role": "identity_reference",
     }
     assert built.references[0].requirement_ids == ("requirement-1",)
-    assert built.references[0].preservation_ids == ("preserve-1",)
+    assert built.references[0].preservation_ids == ()
 
     stale_result = result.model_copy(update={"request_id": "other-request"})
     with pytest.raises(VisualCompositionError) as error:

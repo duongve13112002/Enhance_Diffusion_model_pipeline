@@ -349,7 +349,9 @@ def build_visual_verification_request(
             image=reference.image,
             role_description=_reference_role(reference),
             requirement_ids=reference.requirement_ids,
-            preservation_ids=_reference_preservation_ids(request, reference.reference_id),
+            # Edit co-occurrence is not authority for a reference-to-preservation
+            # relation; a future reviewed contract must add that edge explicitly.
+            preservation_ids=(),
         )
         for reference in request.references
     )
@@ -444,14 +446,3 @@ def _reference_role(reference: EditorReferenceBinding) -> str:
         "do_not_transfer": list(reference.do_not_transfer),
     }
     return json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-
-
-def _reference_preservation_ids(request: EditRequest, reference_id: str) -> tuple[str, ...]:
-    ordered: list[str] = []
-    for edit in request.edits:
-        if reference_id not in edit.reference_ids:
-            continue
-        for preservation_id in edit.preservation_ids:
-            if preservation_id not in ordered:
-                ordered.append(preservation_id)
-    return tuple(ordered)

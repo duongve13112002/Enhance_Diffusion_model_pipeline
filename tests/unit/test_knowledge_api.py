@@ -23,6 +23,7 @@ from image_correction.knowledge_api import (
     RuntimeFeatures,
     _KnowledgeBoundaryMiddleware,
     _record_title,
+    _run_owned_thread,
     create_knowledge_app,
 )
 from image_correction.knowledge_contracts import (
@@ -767,6 +768,7 @@ def test_injected_index_service_is_used_and_deadline_is_enforced(
 @pytest.mark.asyncio
 async def test_timed_out_thread_work_keeps_admission_capacity_until_completion() -> None:
     release = threading.Event()
+    worker_finished = threading.Event()
     both_entered = asyncio.Event()
     entered = 0
 
@@ -776,7 +778,10 @@ async def test_timed_out_thread_work_keeps_admission_capacity_until_completion()
         entered += 1
         if entered == 2:
             both_entered.set()
-        await asyncio.to_thread(release.wait)
+        try:
+            await _run_owned_thread(release.wait)
+        finally:
+            worker_finished.set()
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
@@ -833,6 +838,7 @@ async def test_timed_out_thread_work_keeps_admission_capacity_until_completion()
 
     busy_messages = await call()
     assert busy_messages[0]["status"] == 503
+    assert not worker_finished.is_set()
 
     release.set()
     for _ in range(20):
@@ -841,6 +847,119 @@ async def test_timed_out_thread_work_keeps_admission_capacity_until_completion()
         await asyncio.sleep(0.01)
     recovered_messages = await call()
     assert recovered_messages[0]["status"] == 200
+    assert worker_finished.is_set()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_repeated_cancellation_drains_timed_out_owned_thread() -> None:
+    release = threading.Event()
+    worker_started = threading.Event()
+    worker_finished = threading.Event()
+
+    async def app(scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            while True:
+                message = await receive()
+                if message["type"] == "lifespan.startup":
+                    await send({"type": "lifespan.startup.complete"})
+                elif message["type"] == "lifespan.shutdown":
+                    await send({"type": "lifespan.shutdown.complete"})
+                    return
+        worker_started.set()
+        try:
+            await _run_owned_thread(release.wait)
+        finally:
+            worker_finished.set()
+
+    middleware = _KnowledgeBoundaryMiddleware(
+        app,
+        settings=_api_settings(
+            max_concurrent_requests=2,
+            request_timeout_seconds=0.11,
+            cleanup_timeout_seconds=0.01,
+            public_request_timeout_ms=100,
+        ),
+    )
+    http_messages: list[Message] = []
+
+    async def http_receive() -> Message:
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def http_send(message: Message) -> None:
+        http_messages.append(message)
+
+    http_scope: Scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/blocked",
+        "raw_path": b"/blocked",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 80),
+        "state": {},
+    }
+    await middleware(http_scope, http_receive, http_send)
+    try:
+        assert http_messages[0]["status"] == 504
+        assert worker_started.is_set()
+        for _ in range(100):
+            if middleware._draining:
+                break
+            await asyncio.sleep(0.001)
+        await asyncio.sleep(0.02)
+        assert middleware._draining
+        assert not worker_finished.is_set()
+
+        lifespan_messages = iter(
+            (
+                {"type": "lifespan.startup"},
+                {"type": "lifespan.shutdown"},
+            )
+        )
+        sent_lifespan: list[Message] = []
+
+        async def lifespan_receive() -> Message:
+            return next(lifespan_messages)  # type: ignore[return-value]
+
+        lifespan_scope: Scope = {
+            "type": "lifespan",
+            "asgi": {"version": "3.0", "spec_version": "2.0"},
+            "state": {},
+        }
+
+        async def lifespan_send(message: Message) -> None:
+            sent_lifespan.append(message)
+
+        shutdown = asyncio.create_task(middleware(lifespan_scope, lifespan_receive, lifespan_send))
+        await asyncio.sleep(0.01)
+        shutdown.cancel()
+        await asyncio.sleep(0)
+        shutdown.cancel()
+        await asyncio.sleep(0.01)
+        assert not shutdown.done()
+        assert not worker_finished.is_set()
+    finally:
+        release.set()
+        await asyncio.gather(
+            *tuple(middleware._requests),
+            *tuple(middleware._draining),
+            return_exceptions=True,
+        )
+    with pytest.raises(asyncio.CancelledError):
+        await shutdown
+    for _ in range(100):
+        if not middleware._draining and not middleware._requests:
+            break
+        await asyncio.sleep(0.001)
+    assert worker_finished.is_set()
+    assert not middleware._draining
+    assert not middleware._requests
+    assert sent_lifespan == [{"type": "lifespan.startup.complete"}]
 
 
 @pytest.mark.parametrize(

@@ -322,7 +322,9 @@ def serve_managed_embedding_service(
         port=_required(api.port),
         workers=_required(api.server_workers),
         backlog=_required(api.server_backlog),
-        limit_concurrency=_required(api.max_concurrent_requests),
+        # Uvicorn 0.52 rejects at equality, so one protocol bookkeeping slot
+        # is required in addition to the application's configured capacity.
+        limit_concurrency=_required(api.max_concurrent_requests) + 1,
         timeout_keep_alive=_required(api.keep_alive_timeout_seconds),
         timeout_graceful_shutdown=_required(api.server_graceful_shutdown_seconds),
         access_log=_required(api.access_log_enabled),

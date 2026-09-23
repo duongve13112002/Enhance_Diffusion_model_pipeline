@@ -1,0 +1,1920 @@
+"""Durable SQLite WAL state for asynchronous correction jobs.
+
+The store owns application state and immutable evidence only. Provider calls,
+model lifecycle, and candidate execution remain outside the database lock.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import stat
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+
+_IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+_REASON = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+
+
+class CorrectionJobStoreError(RuntimeError):
+    """Base failure for durable correction state."""
+
+
+class CorrectionJobConflictError(CorrectionJobStoreError):
+    """An idempotency key, ETag, or state transition conflicts with stored state."""
+
+
+class CorrectionJobLimitError(CorrectionJobStoreError):
+    """A configured store concurrency or transaction bound was reached."""
+
+
+class CorrectionJobState(StrEnum):
+    """Durable lifecycle states, including resumable human-review pauses."""
+
+    SUBMITTED = "submitted"
+    QUEUED = "queued"
+    PLANNING = "planning"
+    AWAITING_PLAN_REVIEW = "awaiting_plan_review"
+    AWAITING_ROUTE_AUTHORIZATION = "awaiting_route_authorization"
+    CANDIDATE_QUEUED = "candidate_queued"
+    CANDIDATE_RUNNING = "candidate_running"
+    AWAITING_CANDIDATE_REVIEW = "awaiting_candidate_review"
+    COMPLETED = "completed"
+    NEEDS_REVIEW = "needs_review"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    TIMED_OUT = "timed_out"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in {
+            CorrectionJobState.COMPLETED,
+            CorrectionJobState.NEEDS_REVIEW,
+            CorrectionJobState.FAILED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.TIMED_OUT,
+        }
+
+    @property
+    def is_review_pause(self) -> bool:
+        return self in {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+            CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+        }
+
+
+class CorrectionArtifactKind(StrEnum):
+    """Immutable artifact roles retained by a correction job."""
+
+    REQUEST = "request"
+    SOURCE_IMAGE = "source_image"
+    REFERENCE_BUNDLE = "reference_bundle"
+    PLANNING_EVIDENCE = "planning_evidence"
+    PLAN_REVIEW_BUNDLE = "plan_review_bundle"
+    REVIEWED_PLAN = "reviewed_plan"
+    REVIEWED_AUTHORIZATION = "reviewed_authorization"
+    RAW_CANDIDATE = "raw_candidate"
+    TECHNICAL_REPORT = "technical_report"
+    VISUAL_REPORT = "visual_report"
+    FINAL_REPORT = "final_report"
+
+
+class CorrectionStoreLimits(BaseModel):
+    """Validated operational bounds injected from ``correction.store``."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    max_transaction_records: StrictInt = Field(gt=0, le=10_000)
+    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
+    retention_seconds: StrictInt = Field(ge=0, le=315_360_000)
+
+
+@dataclass(frozen=True, slots=True)
+class DurableCorrectionJob:
+    """One optimistic-concurrency snapshot read from the durable store."""
+
+    job_id: str
+    actor_id: str
+    request_sha256: str
+    state: CorrectionJobState
+    reason_code: str | None
+    candidate_index: int
+    cancel_requested: bool
+    version: int
+    etag: str
+    created_at: datetime
+    updated_at: datetime
+    deadline_at: datetime
+
+    @property
+    def deadline_expired(self) -> bool:
+        return datetime.now(UTC) >= self.deadline_at
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionArtifactRecord:
+    """Content-addressed immutable artifact metadata."""
+
+    artifact_id: str
+    job_id: str
+    kind: CorrectionArtifactKind
+    media_type: str
+    sha256: str
+    size_bytes: int
+    relative_path: str
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateAttemptRecord:
+    """Immutable summary for one atomic editor-pipeline attempt."""
+
+    job_id: str
+    ordinal: int
+    service_id: str
+    pipeline_status: str
+    result_sha256: str
+    result_artifact_id: str
+    raw_candidate_artifact_id: str | None
+    reason_codes: tuple[str, ...]
+    production_eligible: bool
+    evaluation_only: bool
+    reviewable: bool
+    created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionAuthorizationRecord:
+    """Immutable index for one trusted reviewed-execution authorization."""
+
+    authorization_id: str
+    job_id: str
+    actor_id: str
+    service_id: str
+    capability_id: str
+    request_sha256: str
+    review_bundle_sha256: str
+    config_sha256: str
+    payload_artifact_id: str
+    etag: str
+    expires_at: datetime | None
+    created_at: datetime
+
+
+_ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = {
+    CorrectionJobState.SUBMITTED: frozenset(
+        {
+            CorrectionJobState.QUEUED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.FAILED,
+        }
+    ),
+    CorrectionJobState.QUEUED: frozenset(
+        {
+            CorrectionJobState.PLANNING,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.TIMED_OUT,
+            CorrectionJobState.FAILED,
+        }
+    ),
+    CorrectionJobState.PLANNING: frozenset(
+        {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.COMPLETED,
+            CorrectionJobState.NEEDS_REVIEW,
+            CorrectionJobState.FAILED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.TIMED_OUT,
+        }
+    ),
+    CorrectionJobState.AWAITING_PLAN_REVIEW: frozenset(
+        {
+            CorrectionJobState.CANDIDATE_QUEUED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.FAILED,
+            CorrectionJobState.TIMED_OUT,
+        }
+    ),
+    CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION: frozenset(
+        {
+            CorrectionJobState.CANDIDATE_QUEUED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.FAILED,
+            CorrectionJobState.TIMED_OUT,
+        }
+    ),
+    CorrectionJobState.CANDIDATE_QUEUED: frozenset(
+        {
+            CorrectionJobState.CANDIDATE_RUNNING,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.NEEDS_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+            CorrectionJobState.FAILED,
+            CorrectionJobState.TIMED_OUT,
+        }
+    ),
+    CorrectionJobState.CANDIDATE_RUNNING: frozenset(
+        {
+            CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+            CorrectionJobState.COMPLETED,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.NEEDS_REVIEW,
+            CorrectionJobState.FAILED,
+            CorrectionJobState.TIMED_OUT,
+        }
+    ),
+    CorrectionJobState.AWAITING_CANDIDATE_REVIEW: frozenset(
+        {
+            CorrectionJobState.COMPLETED,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            CorrectionJobState.NEEDS_REVIEW,
+            CorrectionJobState.CANCELLED,
+            CorrectionJobState.TIMED_OUT,
+        }
+    ),
+}
+
+
+class CorrectionJobStore:
+    """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
+
+    _SCHEMA_VERSION = 5
+
+    def __init__(
+        self,
+        project_root: str | Path,
+        database_path: str | Path,
+        artifact_root: str | Path,
+        limits: CorrectionStoreLimits,
+    ) -> None:
+        if not isinstance(limits, CorrectionStoreLimits):
+            raise TypeError("limits must be CorrectionStoreLimits")
+        self._project_root = resolve_project_root(project_root)
+        self._limits = limits
+        try:
+            self._database_path = resolve_project_path(
+                self._project_root,
+                database_path,
+                approved_directories=None,
+            )
+            self._artifact_root = resolve_project_path(
+                self._project_root,
+                artifact_root,
+                approved_directories=None,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction storage paths must remain inside the project"
+            ) from error
+        if self._database_path == self._artifact_root:
+            raise CorrectionJobStoreError("correction database and artifact root must differ")
+        self._database_path.parent.mkdir(parents=True, exist_ok=True)
+        self._artifact_root.mkdir(parents=True, exist_ok=True)
+        try:
+            self._database_path = resolve_project_path(
+                self._project_root,
+                self._database_path,
+                approved_directories=None,
+            )
+            self._artifact_root = resolve_project_path(
+                self._project_root,
+                self._artifact_root,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction storage path changed outside the project"
+            ) from error
+        if not self._artifact_root.is_dir():
+            raise CorrectionJobStoreError("correction artifact root must be a directory")
+        database_parent_stat = self._database_path.parent.stat()
+        artifact_root_stat = self._artifact_root.stat()
+        self._database_parent_identity = (
+            database_parent_stat.st_dev,
+            database_parent_stat.st_ino,
+        )
+        self._artifact_root_identity = (
+            artifact_root_stat.st_dev,
+            artifact_root_stat.st_ino,
+        )
+        self._database_identity: tuple[int, int] | None = None
+        self._store_instance_id: str | None = None
+        self._generation_lock = threading.Lock()
+        self._max_seen_generation = 0
+        self._store_instance_id = self._initialize()
+        database_stat = self._database_path.lstat()
+        if not stat.S_ISREG(database_stat.st_mode):
+            raise CorrectionJobStoreError("correction database must be a regular file")
+        self._database_identity = (database_stat.st_dev, database_stat.st_ino)
+
+    @property
+    def database_path(self) -> Path:
+        return self._database_path
+
+    @property
+    def artifact_root(self) -> Path:
+        return self._artifact_root
+
+    @property
+    def journal_mode(self) -> str:
+        with self._connection() as connection:
+            row = connection.execute("PRAGMA journal_mode").fetchone()
+        if row is None:
+            raise CorrectionJobStoreError("correction journal mode is unavailable")
+        return str(row[0]).lower()
+
+    def create_job(
+        self,
+        job_id: str,
+        *,
+        actor_id: str,
+        idempotency_key: str,
+        request_sha256: str,
+        deadline_at: datetime,
+    ) -> tuple[DurableCorrectionJob, bool]:
+        """Create a job or return the exact prior idempotent submission."""
+
+        _validate_identifier(job_id, "job_id")
+        _validate_identifier(actor_id, "actor_id")
+        _validate_identifier(idempotency_key, "idempotency_key")
+        _validate_sha256(request_sha256, "request_sha256")
+        deadline = _validate_time(deadline_at, "deadline_at")
+        self._require_transaction_capacity(2)
+        key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
+        now = datetime.now(UTC)
+        with self._write_transaction() as connection:
+            prior = connection.execute(
+                "SELECT job_id, actor_id, request_sha256 FROM correction_jobs "
+                "WHERE idempotency_key_sha256 = ?",
+                (key_sha256,),
+            ).fetchone()
+            if prior is not None:
+                if (
+                    str(prior[0]) != job_id
+                    or str(prior[1]) != actor_id
+                    or str(prior[2]) != request_sha256
+                ):
+                    raise CorrectionJobConflictError(
+                        "idempotency key was used for another correction request"
+                    )
+                return self._load_job(connection, job_id), False
+            if connection.execute(
+                "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone():
+                raise CorrectionJobConflictError("correction job_id already exists")
+            initial = _job_etag(
+                job_id=job_id,
+                actor_id=actor_id,
+                request_sha256=request_sha256,
+                state=CorrectionJobState.SUBMITTED,
+                reason_code=None,
+                candidate_index=0,
+                cancel_requested=False,
+                version=1,
+                updated_at=now,
+                deadline_at=deadline,
+            )
+            connection.execute(
+                """
+                INSERT INTO correction_jobs
+                    (job_id, actor_id, idempotency_key_sha256, request_sha256, state, reason_code,
+                     candidate_index, cancel_requested, version, etag, created_at,
+                     updated_at, deadline_at)
+                VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 1, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    actor_id,
+                    key_sha256,
+                    request_sha256,
+                    CorrectionJobState.SUBMITTED.value,
+                    initial,
+                    now.isoformat(),
+                    now.isoformat(),
+                    deadline.isoformat(),
+                ),
+            )
+            self._insert_event(
+                connection,
+                job_id=job_id,
+                from_state=None,
+                to_state=CorrectionJobState.SUBMITTED,
+                reason_code=None,
+                occurred_at=now,
+                version=1,
+            )
+            return self._load_job(connection, job_id), True
+
+    def get_job(self, job_id: str) -> DurableCorrectionJob | None:
+        _validate_identifier(job_id, "job_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM correction_jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            return None if row is None else self._load_job(connection, job_id)
+
+    def transition(
+        self,
+        job_id: str,
+        to_state: CorrectionJobState,
+        *,
+        expected_etag: str,
+        reason_code: str | None = None,
+        candidate_index: int | None = None,
+    ) -> DurableCorrectionJob:
+        """Advance one state with ETag protection and an append-only event."""
+
+        _validate_identifier(job_id, "job_id")
+        if not isinstance(to_state, CorrectionJobState):
+            raise TypeError("to_state must be CorrectionJobState")
+        _validate_sha256(expected_etag, "expected_etag")
+        _validate_reason(reason_code)
+        if candidate_index is not None and (
+            type(candidate_index) is not int or candidate_index < 0
+        ):
+            raise ValueError("candidate_index must be a non-negative integer")
+        self._require_transaction_capacity(2)
+        with self._write_transaction() as connection:
+            current = self._load_job(connection, job_id)
+            if current.etag != expected_etag:
+                raise CorrectionJobConflictError("correction job ETag is stale")
+            if to_state not in _ALLOWED_TRANSITIONS.get(current.state, frozenset()):
+                raise CorrectionJobConflictError(
+                    f"cannot transition correction job from {current.state.value} "
+                    f"to {to_state.value}"
+                )
+            next_index = current.candidate_index if candidate_index is None else candidate_index
+            now = datetime.now(UTC)
+            version = current.version + 1
+            etag = _job_etag(
+                job_id=job_id,
+                actor_id=current.actor_id,
+                request_sha256=current.request_sha256,
+                state=to_state,
+                reason_code=reason_code,
+                candidate_index=next_index,
+                cancel_requested=current.cancel_requested,
+                version=version,
+                updated_at=now,
+                deadline_at=current.deadline_at,
+            )
+            changed = connection.execute(
+                """
+                UPDATE correction_jobs
+                SET state = ?, reason_code = ?, candidate_index = ?, version = ?,
+                    etag = ?, updated_at = ?
+                WHERE job_id = ? AND etag = ?
+                """,
+                (
+                    to_state.value,
+                    reason_code,
+                    next_index,
+                    version,
+                    etag,
+                    now.isoformat(),
+                    job_id,
+                    expected_etag,
+                ),
+            ).rowcount
+            if changed != 1:
+                raise CorrectionJobConflictError("correction job changed concurrently")
+            self._insert_event(
+                connection,
+                job_id=job_id,
+                from_state=current.state,
+                to_state=to_state,
+                reason_code=reason_code,
+                occurred_at=now,
+                version=version,
+            )
+            return self._load_job(connection, job_id)
+
+    def request_cancel(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        """Durably request cancellation without claiming physical work already stopped."""
+
+        _validate_identifier(job_id, "job_id")
+        _validate_sha256(expected_etag, "expected_etag")
+        self._require_transaction_capacity(2)
+        with self._write_transaction() as connection:
+            current = self._load_job(connection, job_id)
+            if current.etag != expected_etag:
+                raise CorrectionJobConflictError("correction job ETag is stale")
+            if current.state.is_terminal:
+                return current
+            if current.cancel_requested:
+                return current
+            now = datetime.now(UTC)
+            version = current.version + 1
+            etag = _job_etag(
+                job_id=job_id,
+                actor_id=current.actor_id,
+                request_sha256=current.request_sha256,
+                state=current.state,
+                reason_code=current.reason_code,
+                candidate_index=current.candidate_index,
+                cancel_requested=True,
+                version=version,
+                updated_at=now,
+                deadline_at=current.deadline_at,
+            )
+            connection.execute(
+                """
+                UPDATE correction_jobs
+                SET cancel_requested = 1, version = ?, etag = ?, updated_at = ?
+                WHERE job_id = ? AND etag = ?
+                """,
+                (version, etag, now.isoformat(), job_id, expected_etag),
+            )
+            self._insert_event(
+                connection,
+                job_id=job_id,
+                from_state=current.state,
+                to_state=current.state,
+                reason_code="cancellation_requested",
+                occurred_at=now,
+                version=version,
+            )
+            return self._load_job(connection, job_id)
+
+    def add_artifact(
+        self,
+        job_id: str,
+        kind: CorrectionArtifactKind,
+        media_type: str,
+        data: bytes,
+    ) -> tuple[CorrectionArtifactRecord, bool]:
+        """Write one content-addressed artifact and register immutable metadata."""
+
+        _validate_identifier(job_id, "job_id")
+        if not isinstance(kind, CorrectionArtifactKind):
+            raise TypeError("artifact kind is invalid")
+        if not isinstance(media_type, str) or not 1 <= len(media_type) <= 256:
+            raise ValueError("artifact media type is invalid")
+        if type(data) is not bytes or not data:
+            raise ValueError("artifact data must be non-empty immutable bytes")
+        self._require_transaction_capacity(1)
+        digest = hashlib.sha256(data).hexdigest()
+        identity_digest = hashlib.sha256(f"{job_id}\0{kind.value}\0{digest}".encode()).hexdigest()
+        artifact_id = f"artifact-{identity_digest[:24]}"
+        relative_path = f"{job_id}/{kind.value}-{digest}.blob"
+        artifact_directory = self._validated_artifact_directory(job_id, create=True)
+        target = artifact_directory / f"{kind.value}-{digest}.blob"
+        staging = self._artifact_root / f".{artifact_id}.{uuid4().hex}.tmp"
+        staging_identity: os.stat_result | None = None
+        try:
+            self._validate_artifact_root()
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_BINARY", 0)
+                | getattr(os, "O_NOFOLLOW", 0)
+            )
+            descriptor = os.open(staging, flags, 0o600)
+            try:
+                opened = os.fstat(descriptor)
+                self._validate_artifact_root()
+                if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(
+                    opened,
+                    staging.lstat(),
+                ):
+                    raise CorrectionJobStoreError(
+                        "correction artifact staging path changed during its write"
+                    )
+                with os.fdopen(descriptor, "wb", closefd=False) as handle:
+                    handle.write(data)
+                    handle.flush()
+                    os.fsync(descriptor)
+                finished = os.fstat(descriptor)
+                if (
+                    not stat.S_ISREG(finished.st_mode)
+                    or finished.st_size != len(data)
+                    or not os.path.samestat(opened, finished)
+                ):
+                    raise CorrectionJobStoreError(
+                        "correction artifact staging identity changed during its write"
+                    )
+                staging_identity = finished
+            finally:
+                os.close(descriptor)
+            assert staging_identity is not None
+            self._validate_owned_artifact_path(
+                staging,
+                expected_identity=staging_identity,
+                expected_size=len(data),
+                label="staging",
+            )
+            if target.exists():
+                self._validated_artifact_directory(job_id, create=False)
+                existing = self._read_stable_artifact(
+                    target,
+                    expected_size=len(data),
+                )
+                if hashlib.sha256(existing).hexdigest() != digest:
+                    raise CorrectionJobStoreError(
+                        "existing correction artifact content does not match its identity"
+                    )
+            else:
+                self._validated_artifact_directory(job_id, create=False)
+                self._validate_owned_artifact_path(
+                    staging,
+                    expected_identity=staging_identity,
+                    expected_size=len(data),
+                    label="staging",
+                )
+                os.replace(staging, target)
+                self._validated_artifact_directory(job_id, create=False)
+                resolved_target = resolve_project_path(
+                    self._project_root,
+                    target,
+                    approved_directories=None,
+                    require_exists=True,
+                )
+                if resolved_target.parent != artifact_directory:
+                    raise CorrectionJobStoreError(
+                        "correction artifact destination changed during its write"
+                    )
+                published = self._read_stable_artifact(
+                    target,
+                    expected_size=len(data),
+                    expected_identity=staging_identity,
+                )
+                if hashlib.sha256(published).hexdigest() != digest:
+                    raise CorrectionJobStoreError(
+                        "published correction artifact content does not match its identity"
+                    )
+        finally:
+            if staging_identity is not None:
+                self._unlink_artifact_if_owned(staging, staging_identity)
+        created_at = datetime.now(UTC)
+        with self._write_transaction() as connection:
+            self._load_job(connection, job_id)
+            prior = connection.execute(
+                """
+                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                       relative_path, created_at
+                FROM correction_artifacts WHERE artifact_id = ?
+                """,
+                (artifact_id,),
+            ).fetchone()
+            if prior is not None:
+                record = _artifact_from_row(prior)
+                if (
+                    record.job_id != job_id
+                    or record.kind is not kind
+                    or record.media_type != media_type
+                    or record.size_bytes != len(data)
+                    or record.relative_path != relative_path
+                ):
+                    raise CorrectionJobConflictError(
+                        "artifact content identity is already bound to different metadata"
+                    )
+                return record, False
+            connection.execute(
+                """
+                INSERT INTO correction_artifacts
+                    (artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                     relative_path, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    artifact_id,
+                    job_id,
+                    kind.value,
+                    media_type,
+                    digest,
+                    len(data),
+                    relative_path,
+                    created_at.isoformat(),
+                ),
+            )
+            return (
+                CorrectionArtifactRecord(
+                    artifact_id=artifact_id,
+                    job_id=job_id,
+                    kind=kind,
+                    media_type=media_type,
+                    sha256=digest,
+                    size_bytes=len(data),
+                    relative_path=relative_path,
+                    created_at=created_at,
+                ),
+                True,
+            )
+
+    def artifacts_for_job(self, job_id: str) -> tuple[CorrectionArtifactRecord, ...]:
+        _validate_identifier(job_id, "job_id")
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                       relative_path, created_at
+                FROM correction_artifacts WHERE job_id = ? ORDER BY created_at, artifact_id
+                """,
+                (job_id,),
+            ).fetchall()
+        return tuple(_artifact_from_row(row) for row in rows)
+
+    def read_artifact(self, artifact_id: str) -> bytes:
+        """Read and hash-verify one immutable project-local artifact."""
+
+        _validate_identifier(artifact_id, "artifact_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                       relative_path, created_at
+                FROM correction_artifacts WHERE artifact_id = ?
+                """,
+                (artifact_id,),
+            ).fetchone()
+        if row is None:
+            raise CorrectionJobConflictError("correction artifact does not exist")
+        record = _artifact_from_row(row)
+        self._validate_artifact_root()
+        try:
+            path = resolve_project_path(
+                self._project_root,
+                self._artifact_root / record.relative_path,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction artifact path changed outside the project"
+            ) from error
+        data = self._read_stable_artifact(path, expected_size=record.size_bytes)
+        if len(data) != record.size_bytes or hashlib.sha256(data).hexdigest() != record.sha256:
+            raise CorrectionJobStoreError("correction artifact integrity validation failed")
+        return data
+
+    def artifact_path(self, artifact_id: str) -> Path:
+        """Return a contained artifact path after rechecking immutable bytes."""
+
+        _validate_identifier(artifact_id, "artifact_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT artifact_id, job_id, kind, media_type, sha256, size_bytes,
+                       relative_path, created_at
+                FROM correction_artifacts WHERE artifact_id = ?
+                """,
+                (artifact_id,),
+            ).fetchone()
+        if row is None:
+            raise CorrectionJobConflictError("correction artifact does not exist")
+        record = _artifact_from_row(row)
+        self._validate_artifact_root()
+        self.read_artifact(artifact_id)
+        try:
+            return resolve_project_path(
+                self._project_root,
+                self._artifact_root / record.relative_path,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction artifact path changed outside the project"
+            ) from error
+
+    def record_candidate(
+        self,
+        record: CandidateAttemptRecord,
+    ) -> tuple[CandidateAttemptRecord, bool]:
+        """Append one candidate summary; exact repeated writes are idempotent."""
+
+        _validate_candidate(record)
+        self._require_transaction_capacity(1)
+        with self._write_transaction() as connection:
+            self._load_job(connection, record.job_id)
+            result_artifact = connection.execute(
+                """
+                SELECT job_id, kind, sha256 FROM correction_artifacts
+                WHERE artifact_id = ?
+                """,
+                (record.result_artifact_id,),
+            ).fetchone()
+            if result_artifact is None or (
+                str(result_artifact[0]) != record.job_id
+                or str(result_artifact[1]) != CorrectionArtifactKind.FINAL_REPORT.value
+                or str(result_artifact[2]) != record.result_sha256
+            ):
+                raise CorrectionJobConflictError(
+                    "candidate result artifact does not match its immutable summary"
+                )
+            if record.raw_candidate_artifact_id is not None:
+                raw_artifact = connection.execute(
+                    """
+                    SELECT job_id, kind FROM correction_artifacts
+                    WHERE artifact_id = ?
+                    """,
+                    (record.raw_candidate_artifact_id,),
+                ).fetchone()
+                if raw_artifact is None or (
+                    str(raw_artifact[0]) != record.job_id
+                    or str(raw_artifact[1]) != CorrectionArtifactKind.RAW_CANDIDATE.value
+                ):
+                    raise CorrectionJobConflictError(
+                        "candidate raw artifact does not match its immutable summary"
+                    )
+            prior = connection.execute(
+                """
+                SELECT job_id, ordinal, service_id, pipeline_status, result_sha256,
+                       result_artifact_id, raw_candidate_artifact_id, reason_codes_json,
+                       production_eligible, evaluation_only, reviewable, created_at
+                FROM correction_candidates WHERE job_id = ? AND ordinal = ?
+                """,
+                (record.job_id, record.ordinal),
+            ).fetchone()
+            if prior is not None:
+                stored = _candidate_from_row(prior)
+                if stored != record:
+                    raise CorrectionJobConflictError(
+                        "candidate ordinal is already bound to different evidence"
+                    )
+                return stored, False
+            connection.execute(
+                """
+                INSERT INTO correction_candidates
+                    (job_id, ordinal, service_id, pipeline_status, result_sha256,
+                     result_artifact_id, raw_candidate_artifact_id, reason_codes_json,
+                     production_eligible, evaluation_only, reviewable, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.job_id,
+                    record.ordinal,
+                    record.service_id,
+                    record.pipeline_status,
+                    record.result_sha256,
+                    record.result_artifact_id,
+                    record.raw_candidate_artifact_id,
+                    json.dumps(record.reason_codes, separators=(",", ":")),
+                    int(record.production_eligible),
+                    int(record.evaluation_only),
+                    int(record.reviewable),
+                    record.created_at.isoformat(),
+                ),
+            )
+            return record, True
+
+    def candidates_for_job(self, job_id: str) -> tuple[CandidateAttemptRecord, ...]:
+        _validate_identifier(job_id, "job_id")
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT job_id, ordinal, service_id, pipeline_status, result_sha256,
+                       result_artifact_id, raw_candidate_artifact_id, reason_codes_json,
+                       production_eligible, evaluation_only, reviewable, created_at
+                FROM correction_candidates WHERE job_id = ? ORDER BY ordinal
+                """,
+                (job_id,),
+            ).fetchall()
+        return tuple(_candidate_from_row(row) for row in rows)
+
+    def register_authorization(
+        self,
+        record: CorrectionAuthorizationRecord,
+        *,
+        idempotency_key: str,
+    ) -> tuple[CorrectionAuthorizationRecord, bool]:
+        """Index one immutable trusted authorization with actor-scoped idempotency."""
+
+        _validate_authorization(record)
+        _validate_identifier(idempotency_key, "authorization idempotency_key")
+        key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
+        self._require_transaction_capacity(1)
+        with self._write_transaction() as connection:
+            job = self._load_job(connection, record.job_id)
+            if job.actor_id != record.actor_id or job.request_sha256 != record.request_sha256:
+                raise CorrectionJobConflictError(
+                    "authorization does not match the correction job owner and request"
+                )
+            artifact = connection.execute(
+                """
+                SELECT job_id, kind FROM correction_artifacts WHERE artifact_id = ?
+                """,
+                (record.payload_artifact_id,),
+            ).fetchone()
+            if artifact is None or (
+                str(artifact[0]) != record.job_id
+                or str(artifact[1]) != CorrectionArtifactKind.REVIEWED_AUTHORIZATION.value
+            ):
+                raise CorrectionJobConflictError(
+                    "authorization payload artifact does not match its job"
+                )
+            prior = connection.execute(
+                """
+                SELECT authorization_id, job_id, actor_id, service_id, capability_id,
+                       request_sha256, review_bundle_sha256, config_sha256,
+                       payload_artifact_id, etag, expires_at, created_at
+                FROM correction_authorizations WHERE idempotency_key_sha256 = ?
+                """,
+                (key_sha256,),
+            ).fetchone()
+            if prior is not None:
+                stored = _authorization_from_row(prior)
+                if _authorization_identity(stored) != _authorization_identity(record):
+                    raise CorrectionJobConflictError(
+                        "authorization idempotency key is bound to different evidence"
+                    )
+                return stored, False
+            if connection.execute(
+                "SELECT 1 FROM correction_authorizations WHERE authorization_id = ?",
+                (record.authorization_id,),
+            ).fetchone():
+                raise CorrectionJobConflictError("authorization ID already exists")
+            if connection.execute(
+                """
+                SELECT 1 FROM correction_authorizations
+                WHERE job_id = ? AND service_id = ?
+                """,
+                (record.job_id, record.service_id),
+            ).fetchone():
+                raise CorrectionJobConflictError(
+                    "correction route already has an immutable authorization"
+                )
+            connection.execute(
+                """
+                INSERT INTO correction_authorizations
+                    (authorization_id, job_id, actor_id, service_id, capability_id,
+                     request_sha256, review_bundle_sha256, config_sha256,
+                     payload_artifact_id, idempotency_key_sha256, etag, expires_at,
+                     created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    record.authorization_id,
+                    record.job_id,
+                    record.actor_id,
+                    record.service_id,
+                    record.capability_id,
+                    record.request_sha256,
+                    record.review_bundle_sha256,
+                    record.config_sha256,
+                    record.payload_artifact_id,
+                    key_sha256,
+                    record.etag,
+                    None if record.expires_at is None else record.expires_at.isoformat(),
+                    record.created_at.isoformat(),
+                ),
+            )
+            return record, True
+
+    def get_authorization(self, authorization_id: str) -> CorrectionAuthorizationRecord | None:
+        _validate_identifier(authorization_id, "authorization_id")
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT authorization_id, job_id, actor_id, service_id, capability_id,
+                       request_sha256, review_bundle_sha256, config_sha256,
+                       payload_artifact_id, etag, expires_at, created_at
+                FROM correction_authorizations WHERE authorization_id = ?
+                """,
+                (authorization_id,),
+            ).fetchone()
+        return None if row is None else _authorization_from_row(row)
+
+    def authorization_for_idempotency_key(
+        self,
+        idempotency_key: str,
+    ) -> CorrectionAuthorizationRecord | None:
+        """Return the immutable authorization already bound to an import key."""
+
+        _validate_identifier(idempotency_key, "authorization idempotency_key")
+        key_sha256 = hashlib.sha256(idempotency_key.encode()).hexdigest()
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT authorization_id, job_id, actor_id, service_id, capability_id,
+                       request_sha256, review_bundle_sha256, config_sha256,
+                       payload_artifact_id, etag, expires_at, created_at
+                FROM correction_authorizations WHERE idempotency_key_sha256 = ?
+                """,
+                (key_sha256,),
+            ).fetchone()
+        return None if row is None else _authorization_from_row(row)
+
+    def authorization_for_job_route(
+        self,
+        job_id: str,
+        service_id: str,
+    ) -> CorrectionAuthorizationRecord | None:
+        _validate_identifier(job_id, "job_id")
+        _validate_identifier(service_id, "service_id")
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT authorization_id, job_id, actor_id, service_id, capability_id,
+                       request_sha256, review_bundle_sha256, config_sha256,
+                       payload_artifact_id, etag, expires_at, created_at
+                FROM correction_authorizations
+                WHERE job_id = ? AND service_id = ? ORDER BY created_at DESC LIMIT 2
+                """,
+                (job_id, service_id),
+            ).fetchall()
+        if len(rows) > 1:
+            raise CorrectionJobConflictError(
+                "multiple authorizations exist for one correction route"
+            )
+        return None if not rows else _authorization_from_row(rows[0])
+
+    def recover_interrupted(self) -> tuple[DurableCorrectionJob, ...]:
+        """Fail closed after restart when provider dispatch may have occurred."""
+
+        ambiguous = {
+            CorrectionJobState.PLANNING,
+            CorrectionJobState.CANDIDATE_RUNNING,
+        }
+        recovered: list[DurableCorrectionJob] = []
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT job_id FROM correction_jobs
+                WHERE state IN (?, ?, ?) ORDER BY created_at LIMIT ?
+                """,
+                (
+                    CorrectionJobState.SUBMITTED.value,
+                    CorrectionJobState.PLANNING.value,
+                    CorrectionJobState.CANDIDATE_RUNNING.value,
+                    self._limits.max_recovery_jobs + 1,
+                ),
+            ).fetchall()
+        if len(rows) > self._limits.max_recovery_jobs:
+            raise CorrectionJobLimitError("interrupted correction recovery exceeds its bound")
+        for row in rows:
+            job = self.get_job(str(row[0]))
+            if job is None:
+                continue
+            try:
+                if job.state is CorrectionJobState.SUBMITTED:
+                    complete = self._submitted_inputs_complete(job.job_id)
+                    recovered.append(
+                        self.transition(
+                            job.job_id,
+                            (CorrectionJobState.QUEUED if complete else CorrectionJobState.FAILED),
+                            expected_etag=job.etag,
+                            reason_code=(
+                                "submission_recovered"
+                                if complete
+                                else "incomplete_submission_recovered"
+                            ),
+                        )
+                    )
+                    continue
+                if job.state not in ambiguous:
+                    continue
+                recovered.append(
+                    self.transition(
+                        job.job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=job.etag,
+                        reason_code="restart_after_ambiguous_work",
+                    )
+                )
+            except CorrectionJobConflictError:
+                continue
+        return tuple(recovered)
+
+    def _submitted_inputs_complete(self, job_id: str) -> bool:
+        artifacts = self.artifacts_for_job(job_id)
+        inputs = {
+            kind: tuple(item for item in artifacts if item.kind is kind)
+            for kind in (
+                CorrectionArtifactKind.REQUEST,
+                CorrectionArtifactKind.SOURCE_IMAGE,
+                CorrectionArtifactKind.REFERENCE_BUNDLE,
+            )
+        }
+        if (
+            len(inputs[CorrectionArtifactKind.REQUEST]) != 1
+            or len(inputs[CorrectionArtifactKind.SOURCE_IMAGE]) != 1
+        ):
+            return False
+        if len(inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]) > 1:
+            return False
+
+        def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+            value: dict[str, object] = {}
+            for key, item in pairs:
+                if key in value:
+                    raise ValueError("duplicate request key")
+                value[key] = item
+            return value
+
+        try:
+            request = json.loads(
+                self.read_artifact(inputs[CorrectionArtifactKind.REQUEST][0].artifact_id),
+                parse_constant=lambda _: (_ for _ in ()).throw(
+                    ValueError("non-finite request value")
+                ),
+                object_pairs_hook=unique_object,
+            )
+        except (CorrectionJobStoreError, TypeError, ValueError):
+            return False
+        if not isinstance(request, dict):
+            return False
+        bundle_required = (
+            request.get("schema_version") == "0.6" and request.get("reference_bundle") is not None
+        )
+        has_bundle = len(inputs[CorrectionArtifactKind.REFERENCE_BUNDLE]) == 1
+        return not bundle_required or has_bundle
+
+    def runnable_jobs(self) -> tuple[DurableCorrectionJob, ...]:
+        """Return bounded queued work that may safely resume after restart."""
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT job_id FROM correction_jobs
+                WHERE state IN (?, ?) AND cancel_requested = 0
+                ORDER BY created_at LIMIT ?
+                """,
+                (
+                    CorrectionJobState.QUEUED.value,
+                    CorrectionJobState.CANDIDATE_QUEUED.value,
+                    self._limits.max_recovery_jobs + 1,
+                ),
+            ).fetchall()
+            if len(rows) > self._limits.max_recovery_jobs:
+                raise CorrectionJobLimitError(
+                    "runnable correction recovery exceeds its configured bound"
+                )
+            return tuple(self._load_job(connection, str(row[0])) for row in rows)
+
+    def retention_candidates(self, *, now: datetime | None = None) -> tuple[str, ...]:
+        """List terminal jobs eligible for an explicit higher-level retention action."""
+
+        evaluated_at = datetime.now(UTC) if now is None else _validate_time(now, "now")
+        if self._limits.retention_seconds == 0:
+            return ()
+        cutoff = evaluated_at - timedelta(seconds=self._limits.retention_seconds)
+        terminal = tuple(state.value for state in CorrectionJobState if state.is_terminal)
+        placeholders = ",".join("?" for _ in terminal)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT job_id FROM correction_jobs
+                WHERE state IN ({placeholders}) AND updated_at < ?
+                ORDER BY updated_at LIMIT ?
+                """,
+                (*terminal, cutoff.isoformat(), self._limits.max_recovery_jobs),
+            ).fetchall()
+        return tuple(str(row[0]) for row in rows)
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        database_path = self._validated_database_path()
+        try:
+            pre_connect = database_path.lstat()
+        except FileNotFoundError as error:
+            if self._database_identity is not None:
+                raise CorrectionJobStoreError(
+                    "correction database changed after startup"
+                ) from error
+            pre_connect = None
+        except OSError as error:
+            raise CorrectionJobStoreError("correction database identity is unavailable") from error
+        try:
+            connection = sqlite3.connect(
+                database_path,
+                timeout=self._limits.busy_timeout_ms / 1000.0,
+                isolation_level=None,
+            )
+        except (OSError, sqlite3.Error) as error:
+            raise CorrectionJobStoreError(
+                "correction database could not be opened safely"
+            ) from error
+        try:
+            self._validate_open_database(connection, pre_connect=pre_connect)
+            connection.execute(f"PRAGMA busy_timeout = {self._limits.busy_timeout_ms}")
+            connection.execute("PRAGMA foreign_keys = ON")
+            yield connection
+            self._validate_open_database(connection, pre_connect=None)
+        finally:
+            connection.close()
+
+    def _validate_open_database(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        pre_connect: os.stat_result | None,
+    ) -> None:
+        path = self._validated_database_path()
+        try:
+            current = path.lstat()
+        except OSError as error:
+            raise CorrectionJobStoreError("correction database identity is unavailable") from error
+        if not stat.S_ISREG(current.st_mode):
+            raise CorrectionJobStoreError("correction database must be a regular file")
+        if pre_connect is not None and not os.path.samestat(pre_connect, current):
+            raise CorrectionJobStoreError("correction database changed while opening")
+        if self._database_identity is None or self._store_instance_id is None:
+            return
+        if (current.st_dev, current.st_ino) != self._database_identity:
+            raise CorrectionJobStoreError("correction database changed after startup")
+        try:
+            row = connection.execute(
+                "SELECT schema_version, store_instance_id, commit_generation "
+                "FROM correction_store_meta"
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise CorrectionJobStoreError("correction database identity is invalid") from error
+        if (
+            row is None
+            or row[0] != self._SCHEMA_VERSION
+            or row[1] != self._store_instance_id
+            or type(row[2]) is not int
+            or row[2] < 0
+        ):
+            raise CorrectionJobStoreError("correction database instance changed after startup")
+        self._observe_generation(int(row[2]))
+
+    def _observe_generation(self, generation: int) -> None:
+        with self._generation_lock:
+            if generation < self._max_seen_generation:
+                raise CorrectionJobStoreError("correction database generation moved backwards")
+            self._max_seen_generation = generation
+
+    def _record_committed_generation(self, generation: int) -> None:
+        with self._generation_lock:
+            self._max_seen_generation = max(self._max_seen_generation, generation)
+
+    def _commit_write(self, connection: sqlite3.Connection) -> None:
+        generation_row = connection.execute(
+            "UPDATE correction_store_meta "
+            "SET commit_generation = commit_generation + 1 "
+            "RETURNING commit_generation"
+        ).fetchone()
+        if generation_row is None or type(generation_row[0]) is not int:
+            raise CorrectionJobStoreError("correction database generation is unavailable")
+        connection.execute("COMMIT")
+        self._record_committed_generation(int(generation_row[0]))
+
+    def _validated_database_path(self) -> Path:
+        parent = self._database_path.parent
+        try:
+            current_parent = resolve_project_path(
+                self._project_root,
+                parent,
+                approved_directories=None,
+                require_exists=True,
+            )
+            parent_stat = current_parent.stat()
+            current = resolve_project_path(
+                self._project_root,
+                self._database_path,
+                approved_directories=None,
+            )
+        except (OSError, ProjectPathError) as error:
+            raise CorrectionJobStoreError(
+                "correction database path changed outside the project"
+            ) from error
+        if (
+            current_parent != parent
+            or current != self._database_path
+            or (parent_stat.st_dev, parent_stat.st_ino) != self._database_parent_identity
+        ):
+            raise CorrectionJobStoreError("correction database parent changed after startup")
+        is_junction = getattr(self._database_path, "is_junction", lambda: False)
+        if self._database_path.is_symlink() or is_junction():
+            raise CorrectionJobStoreError("correction database path cannot be a link")
+        try:
+            database_stat = self._database_path.lstat()
+        except FileNotFoundError as error:
+            if self._database_identity is not None:
+                raise CorrectionJobStoreError(
+                    "correction database changed after startup"
+                ) from error
+        except OSError as error:
+            raise CorrectionJobStoreError("correction database identity is unavailable") from error
+        else:
+            if not stat.S_ISREG(database_stat.st_mode):
+                raise CorrectionJobStoreError("correction database must be a regular file")
+        return current
+
+    def _require_transaction_capacity(self, records: int) -> None:
+        if records > self._limits.max_transaction_records:
+            raise CorrectionJobLimitError(
+                "correction transaction exceeds its configured record bound"
+            )
+
+    def _validate_artifact_root(self) -> None:
+        is_junction = getattr(self._artifact_root, "is_junction", lambda: False)
+        if self._artifact_root.is_symlink() or is_junction() or not self._artifact_root.is_dir():
+            raise CorrectionJobStoreError("correction artifact root is not a safe directory")
+        try:
+            resolved = resolve_project_path(
+                self._project_root,
+                self._artifact_root,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction artifact root changed outside the project"
+            ) from error
+        root_stat = resolved.stat()
+        if (
+            resolved != self._artifact_root
+            or (root_stat.st_dev, root_stat.st_ino) != self._artifact_root_identity
+        ):
+            raise CorrectionJobStoreError("correction artifact root changed after startup")
+
+    def _validate_owned_artifact_path(
+        self,
+        path: Path,
+        *,
+        expected_identity: os.stat_result,
+        expected_size: int,
+        label: str,
+    ) -> None:
+        self._validate_artifact_root()
+        try:
+            current = path.lstat()
+        except OSError as error:
+            raise CorrectionJobStoreError(
+                f"correction artifact {label} identity is unavailable"
+            ) from error
+        if (
+            not stat.S_ISREG(current.st_mode)
+            or current.st_size != expected_size
+            or not os.path.samestat(expected_identity, current)
+        ):
+            raise CorrectionJobStoreError(
+                f"correction artifact {label} path changed after its write"
+            )
+
+    def _unlink_artifact_if_owned(
+        self,
+        path: Path,
+        expected_identity: os.stat_result,
+    ) -> None:
+        try:
+            current = path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as error:
+            raise CorrectionJobStoreError(
+                "correction artifact staging cleanup could not validate ownership"
+            ) from error
+        if stat.S_ISREG(current.st_mode) and os.path.samestat(expected_identity, current):
+            try:
+                path.unlink()
+            except OSError as error:
+                raise CorrectionJobStoreError(
+                    "correction artifact staging cleanup failed"
+                ) from error
+
+    def _read_stable_artifact(
+        self,
+        path: Path,
+        *,
+        expected_size: int,
+        expected_identity: os.stat_result | None = None,
+    ) -> bytes:
+        self._validate_artifact_root()
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags)
+            try:
+                opened = os.fstat(descriptor)
+                self._validate_artifact_root()
+                current = resolve_project_path(
+                    self._project_root,
+                    path,
+                    approved_directories=None,
+                    require_exists=True,
+                )
+                if (
+                    not stat.S_ISREG(opened.st_mode)
+                    or opened.st_size != expected_size
+                    or not os.path.samestat(opened, current.lstat())
+                    or (
+                        expected_identity is not None
+                        and not os.path.samestat(expected_identity, opened)
+                    )
+                ):
+                    raise CorrectionJobStoreError("correction artifact integrity validation failed")
+                chunks: list[bytes] = []
+                remaining = expected_size + 1
+                while remaining > 0:
+                    chunk = os.read(descriptor, min(remaining, 1_048_576))
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                data = b"".join(chunks)
+                finished = os.fstat(descriptor)
+                if (
+                    len(data) != expected_size
+                    or not os.path.samestat(opened, finished)
+                    or finished.st_size != expected_size
+                ):
+                    raise CorrectionJobStoreError("correction artifact integrity validation failed")
+            finally:
+                os.close(descriptor)
+        except OSError as error:
+            raise CorrectionJobStoreError("correction artifact could not be read") from error
+        return data
+
+    def _validated_artifact_directory(self, job_id: str, *, create: bool) -> Path:
+        self._validate_artifact_root()
+        directory = self._artifact_root / job_id
+        is_junction = getattr(directory, "is_junction", lambda: False)
+        if directory.is_symlink() or is_junction():
+            raise CorrectionJobStoreError("correction artifact directory cannot be a link")
+        if create:
+            directory.mkdir(exist_ok=True)
+        if not directory.is_dir():
+            raise CorrectionJobStoreError("correction artifact directory is unavailable")
+        try:
+            resolved = resolve_project_path(
+                self._project_root,
+                directory,
+                approved_directories=None,
+                require_exists=True,
+            )
+        except ProjectPathError as error:
+            raise CorrectionJobStoreError(
+                "correction artifact directory changed outside the project"
+            ) from error
+        if resolved != directory:
+            raise CorrectionJobStoreError("correction artifact directory changed after startup")
+        return resolved
+
+    @contextmanager
+    def _write_transaction(self) -> Iterator[sqlite3.Connection]:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                yield connection
+                self._commit_write(connection)
+            except BaseException:
+                _rollback(connection)
+                raise
+
+    def _initialize(self) -> str:
+        with self._connection() as connection:
+            mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()
+            if mode is None or str(mode[0]).lower() != "wal":
+                raise CorrectionJobStoreError("correction database could not enable WAL mode")
+            connection.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS correction_store_meta (
+                    schema_version INTEGER PRIMARY KEY,
+                    store_instance_id TEXT,
+                    commit_generation INTEGER
+                );
+                CREATE TABLE IF NOT EXISTS correction_jobs (
+                    job_id TEXT PRIMARY KEY,
+                    actor_id TEXT NOT NULL,
+                    idempotency_key_sha256 TEXT NOT NULL UNIQUE,
+                    request_sha256 TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    reason_code TEXT,
+                    candidate_index INTEGER NOT NULL,
+                    cancel_requested INTEGER NOT NULL,
+                    version INTEGER NOT NULL,
+                    etag TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    deadline_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS correction_events (
+                    sequence_number INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT NOT NULL UNIQUE,
+                    job_id TEXT NOT NULL,
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    reason_code TEXT,
+                    occurred_at TEXT NOT NULL,
+                    job_version INTEGER NOT NULL,
+                    FOREIGN KEY (job_id) REFERENCES correction_jobs(job_id)
+                );
+                CREATE TABLE IF NOT EXISTS correction_artifacts (
+                    artifact_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    media_type TEXT NOT NULL,
+                    sha256 TEXT NOT NULL,
+                    size_bytes INTEGER NOT NULL,
+                    relative_path TEXT NOT NULL UNIQUE,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY (job_id) REFERENCES correction_jobs(job_id)
+                );
+                CREATE TABLE IF NOT EXISTS correction_candidates (
+                    job_id TEXT NOT NULL,
+                    ordinal INTEGER NOT NULL,
+                    service_id TEXT NOT NULL,
+                    pipeline_status TEXT NOT NULL,
+                    result_sha256 TEXT NOT NULL,
+                    result_artifact_id TEXT NOT NULL,
+                    raw_candidate_artifact_id TEXT,
+                    reason_codes_json TEXT NOT NULL,
+                    production_eligible INTEGER NOT NULL,
+                    evaluation_only INTEGER NOT NULL,
+                    reviewable INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    PRIMARY KEY (job_id, ordinal),
+                    FOREIGN KEY (job_id) REFERENCES correction_jobs(job_id),
+                    FOREIGN KEY (result_artifact_id)
+                        REFERENCES correction_artifacts(artifact_id),
+                    FOREIGN KEY (raw_candidate_artifact_id)
+                        REFERENCES correction_artifacts(artifact_id)
+                );
+                CREATE TABLE IF NOT EXISTS correction_authorizations (
+                    authorization_id TEXT PRIMARY KEY,
+                    job_id TEXT NOT NULL,
+                    actor_id TEXT NOT NULL,
+                    service_id TEXT NOT NULL,
+                    capability_id TEXT NOT NULL,
+                    request_sha256 TEXT NOT NULL,
+                    review_bundle_sha256 TEXT NOT NULL,
+                    config_sha256 TEXT NOT NULL,
+                    payload_artifact_id TEXT NOT NULL UNIQUE,
+                    idempotency_key_sha256 TEXT NOT NULL UNIQUE,
+                    etag TEXT NOT NULL,
+                    expires_at TEXT,
+                    created_at TEXT NOT NULL,
+                    UNIQUE (job_id, service_id),
+                    FOREIGN KEY (job_id) REFERENCES correction_jobs(job_id),
+                    FOREIGN KEY (payload_artifact_id)
+                        REFERENCES correction_artifacts(artifact_id)
+                );
+                CREATE TRIGGER IF NOT EXISTS correction_events_no_update
+                BEFORE UPDATE ON correction_events BEGIN
+                    SELECT RAISE(ABORT, 'correction events are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_events_no_delete
+                BEFORE DELETE ON correction_events BEGIN
+                    SELECT RAISE(ABORT, 'correction events are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_artifacts_no_update
+                BEFORE UPDATE ON correction_artifacts BEGIN
+                    SELECT RAISE(ABORT, 'correction artifacts are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_artifacts_no_delete
+                BEFORE DELETE ON correction_artifacts BEGIN
+                    SELECT RAISE(ABORT, 'correction artifacts are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_candidates_no_update
+                BEFORE UPDATE ON correction_candidates BEGIN
+                    SELECT RAISE(ABORT, 'correction candidates are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_candidates_no_delete
+                BEFORE DELETE ON correction_candidates BEGIN
+                    SELECT RAISE(ABORT, 'correction candidates are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_authorizations_no_update
+                BEFORE UPDATE ON correction_authorizations BEGIN
+                    SELECT RAISE(ABORT, 'correction authorizations are immutable');
+                END;
+                CREATE TRIGGER IF NOT EXISTS correction_authorizations_no_delete
+                BEFORE DELETE ON correction_authorizations BEGIN
+                    SELECT RAISE(ABORT, 'correction authorizations are immutable');
+                END;
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                columns = {
+                    str(row[1])
+                    for row in connection.execute(
+                        "PRAGMA table_info(correction_store_meta)"
+                    ).fetchall()
+                }
+                if "store_instance_id" not in columns:
+                    connection.execute(
+                        "ALTER TABLE correction_store_meta ADD COLUMN store_instance_id TEXT"
+                    )
+                if "commit_generation" not in columns:
+                    connection.execute(
+                        "ALTER TABLE correction_store_meta ADD COLUMN commit_generation INTEGER"
+                    )
+                rows = connection.execute(
+                    "SELECT schema_version, store_instance_id, commit_generation "
+                    "FROM correction_store_meta"
+                ).fetchall()
+                if not rows:
+                    instance_id = uuid4().hex
+                    connection.execute(
+                        "INSERT INTO correction_store_meta "
+                        "(schema_version, store_instance_id, commit_generation) "
+                        "VALUES (?, ?, 0)",
+                        (self._SCHEMA_VERSION, instance_id),
+                    )
+                elif (
+                    len(rows) == 1 and rows[0][0] == 4 and rows[0][1] is None and rows[0][2] is None
+                ):
+                    instance_id = uuid4().hex
+                    connection.execute(
+                        "UPDATE correction_store_meta "
+                        "SET schema_version = ?, store_instance_id = ?, "
+                        "commit_generation = 0",
+                        (self._SCHEMA_VERSION, instance_id),
+                    )
+                elif (
+                    len(rows) == 1
+                    and rows[0][0] == self._SCHEMA_VERSION
+                    and isinstance(rows[0][1], str)
+                    and re.fullmatch(r"[0-9a-f]{32}", rows[0][1]) is not None
+                    and rows[0][2] is None
+                ):
+                    instance_id = str(rows[0][1])
+                    connection.execute("UPDATE correction_store_meta SET commit_generation = 0")
+                elif (
+                    len(rows) == 1
+                    and rows[0][0] == self._SCHEMA_VERSION
+                    and isinstance(rows[0][1], str)
+                    and re.fullmatch(r"[0-9a-f]{32}", rows[0][1]) is not None
+                    and type(rows[0][2]) is int
+                    and rows[0][2] >= 0
+                ):
+                    instance_id = str(rows[0][1])
+                else:
+                    raise CorrectionJobStoreError("correction database schema is incompatible")
+                self._commit_write(connection)
+            except BaseException:
+                _rollback(connection)
+                raise
+        return instance_id
+
+    @staticmethod
+    def _insert_event(
+        connection: sqlite3.Connection,
+        *,
+        job_id: str,
+        from_state: CorrectionJobState | None,
+        to_state: CorrectionJobState,
+        reason_code: str | None,
+        occurred_at: datetime,
+        version: int,
+    ) -> None:
+        connection.execute(
+            """
+            INSERT INTO correction_events
+                (event_id, job_id, from_state, to_state, reason_code,
+                 occurred_at, job_version)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"event-{uuid4().hex}",
+                job_id,
+                None if from_state is None else from_state.value,
+                to_state.value,
+                reason_code,
+                occurred_at.isoformat(),
+                version,
+            ),
+        )
+
+    @staticmethod
+    def _load_job(
+        connection: sqlite3.Connection,
+        job_id: str,
+    ) -> DurableCorrectionJob:
+        row = connection.execute(
+            """
+            SELECT job_id, actor_id, request_sha256, state, reason_code, candidate_index,
+                   cancel_requested, version, etag, created_at, updated_at, deadline_at
+            FROM correction_jobs WHERE job_id = ?
+            """,
+            (job_id,),
+        ).fetchone()
+        if row is None:
+            raise CorrectionJobConflictError("correction job does not exist")
+        return _job_from_row(row)
+
+
+def _job_from_row(row: tuple[object, ...]) -> DurableCorrectionJob:
+    return DurableCorrectionJob(
+        job_id=str(row[0]),
+        actor_id=str(row[1]),
+        request_sha256=str(row[2]),
+        state=CorrectionJobState(str(row[3])),
+        reason_code=None if row[4] is None else str(row[4]),
+        candidate_index=int(str(row[5])),
+        cancel_requested=bool(row[6]),
+        version=int(str(row[7])),
+        etag=str(row[8]),
+        created_at=datetime.fromisoformat(str(row[9])),
+        updated_at=datetime.fromisoformat(str(row[10])),
+        deadline_at=datetime.fromisoformat(str(row[11])),
+    )
+
+
+def _artifact_from_row(row: tuple[object, ...]) -> CorrectionArtifactRecord:
+    return CorrectionArtifactRecord(
+        artifact_id=str(row[0]),
+        job_id=str(row[1]),
+        kind=CorrectionArtifactKind(str(row[2])),
+        media_type=str(row[3]),
+        sha256=str(row[4]),
+        size_bytes=int(str(row[5])),
+        relative_path=str(row[6]),
+        created_at=datetime.fromisoformat(str(row[7])),
+    )
+
+
+def _candidate_from_row(row: tuple[object, ...]) -> CandidateAttemptRecord:
+    reasons = json.loads(str(row[7]))
+    if not isinstance(reasons, list) or any(not isinstance(item, str) for item in reasons):
+        raise CorrectionJobStoreError("stored candidate reason codes are invalid")
+    return CandidateAttemptRecord(
+        job_id=str(row[0]),
+        ordinal=int(str(row[1])),
+        service_id=str(row[2]),
+        pipeline_status=str(row[3]),
+        result_sha256=str(row[4]),
+        result_artifact_id=str(row[5]),
+        raw_candidate_artifact_id=None if row[6] is None else str(row[6]),
+        reason_codes=tuple(reasons),
+        production_eligible=bool(row[8]),
+        evaluation_only=bool(row[9]),
+        reviewable=bool(row[10]),
+        created_at=datetime.fromisoformat(str(row[11])),
+    )
+
+
+def _authorization_from_row(row: tuple[object, ...]) -> CorrectionAuthorizationRecord:
+    return CorrectionAuthorizationRecord(
+        authorization_id=str(row[0]),
+        job_id=str(row[1]),
+        actor_id=str(row[2]),
+        service_id=str(row[3]),
+        capability_id=str(row[4]),
+        request_sha256=str(row[5]),
+        review_bundle_sha256=str(row[6]),
+        config_sha256=str(row[7]),
+        payload_artifact_id=str(row[8]),
+        etag=str(row[9]),
+        expires_at=None if row[10] is None else datetime.fromisoformat(str(row[10])),
+        created_at=datetime.fromisoformat(str(row[11])),
+    )
+
+
+def _validate_candidate(record: CandidateAttemptRecord) -> None:
+    if not isinstance(record, CandidateAttemptRecord):
+        raise TypeError("candidate record is invalid")
+    _validate_identifier(record.job_id, "candidate job_id")
+    _validate_identifier(record.service_id, "candidate service_id")
+    _validate_identifier(record.pipeline_status, "candidate pipeline_status")
+    _validate_sha256(record.result_sha256, "candidate result_sha256")
+    _validate_identifier(record.result_artifact_id, "candidate result_artifact_id")
+    if record.raw_candidate_artifact_id is not None:
+        _validate_identifier(
+            record.raw_candidate_artifact_id,
+            "candidate raw_candidate_artifact_id",
+        )
+    if type(record.ordinal) is not int or record.ordinal < 0:
+        raise ValueError("candidate ordinal is invalid")
+    if len(record.reason_codes) > 32 or len(record.reason_codes) != len(set(record.reason_codes)):
+        raise ValueError("candidate reason codes are invalid")
+    for reason in record.reason_codes:
+        _validate_reason(reason)
+    if record.evaluation_only and record.production_eligible:
+        raise ValueError("an evaluation-only candidate cannot be production eligible")
+    _validate_time(record.created_at, "candidate created_at")
+
+
+def _validate_authorization(record: CorrectionAuthorizationRecord) -> None:
+    if not isinstance(record, CorrectionAuthorizationRecord):
+        raise TypeError("authorization record is invalid")
+    for label, value in (
+        ("authorization_id", record.authorization_id),
+        ("job_id", record.job_id),
+        ("actor_id", record.actor_id),
+        ("service_id", record.service_id),
+        ("capability_id", record.capability_id),
+        ("payload_artifact_id", record.payload_artifact_id),
+    ):
+        _validate_identifier(value, label)
+    for label, value in (
+        ("request_sha256", record.request_sha256),
+        ("review_bundle_sha256", record.review_bundle_sha256),
+        ("config_sha256", record.config_sha256),
+        ("etag", record.etag),
+    ):
+        _validate_sha256(value, label)
+    _validate_time(record.created_at, "authorization created_at")
+    if record.expires_at is not None:
+        _validate_time(record.expires_at, "authorization expires_at")
+        if record.expires_at <= record.created_at:
+            raise ValueError("authorization expiry must follow creation")
+
+
+def _authorization_identity(record: CorrectionAuthorizationRecord) -> tuple[str, ...]:
+    return (
+        record.authorization_id,
+        record.job_id,
+        record.actor_id,
+        record.service_id,
+        record.capability_id,
+        record.request_sha256,
+        record.review_bundle_sha256,
+        record.config_sha256,
+        record.payload_artifact_id,
+        record.etag,
+        "" if record.expires_at is None else record.expires_at.isoformat(),
+    )
+
+
+def _job_etag(
+    *,
+    job_id: str,
+    actor_id: str,
+    request_sha256: str,
+    state: CorrectionJobState,
+    reason_code: str | None,
+    candidate_index: int,
+    cancel_requested: bool,
+    version: int,
+    updated_at: datetime,
+    deadline_at: datetime,
+) -> str:
+    payload = json.dumps(
+        {
+            "cancel_requested": cancel_requested,
+            "candidate_index": candidate_index,
+            "deadline_at": deadline_at.isoformat(),
+            "job_id": job_id,
+            "actor_id": actor_id,
+            "reason_code": reason_code,
+            "request_sha256": request_sha256,
+            "state": state.value,
+            "updated_at": updated_at.isoformat(),
+            "version": version,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _validate_identifier(value: str, label: str) -> None:
+    if not isinstance(value, str) or not _IDENTIFIER.fullmatch(value):
+        raise ValueError(f"{label} is invalid")
+
+
+def _validate_reason(value: str | None) -> None:
+    if value is not None and (not isinstance(value, str) or not _REASON.fullmatch(value)):
+        raise ValueError("reason_code is invalid")
+
+
+def _validate_sha256(value: str, label: str) -> None:
+    if not isinstance(value, str) or not _SHA256.fullmatch(value):
+        raise ValueError(f"{label} is invalid")
+
+
+def _validate_time(value: datetime, label: str) -> datetime:
+    if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{label} must include a timezone")
+    if not math.isfinite(value.timestamp()):
+        raise ValueError(f"{label} must be finite")
+    return value.astimezone(UTC)
+
+
+def _rollback(connection: sqlite3.Connection) -> None:
+    with suppress(sqlite3.OperationalError):
+        connection.execute("ROLLBACK")
+
+
+__all__ = [
+    "CandidateAttemptRecord",
+    "CorrectionArtifactKind",
+    "CorrectionArtifactRecord",
+    "CorrectionAuthorizationRecord",
+    "CorrectionJobConflictError",
+    "CorrectionJobLimitError",
+    "CorrectionJobState",
+    "CorrectionJobStore",
+    "CorrectionJobStoreError",
+    "CorrectionStoreLimits",
+    "DurableCorrectionJob",
+]

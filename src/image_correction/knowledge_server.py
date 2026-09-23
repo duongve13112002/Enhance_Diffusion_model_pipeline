@@ -19,11 +19,18 @@ from image_correction.knowledge_api import (
     TrustedGatewayAuthorizer,
     create_knowledge_app,
 )
+from image_correction.knowledge_production import (
+    ConcreteKnowledgeProductionService,
+    ExternalEmbeddingClientFactory,
+    compose_production_embedding_runtime,
+)
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_knowledge_runtime_settings,
 )
 from image_correction.knowledge_store import KnowledgeStore
+from image_correction.managed_embeddings import ManagedEmbeddingBackendFactory
+from image_correction.secrets import SecretLoader
 
 
 class KnowledgeServerRunner(Protocol):
@@ -47,6 +54,10 @@ class KnowledgeServerRunner(Protocol):
         factory: bool,
         ws: str,
     ) -> None: ...
+
+
+class TrustedGatewayIntegrationRequiredError(KnowledgeRuntimeConfigurationError):
+    """Standalone serving cannot manufacture a trusted upstream identity."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,17 +92,41 @@ def compose_curator_service(
     *,
     authorizer: TrustedGatewayAuthorizer | None = None,
     production_service: KnowledgeProductionService | None = None,
+    managed_embedding_backend_factory: ManagedEmbeddingBackendFactory | None = None,
+    external_embedding_client_factory: ExternalEmbeddingClientFactory | None = None,
 ) -> CuratorServiceComposition:
-    """Create the configured store/API without loading embedding or editor models."""
+    """Create the configured store/API and explicitly selected production capabilities."""
 
     runtime = assemble_knowledge_runtime_settings(resolved)
     api = runtime.api
     if api.trusted_gateway_required and authorizer is None:
-        raise KnowledgeRuntimeConfigurationError(
+        raise TrustedGatewayIntegrationRequiredError(
             "trusted-gateway mode requires an injected authorizer"
         )
     if authorizer is None and api.development_actor_id is not None:
         authorizer = DevelopmentLoopbackAuthorizer(api.development_actor_id)
+    if api.enable_asset_regions or api.enable_conflicts:
+        raise ValueError("public runtime cannot enable unavailable durable curator features")
+
+    store = KnowledgeStore(
+        resolved.project_paths.root,
+        runtime.database_path,
+        runtime.blob_root,
+        runtime.store_limits,
+    )
+    production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
+    if production_enabled and production_service is None:
+        embeddings = compose_production_embedding_runtime(
+            runtime,
+            managed_backend_factory=managed_embedding_backend_factory,
+            external_client_factory=external_embedding_client_factory,
+            secret_loader=SecretLoader(resolved.project_paths),
+        )
+        production_service = ConcreteKnowledgeProductionService(
+            store=store,
+            runtime=runtime,
+            embeddings=embeddings,
+        )
 
     public_runtime = KnowledgePublicRuntimeConfig(
         schemaVersion="curator-runtime-v1",
@@ -110,12 +145,6 @@ def compose_curator_service(
             bundles=api.enable_bundles,
             auditHistory=api.enable_audit_history,
         ),
-    )
-    store = KnowledgeStore(
-        resolved.project_paths.root,
-        runtime.database_path,
-        runtime.blob_root,
-        runtime.store_limits,
     )
     app = create_knowledge_app(
         store=store,
@@ -137,11 +166,12 @@ def compose_curator_service(
 def serve_curator_service(
     resolved: ResolvedRuntimeSettings,
     *,
+    authorizer: TrustedGatewayAuthorizer | None = None,
     run_server: KnowledgeServerRunner = uvicorn.run,
 ) -> None:
     """Run the configured single-process asynchronous curator service."""
 
-    composition = compose_curator_service(resolved)
+    composition = compose_curator_service(resolved, authorizer=authorizer)
     api = composition.api_settings
     run_server(
         composition.app,
@@ -149,7 +179,10 @@ def serve_curator_service(
         port=api.port,
         workers=api.server_workers,
         backlog=api.server_backlog,
-        limit_concurrency=api.max_concurrent_requests,
+        # Uvicorn 0.52 rejects when protocol bookkeeping is already equal to
+        # the limit. Reserve its one bookkeeping slot while the application
+        # admission guard remains the authoritative configured capacity.
+        limit_concurrency=api.max_concurrent_requests + 1,
         timeout_keep_alive=api.keep_alive_timeout_seconds,
         timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
         access_log=api.access_log_enabled,
@@ -165,6 +198,7 @@ __all__ = [
     "CuratorServiceComposition",
     "DevelopmentLoopbackAuthorizer",
     "KnowledgeServerRunner",
+    "TrustedGatewayIntegrationRequiredError",
     "compose_curator_service",
     "serve_curator_service",
 ]

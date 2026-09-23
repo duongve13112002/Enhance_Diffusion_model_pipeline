@@ -17,6 +17,10 @@ from image_correction.managed_embeddings import ManagedEmbeddingSettings
 from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
 from image_correction.reference_bundles import ReferenceBundleSettings
 from image_correction.reference_retrieval import HybridRetrievalSettings
+from image_correction.safe_artifact_io import (
+    ProjectArtifactSizeError,
+    read_bounded_project_file,
+)
 
 MAX_EMBEDDING_EVIDENCE_BYTES = 1_048_576
 
@@ -28,7 +32,9 @@ class KnowledgeRuntimeConfigurationError(ValueError):
 @dataclass(frozen=True, slots=True)
 class ExternalEmbeddingRuntime:
     config: OpenAIEmbeddingConfig
-    credential_path: Path
+    project_root: Path
+    instruction: str
+    credential_configured_path: str
     capability_evidence_path: Path
     capability_evidence_sha256: str
     backend_revision: str
@@ -46,6 +52,7 @@ class KnowledgeRuntimeSettings:
     managed_embedding: ManagedEmbeddingSettings | None
     managed_embedding_api: ManagedEmbeddingApiSettings
     external_embedding: ExternalEmbeddingRuntime | None
+    build_timeout_seconds: float
     retrieval: HybridRetrievalSettings
     bundle: ReferenceBundleSettings
     api: KnowledgeApiSettings
@@ -123,6 +130,10 @@ def assemble_knowledge_runtime_settings(
                 "managed embedding idle timeout",
             ),
             max_ram_bytes=_required(embedding.max_ram_bytes, "managed embedding RAM budget"),
+            idle_ram_tolerance_bytes=_required(
+                embedding.idle_ram_tolerance_bytes,
+                "managed embedding idle RAM tolerance",
+            ),
             max_vram_bytes_per_worker=_required(
                 embedding.max_vram_bytes_per_worker,
                 "managed embedding VRAM budget",
@@ -178,7 +189,12 @@ def assemble_knowledge_runtime_settings(
                     "external embedding extension policy",
                 ),
             ),
-            credential_path=credential_path,
+            project_root=resolved.project_paths.root,
+            instruction=embedding.instruction,
+            credential_configured_path=_required(
+                embedding.service_api_key_file,
+                "external embedding credential configuration",
+            ),
             capability_evidence_path=evidence_path,
             capability_evidence_sha256=_required(
                 embedding.capability_evidence_sha256,
@@ -219,6 +235,7 @@ def assemble_knowledge_runtime_settings(
         managed_embedding=managed,
         managed_embedding_api=knowledge.embedding_service,
         external_embedding=external,
+        build_timeout_seconds=knowledge.index.build_timeout_seconds,
         retrieval=retrieval,
         bundle=bundle,
         api=knowledge.api,
@@ -231,15 +248,19 @@ def load_external_embedding_capability_evidence(
     """Load one bounded hash-bound probe without exposing its credential."""
 
     try:
-        encoded = runtime.capability_evidence_path.read_bytes()
-    except OSError as error:
-        raise KnowledgeRuntimeConfigurationError(
-            "external embedding capability evidence could not be read"
-        ) from error
-    if len(encoded) > MAX_EMBEDDING_EVIDENCE_BYTES:
+        encoded = read_bounded_project_file(
+            runtime.capability_evidence_path,
+            max_bytes=MAX_EMBEDDING_EVIDENCE_BYTES,
+            project_root=runtime.project_root,
+        )
+    except ProjectArtifactSizeError as error:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence exceeds its size limit"
-        )
+        ) from error
+    except (OSError, ValueError) as error:
+        raise KnowledgeRuntimeConfigurationError(
+            "external embedding capability evidence could not be read safely"
+        ) from error
     if hashlib.sha256(encoded).hexdigest() != runtime.capability_evidence_sha256:
         raise KnowledgeRuntimeConfigurationError(
             "external embedding capability evidence hash does not match configuration"
@@ -257,6 +278,7 @@ def load_external_embedding_capability_evidence(
         or evidence.endpoint_route != config.endpoint_route
         or evidence.base_url != config.base_url
         or evidence.model != config.model
+        or evidence.backend_revision != runtime.backend_revision
         or evidence.dimensions != config.dimensions
         or evidence.encoding_format != config.encoding_format
     ):

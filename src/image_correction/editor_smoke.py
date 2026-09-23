@@ -9,9 +9,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib
+import io
 import json
 import os
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -508,8 +510,11 @@ def run_sdxl_editor_live_smoke(
     snapshot = _verify_configured_snapshot(paths, local)
     backend = _backend_config(paths.root, snapshot, local)
     process_config = _process_config(paths.root, backend, local)
-    input_bytes = source_path.read_bytes()
-    if not 0 < len(input_bytes) <= local.max_image_bytes:
+    try:
+        input_bytes = _read_stable_bounded(source_path, local.max_image_bytes)
+    except (OSError, ValueError) as error:
+        raise EditorLiveSmokeError("qualification source exceeds its byte bound") from error
+    if not input_bytes:
         raise EditorLiveSmokeError("qualification source exceeds its byte bound")
     execution_source, width, height = _normalize_source(input_bytes, backend)
     _write_new_bytes(output / "input-source.bin", input_bytes)
@@ -597,6 +602,8 @@ def load_sdxl_editor_capabilities(
     report_path: str | Path,
     service_concurrency_report_path: str | Path | None = None,
     *,
+    report_bytes: bytes | None = None,
+    service_concurrency_report_bytes: bytes | None = None,
     runtime_identity_provider: Callable[[SdxlBackendConfig], SdxlRuntimeIdentity] = lambda config: (
         _runtime_identity(config)
     ),
@@ -619,7 +626,11 @@ def load_sdxl_editor_capabilities(
         raise EditorLiveSmokeError("capability evidence is not a regular file")
     snapshot = _verify_configured_snapshot(paths, local)
     backend = _backend_config(paths.root, snapshot, local)
-    raw = _read_bounded(path)
+    raw = (
+        _validated_supplied_report_bytes(report_bytes)
+        if report_bytes is not None
+        else _read_bounded(path)
+    )
     report = _validate_json(raw, SdxlQualificationReport)
     if report.config_sha256 != _config_sha256(backend):
         raise EditorLiveSmokeError("SDXL capability evidence is stale for this configuration")
@@ -640,14 +651,17 @@ def load_sdxl_editor_capabilities(
         approved_directories={"runs"},
         require_exists=True,
     )
+    try:
+        input_data = _read_stable_bounded(input_source, local.max_image_bytes)
+        execution_data = _read_stable_bounded(execution_source, local.max_image_bytes)
+    except (OSError, ValueError) as error:
+        raise EditorLiveSmokeError("SDXL qualification source evidence changed") from error
     if (
-        input_source.is_symlink()
-        or execution_source.is_symlink()
-        or _sha256(input_source.read_bytes()) != report.input_source_sha256
-        or _sha256(execution_source.read_bytes()) != report.execution_source_sha256
+        _sha256(input_data) != report.input_source_sha256
+        or _sha256(execution_data) != report.execution_source_sha256
     ):
         raise EditorLiveSmokeError("SDXL qualification source evidence changed")
-    source = _open_image(execution_source, "RGB")
+    source = _open_image_bytes(execution_data, "RGB")
     if source.size != (report.source_width, report.source_height):
         raise EditorLiveSmokeError("SDXL qualification source geometry changed")
     for case in report.cases:
@@ -663,15 +677,15 @@ def load_sdxl_editor_capabilities(
             approved_directories={"runs"},
             require_exists=True,
         )
-        if (
-            candidate.is_symlink()
-            or mask_path.is_symlink()
-            or _sha256(candidate.read_bytes()) != case.output_sha256
-            or _sha256(mask_path.read_bytes()) != case.mask_sha256
-        ):
+        try:
+            candidate_data = _read_stable_bounded(candidate, local.max_output_bytes)
+            mask_data = _read_stable_bounded(mask_path, local.max_image_bytes)
+        except (OSError, ValueError) as error:
+            raise EditorLiveSmokeError("SDXL raw candidate evidence changed") from error
+        if _sha256(candidate_data) != case.output_sha256 or _sha256(mask_data) != case.mask_sha256:
             raise EditorLiveSmokeError("SDXL raw candidate evidence changed")
-        candidate_image = _open_image(candidate, "RGB")
-        mask = _open_image(mask_path, "L")
+        candidate_image = _open_image_bytes(candidate_data, "RGB")
+        mask = _open_image_bytes(mask_data, "L")
         _validate_mask_shape(case.name, mask)
         measured = _difference_metrics(source, candidate_image, mask)
         claimed = (case.mean_absolute_error, case.inside_mask_mae, case.outside_mask_mae)
@@ -698,6 +712,7 @@ def load_sdxl_editor_capabilities(
             base_report_sha256=base_report_sha256,
             backend=backend,
             current_runtime=current_runtime,
+            report_bytes=service_concurrency_report_bytes,
         )
         capability_digest = _sha256(
             bytes.fromhex(base_report_sha256)
@@ -902,11 +917,15 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         }
         if set(masks) != _CASE_NAMES:
             raise ValueError("qualification masks are incomplete")
-        source_bytes = source_path.read_bytes()
+        source_bytes = _read_stable_bounded(source_path, backend.max_output_bytes)
         if _sha256(source_bytes) != launch["source_sha256"]:
             raise ValueError("qualification source identity changed")
-        source = _open_image(source_path, "RGB")
-        loaded_masks = {name: _open_image(path, "L") for name, path in masks.items()}
+        source = _open_image_bytes(source_bytes, "RGB")
+        mask_bytes = {
+            name: _read_stable_bounded(path, backend.max_output_bytes)
+            for name, path in masks.items()
+        }
+        loaded_masks = {name: _open_image_bytes(data, "L") for name, data in mask_bytes.items()}
         failure_code = "runtime_identity_failed"
         runtime, core = _initialize_qualification_backend(backend)
         cases: list[QualificationCaseEvidence] = []
@@ -943,8 +962,10 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
             )
             for name, candidate in zip(names, outputs, strict=True):
                 candidate_path = output / f"candidate-{name}.png"
-                _write_image_new(candidate_path, candidate)
-                candidate_bytes = candidate_path.read_bytes()
+                candidate_bytes = _encode_png(candidate)
+                if len(candidate_bytes) > backend.max_output_bytes:
+                    raise ValueError("qualification candidate exceeds its byte bound")
+                _write_new_bytes(candidate_path, candidate_bytes)
                 overall, inside, outside = _difference_metrics(
                     source, candidate, loaded_masks[name]
                 )
@@ -955,7 +976,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
                             name,
                         ),
                         source_sha256=launch["source_sha256"],
-                        mask_sha256=_sha256(masks[name].read_bytes()),
+                        mask_sha256=_sha256(mask_bytes[name]),
                         output_sha256=_sha256(candidate_bytes),
                         output_file=candidate_path.name,
                         width=candidate.width,
@@ -1253,12 +1274,20 @@ def _open_image(path: Path, mode: str) -> Image.Image:
         return loaded.convert(mode)
 
 
-def _write_image_new(path: Path, image: Image.Image) -> None:
-    import io
+def _open_image_bytes(data: bytes, mode: str) -> Image.Image:
+    with Image.open(io.BytesIO(data)) as loaded:
+        loaded.load()
+        return loaded.convert(mode)
 
+
+def _write_image_new(path: Path, image: Image.Image) -> None:
+    _write_new_bytes(path, _encode_png(image))
+
+
+def _encode_png(image: Image.Image) -> bytes:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=False)
-    _write_new_bytes(path, buffer.getvalue())
+    return buffer.getvalue()
 
 
 def _write_new_json(path: Path, payload: Mapping[str, object] | dict[str, object]) -> None:
@@ -1273,9 +1302,43 @@ def _write_new_bytes(path: Path, data: bytes) -> None:
 
 
 def _read_bounded(path: Path) -> bytes:
-    if path.stat().st_size > _MAX_REPORT_BYTES:
+    try:
+        return _read_stable_bounded(path, _MAX_REPORT_BYTES)
+    except (OSError, ValueError) as error:
+        raise EditorLiveSmokeError("qualification evidence exceeds its byte bound") from error
+
+
+def _read_stable_bounded(path: Path, max_bytes: int) -> bytes:
+    """Read one regular file from a stable handle without a stat/read/reopen gap."""
+
+    if type(max_bytes) is not int or max_bytes < 1 or path.is_symlink():
+        raise ValueError("bounded file input is invalid")
+    with path.open("rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not 0 < opened.st_size <= max_bytes:
+            raise ValueError("bounded file input is invalid")
+        current = path.stat()
+        if (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ValueError("bounded file path changed")
+        data = handle.read(max_bytes + 1)
+        after = os.fstat(handle.fileno())
+    final = path.stat()
+    if (
+        len(data) != opened.st_size
+        or len(data) > max_bytes
+        or after.st_size != opened.st_size
+        or (final.st_dev, final.st_ino) != (opened.st_dev, opened.st_ino)
+    ):
+        raise ValueError("bounded file changed during validation")
+    if path.is_symlink():
+        raise ValueError("bounded file path changed")
+    return data
+
+
+def _validated_supplied_report_bytes(data: bytes) -> bytes:
+    if type(data) is not bytes or not data or len(data) > _MAX_REPORT_BYTES:
         raise EditorLiveSmokeError("qualification evidence exceeds its byte bound")
-    return path.read_bytes()
+    return data
 
 
 def _read_json_new_contract(path: Path, model: type[_SmokeModel]) -> Any:

@@ -1,4 +1,18 @@
 schema_version: "0.5"
+segmentation:
+  service:
+    service_id: sam3
+    bind_host: 127.0.0.1
+    port: 8090
+    allow_remote_bind: false
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    server_header_enabled: false
+
 profile: external_openai_embeddings_example
 retrieval:
   backend: openai_embeddings

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import gc
 import importlib
 import math
 import re
+import sys
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,6 +70,7 @@ class QwenEmbeddingLibraries:
 ArtifactVerifier = Callable[[ManagedEmbeddingSettings], Path]
 LibraryLoader = Callable[[], QwenEmbeddingLibraries]
 CudaEnvironmentValidator = Callable[[], None]
+HostMemoryReleaser = Callable[[], None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,11 +89,13 @@ class TransformersQwenEmbeddingBackendFactory:
         library_loader: LibraryLoader | None = None,
         resource_probe: ResourceInventoryProbe = discover_resource_inventory,
         cuda_environment_validator: CudaEnvironmentValidator = (validate_managed_cuda_environment),
+        host_memory_releaser: HostMemoryReleaser | None = None,
     ) -> None:
         self._artifact_verifier = artifact_verifier
         self._library_loader = library_loader or _load_optional_libraries
         self._resource_probe = resource_probe
         self._cuda_environment_validator = cuda_environment_validator
+        self._host_memory_releaser = host_memory_releaser or _release_host_working_set
 
     async def __call__(
         self,
@@ -111,6 +117,15 @@ class TransformersQwenEmbeddingBackendFactory:
         settings: ManagedEmbeddingSettings,
         device_id: str,
     ) -> ManagedEmbeddingBackend:
+        selection: _DeviceSelection | None = None
+        libraries: QwenEmbeddingLibraries | None = None
+        model: object | None = None
+        tokenizer: object | None = None
+        evaluator: Callable[[], object] | None = None
+        runtime_load_started = False
+        ownership_transferred = False
+        backend: ManagedEmbeddingBackend | None = None
+        failure: QwenEmbeddingBackendError | None = None
         try:
             selection = _parse_device(device_id)
             snapshot = self._artifact_verifier(settings)
@@ -131,6 +146,7 @@ class TransformersQwenEmbeddingBackendFactory:
                     "managed_embedding_runtime_incompatible",
                     "Managed embedding dtype is unavailable in the selected runtime.",
                 )
+            runtime_load_started = True
             tokenizer = libraries.auto_tokenizer.from_pretrained(
                 str(snapshot),
                 cache_dir=str(settings.cache_path),
@@ -158,25 +174,46 @@ class TransformersQwenEmbeddingBackendFactory:
                     "managed_embedding_runtime_incompatible",
                     "Managed embedding model does not expose the required evaluation mode.",
                 )
-            return _TransformersQwenEmbeddingBackend(
+            backend = _TransformersQwenEmbeddingBackend(
                 settings=settings,
                 device=selection,
                 libraries=libraries,
                 model=model,
                 tokenizer=tokenizer,
+                host_memory_releaser=self._host_memory_releaser,
             )
-        except QwenEmbeddingBackendError:
-            raise
+            ownership_transferred = True
+        except QwenEmbeddingBackendError as error:
+            failure = QwenEmbeddingBackendError(error.code, str(error))
         except (QwenEmbeddingArtifactError, ResourceProbeError):
-            raise QwenEmbeddingBackendError(
+            failure = QwenEmbeddingBackendError(
                 "managed_embedding_backend_unavailable",
                 "Managed embedding backend prerequisites are unavailable.",
-            ) from None
+            )
         except Exception:
+            failure = QwenEmbeddingBackendError(
+                "managed_embedding_backend_unavailable",
+                "Managed embedding backend could not be loaded.",
+            )
+        finally:
+            if runtime_load_started and not ownership_transferred:
+                evaluator = None
+                model = None
+                tokenizer = None
+                if libraries is not None and selection is not None:
+                    _release_runtime_allocations(
+                        libraries,
+                        selection,
+                        self._host_memory_releaser,
+                    )
+        if failure is not None:
+            raise failure from None
+        if backend is None:
             raise QwenEmbeddingBackendError(
                 "managed_embedding_backend_unavailable",
                 "Managed embedding backend could not be loaded.",
-            ) from None
+            )
+        return backend
 
 
 class _TransformersQwenEmbeddingBackend:
@@ -188,12 +225,18 @@ class _TransformersQwenEmbeddingBackend:
         libraries: QwenEmbeddingLibraries,
         model: object,
         tokenizer: object,
+        host_memory_releaser: HostMemoryReleaser,
     ) -> None:
         self._settings = settings
         self._device = device
         self._libraries = libraries
         self._model: object | None = model
         self._tokenizer: object | None = tokenizer
+        self._host_memory_releaser = host_memory_releaser
+        self._executor = ThreadPoolExecutor(
+            max_workers=1,
+            thread_name_prefix=f"qwen-embedding-{device.torch_device.replace(':', '-')}",
+        )
         self._closed = False
 
     async def encode(
@@ -208,7 +251,12 @@ class _TransformersQwenEmbeddingBackend:
                 "Managed embedding backend is closed.",
             )
         texts = tuple(input_texts)
-        return await asyncio.to_thread(self._encode_sync, texts, instruction)
+        return await asyncio.get_running_loop().run_in_executor(
+            self._executor,
+            self._encode_sync,
+            texts,
+            instruction,
+        )
 
     def _encode_sync(
         self,
@@ -230,7 +278,7 @@ class _TransformersQwenEmbeddingBackend:
         formatted = (
             input_texts
             if instruction is None
-            else tuple(_format_query(instruction, text) for text in input_texts)
+            else tuple(format_qwen_embedding_query(instruction, text) for text in input_texts)
         )
         try:
             tokenized = cast(Any, tokenizer)(
@@ -253,7 +301,9 @@ class _TransformersQwenEmbeddingBackend:
                 outputs = cast(Any, model)(**batch)
             hidden = outputs.last_hidden_state
             pooled = _last_token_pool(hidden, attention_mask, self._libraries.torch)
-            truncated = pooled[:, : self._settings.dimensions]
+            truncated = pooled[:, : self._settings.dimensions].to(
+                dtype=self._libraries.torch.float32
+            )
             normalized = self._libraries.torch.nn.functional.normalize(
                 truncated,
                 p=2,
@@ -286,23 +336,77 @@ class _TransformersQwenEmbeddingBackend:
         if self._closed:
             return
         self._closed = True
-        model = self._model
         self._model = None
         self._tokenizer = None
-        await asyncio.to_thread(self._release, model)
+        executor = self._executor
+        loop = asyncio.get_running_loop()
+        release_future = loop.run_in_executor(executor, self._release)
+        release_cancelled = await _join_owned_future(release_future)
+        release_error = release_future.exception()
+        shutdown_task = asyncio.create_task(
+            asyncio.to_thread(executor.shutdown, wait=True, cancel_futures=True)
+        )
+        shutdown_cancelled = await _join_owned_future(shutdown_task)
+        shutdown_error = shutdown_task.exception()
+        if release_error is not None:
+            raise release_error
+        if shutdown_error is not None:
+            raise shutdown_error
+        if release_cancelled or shutdown_cancelled:
+            raise asyncio.CancelledError
 
-    def _release(self, model: object | None) -> None:
-        del model
-        gc.collect()
-        if self._device.inventory_id is None:
-            return
-        cuda = getattr(self._libraries.torch, "cuda", None)
+    def _release(self) -> None:
+        _release_runtime_allocations(
+            self._libraries,
+            self._device,
+            self._host_memory_releaser,
+        )
+
+
+def _release_runtime_allocations(
+    libraries: QwenEmbeddingLibraries,
+    device: _DeviceSelection,
+    host_memory_releaser: HostMemoryReleaser,
+) -> None:
+    """Release host and accelerator allocations owned by one load attempt."""
+
+    gc.collect()
+    if device.inventory_id is not None:
+        cuda = getattr(libraries.torch, "cuda", None)
         if cuda is None:
-            return
+            raise QwenEmbeddingBackendError(
+                "managed_embedding_cleanup_failed",
+                "Managed embedding CUDA cleanup is unavailable.",
+            )
         with suppress(Exception):
-            cuda.synchronize(self._device.inventory_id)
-        with suppress(Exception):
-            cuda.empty_cache()
+            cuda.synchronize(device.inventory_id)
+        clear_cublas = getattr(
+            getattr(libraries.torch, "_C", None),
+            "_cuda_clearCublasWorkspaces",
+            None,
+        )
+        if not callable(clear_cublas):
+            raise QwenEmbeddingBackendError(
+                "managed_embedding_cleanup_failed",
+                "Managed embedding CUDA workspace cleanup is unavailable.",
+            )
+        clear_cublas()
+        cuda.empty_cache()
+    host_memory_releaser()
+
+
+async def _join_owned_future[T](future: asyncio.Future[T]) -> bool:
+    """Join physical cleanup through repeated caller cancellation."""
+
+    caller_cancelled = False
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except asyncio.CancelledError:
+            caller_cancelled = True
+        except Exception:
+            break
+    return caller_cancelled
 
 
 def _load_optional_libraries() -> QwenEmbeddingLibraries:
@@ -326,6 +430,41 @@ def _load_optional_libraries() -> QwenEmbeddingLibraries:
         raise QwenEmbeddingBackendError(
             "managed_embedding_runtime_unavailable",
             "Managed embedding optional runtime is unavailable.",
+        ) from None
+
+
+def _release_host_working_set() -> None:
+    """Return unused physical pages after the model object has been released."""
+
+    try:
+        if sys.platform == "win32":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.SetProcessWorkingSetSize.argtypes = (
+                ctypes.c_void_p,
+                ctypes.c_size_t,
+                ctypes.c_size_t,
+            )
+            kernel32.SetProcessWorkingSetSize.restype = ctypes.c_int
+            process = kernel32.GetCurrentProcess()
+            maximum = ctypes.c_size_t(-1).value
+            if not kernel32.SetProcessWorkingSetSize(process, maximum, maximum):
+                raise OSError(ctypes.get_last_error())
+            return
+        if sys.platform == "linux":
+            library = ctypes.CDLL(None)
+            trim = getattr(library, "malloc_trim", None)
+            if not callable(trim):
+                raise OSError
+            trim.argtypes = (ctypes.c_size_t,)
+            trim.restype = ctypes.c_int
+            trim(0)
+            return
+        raise OSError
+    except (AttributeError, OSError, TypeError, ValueError):
+        raise QwenEmbeddingBackendError(
+            "managed_embedding_cleanup_failed",
+            "Managed embedding host-memory cleanup is unavailable.",
         ) from None
 
 
@@ -361,12 +500,18 @@ def _validate_libraries(
     if selection.inventory_id is None:
         return
     cuda = getattr(libraries.torch, "cuda", None)
+    clear_cublas = getattr(
+        getattr(libraries.torch, "_C", None),
+        "_cuda_clearCublasWorkspaces",
+        None,
+    )
     if (
         cuda is None
         or not callable(getattr(cuda, "is_available", None))
         or not cuda.is_available()
         or not callable(getattr(cuda, "device_count", None))
         or cuda.device_count() <= selection.inventory_id
+        or not callable(clear_cublas)
     ):
         raise QwenEmbeddingBackendError(
             "managed_embedding_device_unavailable",
@@ -435,7 +580,9 @@ def _max_memory(
     }
 
 
-def _format_query(instruction: str, query: str) -> str:
+def format_qwen_embedding_query(instruction: str, query: str) -> str:
+    """Render the pinned Qwen query instruction for managed or external execution."""
+
     return f"Instruct: {instruction.strip()}\nQuery:{query}"
 
 
@@ -481,4 +628,5 @@ __all__ = [
     "QwenEmbeddingBackendError",
     "QwenEmbeddingLibraries",
     "TransformersQwenEmbeddingBackendFactory",
+    "format_qwen_embedding_query",
 ]

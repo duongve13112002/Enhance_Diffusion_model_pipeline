@@ -286,6 +286,51 @@ def test_only_same_runtime_report_mints_bound_capabilities(
     )
 
 
+def test_capability_loader_decodes_hash_verified_bytes_without_path_reopen(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original_loader = load_sdxl_editor_capabilities
+    resolved, output, identity = _successful_run(project_tmp, monkeypatch)
+    snapshot = project_tmp / "models" / "editors" / "snapshot"
+    monkeypatch.setattr(smoke_module, "verify_sdxl_inpaint_snapshot", lambda _paths: snapshot)
+    monkeypatch.setattr(
+        smoke_module,
+        "_open_image",
+        lambda *_args, **_kwargs: pytest.fail("capability loading must not reopen image paths"),
+    )
+
+    capabilities = original_loader(
+        resolved,
+        output / "sdxl-editor-qualification.json",
+        runtime_identity_provider=lambda _config: identity,
+    )
+
+    assert capabilities.mask_execution_evidence is not None
+
+
+def test_stable_bounded_reader_rejects_oversize_replacement_before_open(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = project_tmp / "runs" / "bounded-candidate.png"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"small")
+    original_open = Path.open
+    replaced = False
+
+    def replacing_open(self: Path, *args: object, **kwargs: object):
+        nonlocal replaced
+        if self == path and not replaced:
+            replaced = True
+            self.write_bytes(b"x" * 33)
+        return original_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", replacing_open)
+    with pytest.raises(ValueError, match="bounded file"):
+        smoke_module._read_stable_bounded(path, 32)
+
+
 def test_missing_report_never_mints_capabilities(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

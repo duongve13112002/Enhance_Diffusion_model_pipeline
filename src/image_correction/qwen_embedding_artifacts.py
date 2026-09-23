@@ -10,7 +10,9 @@ from .managed_embeddings import (
     ManagedEmbeddingSettings,
 )
 from .model_artifacts import (
+    ArtifactBootstrapError,
     ArtifactBootstrapper,
+    ArtifactDownloader,
     ArtifactDownloadRequest,
     ArtifactManifest,
     ArtifactManifestError,
@@ -18,10 +20,13 @@ from .model_artifacts import (
     ArtifactSource,
     ArtifactVerificationError,
     DownloadPolicy,
+    HuggingFaceHubDownloader,
+    VerifiedArtifactSet,
     load_artifact_manifest,
     relocate_artifact_manifest,
 )
 from .paths import ProjectPaths
+from .secrets import SecretLoader
 
 QWEN3_EMBEDDING_MANIFEST_PATH = (
     "configs/artifacts/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3.json"
@@ -88,6 +93,46 @@ def verify_qwen3_embedding_snapshot(
             raise ValueError("verified embedding directory does not match configuration")
         return verified.directory
     except (
+        ArtifactBootstrapError,
+        ArtifactManifestError,
+        ArtifactVerificationError,
+        OSError,
+        ValueError,
+    ):
+        raise QwenEmbeddingArtifactError() from None
+
+
+def bootstrap_qwen3_embedding_snapshot(
+    settings: ManagedEmbeddingSettings,
+    *,
+    policy: DownloadPolicy,
+    secret_loader: SecretLoader | None = None,
+    downloader: ArtifactDownloader | None = None,
+) -> VerifiedArtifactSet:
+    """Verify or explicitly acquire the exact runtime-offline embedding snapshot."""
+
+    try:
+        if (
+            settings.model != QWEN3_EMBEDDING_MODEL
+            or settings.revision != QWEN3_EMBEDDING_REVISION
+            or settings.allow_download is not False
+        ):
+            raise ValueError("managed embedding identity is not immutable and offline")
+        paths = ProjectPaths(settings.project_root)
+        manifest = load_artifact_manifest(paths, QWEN3_EMBEDDING_MANIFEST_PATH)
+        _validate_manifest(manifest)
+        relocated = relocate_artifact_manifest(paths, manifest, settings.snapshot_path)
+        verified = ArtifactBootstrapper(
+            paths,
+            downloader or HuggingFaceHubDownloader(),
+            policy=policy,
+            secret_loader=secret_loader,
+        ).ensure(relocated)
+        if verified.directory != settings.snapshot_path.resolve():
+            raise ValueError("verified embedding directory does not match configuration")
+        return verified
+    except (
+        ArtifactBootstrapError,
         ArtifactManifestError,
         ArtifactVerificationError,
         OSError,
@@ -116,5 +161,6 @@ __all__ = [
     "QWEN3_EMBEDDING_MANIFEST_SHA256",
     "QWEN3_EMBEDDING_SNAPSHOT_BYTES",
     "QwenEmbeddingArtifactError",
+    "bootstrap_qwen3_embedding_snapshot",
     "verify_qwen3_embedding_snapshot",
 ]

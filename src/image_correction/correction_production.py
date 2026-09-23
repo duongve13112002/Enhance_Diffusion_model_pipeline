@@ -1,0 +1,606 @@
+"""Config-driven production composition for durable correction jobs."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Literal, cast
+from urllib.parse import urlsplit
+
+import uvicorn
+from fastapi import FastAPI
+
+from image_correction.audit_service import AuditInvocation
+from image_correction.candidate_coordinator import (
+    CandidateCoordinator,
+    CandidateExecutionContext,
+    CandidateRouteCallbacks,
+    candidate_routes_from_runtime,
+    candidate_settings_from_runtime,
+)
+from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_composition import (
+    CorrectionEditorRoute,
+    ReviewedCorrectionComposer,
+    TechnicalVerificationProfile,
+    adapt_contract_editor,
+    adapt_external_sam_executor,
+    technical_profiles_from_runtime,
+)
+from image_correction.correction_gate import CorrectionGateInvocation
+from image_correction.correction_jobs import CorrectionAuthorizationRecord
+from image_correction.correction_jobs_api import (
+    PlanReviewAuthorization,
+    RequestAuthorizer,
+    correction_jobs_app_from_runtime,
+)
+from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.correction_runtime import (
+    CorrectionSubmission,
+    DurableCorrectionRuntime,
+    correction_settings_from_runtime,
+    correction_store_from_runtime,
+)
+from image_correction.editor_client import (
+    EditorExternalClient,
+    EditorExternalClientConfig,
+    editor_response_body_limit,
+)
+from image_correction.editor_contracts import EditorCapabilities
+from image_correction.managed_service_server import (
+    ManagedServiceServerError,
+    _load_editor_capabilities,
+)
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.qwen_client import LocalImageAttachment
+from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
+from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
+from image_correction.reviewed_authorizations import (
+    ReviewedExecutionAuthorization,
+    ReviewedExecutionRegistry,
+    decode_reviewed_execution_authorization,
+)
+from image_correction.sam3_client import Sam3ExternalClient, Sam3ExternalClientConfig
+from image_correction.secrets import SecretLoader
+from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+from image_correction.vlm_prompts import ImageManifestEntry
+
+
+class CorrectionProductionError(RuntimeError):
+    """Configured correction composition is incomplete or unqualified."""
+
+
+class CorrectionTrustedGatewayIntegrationRequiredError(CorrectionProductionError):
+    """The selected profile requires a deployment-owned gateway authorizer."""
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionProductionComposition:
+    """Durable app plus its trusted reviewed-authorization registration boundary."""
+
+    app: FastAPI
+    runtime: DurableCorrectionRuntime
+    registry: ReviewedExecutionRegistry
+    resolved: object
+    route_capability_ids: dict[str, str]
+
+    def register_reviewed_authorization(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        *,
+        idempotency_key: str,
+        evaluated_at: datetime,
+    ) -> tuple[object, bool]:
+        """Register a trusted typed manifest against its exact destination rights."""
+
+        settings = self.resolved.settings  # type: ignore[attr-defined]
+        selected = settings.editor.services.get(authorization.service_id)
+        expected_capability = self.route_capability_ids.get(authorization.service_id)
+        if selected is None or expected_capability != authorization.capability_id:
+            raise CorrectionProductionError("authorization editor route is not qualified")
+        cloud_editor = selected.protocol in {"gemini_interactions", "openai_images_edit"}
+        assets = self.runtime.load_request_assets(
+            authorization.job_id,
+            cloud_editor=cloud_editor,
+            evaluated_at=evaluated_at,
+        )
+        return self.registry.register(
+            authorization,
+            idempotency_key=idempotency_key,
+            destination_references=assets.references,
+        )
+
+    def import_reviewed_authorization(
+        self,
+        payload: bytes,
+        *,
+        idempotency_key: str,
+        actor_id: str,
+        job_id: str,
+        evaluated_at: datetime,
+    ) -> tuple[str, bool]:
+        """Import one strict manifest through the running service's durable registry."""
+
+        record, created = _import_reviewed_authorization(
+            self.resolved,  # type: ignore[arg-type]
+            self.runtime,
+            self.registry,
+            self.route_capability_ids,
+            payload,
+            idempotency_key=idempotency_key,
+            actor_id=actor_id,
+            job_id=job_id,
+            evaluated_at=evaluated_at,
+        )
+        return record.authorization_id, created
+
+
+class _RouteExecutor:
+    def __init__(
+        self,
+        *,
+        resolved: ResolvedRuntimeSettings,
+        service_id: str,
+        capabilities: EditorCapabilities,
+        registry: ReviewedExecutionRegistry,
+        technical_profile: TechnicalVerificationProfile,
+    ) -> None:
+        self._resolved = resolved
+        self._service_id = service_id
+        self._capabilities = capabilities
+        self._registry = registry
+        self._technical_profile = technical_profile
+        self._lock = threading.Lock()
+        self._cleanup: dict[str, Callable[[], None]] = {}
+
+    def supports(self, job_id: str) -> bool:
+        authorization = self._registry.for_job_route(job_id, self._service_id)
+        capability_id = getattr(self._capabilities, "capability_id", None)
+        return authorization is not None and authorization.capability_id == capability_id
+
+    def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        authorization = self._registry.for_job_route(context.job_id, self._service_id)
+        if (
+            authorization is None
+            or authorization.authorization_id != context.authorization_id
+            or authorization.capability_id != context.capability_id
+            or authorization.capability_id != getattr(self._capabilities, "capability_id", None)
+        ):
+            raise CorrectionProductionError("candidate authorization changed before execution")
+        execution = self._resolved.settings.execution
+        if (
+            context.max_logical_calls != 1
+            or context.retry_ambiguous_outcomes
+            or context.max_safe_transport_attempts < 1
+            or context.gpu_ids != execution.gpu_ids
+            or context.max_gpu_workers != execution.max_gpu_workers
+        ):
+            raise CorrectionProductionError("candidate execution controls changed")
+        remaining = context.deadline_monotonic - time.monotonic()
+        support_remaining = context.support_deadline_monotonic - time.monotonic()
+        if remaining <= 0 or support_remaining <= 0 or context.cancel_requested():
+            raise CorrectionProductionError("candidate execution deadline is unavailable")
+        cleanup_lock = threading.Lock()
+        owned_cleanup: list[Callable[[], None]] = []
+        cleaned = False
+
+        def own(callback: Callable[[], None]) -> bool:
+            with cleanup_lock:
+                if not cleaned:
+                    owned_cleanup.append(callback)
+                    return True
+            callback()
+            return False
+
+        def cleanup() -> None:
+            nonlocal cleaned
+            with cleanup_lock:
+                if cleaned:
+                    return
+                cleaned = True
+                callbacks = tuple(reversed(owned_cleanup))
+                owned_cleanup.clear()
+            first_error: Exception | None = None
+            for callback in callbacks:
+                try:
+                    callback()
+                except Exception as error:
+                    if first_error is None:
+                        first_error = error
+            if first_error is not None:
+                raise first_error
+
+        with self._lock:
+            if context.job_id in self._cleanup:
+                raise CorrectionProductionError("candidate job already owns an editor request")
+            self._cleanup[context.job_id] = cleanup
+        try:
+            editor = _editor_client(
+                self._resolved,
+                self._service_id,
+                timeout_seconds=remaining,
+            )
+            if not own(editor.close):
+                raise CorrectionProductionError("candidate execution was cancelled during setup")
+            sam = _sam_client(self._resolved)
+            if not own(sam.close):
+                raise CorrectionProductionError("candidate execution was cancelled during setup")
+            visual = visual_pipeline_verifier_from_settings(
+                self._resolved,
+                context=authorization.visual_context,
+            )
+            if not own(visual.close):
+                raise CorrectionProductionError("candidate execution was cancelled during setup")
+            composer = ReviewedCorrectionComposer(
+                route_resolver=lambda capabilities: (
+                    CorrectionEditorRoute(
+                        capabilities=self._capabilities,
+                        editor=adapt_contract_editor(editor.edit),
+                        technical_profile=self._technical_profile,
+                        visual_verifier=visual,
+                        cancel_and_cleanup=editor.close,
+                    )
+                    if capabilities == self._capabilities
+                    else None
+                ),
+                sam_executor=adapt_external_sam_executor(sam.segment),
+            )
+            support_request = replace(
+                authorization.support_request,
+                sam_timeout_seconds=min(
+                    authorization.support_request.sam_timeout_seconds,
+                    support_remaining,
+                ),
+                deadline_monotonic=context.support_deadline_monotonic,
+            )
+            binding = composer.compose(
+                context.authorization_id,
+                support_request,
+                external_cancel_requested=context.cancel_requested,
+            )
+            binding_cleanup = getattr(binding, "cancel_and_cleanup", None)
+            if callable(binding_cleanup) and not own(binding_cleanup):
+                raise CorrectionProductionError("candidate execution was cancelled during setup")
+            return binding.runner(binding.work)
+        finally:
+            cleanup()
+            with self._lock:
+                self._cleanup.pop(context.job_id, None)
+
+    def cancel_and_cleanup(self, job_id: str) -> None:
+        with self._lock:
+            cleanup = self._cleanup.get(job_id)
+        if cleanup is not None:
+            cleanup()
+
+
+def correction_production_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    trusted_gateway_authorizer: RequestAuthorizer | None = None,
+) -> CorrectionProductionComposition:
+    """Build an inert configured service; model work starts only for accepted jobs."""
+
+    settings = resolved.settings
+    correction = settings.correction
+    if correction is None or not correction.service.enabled:
+        raise CorrectionProductionError("correction service is not enabled")
+    if correction.service.trusted_gateway_required and trusted_gateway_authorizer is None:
+        raise CorrectionTrustedGatewayIntegrationRequiredError(
+            "trusted-gateway correction mode requires an injected authorizer"
+        )
+    store = correction_store_from_runtime(resolved)
+    runtime_settings = correction_settings_from_runtime(resolved)
+    registry = ReviewedExecutionRegistry(store, config_sha256=runtime_settings.config_sha256)
+    technical = technical_profiles_from_runtime(resolved)
+    callbacks: dict[str, CandidateRouteCallbacks] = {}
+    capability_ids: dict[str, str] = {}
+    for service_id in correction.candidate_policy.ordered_service_ids:
+        selected = settings.editor.services[service_id]
+        if selected.protocol != "project_editor_v1" or selected.backend != "sdxl_inpainting":
+            raise CorrectionProductionError(
+                "configured correction route lacks a qualified production adapter"
+            )
+        capabilities = _load_route_capabilities(resolved, service_id)
+        capability_id = capabilities.capability_id
+        executor = _RouteExecutor(
+            resolved=resolved,
+            service_id=service_id,
+            capabilities=capabilities,
+            registry=registry,
+            technical_profile=technical[service_id],
+        )
+        callbacks[service_id] = CandidateRouteCallbacks(
+            capability_id=capability_id,
+            supports=executor.supports,
+            execute=executor.execute,
+            cancel_and_cleanup=executor.cancel_and_cleanup,
+        )
+        capability_ids[service_id] = capability_id
+    candidates = CandidateCoordinator(
+        store=store,
+        routes=candidate_routes_from_runtime(resolved, callbacks),
+        settings=candidate_settings_from_runtime(resolved),
+    )
+    runtime = DurableCorrectionRuntime(
+        store=store,
+        requirement_runtime=requirement_audit_runtime_from_settings(resolved),
+        candidates=candidates,
+        settings=runtime_settings,
+    )
+
+    def resolve_review(authorization_id: str, actor_id: str) -> PlanReviewAuthorization | None:
+        authorization = registry.resolve(authorization_id, actor_id=actor_id)
+        return (
+            None
+            if authorization is None
+            else PlanReviewAuthorization(authorization_id=authorization.authorization_id)
+        )
+
+    def import_review(
+        payload: bytes,
+        idempotency_key: str,
+        actor_id: str,
+        job_id: str,
+    ) -> tuple[str, bool]:
+        record, created = _import_reviewed_authorization(
+            resolved,
+            runtime,
+            registry,
+            capability_ids,
+            payload,
+            idempotency_key=idempotency_key,
+            actor_id=actor_id,
+            job_id=job_id,
+            evaluated_at=datetime.now(UTC),
+        )
+        return record.authorization_id, created
+
+    app = correction_jobs_app_from_runtime(
+        resolved=resolved,
+        runtime=runtime,
+        planning_factory=lambda submission, source: _planning_invocation(
+            runtime,
+            submission,
+            source,
+        ),
+        review_resolver=resolve_review,
+        review_importer=import_review,
+        trusted_gateway_authorizer=trusted_gateway_authorizer,
+    )
+    return CorrectionProductionComposition(
+        app=app,
+        runtime=runtime,
+        registry=registry,
+        resolved=resolved,
+        route_capability_ids=capability_ids,
+    )
+
+
+def _import_reviewed_authorization(
+    resolved: ResolvedRuntimeSettings,
+    runtime: DurableCorrectionRuntime,
+    registry: ReviewedExecutionRegistry,
+    route_capability_ids: dict[str, str],
+    payload: bytes,
+    *,
+    idempotency_key: str,
+    actor_id: str,
+    job_id: str,
+    evaluated_at: datetime,
+) -> tuple[CorrectionAuthorizationRecord, bool]:
+    authorization = decode_reviewed_execution_authorization(payload)
+    if authorization.actor_id != actor_id or authorization.job_id != job_id:
+        raise CorrectionProductionError(
+            "reviewed authorization actor or job binding does not match the request"
+        )
+    settings = resolved.settings
+    selected = settings.editor.services.get(authorization.service_id)
+    expected_capability = route_capability_ids.get(authorization.service_id)
+    if selected is None or expected_capability != authorization.capability_id:
+        raise CorrectionProductionError("authorization editor route is not qualified")
+    cloud_editor = selected.protocol in {"gemini_interactions", "openai_images_edit"}
+    assets = runtime.load_request_assets(
+        authorization.job_id,
+        cloud_editor=cloud_editor,
+        evaluated_at=evaluated_at,
+    )
+    return registry.import_manifest(
+        payload,
+        idempotency_key=idempotency_key,
+        destination_references=assets.references,
+    )
+
+
+def serve_correction_jobs(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    trusted_gateway_authorizer: RequestAuthorizer | None = None,
+    run_server: Callable[..., None] = uvicorn.run,
+) -> None:
+    """Run the configured durable correction API with the exact server boundary."""
+
+    composition = correction_production_from_settings(
+        resolved,
+        trusted_gateway_authorizer=trusted_gateway_authorizer,
+    )
+    correction = resolved.settings.correction
+    if correction is None:
+        raise CorrectionProductionError("correction service is not configured")
+    service = correction.service
+    run_server(
+        composition.app,
+        host=service.bind_host,
+        port=service.port,
+        workers=service.server_workers,
+        backlog=service.server_backlog,
+        limit_concurrency=service.max_concurrent_jobs + service.max_queue_jobs + 1,
+        timeout_keep_alive=service.keep_alive_timeout_seconds,
+        timeout_graceful_shutdown=int(service.graceful_shutdown_seconds),
+        access_log=service.access_log_enabled,
+        proxy_headers=service.proxy_headers_enabled,
+        server_header=service.server_header_enabled,
+        reload=False,
+        factory=False,
+        ws="none",
+    )
+
+
+def correction_retention_plan(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    evaluated_at: datetime | None = None,
+) -> tuple[str, ...]:
+    """List expired terminal jobs for explicit operator-controlled archival."""
+
+    return correction_store_from_runtime(resolved).retention_candidates(now=evaluated_at)
+
+
+def _planning_invocation(
+    runtime: DurableCorrectionRuntime,
+    submission: CorrectionSubmission,
+    source: bytes,
+) -> CorrectionGateInvocation:
+    request = submission.planning_request
+    original = build_prompt_envelope(
+        prompt_id=f"{request.request_id}-original",
+        role=PromptRole.ORIGINAL,
+        raw_content=request.original_prompt,
+        declared_format=PromptFormat.OPAQUE,
+    )
+    enhanced = (
+        None
+        if request.enhanced_prompt is None
+        else build_prompt_envelope(
+            prompt_id=f"{request.request_id}-enhanced",
+            role=PromptRole.ENHANCED,
+            raw_content=request.enhanced_prompt,
+            declared_format=PromptFormat.OPAQUE,
+        )
+    )
+    source_record = next(
+        item
+        for item in runtime.store.artifacts_for_job(request.request_id)
+        if item.kind.value == "source_image"
+    )
+    manifest = ImageManifestEntry(
+        label="SOURCE",
+        image_id=request.source_image_id,
+        sha256=request.source_sha256,
+        width=request.source_size.width,
+        height=request.source_size.height,
+    )
+    planning = RequirementPlanningInvocation(
+        request_id=request.request_id,
+        original_prompt=original,
+        enhanced_prompt=enhanced,
+        source_image=PlannerImage(
+            image_id=request.source_image_id,
+            sha256=request.source_sha256,
+            media_type=cast(
+                Literal["image/png", "image/jpeg", "image/webp"],
+                source_record.media_type,
+            ),
+            width=request.source_size.width,
+            height=request.source_size.height,
+            data=source,
+        ),
+    )
+    attachment = LocalImageAttachment(
+        manifest,
+        runtime.store.artifact_path(source_record.artifact_id),
+    )
+    return CorrectionGateInvocation(
+        request=request,
+        planning=planning,
+        audit=AuditInvocation(request=request, source_image=attachment),
+    )
+
+
+def _load_route_capabilities(
+    resolved: ResolvedRuntimeSettings,
+    service_id: str,
+) -> EditorCapabilities:
+    settings = resolved.settings
+    selected = settings.editor.services[service_id]
+    local = settings.editor.local
+    if local is None or local.service is None or selected.model_id != "sdxl-inpaint-1.0":
+        raise CorrectionProductionError("SDXL route capability evidence is unavailable")
+    try:
+        capabilities = _load_editor_capabilities(resolved, local, local.service)
+    except ManagedServiceServerError as error:
+        raise CorrectionProductionError("editor qualification evidence is invalid") from error
+    if not isinstance(capabilities, EditorCapabilities):
+        raise CorrectionProductionError("editor qualification capability is invalid")
+    return capabilities
+
+
+def _authorization_value(
+    resolved: ResolvedRuntimeSettings,
+    configured: str | None,
+) -> str | None:
+    if configured is None:
+        return None
+    return SecretLoader(resolved.project_paths).load(configured).value
+
+
+def _editor_client(
+    resolved: ResolvedRuntimeSettings,
+    service_id: str,
+    *,
+    timeout_seconds: float,
+) -> EditorExternalClient:
+    settings = resolved.settings
+    selected = settings.editor.services[service_id]
+    local = settings.editor.local
+    if local is None or selected.base_url is None:
+        raise CorrectionProductionError("editor client settings are incomplete")
+    loopback = urlsplit(selected.base_url).hostname in {"127.0.0.1", "::1"}
+    return EditorExternalClient(
+        EditorExternalClientConfig(
+            base_url=selected.base_url,
+            authorization_value=_authorization_value(resolved, selected.service_api_key_file),
+            timeout_seconds=min(local.request_deadline_seconds, timeout_seconds),
+            max_image_bytes=local.max_image_bytes,
+            max_image_pixels=local.max_image_pixels,
+            max_request_body_bytes=local.max_request_body_bytes,
+            max_candidate_bytes=local.max_output_bytes,
+            max_response_bytes=editor_response_body_limit(local.max_output_bytes),
+            max_concurrent_requests=local.max_concurrent_requests,
+            max_prompt_characters=local.max_prompt_characters,
+            allow_loopback_http=loopback and not selected.allow_remote_endpoint,
+        )
+    )
+
+
+def _sam_client(resolved: ResolvedRuntimeSettings) -> Sam3ExternalClient:
+    segmentation = resolved.settings.segmentation
+    loopback = urlsplit(segmentation.base_url).hostname in {"127.0.0.1", "::1"}
+    return Sam3ExternalClient(
+        Sam3ExternalClientConfig(
+            base_url=segmentation.base_url,
+            authorization_value=_authorization_value(
+                resolved,
+                segmentation.service_api_key_file,
+            ),
+            timeout_seconds=segmentation.request_deadline_seconds,
+            max_image_bytes=segmentation.max_image_bytes,
+            max_image_pixels=segmentation.max_image_pixels,
+            max_request_body_bytes=segmentation.max_request_body_bytes,
+            max_response_bytes=segmentation.max_request_body_bytes,
+            allow_loopback_http=loopback and not segmentation.allow_remote_endpoint,
+        )
+    )
+
+
+__all__ = [
+    "CorrectionProductionComposition",
+    "CorrectionProductionError",
+    "CorrectionTrustedGatewayIntegrationRequiredError",
+    "correction_production_from_settings",
+    "correction_retention_plan",
+    "serve_correction_jobs",
+]

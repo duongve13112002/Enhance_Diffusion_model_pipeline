@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol, cast
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
@@ -33,6 +34,7 @@ from image_correction.requirement_planner import (
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
 )
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 
 GEMINI_FLASH_LITE_PLANNER_MODEL: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
@@ -182,8 +184,14 @@ class GeminiFlashLitePlannerProvider:
             raise
         except (TimeoutError, TimeoutException):
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
-        except genai_errors.APIError as error:
-            raise PlannerProviderError(_api_error_outcome(error)) from None
+        except (genai_errors.APIError, nextgen_errors.APIError) as error:
+            code = _api_error_status_code(error)
+            raise PlannerProviderError(
+                _api_error_outcome(error),
+                # Provider 5xx responses may occur after dispatch; absent an
+                # idempotency contract they are ambiguous and cannot retry.
+                retry_safe=code == 429,
+            ) from None
         except NetworkError:
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
         except asyncio.CancelledError:
@@ -326,4 +334,4 @@ async def _close_client(client: _GeminiClient) -> None:
         pass
     finally:
         with suppress(Exception):
-            await asyncio.to_thread(client.close)
+            await run_non_abandonable_thread(client.close)

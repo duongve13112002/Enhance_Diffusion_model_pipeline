@@ -29,6 +29,44 @@ from .paths import ProjectPathError, ProjectPaths
 
 MAX_CONFIG_BYTES = 262_144
 MAX_QWEN_GPU_DEVICES = 16
+
+
+def _validate_explicit_origins(
+    origins: tuple[str, ...],
+    *,
+    boundary_name: str,
+    require_loopback: bool,
+) -> None:
+    """Reject wildcard, ambiguous, non-canonical, or non-loopback CORS origins."""
+
+    if len(origins) != len(set(origins)):
+        raise ValueError(f"{boundary_name} origins must be unique")
+    for origin in origins:
+        parsed = urlsplit(origin)
+        try:
+            port = parsed.port
+        except ValueError as error:
+            raise ValueError(f"{boundary_name} origin has an invalid port") from error
+        hostname = parsed.hostname
+        if (
+            origin in {"*", "null"}
+            or parsed.scheme not in {"http", "https"}
+            or hostname is None
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError(f"{boundary_name} origin is invalid")
+        canonical_host = f"[{hostname}]" if ":" in hostname else hostname
+        canonical_netloc = canonical_host if port is None else f"{canonical_host}:{port}"
+        if origin != f"{parsed.scheme}://{canonical_netloc}":
+            raise ValueError(f"{boundary_name} origin must be normalized")
+        if require_loopback and hostname not in {"127.0.0.1", "::1", "localhost"}:
+            raise ValueError(f"development {boundary_name} origins must be loopback")
+
+
 KNOWLEDGE_IMPORT_MEDIA_TYPES = frozenset(
     {"application/json", "image/jpeg", "image/png", "image/webp", "text/plain"}
 )
@@ -98,6 +136,50 @@ class FrozenConfigModel(BaseModel):
     """Base class for immutable configuration with strict unknown-field handling."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
+
+
+class ManagedServiceApiSettings(FrozenConfigModel):
+    """Explicit ASGI runner settings for one stateful managed service."""
+
+    service_id: str = Field(min_length=1, max_length=128)
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: Literal[False]
+    server_header_enabled: StrictBool
+    capability_evidence_path: str | None = None
+    capability_evidence_sha256: str | None = None
+    concurrency_evidence_path: str | None = None
+    concurrency_evidence_sha256: str | None = None
+
+    @field_validator("service_id")
+    @classmethod
+    def validate_service_id(cls, value: str) -> str:
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
+            raise ValueError("managed service ID is invalid")
+        return value
+
+    @field_validator("capability_evidence_sha256", "concurrency_evidence_sha256")
+    @classmethod
+    def validate_evidence_digest(cls, value: str | None) -> str | None:
+        if value is not None and re.fullmatch(r"[0-9a-f]{64}", value) is None:
+            raise ValueError("managed service evidence SHA-256 is invalid")
+        return value
+
+    @model_validator(mode="after")
+    def validate_bind(self) -> ManagedServiceApiSettings:
+        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
+            raise ValueError("non-loopback managed service bind requires explicit approval")
+        if (self.capability_evidence_path is None) != (self.capability_evidence_sha256 is None):
+            raise ValueError("managed capability evidence path and hash must be paired")
+        if (self.concurrency_evidence_path is None) != (self.concurrency_evidence_sha256 is None):
+            raise ValueError("managed concurrency evidence path and hash must be paired")
+        return self
 
 
 class PathSettings(FrozenConfigModel):
@@ -412,7 +494,6 @@ class SegmentationSettings(FrozenConfigModel):
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = "bfloat16"
     attention_backend: Literal["sdpa", "eager"] | None = "sdpa"
-    image_resolution: Literal[1008] | None = 1008
     instance_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
     mask_threshold: StrictFloat = Field(default=0.5, ge=0, le=1)
     reuse_vision_features: StrictBool = True
@@ -446,6 +527,7 @@ class SegmentationSettings(FrozenConfigModel):
     resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
     idle_grace_seconds: Literal[0] = 0
     allow_warm_pool: Literal[False] = False
+    service: ManagedServiceApiSettings | None = None
 
     @field_validator("local_files_only", "offline_only_startup", mode="before")
     @classmethod
@@ -520,7 +602,6 @@ class SegmentationSettings(FrozenConfigModel):
             self.device,
             self.dtype,
             self.attention_backend,
-            self.image_resolution,
             self.gpu_ids,
             self.gpu_count,
             self.max_gpu_workers,
@@ -571,6 +652,17 @@ class SegmentationSettings(FrozenConfigModel):
                 self.gpu_count != 0 or self.max_gpu_workers != 0 or self.gpu_ids != ()
             ):
                 raise ValueError("CPU segmentation cannot allocate GPU workers")
+            if self.service is None:
+                raise ValueError("managed segmentation requires service runner settings")
+            parsed = urlsplit(self.base_url)
+            if parsed.hostname != self.service.bind_host or parsed.port != self.service.port:
+                raise ValueError("segmentation service bind must match its configured base URL")
+            assert self.worker_shutdown_seconds is not None
+            assert self.worker_kill_seconds is not None
+            if self.service.graceful_shutdown_seconds < (
+                self.worker_shutdown_seconds + self.worker_kill_seconds
+            ):
+                raise ValueError("segmentation server shutdown cannot cover worker teardown")
         else:
             if not self.allow_remote_endpoint:
                 raise ValueError("external segmentation requires remote endpoint approval")
@@ -580,6 +672,8 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("external segmentation cannot claim local artifacts")
             if any(value is not None for value in local_execution):
                 raise ValueError("external segmentation cannot claim local execution settings")
+            if self.service is not None:
+                raise ValueError("external segmentation cannot claim a managed service runner")
         return self
 
 
@@ -726,6 +820,19 @@ class LocalEditorSettings(FrozenConfigModel):
     resource_residency: Literal["unload_when_idle"] | None = "unload_when_idle"
     idle_grace_seconds: Literal[0] | None = 0
     allow_warm_pool: Literal[False] | None = False
+    service: ManagedServiceApiSettings | None = ManagedServiceApiSettings(
+        service_id="local-editor",
+        bind_host="127.0.0.1",
+        port=8100,
+        allow_remote_bind=False,
+        server_workers=1,
+        server_backlog=256,
+        keep_alive_timeout_seconds=5,
+        graceful_shutdown_seconds=20,
+        access_log_enabled=True,
+        proxy_headers_enabled=False,
+        server_header_enabled=False,
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -856,6 +963,19 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("managed local editor requires an explicit backend")
             if self.allow_remote_endpoint or self.service_api_key_file is not None:
                 raise ValueError("managed local editor cannot use remote credentials")
+            if self.service is None:
+                raise ValueError("managed local editor requires service runner settings")
+            parsed = urlsplit(self.base_url)
+            if parsed.hostname != self.service.bind_host or parsed.port != self.service.port:
+                raise ValueError("editor service bind must match its configured base URL")
+            assert self.worker_shutdown_seconds is not None
+            assert self.worker_kill_seconds is not None
+            if self.service.graceful_shutdown_seconds < (
+                self.worker_shutdown_seconds + self.worker_kill_seconds
+            ):
+                raise ValueError("editor server shutdown cannot cover worker teardown")
+            if self.service.capability_evidence_path is None:
+                raise ValueError("managed local editor requires capability evidence")
             if self.backend == "sdxl_inpainting":
                 if (
                     local_artifacts[:3]
@@ -995,6 +1115,8 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("external editor requires HTTPS approval and credential")
             if self.external_protocol != "project_editor_v1":
                 raise ValueError("external editor must declare the project editor protocol")
+            if self.service is not None:
+                raise ValueError("external editor cannot claim a managed service runner")
             if self.backend is not None:
                 raise ValueError("external editor backend identity comes from capabilities")
             if any(
@@ -1116,10 +1238,81 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         return self
 
 
+class EditorServiceSelectionSettings(FrozenConfigModel):
+    """One named editor route selected by the correction coordinator."""
+
+    protocol: Literal["project_editor_v1", "gemini_interactions", "openai_images_edit"]
+    backend: Literal["sdxl_inpainting", "flux2_klein_native_mask", "gemini", "external"]
+    model_id: str = Field(min_length=1, max_length=128)
+    base_url: str | None
+    allow_remote_endpoint: StrictBool
+    service_api_key_file: str | None
+    enabled: StrictBool
+    production_eligible: StrictBool
+    evaluation_only: StrictBool
+    resource_domain: str = Field(min_length=1, max_length=128)
+
+    @field_validator("model_id", "resource_domain")
+    @classmethod
+    def validate_identifier(cls, value: str) -> str:
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value) is None:
+            raise ValueError("editor service identity is invalid")
+        return value
+
+    @model_validator(mode="after")
+    def validate_route(self) -> EditorServiceSelectionSettings:
+        if self.evaluation_only and self.production_eligible:
+            raise ValueError("evaluation-only editor service cannot be production eligible")
+        if self.protocol == "project_editor_v1":
+            if self.backend not in {"sdxl_inpainting", "flux2_klein_native_mask", "external"}:
+                raise ValueError("project editor service backend is invalid")
+            if self.base_url is None:
+                raise ValueError("project editor service requires an endpoint")
+            from image_correction.qwen_client import validate_base_url
+
+            validate_base_url(
+                self.base_url,
+                allow_remote_endpoint=self.allow_remote_endpoint,
+            )
+            if self.allow_remote_endpoint and self.service_api_key_file is None:
+                raise ValueError("remote project editor service requires a credential")
+            if not self.allow_remote_endpoint and self.service_api_key_file is not None:
+                raise ValueError("loopback project editor service cannot use a remote credential")
+        elif self.protocol == "gemini_interactions":
+            if (
+                self.backend != "gemini"
+                or self.base_url is not None
+                or self.allow_remote_endpoint
+                or self.service_api_key_file is not None
+            ):
+                raise ValueError("Gemini editor route must use its configured hosted boundary")
+        else:
+            if (
+                self.backend != "external"
+                or self.base_url is not None
+                or self.allow_remote_endpoint
+                or self.service_api_key_file is not None
+            ):
+                raise ValueError("OpenAI Images route must use its configured adapter boundary")
+        return self
+
+
 class EditorSettings(FrozenConfigModel):
     gemini: GeminiEditorSettings | None = None
     local: LocalEditorSettings | None = None
     openai_images: OpenAIImagesEditorSettings | None = None
+    services: dict[str, EditorServiceSelectionSettings] = Field(default_factory=dict)
+
+    @field_validator("services")
+    @classmethod
+    def validate_service_names(
+        cls,
+        value: dict[str, EditorServiceSelectionSettings],
+    ) -> dict[str, EditorServiceSelectionSettings]:
+        for service_id in value:
+            if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", service_id) is None:
+                raise ValueError("editor service key is invalid")
+        return value
 
 
 class GeminiPlannerFallbackSettings(FrozenConfigModel):
@@ -1160,6 +1353,7 @@ class RequirementPlannerSettings(FrozenConfigModel):
     cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, le=120)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=1_048_576)
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
+    gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
     gemini_fallback: GeminiPlannerFallbackSettings
 
     @model_validator(mode="before")
@@ -1239,6 +1433,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     batch_window_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
     idle_timeout_seconds: StrictFloat | None = Field(default=None, ge=0.0, le=600.0)
     max_ram_bytes: StrictInt | None = Field(default=None, ge=1)
+    idle_ram_tolerance_bytes: StrictInt | None = Field(default=None, ge=0, le=1_073_741_824)
     max_vram_bytes_per_worker: StrictInt | None = Field(default=None, ge=0)
     resource_probe_timeout_seconds: StrictFloat | None = Field(default=None, gt=0.0, le=60.0)
     cache_path: str | None
@@ -1282,6 +1477,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
             self.batch_window_seconds,
             self.idle_timeout_seconds,
             self.max_ram_bytes,
+            self.idle_ram_tolerance_bytes,
             self.max_vram_bytes_per_worker,
             self.resource_probe_timeout_seconds,
             self.cache_path,
@@ -1354,6 +1550,7 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
 
 class KnowledgeIndexSettings(FrozenConfigModel):
     snapshot_path: str
+    build_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
     lexical_backend: Literal["sqlite_fts5"]
     dense_backend: Literal["exact_cosine"]
     fusion_algorithm: Literal["weighted_sum_v1"]
@@ -1366,6 +1563,8 @@ class KnowledgeIndexSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_limits(self) -> KnowledgeIndexSettings:
+        if not math.isfinite(self.build_timeout_seconds):
+            raise ValueError("knowledge index build timeout must be finite")
         if not math.isfinite(self.lexical_weight + self.dense_weight):
             raise ValueError("knowledge index weights must be finite")
         if self.lexical_weight + self.dense_weight <= 0.0:
@@ -1503,8 +1702,11 @@ class KnowledgeApiSettings(FrozenConfigModel):
                 is None
             ):
                 raise ValueError("development curator identity is invalid")
-        if len(self.allowed_origins) != len(set(self.allowed_origins)):
-            raise ValueError("knowledge API origins must be unique")
+        _validate_explicit_origins(
+            self.allowed_origins,
+            boundary_name="knowledge API",
+            require_loopback=self.development_actor_id is not None,
+        )
         if self.cleanup_timeout_seconds >= self.request_timeout_seconds:
             raise ValueError("knowledge API cleanup timeout must be smaller than its deadline")
         if self.server_graceful_shutdown_seconds < self.cleanup_timeout_seconds:
@@ -1701,19 +1903,273 @@ class ExecutionSettings(FrozenConfigModel):
         return self
 
 
+class CorrectionServiceSettings(FrozenConfigModel):
+    enabled: StrictBool
+    service_id: str = Field(min_length=1, max_length=128)
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    allowed_origins: tuple[str, ...] = Field(max_length=32)
+    trusted_gateway_required: StrictBool
+    development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: Literal[False]
+    server_header_enabled: StrictBool
+    max_metadata_bytes: StrictInt = Field(ge=1, le=67_108_864)
+    max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
+    max_request_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
+    max_response_bytes: StrictInt = Field(ge=1, le=1_073_741_824)
+    max_image_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_parts: StrictInt = Field(ge=1, le=1_024)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    max_concurrent_jobs: StrictInt = Field(ge=2, le=1_024)
+    max_queue_jobs: StrictInt = Field(ge=0, le=65_535)
+    job_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
+    planning_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    reference_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    support_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    candidate_timeout_seconds: StrictFloat = Field(gt=0.0, le=7_200.0)
+    cleanup_timeout_seconds: StrictFloat = Field(gt=0.0, le=600.0)
+
+    @field_validator("service_id")
+    @classmethod
+    def validate_service_id(cls, value: str) -> str:
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
+            raise ValueError("correction service ID is invalid")
+        return value
+
+    @model_validator(mode="after")
+    def validate_boundary(self) -> CorrectionServiceSettings:
+        deadlines = (
+            self.request_timeout_seconds,
+            self.job_timeout_seconds,
+            self.planning_timeout_seconds,
+            self.reference_timeout_seconds,
+            self.support_timeout_seconds,
+            self.candidate_timeout_seconds,
+            self.cleanup_timeout_seconds,
+            self.graceful_shutdown_seconds,
+        )
+        if any(not math.isfinite(value) for value in deadlines):
+            raise ValueError("correction service deadlines must be finite")
+        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
+            raise ValueError("non-loopback correction bind requires explicit approval")
+        if self.trusted_gateway_required and self.development_actor_id is not None:
+            raise ValueError("trusted gateway mode cannot mint a development actor")
+        if self.development_actor_id is not None and self.bind_host not in {
+            "127.0.0.1",
+            "::1",
+        }:
+            raise ValueError("development actor requires loopback correction bind")
+        _validate_explicit_origins(
+            self.allowed_origins,
+            boundary_name="correction API",
+            require_loopback=self.development_actor_id is not None,
+        )
+        if self.max_request_bytes < self.max_metadata_bytes + self.max_image_bytes:
+            raise ValueError("correction request limit cannot hold metadata and one image")
+        if any(
+            value >= self.job_timeout_seconds
+            for value in (
+                self.planning_timeout_seconds,
+                self.reference_timeout_seconds,
+                self.support_timeout_seconds,
+                self.candidate_timeout_seconds,
+                self.cleanup_timeout_seconds,
+                self.request_timeout_seconds,
+            )
+        ):
+            raise ValueError("correction stage deadlines must be smaller than the job deadline")
+        if self.cleanup_timeout_seconds >= self.request_timeout_seconds:
+            raise ValueError("correction cleanup must be smaller than the request deadline")
+        if self.graceful_shutdown_seconds < self.cleanup_timeout_seconds:
+            raise ValueError("correction server shutdown must cover cleanup")
+        return self
+
+
+class CorrectionStoreSettings(FrozenConfigModel):
+    database_path: str
+    artifact_root: str
+    busy_timeout_ms: StrictInt = Field(gt=0, le=60_000)
+    max_transaction_records: StrictInt = Field(gt=0, le=100_000)
+    max_recovery_jobs: StrictInt = Field(gt=0, le=100_000)
+    retention_seconds: StrictInt = Field(ge=0, le=31_536_000)
+    recovery_policy: Literal["pause_incomplete"]
+
+
+class CorrectionReviewSettings(FrozenConfigModel):
+    mode: Literal["always_review", "policy_selectable", "automatic"]
+
+
+class CorrectionCandidatePolicySettings(FrozenConfigModel):
+    mode: Literal["single", "ordered", "capability_aware"]
+    ordered_service_ids: tuple[str, ...] = Field(min_length=1, max_length=64)
+
+    @field_validator("ordered_service_ids")
+    @classmethod
+    def validate_service_ids(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if len(value) != len(set(value)):
+            raise ValueError("candidate editor service IDs must be unique")
+        if any(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", item) is None for item in value):
+            raise ValueError("candidate editor service ID is invalid")
+        return value
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> CorrectionCandidatePolicySettings:
+        if self.mode == "single" and len(self.ordered_service_ids) != 1:
+            raise ValueError("single candidate policy requires exactly one service")
+        return self
+
+
+class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
+    max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
+    max_image_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+    max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
+    pixel_change_threshold: StrictInt = Field(ge=0, le=255)
+    fixed_canvas_width: StrictInt | None = Field(default=None, ge=1, le=16_384)
+    fixed_canvas_height: StrictInt | None = Field(default=None, ge=1, le=16_384)
+
+    @model_validator(mode="after")
+    def validate_geometry(self) -> CorrectionTechnicalVerificationSettings:
+        if not math.isfinite(
+            self.max_outside_support_change_ratio + self.max_protected_change_ratio
+        ):
+            raise ValueError("technical verification ratios must be finite")
+        if (self.fixed_canvas_width is None) != (self.fixed_canvas_height is None):
+            raise ValueError("fixed technical canvas dimensions must be paired")
+        if (
+            self.fixed_canvas_width is not None
+            and self.fixed_canvas_height is not None
+            and self.fixed_canvas_width * self.fixed_canvas_height > self.max_image_pixels
+        ):
+            raise ValueError("fixed technical canvas exceeds the pixel budget")
+        return self
+
+
+class CorrectionCloudBudgetSettings(FrozenConfigModel):
+    max_planner_logical_calls: Literal[1]
+    max_editor_logical_calls: Literal[1]
+    max_safe_transport_attempts: StrictInt = Field(ge=1, le=3)
+    retry_ambiguous_outcomes: Literal[False]
+
+
+class CorrectionSettings(FrozenConfigModel):
+    service: CorrectionServiceSettings
+    store: CorrectionStoreSettings
+    review: CorrectionReviewSettings
+    candidate_policy: CorrectionCandidatePolicySettings
+    technical_verification: dict[str, CorrectionTechnicalVerificationSettings]
+    cloud_budget: CorrectionCloudBudgetSettings
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        missing = set(cls.model_fields).difference(value)
+        if missing:
+            raise ValueError("correction profile must declare every setting explicitly")
+        return value
+
+    @field_validator("technical_verification")
+    @classmethod
+    def validate_technical_service_ids(
+        cls,
+        value: dict[str, CorrectionTechnicalVerificationSettings],
+    ) -> dict[str, CorrectionTechnicalVerificationSettings]:
+        if not value:
+            raise ValueError("correction requires technical verification profiles")
+        if any(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", item) is None for item in value):
+            raise ValueError("technical verification service ID is invalid")
+        return value
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
     paths: PathSettings = PathSettings()
     model_setup: ModelSetupSettings = ModelSetupSettings()
     vision: VisionSettings = VisionSettings()
-    segmentation: SegmentationSettings = SegmentationSettings()
+    segmentation: SegmentationSettings
     editor: EditorSettings = EditorSettings()
     requirement_planner: RequirementPlannerSettings | None = None
     knowledge: KnowledgeSettings | None = None
     retrieval: RetrievalSettings = RetrievalSettings()
     policy: PolicySettings = PolicySettings()
     execution: ExecutionSettings = ExecutionSettings()
+    correction: CorrectionSettings | None = None
+
+    @model_validator(mode="after")
+    def validate_correction_composition(self) -> RuntimeSettings:
+        correction = self.correction
+        if correction is None:
+            return self
+        if not correction.service.enabled:
+            raise ValueError("configured correction runtime must enable its service")
+        ordered = correction.candidate_policy.ordered_service_ids
+        missing = set(ordered).difference(self.editor.services)
+        if missing:
+            raise ValueError("candidate policy references an unknown editor service")
+        if any(not self.editor.services[service_id].enabled for service_id in ordered):
+            raise ValueError("candidate policy references a disabled editor service")
+        if set(ordered).difference(correction.technical_verification):
+            raise ValueError("candidate policy lacks technical verification settings")
+        if self.execution.max_edit_rounds < len(ordered):
+            raise ValueError("execution edit-round limit cannot cover candidate policy")
+        if self.execution.max_concurrent_requests < correction.service.max_concurrent_jobs:
+            raise ValueError("execution concurrency cannot undercut correction admission")
+        if not self.execution.save_artifacts:
+            raise ValueError("durable correction jobs require artifact retention")
+        if self.requirement_planner is None:
+            raise ValueError("correction runtime requires configured requirement planning")
+        if (
+            correction.service.planning_timeout_seconds
+            < self.requirement_planner.request_timeout_seconds
+        ):
+            raise ValueError("correction planning stage cannot undercut planner deadline")
+        for route in self.editor.services.values():
+            if not route.enabled:
+                continue
+            if route.protocol == "gemini_interactions":
+                if self.editor.gemini is None or not self.editor.gemini.enabled:
+                    raise ValueError("enabled Gemini route requires its configured adapter")
+                if route.model_id != self.editor.gemini.model:
+                    raise ValueError("Gemini route model identity changed")
+                if not self.policy.allow_cloud:
+                    raise ValueError("enabled Gemini route requires cloud policy approval")
+            elif route.protocol == "openai_images_edit":
+                if self.editor.openai_images is None:
+                    raise ValueError("enabled OpenAI Images route requires its adapter")
+                if route.model_id != self.editor.openai_images.model:
+                    raise ValueError("OpenAI Images route model identity changed")
+        if correction.review.mode == "automatic" and any(
+            not self.editor.services[service_id].production_eligible for service_id in ordered
+        ):
+            raise ValueError("automatic review cannot use non-production editor routes")
+        occupied_ports: set[int] = set()
+        for base_url in (
+            self.vision.base_url,
+            self.segmentation.base_url,
+            self.editor.local.base_url if self.editor.local is not None else None,
+        ):
+            if base_url is None:
+                continue
+            parsed = urlsplit(base_url)
+            if parsed.hostname in {"127.0.0.1", "::1"} and parsed.port is not None:
+                occupied_ports.add(parsed.port)
+        if self.knowledge is not None:
+            occupied_ports.add(self.knowledge.api.port)
+            if self.knowledge.embedding_service.enabled:
+                assert self.knowledge.embedding_service.port is not None
+                occupied_ports.add(self.knowledge.embedding_service.port)
+        if correction.service.port in occupied_ports:
+            raise ValueError("correction service port collides with another configured service")
+        return self
 
     @model_validator(mode="after")
     def validate_managed_qwen_topology(self) -> RuntimeSettings:
@@ -1818,12 +2274,12 @@ def resolve_runtime_settings(
             project_paths,
             settings.editor.gemini.api_key_file,
         )
-    components = {
-        "knowledge": project_paths.resolve(
+    components: dict[str, Path] = {}
+    if settings.knowledge is None:
+        components["knowledge"] = project_paths.resolve(
             settings.retrieval.knowledge_path,
             approved_directories={"data"},
         )
-    }
     if settings.knowledge is not None:
         components.update(
             knowledge_database=project_paths.resolve(
@@ -1869,6 +2325,17 @@ def resolve_runtime_settings(
             settings.requirement_planner.gemini_call_ledger_path,
             approved_directories={".tmp", "runs"},
         )
+    if settings.correction is not None:
+        components.update(
+            correction_database=project_paths.resolve(
+                settings.correction.store.database_path,
+                approved_directories={"data", "runs"},
+            ),
+            correction_artifact_root=project_paths.resolve(
+                settings.correction.store.artifact_root,
+                approved_directories={"runs"},
+            ),
+        )
     optional_model_paths = {
         "vision_artifact_manifest": settings.vision.artifact_manifest_path,
         "vision_gguf": settings.vision.gguf_model_path,
@@ -1903,6 +2370,22 @@ def resolve_runtime_settings(
             settings.segmentation.artifact_manifest_path,
             approved_directories={"configs"},
         )
+    if settings.segmentation.service is not None:
+        for name, configured in (
+            (
+                "segmentation_capability_evidence",
+                settings.segmentation.service.capability_evidence_path,
+            ),
+            (
+                "segmentation_concurrency_evidence",
+                settings.segmentation.service.concurrency_evidence_path,
+            ),
+        ):
+            if configured is not None:
+                components[name] = project_paths.resolve(
+                    configured,
+                    approved_directories={"runs"},
+                )
     if (
         settings.editor.local is not None
         and settings.editor.local.artifact_manifest_path is not None
@@ -1927,11 +2410,33 @@ def resolve_runtime_settings(
                     configured,
                     approved_directories={"configs"},
                 )
+        if settings.editor.local.service is not None:
+            for name, configured in (
+                (
+                    "editor_capability_evidence",
+                    settings.editor.local.service.capability_evidence_path,
+                ),
+                (
+                    "editor_concurrency_evidence",
+                    settings.editor.local.service.concurrency_evidence_path,
+                ),
+            ):
+                if configured is not None:
+                    components[name] = project_paths.resolve(
+                        configured,
+                        approved_directories={"runs"},
+                    )
     if settings.editor.openai_images is not None:
         components["openai_images_capability_evidence"] = project_paths.resolve(
             settings.editor.openai_images.capability_evidence_path,
             approved_directories={"configs", "runs"},
         )
+    for service_id, service in settings.editor.services.items():
+        if service.service_api_key_file is not None:
+            credentials[f"editor_route:{service_id}"] = _resolve_direct_secret(
+                project_paths,
+                service.service_api_key_file,
+            )
     if settings.vision.service_api_key_file is not None:
         credentials["qwen_service"] = _resolve_direct_secret(
             project_paths,

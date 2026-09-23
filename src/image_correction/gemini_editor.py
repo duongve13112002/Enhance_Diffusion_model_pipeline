@@ -46,6 +46,7 @@ from image_correction.gemini_call_ledger import (
     GeminiCallRole,
 )
 from image_correction.image_headers import read_encoded_image_header
+from image_correction.resources import wait_non_abandonable_task
 from image_correction.secrets import SecretLoader
 
 GEMINI_FLASH_LITE_IMAGE_MODEL: Literal["gemini-3.1-flash-lite-image"] = (
@@ -87,6 +88,7 @@ class GeminiEditorSettings(BaseModel):
         ge=1,
         le=512 * 1024 * 1024,
     )
+    max_safe_transport_attempts: StrictInt = Field(default=1, ge=1, le=3)
 
 
 class _AsyncInteractions(Protocol):
@@ -175,73 +177,97 @@ class GeminiEditorAdapter:
             return _failed(request, EditorResultStatus.FAILED, "gemini_input_image_too_large")
 
         async with self._semaphore:
-            client: _GeminiClient | None = None
             reservation: GeminiCallReservation | None = None
             transport_claimed = False
             ledger_outcome = "failed"
             try:
                 loaded = self._secret_loader.load(self._settings.secret_path)
-                client = self._client_factory(
-                    api_key=loaded.value,
-                    http_options=types.HttpOptions(
-                        # google-genai 2.23.0 normalizes zero to one in its
-                        # legacy retry helper before the NextGen bridge sees it.
-                        # The inspected bridge treats -1 as no retry.
-                        retry_options=types.HttpRetryOptions(attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS),
-                        client_args={"follow_redirects": False},
-                        async_client_args={"follow_redirects": False},
-                    ),
-                )
                 reservation = await self._call_ledger.reserve(
                     GeminiCallRole.IMAGE_EDIT,
                     request.request_id,
                 )
-                transport_claimed = await self._call_ledger.claim_transport_attempt(reservation)
-                if not transport_claimed:
-                    return _failed(
-                        request,
-                        EditorResultStatus.FAILED,
-                        "gemini_call_already_attempted",
+                for attempt_index in range(self._settings.max_safe_transport_attempts):
+                    transport_claimed = await self._call_ledger.claim_transport_attempt(
+                        reservation,
+                        max_attempts=self._settings.max_safe_transport_attempts,
                     )
-                response = await client.aio.interactions.create(
-                    model=self._settings.model_id,
-                    input=_input_blocks(request, instruction),
-                    response_format={
-                        "type": "image",
-                        "image_size": f"{self._settings.output_resolution // 1024}K",
-                        "mime_type": "image/jpeg",
-                    },
-                    generation_config={"thinking_level": self._settings.thinking_level},
-                    background=False,
-                    store=False,
-                    stream=False,
-                    timeout=self._settings.timeout_seconds,
-                )
-                try:
-                    result = self._parse_response(request, response)
-                except Exception:
-                    return _failed(request, EditorResultStatus.FAILED, "gemini_response_invalid")
-                ledger_outcome = (
-                    "completed" if result.status is EditorResultStatus.COMPLETED else "failed"
-                )
-                return result
+                    if not transport_claimed:
+                        return _failed(
+                            request,
+                            EditorResultStatus.FAILED,
+                            "gemini_call_already_attempted",
+                        )
+                    client = self._client_factory(
+                        api_key=loaded.value,
+                        http_options=types.HttpOptions(
+                            # SDK-internal retries stay disabled. Application retries are
+                            # separately ledgered and only follow explicit safe statuses.
+                            retry_options=types.HttpRetryOptions(
+                                attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS
+                            ),
+                            client_args={"follow_redirects": False},
+                            async_client_args={"follow_redirects": False},
+                        ),
+                    )
+                    try:
+                        response = await client.aio.interactions.create(
+                            model=self._settings.model_id,
+                            input=_input_blocks(request, instruction),
+                            response_format={
+                                "type": "image",
+                                "image_size": f"{self._settings.output_resolution // 1024}K",
+                                "mime_type": "image/jpeg",
+                            },
+                            generation_config={"thinking_level": self._settings.thinking_level},
+                            background=False,
+                            store=False,
+                            stream=False,
+                            timeout=self._settings.timeout_seconds,
+                        )
+                    except (genai_errors.APIError, nextgen_errors.APIError) as error:
+                        reason = _gemini_api_failure_reason(error)
+                        final_attempt = (
+                            attempt_index + 1 >= self._settings.max_safe_transport_attempts
+                        )
+                        if _is_safe_retry_status(error) and not final_attempt:
+                            retryable = await self._call_ledger.mark_retryable_failure(
+                                reservation,
+                                "rate_limited",
+                            )
+                            if retryable:
+                                continue
+                        ledger_outcome = (
+                            "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
+                        )
+                        return _failed(
+                            request,
+                            (
+                                EditorResultStatus.TIMED_OUT
+                                if reason == "gemini_timeout_ambiguous"
+                                else EditorResultStatus.FAILED
+                            ),
+                            reason,
+                        )
+                    finally:
+                        await _close_client(client)
+                    try:
+                        result = self._parse_response(request, response)
+                    except Exception:
+                        return _failed(
+                            request,
+                            EditorResultStatus.FAILED,
+                            "gemini_response_invalid",
+                        )
+                    ledger_outcome = (
+                        "completed" if result.status is EditorResultStatus.COMPLETED else "failed"
+                    )
+                    return result
+                return _failed(request, EditorResultStatus.FAILED, "gemini_request_failed")
             except GeminiBudgetExhaustedError:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_call_budget_exhausted")
             except (TimeoutError, TimeoutException):
                 ledger_outcome = "timed_out"
                 return _failed(request, EditorResultStatus.TIMED_OUT, "gemini_timeout_ambiguous")
-            except (genai_errors.APIError, nextgen_errors.APIError) as error:
-                reason = _gemini_api_failure_reason(error)
-                ledger_outcome = "timed_out" if reason == "gemini_timeout_ambiguous" else "failed"
-                return _failed(
-                    request,
-                    (
-                        EditorResultStatus.TIMED_OUT
-                        if reason == "gemini_timeout_ambiguous"
-                        else EditorResultStatus.FAILED
-                    ),
-                    reason,
-                )
             except NetworkError:
                 return _failed(request, EditorResultStatus.FAILED, "gemini_connection_failed")
             except asyncio.CancelledError:
@@ -252,9 +278,10 @@ class GeminiEditorAdapter:
             finally:
                 if reservation is not None and transport_claimed:
                     with suppress(Exception):
-                        await asyncio.shield(self._call_ledger.settle(reservation, ledger_outcome))
-                if client is not None:
-                    await _close_client(client)
+                        settlement = asyncio.create_task(
+                            self._call_ledger.settle(reservation, ledger_outcome)
+                        )
+                        await wait_non_abandonable_task(settlement)
 
     def _validate_request(
         self,
@@ -517,6 +544,12 @@ def _gemini_api_failure_reason(error: object) -> str:
     )
 
 
+def _is_safe_retry_status(error: object) -> bool:
+    """Retry only an explicit rate-limit response, never an ambiguous 5xx."""
+
+    return _gemini_api_status_code(error) == 429
+
+
 def _gemini_api_status_code(error: object) -> int | None:
     """Read only an integer HTTP status from either installed SDK error family."""
 
@@ -542,6 +575,7 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
     if configured.transport_retries != 0 or genai.__version__ != "2.23.0":
         raise ValueError("Gemini runtime identity or retry policy changed")
     secret_path = Path(configured.api_key_file).as_posix().removeprefix("./")
+    correction = resolved.settings.correction  # type: ignore[attr-defined]
     return GeminiEditorSettings(
         model_id=configured.model,
         secret_path=secret_path,
@@ -554,6 +588,9 @@ def gemini_adapter_settings_from_runtime(resolved: object) -> GeminiEditorSettin
         max_candidate_bytes=configured.max_output_bytes,
         max_output_pixels=configured.max_output_pixels,
         max_total_input_bytes=configured.max_total_image_bytes,
+        max_safe_transport_attempts=(
+            correction.cloud_budget.max_safe_transport_attempts if correction is not None else 1
+        ),
     )
 
 

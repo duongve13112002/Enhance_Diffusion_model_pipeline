@@ -57,6 +57,7 @@ from .editor_smoke import (
     _config_sha256,
     _gpu_board_samples,
     _read_bounded,
+    _read_stable_bounded,
     _resources_returned,
     _runtime_identity,
     _sha256,
@@ -375,7 +376,12 @@ def run_sdxl_editor_service_concurrency_smoke(
         approved_directories={"runs"},
         require_exists=True,
     )
-    source_bytes = source_path.read_bytes()
+    if local.max_image_bytes is None:
+        raise EditorServiceConcurrencyError("service input limit is unavailable")
+    try:
+        source_bytes = _read_stable_bounded(source_path, local.max_image_bytes)
+    except (OSError, ValueError) as error:
+        raise EditorServiceConcurrencyError("service source evidence changed") from error
     mask_paths = {
         name: resolve_project_path(
             paths.root,
@@ -385,40 +391,47 @@ def run_sdxl_editor_service_concurrency_smoke(
         )
         for name in ("batch_a", "batch_b")
     }
+    try:
+        mask_bytes = {
+            name: _read_stable_bounded(path, local.max_image_bytes)
+            for name, path in mask_paths.items()
+        }
+    except (OSError, ValueError) as error:
+        raise EditorServiceConcurrencyError("service mask evidence changed") from error
     source_size = ImageSize(width=base_report.source_width, height=base_report.source_height)
     requests = {
         "service-concurrency-a": _request(
             "service-concurrency-a",
             source_bytes,
-            mask_paths["batch_a"].read_bytes(),
+            mask_bytes["batch_a"],
             source_size,
             base_capabilities,
         ),
         "service-concurrency-b": _request(
             "service-concurrency-b",
             source_bytes,
-            mask_paths["batch_b"].read_bytes(),
+            mask_bytes["batch_b"],
             source_size,
             base_capabilities,
         ),
         "service-deadline": _request(
             "service-deadline",
             source_bytes,
-            mask_paths["batch_a"].read_bytes(),
+            mask_bytes["batch_a"],
             source_size,
             base_capabilities,
         ),
         "service-deadline-sibling": _request(
             "service-deadline-sibling",
             source_bytes,
-            mask_paths["batch_b"].read_bytes(),
+            mask_bytes["batch_b"],
             source_size,
             base_capabilities,
         ),
         "service-invalid-capability": _request(
             "service-invalid-capability",
             source_bytes,
-            mask_paths["batch_a"].read_bytes(),
+            mask_bytes["batch_a"],
             source_size,
             _alternate_capabilities(base_capabilities),
         ),
@@ -562,6 +575,7 @@ def load_sdxl_service_concurrency_evidence(
     base_report_sha256: str,
     backend: SdxlBackendConfig,
     current_runtime: SdxlRuntimeIdentity,
+    report_bytes: bytes | None = None,
 ) -> ConcurrencyEvidence:
     """Validate the second evidence class before a production concurrency claim."""
 
@@ -574,7 +588,7 @@ def load_sdxl_service_concurrency_evidence(
         raise EditorServiceConcurrencyError("service evidence must be under runs") from error
     if path.is_symlink() or not path.is_file() or path == base_report_path:
         raise EditorServiceConcurrencyError("service evidence is not an independent regular file")
-    raw = _read_bounded(path)
+    raw = _read_bounded(path) if report_bytes is None else report_bytes
     if len(raw) > _MAX_REPORT_BYTES:
         raise EditorServiceConcurrencyError("service evidence exceeds its bound")
     report = cast(
@@ -599,11 +613,15 @@ def load_sdxl_service_concurrency_evidence(
             approved_directories={"runs"},
             require_exists=True,
         )
-        data = candidate_path.read_bytes()
-        if (
-            candidate_path.is_symlink()
-            or len(data) != candidate.candidate_byte_count
-            or _sha256(data) != candidate.candidate_sha256
+        local = resolved.settings.editor.local  # type: ignore[attr-defined]
+        if local is None or local.max_output_bytes is None:
+            raise EditorServiceConcurrencyError("service output limit is unavailable")
+        try:
+            data = _read_stable_bounded(candidate_path, local.max_output_bytes)
+        except (OSError, ValueError) as error:
+            raise EditorServiceConcurrencyError("service candidate evidence changed") from error
+        if len(data) != candidate.candidate_byte_count or _sha256(data) != (
+            candidate.candidate_sha256
         ):
             raise EditorServiceConcurrencyError("service candidate evidence changed")
         try:

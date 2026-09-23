@@ -1,0 +1,899 @@
+"""Configured multi-candidate coordination above the atomic correction pipeline."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import threading
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from enum import StrEnum
+
+from image_correction.correction_jobs import (
+    CandidateAttemptRecord,
+    CorrectionArtifactKind,
+    CorrectionJobConflictError,
+    CorrectionJobState,
+    CorrectionJobStore,
+    DurableCorrectionJob,
+)
+from image_correction.correction_pipeline import (
+    CorrectionPipelineResult,
+    PipelineStage,
+    PipelineStatus,
+)
+from image_correction.resources import run_non_abandonable_thread
+from image_correction.technical_verifier import TechnicalOutcome
+
+
+class CandidateCoordinatorError(RuntimeError):
+    """A candidate sequence could not continue without changing its meaning."""
+
+
+class CandidateAdmissionError(CandidateCoordinatorError):
+    """The bounded coordinator admission queue is full."""
+
+
+class CandidatePolicyMode(StrEnum):
+    SINGLE = "single"
+    ORDERED = "ordered"
+    CAPABILITY_AWARE = "capability_aware"
+
+
+class CandidateReviewMode(StrEnum):
+    ALWAYS_REVIEW = "always_review"
+    POLICY_SELECTABLE = "policy_selectable"
+    AUTOMATIC = "automatic"
+
+
+class CandidateReviewDecision(StrEnum):
+    ACCEPT = "accept"
+    REJECT = "reject"
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateExecutionContext:
+    """Per-attempt control values; no provider choice is hidden in the context."""
+
+    job_id: str
+    ordinal: int
+    service_id: str
+    capability_id: str
+    authorization_id: str
+    support_deadline_monotonic: float
+    deadline_monotonic: float
+    max_logical_calls: int
+    max_safe_transport_attempts: int
+    retry_ambiguous_outcomes: bool
+    gpu_ids: tuple[int, ...]
+    max_gpu_workers: int
+    cancel_requested: Callable[[], bool]
+
+
+CandidateExecutor = Callable[[CandidateExecutionContext], CorrectionPipelineResult]
+CandidateCompatibility = Callable[[str], bool]
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateRoute:
+    """One named service route with exact eligibility and lifecycle ownership."""
+
+    service_id: str
+    capability_id: str
+    production_eligible: bool
+    evaluation_only: bool
+    resource_domain: str
+    supports: CandidateCompatibility
+    execute: CandidateExecutor
+    cancel_and_cleanup: Callable[[str], None]
+
+    def __post_init__(self) -> None:
+        for label, value in (
+            ("service_id", self.service_id),
+            ("capability_id", self.capability_id),
+            ("resource_domain", self.resource_domain),
+        ):
+            if not isinstance(value, str) or not value:
+                raise ValueError(f"candidate {label} is invalid")
+        if self.evaluation_only and self.production_eligible:
+            raise ValueError("evaluation-only routes cannot be production eligible")
+        if not callable(self.supports):
+            raise TypeError("candidate route supports must be callable")
+        if not callable(self.execute):
+            raise TypeError("candidate route execute must be callable")
+        if not callable(self.cancel_and_cleanup):
+            raise TypeError("candidate route cancel_and_cleanup must be callable")
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateRouteCallbacks:
+    """Concrete service callbacks injected for one configured route identity."""
+
+    capability_id: str
+    supports: CandidateCompatibility
+    execute: CandidateExecutor
+    cancel_and_cleanup: Callable[[str], None]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.capability_id, str) or not self.capability_id:
+            raise ValueError("candidate route callback capability identity is invalid")
+        if not callable(self.supports) or not callable(self.execute):
+            raise TypeError("candidate route callbacks are invalid")
+        if not callable(self.cancel_and_cleanup):
+            raise TypeError("candidate route cleanup callback is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateCoordinatorSettings:
+    """Operational policy injected from validated correction configuration."""
+
+    policy_mode: CandidatePolicyMode
+    ordered_service_ids: tuple[str, ...]
+    review_mode: CandidateReviewMode
+    max_concurrent_jobs: int
+    max_queue_jobs: int
+    support_timeout_seconds: float
+    candidate_timeout_seconds: float
+    shutdown_timeout_seconds: float
+    max_editor_logical_calls: int
+    max_safe_transport_attempts: int
+    retry_ambiguous_outcomes: bool
+    max_edit_rounds: int
+    gpu_ids: tuple[int, ...]
+    max_gpu_workers: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.policy_mode, CandidatePolicyMode):
+            raise TypeError("candidate policy mode is invalid")
+        if not isinstance(self.review_mode, CandidateReviewMode):
+            raise TypeError("candidate review mode is invalid")
+        if not self.ordered_service_ids or len(self.ordered_service_ids) != len(
+            set(self.ordered_service_ids)
+        ):
+            raise ValueError("candidate route order must be non-empty and unique")
+        if any(not isinstance(item, str) or not item for item in self.ordered_service_ids):
+            raise ValueError("candidate route identity is invalid")
+        if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
+            raise ValueError("candidate concurrency must permit independent overlap")
+        if type(self.max_queue_jobs) is not int or self.max_queue_jobs < 0:
+            raise ValueError("candidate queue capacity is invalid")
+        for label, value in (
+            ("support_timeout_seconds", self.support_timeout_seconds),
+            ("candidate_timeout_seconds", self.candidate_timeout_seconds),
+            ("shutdown_timeout_seconds", self.shutdown_timeout_seconds),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{label} must be finite and positive")
+        if self.shutdown_timeout_seconds >= self.candidate_timeout_seconds:
+            raise ValueError("candidate shutdown timeout must fit inside its stage timeout")
+        if self.support_timeout_seconds >= self.candidate_timeout_seconds:
+            raise ValueError("support timeout must fit inside candidate timeout")
+        if type(self.max_editor_logical_calls) is not int or self.max_editor_logical_calls != 1:
+            raise ValueError("each cloud editor route permits one logical call")
+        if (
+            type(self.max_safe_transport_attempts) is not int
+            or not 1 <= self.max_safe_transport_attempts <= 3
+        ):
+            raise ValueError("safe transport-attempt ceiling is invalid")
+        if type(self.retry_ambiguous_outcomes) is not bool or self.retry_ambiguous_outcomes:
+            raise ValueError("ambiguous provider outcomes cannot be retried")
+        if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
+            raise ValueError("candidate edit-round limit is invalid")
+        if len(self.gpu_ids) != len(set(self.gpu_ids)) or any(
+            type(item) is not int or item < 0 for item in self.gpu_ids
+        ):
+            raise ValueError("candidate GPU identities are invalid")
+        if (
+            type(self.max_gpu_workers) is not int
+            or self.max_gpu_workers < 0
+            or self.max_gpu_workers != len(self.gpu_ids)
+        ):
+            raise ValueError("candidate GPU worker budget must match selected devices")
+
+
+class _ResourceDomainGate:
+    """Allow one service to overlap while excluding incompatible peer services."""
+
+    def __init__(self) -> None:
+        self._condition = asyncio.Condition()
+        self._service_id: str | None = None
+        self._leases = 0
+
+    async def acquire(self, service_id: str) -> None:
+        async with self._condition:
+            await self._condition.wait_for(
+                lambda: self._service_id is None or self._service_id == service_id
+            )
+            self._service_id = service_id
+            self._leases += 1
+
+    async def release(self, service_id: str) -> None:
+        async with self._condition:
+            if self._service_id != service_id or self._leases < 1:
+                raise CandidateCoordinatorError("resource-domain lease accounting changed")
+            self._leases -= 1
+            if self._leases == 0:
+                self._service_id = None
+                self._condition.notify_all()
+
+
+class CandidateCoordinator:
+    """Progress configured routes without rerunning an immutable prior attempt."""
+
+    def __init__(
+        self,
+        *,
+        store: CorrectionJobStore,
+        routes: tuple[CandidateRoute, ...],
+        settings: CandidateCoordinatorSettings,
+    ) -> None:
+        if not isinstance(store, CorrectionJobStore):
+            raise TypeError("candidate coordinator store is invalid")
+        if not isinstance(settings, CandidateCoordinatorSettings):
+            raise TypeError("candidate coordinator settings are invalid")
+        route_by_id = {route.service_id: route for route in routes}
+        if len(route_by_id) != len(routes):
+            raise ValueError("candidate route service IDs must be unique")
+        missing = set(settings.ordered_service_ids).difference(route_by_id)
+        if missing:
+            raise ValueError("candidate policy references an unavailable service route")
+        if (
+            settings.policy_mode is CandidatePolicyMode.SINGLE
+            and len(settings.ordered_service_ids) != 1
+        ):
+            raise ValueError("single candidate policy requires exactly one route")
+        self._store = store
+        self._settings = settings
+        self._routes = tuple(route_by_id[item] for item in settings.ordered_service_ids)
+        self._slots = asyncio.Semaphore(settings.max_concurrent_jobs)
+        self._domain_gates: dict[str, _ResourceDomainGate] = {}
+        self._admission_lock = threading.Lock()
+        self._admitted = 0
+        self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
+        self._cancel_events: dict[str, threading.Event] = {}
+        self._active_routes: dict[str, CandidateRoute] = {}
+
+    async def run_until_pause(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
+        """Run safe-to-advance routes until review, terminal state, or ambiguity."""
+
+        with self._admission_lock:
+            if self._admitted >= self._max_admitted:
+                raise CandidateAdmissionError("candidate coordinator admission is full")
+            self._admitted += 1
+        try:
+            async with self._slots:
+                return await self._run_admitted(job_id, expected_etag=expected_etag)
+        finally:
+            with self._admission_lock:
+                self._admitted -= 1
+            current = self._store.get_job(job_id)
+            if current is None or current.state.is_terminal or current.state.is_review_pause:
+                self._cancel_events.pop(job_id, None)
+
+    async def _run_admitted(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        job = self._store.get_job(job_id)
+        if job is None:
+            raise CandidateCoordinatorError("candidate job does not exist")
+        if job.etag != expected_etag:
+            raise CorrectionJobConflictError("candidate job ETag is stale")
+        if job.state is not CorrectionJobState.CANDIDATE_QUEUED:
+            raise CandidateCoordinatorError("candidate job is not queued")
+        routes = self._eligible_routes(job_id)
+        prior = self._store.candidates_for_job(job_id)
+        if any(item.ordinal >= job.candidate_index for item in prior):
+            raise CandidateCoordinatorError("candidate cursor would repeat stored evidence")
+        if job.candidate_index >= len(routes):
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.NEEDS_REVIEW,
+                expected_etag=job.etag,
+                reason_code="candidate_routes_exhausted",
+            )
+
+        cancel_event = self._cancel_events.setdefault(job_id, threading.Event())
+        for ordinal in range(job.candidate_index, len(routes)):
+            job = self._store.get_job(job_id)
+            if job is None:
+                raise CandidateCoordinatorError("candidate job disappeared")
+            if job.cancel_requested or cancel_event.is_set():
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.CANCELLED,
+                    expected_etag=job.etag,
+                    reason_code="cancellation_acknowledged",
+                )
+            if job.deadline_expired:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.TIMED_OUT,
+                    expected_etag=job.etag,
+                    reason_code="job_deadline_exceeded",
+                )
+            route = routes[ordinal]
+            if self._settings.policy_mode is CandidatePolicyMode.CAPABILITY_AWARE:
+                try:
+                    supported = route.supports(job_id)
+                except Exception:
+                    supported = False
+                if type(supported) is not bool:
+                    raise CandidateCoordinatorError(
+                        "candidate capability predicate returned a non-boolean value"
+                    )
+                if not supported:
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=job.etag,
+                        reason_code="candidate_route_unsupported",
+                        candidate_index=ordinal,
+                    )
+            authorization = self._store.authorization_for_job_route(
+                job_id,
+                route.service_id,
+            )
+            if (
+                authorization is None
+                or authorization.capability_id != route.capability_id
+                or (
+                    authorization.expires_at is not None
+                    and datetime.now(UTC) >= authorization.expires_at
+                )
+            ):
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+                    expected_etag=job.etag,
+                    reason_code="candidate_route_authorization_required",
+                    candidate_index=ordinal,
+                )
+            running = self._store.transition(
+                job_id,
+                CorrectionJobState.CANDIDATE_RUNNING,
+                expected_etag=job.etag,
+                candidate_index=ordinal,
+            )
+            remaining_job_seconds = (running.deadline_at - datetime.now(UTC)).total_seconds()
+            timeout_seconds = min(
+                self._settings.candidate_timeout_seconds,
+                max(0.0, remaining_job_seconds),
+            )
+            if timeout_seconds <= self._settings.shutdown_timeout_seconds:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.TIMED_OUT,
+                    expected_etag=running.etag,
+                    reason_code="candidate_deadline_unavailable",
+                )
+            work_deadline = time.monotonic() + (
+                timeout_seconds - self._settings.shutdown_timeout_seconds
+            )
+            support_deadline = min(
+                work_deadline,
+                time.monotonic() + self._settings.support_timeout_seconds,
+            )
+            deadline_reached = threading.Event()
+
+            def cancellation_requested(
+                deadline_event: threading.Event = deadline_reached,
+            ) -> bool:
+                return (
+                    cancel_event.is_set()
+                    or deadline_event.is_set()
+                    or self._cancelled_in_store(job_id)
+                )
+
+            context = CandidateExecutionContext(
+                job_id=job_id,
+                ordinal=ordinal,
+                service_id=route.service_id,
+                capability_id=route.capability_id,
+                authorization_id=authorization.authorization_id,
+                support_deadline_monotonic=support_deadline,
+                deadline_monotonic=work_deadline,
+                max_logical_calls=self._settings.max_editor_logical_calls,
+                max_safe_transport_attempts=self._settings.max_safe_transport_attempts,
+                retry_ambiguous_outcomes=self._settings.retry_ambiguous_outcomes,
+                gpu_ids=self._settings.gpu_ids,
+                max_gpu_workers=self._settings.max_gpu_workers,
+                cancel_requested=cancellation_requested,
+            )
+            result: CorrectionPipelineResult | None = None
+            execution_error = False
+            cleanup_ok = True
+            domain_gate = self._domain_gates.setdefault(
+                route.resource_domain,
+                _ResourceDomainGate(),
+            )
+            acquired_domain = False
+            try:
+                await asyncio.wait_for(
+                    domain_gate.acquire(route.service_id),
+                    timeout=max(0.0, work_deadline - time.monotonic()),
+                )
+                acquired_domain = True
+                try:
+                    self._active_routes[job_id] = route
+                    execution = asyncio.create_task(
+                        run_non_abandonable_thread(route.execute, context)
+                    )
+
+                    async def cancel_at_deadline(
+                        deadline: float = work_deadline,
+                        deadline_event: threading.Event = deadline_reached,
+                        cleanup: Callable[[str], None] = route.cancel_and_cleanup,
+                        owned_job_id: str = job_id,
+                    ) -> None:
+                        await asyncio.sleep(max(0.0, deadline - time.monotonic()))
+                        deadline_event.set()
+                        await run_non_abandonable_thread(
+                            cleanup,
+                            owned_job_id,
+                        )
+
+                    watchdog = asyncio.create_task(cancel_at_deadline())
+                    try:
+                        result = await execution
+                        if deadline_reached.is_set():
+                            execution_error = True
+                    finally:
+                        watchdog.cancel()
+                        await asyncio.gather(watchdog, return_exceptions=True)
+                finally:
+                    self._active_routes.pop(job_id, None)
+                    await domain_gate.release(route.service_id)
+                    acquired_domain = False
+            except TimeoutError:
+                deadline_reached.set()
+                execution_error = True
+            except asyncio.CancelledError:
+                cancel_event.set()
+                raise
+            except Exception:
+                execution_error = True
+            finally:
+                if acquired_domain:
+                    await domain_gate.release(route.service_id)
+                cleanup_ok = await self._cleanup_route(route, job_id)
+
+            current = self._store.get_job(job_id)
+            if current is None:
+                raise CandidateCoordinatorError("candidate job disappeared")
+            if current.cancel_requested or cancel_event.is_set():
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.CANCELLED,
+                    expected_etag=current.etag,
+                    reason_code="cancellation_acknowledged",
+                )
+            if deadline_reached.is_set():
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.TIMED_OUT,
+                    expected_etag=current.etag,
+                    reason_code="candidate_deadline_exceeded",
+                )
+            if not cleanup_ok:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code="candidate_cleanup_failed",
+                )
+            if execution_error or not isinstance(result, CorrectionPipelineResult):
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code="candidate_outcome_ambiguous",
+                )
+            if result.job_id != job_id:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.FAILED,
+                    expected_etag=current.etag,
+                    reason_code="candidate_job_identity_mismatch",
+                )
+            self._persist_candidate(route, ordinal, result)
+            current = self._store.get_job(job_id)
+            if current is None:
+                raise CandidateCoordinatorError("candidate job disappeared")
+            if _is_reviewable(result):
+                if (
+                    self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                    and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                    and route.production_eligible
+                    and not route.evaluation_only
+                ):
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.COMPLETED,
+                        expected_etag=current.etag,
+                        reason_code="candidate_accepted_automatically",
+                    )
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.AWAITING_CANDIDATE_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code="candidate_review_required",
+                )
+            if not _may_advance(result):
+                state = (
+                    CorrectionJobState.CANCELLED
+                    if result.status is PipelineStatus.CANCELLED
+                    else CorrectionJobState.NEEDS_REVIEW
+                )
+                return self._store.transition(
+                    job_id,
+                    state,
+                    expected_etag=current.etag,
+                    reason_code="candidate_outcome_not_retry_safe",
+                )
+            next_index = ordinal + 1
+            if next_index >= len(routes):
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code="candidate_routes_exhausted",
+                    candidate_index=next_index,
+                )
+            job = self._store.transition(
+                job_id,
+                CorrectionJobState.CANDIDATE_QUEUED,
+                expected_etag=current.etag,
+                reason_code="candidate_rejected_by_gate",
+                candidate_index=next_index,
+            )
+        return job
+
+    def review_candidate(
+        self,
+        job_id: str,
+        *,
+        decision: CandidateReviewDecision,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        """Accept or reject only the current reviewable immutable candidate."""
+
+        if not isinstance(decision, CandidateReviewDecision):
+            raise TypeError("candidate review decision is invalid")
+        job = self._store.get_job(job_id)
+        if job is None or job.etag != expected_etag:
+            raise CorrectionJobConflictError("candidate review ETag is stale")
+        if job.state is not CorrectionJobState.AWAITING_CANDIDATE_REVIEW:
+            raise CandidateCoordinatorError("candidate job is not awaiting review")
+        attempts = self._store.candidates_for_job(job_id)
+        matching = [item for item in attempts if item.ordinal == job.candidate_index]
+        if len(matching) != 1 or not matching[0].reviewable:
+            raise CandidateCoordinatorError("current candidate is not human-reviewable")
+        candidate = matching[0]
+        if decision is CandidateReviewDecision.ACCEPT:
+            if candidate.production_eligible and not candidate.evaluation_only:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.COMPLETED,
+                    expected_etag=job.etag,
+                    reason_code="candidate_accepted_by_review",
+                )
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.NEEDS_REVIEW,
+                expected_etag=job.etag,
+                reason_code="evaluation_candidate_not_production_eligible",
+            )
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            expected_etag=job.etag,
+            reason_code="candidate_rejected_by_review",
+            candidate_index=job.candidate_index + 1,
+        )
+
+    def require_current_route_authorization(
+        self,
+        job_id: str,
+        *,
+        candidate_index: int,
+        service_id: str,
+        capability_id: str,
+        authorization_id: str,
+    ) -> None:
+        """Reject an authorization that does not bind the exact current route."""
+
+        routes = self._eligible_routes(job_id)
+        if candidate_index >= len(routes):
+            raise CandidateCoordinatorError("candidate route cursor is exhausted")
+        route = routes[candidate_index]
+        if (route.service_id, route.capability_id) != (service_id, capability_id):
+            raise CandidateCoordinatorError(
+                "authorization does not match the current candidate route"
+            )
+        record = self._store.authorization_for_job_route(job_id, service_id)
+        if (
+            record is None
+            or record.authorization_id != authorization_id
+            or record.capability_id != capability_id
+            or (record.expires_at is not None and datetime.now(UTC) >= record.expires_at)
+        ):
+            raise CandidateCoordinatorError("current candidate route authorization is stale")
+
+    def request_cancel(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
+        """Signal an active route and persist the cancellation request."""
+
+        job = self._store.request_cancel(job_id, expected_etag=expected_etag)
+        self._cancel_events.setdefault(job_id, threading.Event()).set()
+        if job.state not in {
+            CorrectionJobState.PLANNING,
+            CorrectionJobState.CANDIDATE_RUNNING,
+        }:
+            job = self._store.transition(
+                job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=job.etag,
+                reason_code="cancellation_acknowledged",
+            )
+            self._cancel_events.pop(job_id, None)
+        return job
+
+    async def request_cancel_and_interrupt(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        """Persist cancellation, then interrupt active request-owned work off-loop."""
+
+        job = self.request_cancel(job_id, expected_etag=expected_etag)
+        active_route = self._active_routes.get(job_id)
+        if active_route is not None:
+            await run_non_abandonable_thread(active_route.cancel_and_cleanup, job_id)
+        current = self._store.get_job(job_id)
+        return job if current is None else current
+
+    async def interrupt(self, job_id: str) -> None:
+        """Interrupt only request-owned active route resources off the event loop."""
+
+        active_route = self._active_routes.get(job_id)
+        if active_route is not None:
+            await run_non_abandonable_thread(active_route.cancel_and_cleanup, job_id)
+
+    def _eligible_routes(self, job_id: str) -> tuple[CandidateRoute, ...]:
+        del job_id
+        return self._routes[: self._settings.max_edit_rounds]
+
+    def _persist_candidate(
+        self,
+        route: CandidateRoute,
+        ordinal: int,
+        result: CorrectionPipelineResult,
+    ) -> None:
+        candidate = None if result.editor_result is None else result.editor_result.candidate
+        raw_artifact_id: str | None = None
+        if candidate is not None:
+            raw_artifact, _ = self._store.add_artifact(
+                result.job_id,
+                CorrectionArtifactKind.RAW_CANDIDATE,
+                candidate.descriptor.media_type.value,
+                candidate.data,
+            )
+            raw_artifact_id = raw_artifact.artifact_id
+        summary = _result_summary(result)
+        summary_bytes = json.dumps(
+            summary,
+            ensure_ascii=False,
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        ).encode("utf-8")
+        digest = hashlib.sha256(summary_bytes).hexdigest()
+        result_artifact, _ = self._store.add_artifact(
+            result.job_id,
+            CorrectionArtifactKind.FINAL_REPORT,
+            "application/json",
+            summary_bytes,
+        )
+        self._store.record_candidate(
+            CandidateAttemptRecord(
+                job_id=result.job_id,
+                ordinal=ordinal,
+                service_id=route.service_id,
+                pipeline_status=result.status.value,
+                result_sha256=digest,
+                result_artifact_id=result_artifact.artifact_id,
+                raw_candidate_artifact_id=raw_artifact_id,
+                reason_codes=result.reason_codes,
+                production_eligible=route.production_eligible,
+                evaluation_only=route.evaluation_only,
+                reviewable=_is_reviewable(result),
+                created_at=datetime.now(UTC),
+            )
+        )
+
+    def _cancelled_in_store(self, job_id: str) -> bool:
+        job = self._store.get_job(job_id)
+        return job is None or job.cancel_requested or job.deadline_expired
+
+    async def _cleanup_route(self, route: CandidateRoute, job_id: str) -> bool:
+        started = time.monotonic()
+        try:
+            await run_non_abandonable_thread(
+                route.cancel_and_cleanup,
+                job_id,
+            )
+        except Exception:
+            return False
+        return time.monotonic() - started <= self._settings.shutdown_timeout_seconds
+
+
+def candidate_settings_from_runtime(resolved: object) -> CandidateCoordinatorSettings:
+    """Map the PM-owned validated runtime settings without hidden defaults."""
+
+    from image_correction.config import ResolvedRuntimeSettings
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    correction = resolved.settings.correction
+    if correction is None:
+        raise ValueError("correction runtime is not configured")
+    service = correction.service
+    cloud = correction.cloud_budget
+    return CandidateCoordinatorSettings(
+        policy_mode=CandidatePolicyMode(correction.candidate_policy.mode),
+        ordered_service_ids=correction.candidate_policy.ordered_service_ids,
+        review_mode=CandidateReviewMode(correction.review.mode),
+        max_concurrent_jobs=service.max_concurrent_jobs,
+        max_queue_jobs=service.max_queue_jobs,
+        support_timeout_seconds=service.support_timeout_seconds,
+        candidate_timeout_seconds=service.candidate_timeout_seconds,
+        shutdown_timeout_seconds=service.cleanup_timeout_seconds,
+        max_editor_logical_calls=cloud.max_editor_logical_calls,
+        max_safe_transport_attempts=cloud.max_safe_transport_attempts,
+        retry_ambiguous_outcomes=cloud.retry_ambiguous_outcomes,
+        max_edit_rounds=resolved.settings.execution.max_edit_rounds,
+        gpu_ids=resolved.settings.execution.gpu_ids,
+        max_gpu_workers=resolved.settings.execution.max_gpu_workers,
+    )
+
+
+def candidate_routes_from_runtime(
+    resolved: object,
+    callbacks: Mapping[str, CandidateRouteCallbacks],
+) -> tuple[CandidateRoute, ...]:
+    """Bind exact configured eligibility/resource domains to real callbacks."""
+
+    from image_correction.config import ResolvedRuntimeSettings
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    correction = resolved.settings.correction
+    if correction is None:
+        raise ValueError("correction runtime is not configured")
+    ordered = correction.candidate_policy.ordered_service_ids
+    if set(callbacks) != set(ordered):
+        raise ValueError("candidate callbacks must cover exactly the configured routes")
+    routes: list[CandidateRoute] = []
+    for service_id in ordered:
+        selected = resolved.settings.editor.services[service_id]
+        if selected.protocol != "project_editor_v1":
+            raise ValueError(
+                "cloud editor routes require a destination-specific reviewed authorization"
+            )
+        callback = callbacks[service_id]
+        routes.append(
+            CandidateRoute(
+                service_id=service_id,
+                capability_id=callback.capability_id,
+                production_eligible=selected.production_eligible,
+                evaluation_only=selected.evaluation_only,
+                resource_domain=selected.resource_domain,
+                supports=callback.supports,
+                execute=callback.execute,
+                cancel_and_cleanup=callback.cancel_and_cleanup,
+            )
+        )
+    return tuple(routes)
+
+
+def _is_reviewable(result: CorrectionPipelineResult) -> bool:
+    editor = result.editor_result
+    technical = result.technical_report
+    return (
+        result.status
+        in {
+            PipelineStatus.PASSED_AUTOMATED_CHECKS,
+            PipelineStatus.NEEDS_REVIEW,
+        }
+        and editor is not None
+        and editor.candidate is not None
+        and technical is not None
+        and technical.outcome is TechnicalOutcome.PASSED
+    )
+
+
+def _may_advance(result: CorrectionPipelineResult) -> bool:
+    if result.status in {PipelineStatus.UNSUPPORTED, PipelineStatus.NOT_COMPLETED}:
+        return True
+    if result.status is not PipelineStatus.FAILED:
+        return False
+    ambiguous = {
+        "editor_execution_failed",
+        "editor_timed_out",
+        "deadline_exceeded",
+    }
+    if ambiguous.intersection(result.reason_codes):
+        return False
+    return result.terminal_stage in {
+        PipelineStage.PREFLIGHT,
+        PipelineStage.COMPILE,
+        PipelineStage.EDIT,
+        PipelineStage.TECHNICAL_VERIFY,
+        PipelineStage.VISUAL_VERIFY,
+        PipelineStage.RESULT_GATE,
+    }
+
+
+def _result_summary(result: CorrectionPipelineResult) -> dict[str, object]:
+    editor = result.editor_result
+    candidate = None if editor is None else editor.candidate
+    compiled = result.compiled_instruction
+    return {
+        "job_id": result.job_id,
+        "status": result.status.value,
+        "terminal_stage": result.terminal_stage.value,
+        "reason_codes": list(result.reason_codes),
+        "replay_key": result.replay_key.model_dump(mode="json"),
+        "replay_disposition": result.replay_disposition.value,
+        "compiled_instruction_sha256": None if compiled is None else compiled.sha256,
+        "candidate": (
+            None
+            if candidate is None
+            else {
+                "image_id": candidate.descriptor.image_id,
+                "sha256": candidate.descriptor.sha256,
+                "media_type": candidate.descriptor.media_type.value,
+                "width": candidate.descriptor.size.width,
+                "height": candidate.descriptor.size.height,
+            }
+        ),
+        "technical_report": (
+            None
+            if result.technical_report is None
+            else result.technical_report.model_dump(mode="json")
+        ),
+        "visual_report": (
+            None if result.visual_report is None else result.visual_report.model_dump(mode="json")
+        ),
+        "final_decision": (
+            None if result.final_decision is None else result.final_decision.model_dump(mode="json")
+        ),
+    }
+
+
+__all__ = [
+    "CandidateAdmissionError",
+    "CandidateCoordinator",
+    "CandidateCoordinatorError",
+    "CandidateCoordinatorSettings",
+    "CandidateExecutionContext",
+    "CandidatePolicyMode",
+    "CandidateReviewDecision",
+    "CandidateReviewMode",
+    "CandidateRoute",
+    "CandidateRouteCallbacks",
+    "candidate_routes_from_runtime",
+    "candidate_settings_from_runtime",
+]

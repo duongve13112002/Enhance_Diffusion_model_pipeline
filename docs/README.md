@@ -14,6 +14,7 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [qwen-vlm.md](qwen-vlm.md) | Implemented local/external GGUF vision serving, prompts, context, CUDA finding and reliability boundaries. |
 | [editors.md](editors.md) | Gemini/local adapters, transport and actual capability differences. |
 | [verification.md](verification.md) | Technical checks, visual checks, preservation and result gates. |
+| [r1-service-cli-artifacts.md](r1-service-cli-artifacts.md) | R1 managed-service launch controls and versioned smoke/replay artifact contracts. |
 | [dev-8gb.md](dev-8gb.md) | CPU agent, 8GB development profile, process memory ownership. |
 | [gpu-execution.md](gpu-execution.md) | Single/multi-GPU, queues, worker placement, training/sharding policy. |
 | [model-storage.md](model-storage.md) | Local default paths, overrides, download and cache policy. |

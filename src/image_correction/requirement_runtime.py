@@ -54,6 +54,7 @@ from image_correction.requirement_planner import (
     PlannerProviderKind,
     RequirementPlannerService,
 )
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import VlmPromptRenderer
 
@@ -98,7 +99,14 @@ class RequirementAuditRuntime:
 
         if self._async_managed_clients is not None:
             await self._async_managed_clients.drain_cleanup()
-        await asyncio.to_thread(self.close)
+        await run_non_abandonable_thread(self.close)
+
+    def cancel(self, request_id: str) -> None:
+        """Interrupt one active synchronous audit without stopping sibling requests."""
+
+        cancel = getattr(self.auditor, "cancel", None)
+        if callable(cancel):
+            cancel(request_id)
 
     async def __aenter__(self) -> RequirementAuditRuntime:
         return self
@@ -124,6 +132,7 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
         planner.gemini_call_ledger_path,
         image_edit_limit=image_edit_limit,
         planner_limit=GEMINI_PLANNER_CALL_LIMIT,
+        busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
     )
 
 
@@ -221,6 +230,11 @@ def requirement_audit_runtime_from_settings(
                 client_factory=gemini_client_factory,
             ),
             call_ledger=ledger,
+            max_safe_transport_attempts=(
+                settings.correction.cloud_budget.max_safe_transport_attempts
+                if settings.correction is not None
+                else 1
+            ),
         )
     planner = RequirementPlannerService(
         qwen=qwen,

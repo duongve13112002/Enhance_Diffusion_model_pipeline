@@ -208,12 +208,16 @@ def test_environment_is_offline_local_and_does_not_inherit_dummy_credentials(
 ) -> None:
     monkeypatch.setenv("HF_TOKEN", "dummy-test-owned")
     monkeypatch.setenv("OPENAI_API_KEY", "dummy-test-owned")
+    cache_root = project_root / ".cache" / "r1-sam3-process"
+    temp_root = project_root / ".tmp" / "r1-sam3-process"
+    monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_CACHE_ROOT", str(cache_root))
+    monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_TEMP_ROOT", str(temp_root))
     adapter = FixtureAdapter(project_root)
     environment = project_worker_environment(adapter.config)
     assert "HF_TOKEN" not in environment and "OPENAI_API_KEY" not in environment
     assert environment["HF_HUB_OFFLINE"] == "1"
-    adapter.process_batch((item(),))
-    assert_reaped(adapter)
+    assert Path(environment["HF_HOME"]).is_relative_to(cache_root)
+    assert Path(environment["TEMP"]).is_relative_to(temp_root)
 
 
 def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(

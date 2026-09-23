@@ -29,6 +29,7 @@ from image_correction.sam3_service import (
     Sam3ServiceConfig,
     sam3_service_from_settings,
 )
+from tests.config_factories import managed_segmentation_settings
 
 
 def work_item(index: int) -> SamWorkItem:
@@ -317,7 +318,13 @@ def test_service_factory_rejects_missing_verified_snapshot_before_process_creati
 ) -> None:
     project_root = project_tmp / "missing-snapshot-root"
     project_root.mkdir(exist_ok=True)
-    resolved = resolve_runtime_settings(RuntimeSettings(profile="missing-sam3"), project_root)
+    resolved = resolve_runtime_settings(
+        RuntimeSettings(
+            profile="missing-sam3",
+            segmentation=managed_segmentation_settings(),
+        ),
+        project_root,
+    )
     process_constructions = 0
 
     class UnexpectedProcess:

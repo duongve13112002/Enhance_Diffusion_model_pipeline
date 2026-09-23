@@ -157,6 +157,14 @@ class _ProjectedDocument:
     evidence: KnowledgeCandidateEvidence
 
 
+@dataclass(frozen=True, slots=True)
+class PreparedKnowledgeIndex:
+    """Validated store projection awaiting provider-owned document embeddings."""
+
+    embedding_request: IndexEmbeddingRequest
+    documents: tuple[_ProjectedDocument, ...]
+
+
 _ROLE_STRENGTH: Mapping[ReferenceRole, BindingStrength] = MappingProxyType(
     {
         ReferenceRole.BINDING_STANDARD: BindingStrength.MUST_MATCH,
@@ -232,6 +240,35 @@ def build_and_activate_knowledge_index(
 ) -> ActivatedKnowledgeIndex:
     """Read once, stage a complete index, then activate the existing retriever atomically."""
 
+    prepared = prepare_knowledge_index_build(
+        store,
+        settings,
+        max_records=max_records,
+        evaluated_at=evaluated_at,
+    )
+    try:
+        vectors = embed(prepared.embedding_request)
+    except Exception as error:
+        if isinstance(error, KnowledgeIndexError):
+            raise
+        raise KnowledgeIndexError("knowledge index embedding failed") from None
+    return finalize_knowledge_index_build(
+        prepared,
+        settings,
+        vectors,
+        requirement_context_resolver=requirement_context_resolver,
+    )
+
+
+def prepare_knowledge_index_build(
+    store: KnowledgeStore,
+    settings: HybridRetrievalSettings,
+    *,
+    max_records: int,
+    evaluated_at: datetime,
+) -> PreparedKnowledgeIndex:
+    """Materialize and validate one store snapshot before asynchronous embedding."""
+
     if not isinstance(max_records, int) or isinstance(max_records, bool) or max_records <= 0:
         raise KnowledgeIndexError("knowledge index max_records must be a positive integer")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
@@ -251,12 +288,19 @@ def build_and_activate_knowledge_index(
         input_kind="document",
         texts=tuple(item.searchable_text for item in projected),
     )
-    try:
-        vectors = embed(request)
-    except Exception as error:
-        if isinstance(error, KnowledgeIndexError):
-            raise
-        raise KnowledgeIndexError("knowledge index embedding failed") from None
+    return PreparedKnowledgeIndex(embedding_request=request, documents=projected)
+
+
+def finalize_knowledge_index_build(
+    prepared: PreparedKnowledgeIndex,
+    settings: HybridRetrievalSettings,
+    vectors: tuple[tuple[float, ...], ...],
+    *,
+    requirement_context_resolver: RequirementContextResolver | None,
+) -> ActivatedKnowledgeIndex:
+    """Validate ordered vectors and stage the complete immutable retrieval snapshot."""
+
+    projected = prepared.documents
     if len(vectors) != len(projected):
         raise KnowledgeIndexError("embedding callback returned the wrong vector count")
 
@@ -725,7 +769,10 @@ __all__ = [
     "KnowledgeCandidateEvidence",
     "KnowledgeIndexError",
     "KnowledgeRequirementEvaluator",
+    "PreparedKnowledgeIndex",
     "RequirementApplicabilityContext",
     "RequirementContextResolver",
     "build_and_activate_knowledge_index",
+    "finalize_knowledge_index_build",
+    "prepare_knowledge_index_build",
 ]

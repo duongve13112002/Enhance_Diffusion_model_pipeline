@@ -77,7 +77,7 @@ class EditorMultipartTransport(Protocol):
 @dataclass(frozen=True, slots=True, repr=False)
 class EditorExternalClientConfig:
     base_url: str
-    authorization_value: str
+    authorization_value: str | None
     timeout_seconds: float
     max_image_bytes: int
     max_image_pixels: int
@@ -86,15 +86,25 @@ class EditorExternalClientConfig:
     max_response_bytes: int
     max_concurrent_requests: int = 2
     max_prompt_characters: int = 16_384
+    allow_loopback_http: bool = False
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
-        if urlsplit(normalized).scheme != "https":
+        parsed = urlsplit(normalized)
+        loopback_http = (
+            self.allow_loopback_http
+            and parsed.scheme == "http"
+            and parsed.hostname in {"127.0.0.1", "::1"}
+        )
+        if parsed.scheme != "https" and not loopback_http:
             raise ValueError("external editor endpoint must use HTTPS")
         object.__setattr__(self, "base_url", normalized)
-        if (
-            not isinstance(self.authorization_value, str)
-            or not self.authorization_value
+        if type(self.allow_loopback_http) is not bool:
+            raise TypeError("editor loopback HTTP policy must be boolean")
+        if self.authorization_value is None and not loopback_http:
+            raise ValueError("external editor authorization is required")
+        if self.authorization_value is not None and (
+            not self.authorization_value
             or len(self.authorization_value) > 8_192
             or any(character in self.authorization_value for character in "\r\n\x00")
         ):
@@ -250,13 +260,15 @@ class EditorExternalClient:
             raise EditorClientError(
                 "request_too_large", "External editor request exceeds its bound."
             )
+        headers = {
+            "Accept": "application/json",
+            "X-Editor-Contract-Version": request.schema_version,
+        }
+        if self.config.authorization_value is not None:
+            headers["Authorization"] = self.config.authorization_value
         response = self._transport.post(
             url=f"{self.config.base_url}/edit",
-            headers={
-                "Accept": "application/json",
-                "Authorization": self.config.authorization_value,
-                "X-Editor-Contract-Version": request.schema_version,
-            },
+            headers=headers,
             files=(
                 ("metadata", ("request.json", metadata, "application/json")),
                 (

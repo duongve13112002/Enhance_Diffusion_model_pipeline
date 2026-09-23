@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -11,8 +13,6 @@ import pytest
 import image_correction.cli as cli_module
 from image_correction.cli import (
     EditorLiveSmokeResult,
-    ExplicitCliHooks,
-    VerifyReplayResult,
     main,
 )
 
@@ -105,11 +105,19 @@ class FakeProjectPaths:
 def fake_resolved() -> object:
     return SimpleNamespace(
         project_paths=FakeProjectPaths(),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=SimpleNamespace())),
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(
+                local=SimpleNamespace(
+                    deployment_mode="managed_local",
+                    backend="sdxl_inpainting",
+                    service=SimpleNamespace(service_id="sdxl-editor"),
+                )
+            )
+        ),
     )
 
 
-def test_editor_live_smoke_requires_confirmation_and_injected_hook(
+def test_editor_live_smoke_requires_confirmation_and_uses_configured_runner(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -126,23 +134,135 @@ def test_editor_live_smoke_requires_confirmation_and_injected_hook(
     assert main(argv) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "editor_live_smoke"
 
-    calls: list[tuple[Path, Path]] = []
+    calls: list[tuple[str, Path]] = []
+    monkeypatch.setattr(
+        cli_module,
+        "load_editor_live_smoke_manifest",
+        lambda _resolved, _path: SimpleNamespace(
+            source=SimpleNamespace(path="runs/source.png"),
+            service_id="sdxl-editor",
+            backend="sdxl_inpainting",
+        ),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "resolve_managed_output_path",
+        lambda _resolved, value: Path("runs") / Path(value).name,
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "managed_runtime_environment",
+        lambda *_args: nullcontext(),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "run_sdxl_editor_live_smoke",
+        lambda _resolved, *, source_image, output_directory: (
+            calls.append((source_image, output_directory))
+            or EditorLiveSmokeResult(
+                passed=True,
+                case_count=2,
+                concurrent_overlap_observed=True,
+                service_stopped=True,
+            )
+        ),
+    )
 
-    def hook(_resolved: object, request: Path, output: Path) -> EditorLiveSmokeResult:
-        calls.append((request, output))
-        return EditorLiveSmokeResult(
-            passed=True,
-            case_count=2,
-            concurrent_overlap_observed=True,
-            service_stopped=True,
-        )
-
-    assert main([*argv, "--confirm-live"], hooks=ExplicitCliHooks(editor_live_smoke=hook)) == 0
+    assert main([*argv, "--confirm-live"]) == 0
     payload = json.loads(capsys.readouterr().out)
     assert payload["evidence_type"] == "gpu_live"
     assert payload["concurrent_overlap_observed"] is True
     assert payload["service_stopped"] is True
-    assert calls == [(Path("runs/request.json"), Path("runs/editor-smoke"))]
+    assert calls == [("runs/source.png", Path("runs/editor-smoke"))]
+
+
+def test_managed_service_commands_dispatch_only_validated_runtime(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = fake_resolved()
+    resolved.settings.segmentation = SimpleNamespace()  # type: ignore[attr-defined]
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: resolved)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    calls: list[tuple[str, str | None]] = []
+    monkeypatch.setattr(
+        cli_module,
+        "serve_sam3_service",
+        lambda _resolved: calls.append(("sam3", None)),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "serve_editor_service",
+        lambda _resolved, *, service_id: calls.append(("editor", service_id)),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "serve_correction_jobs",
+        lambda _resolved: calls.append(("correction", None)),
+    )
+
+    assert main(["sam3-serve"]) == 0
+    assert main(["editor-serve", "--service-id", "sdxl-editor"]) == 0
+    assert main(["correction-serve"]) == 0
+    assert capsys.readouterr().out == ""
+    assert calls == [("sam3", None), ("editor", "sdxl-editor"), ("correction", None)]
+
+
+def test_correction_serve_reports_missing_trusted_gateway_integration(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = fake_resolved()
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: resolved)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "serve_correction_jobs",
+        lambda _resolved: (_ for _ in ()).throw(
+            cli_module.CorrectionTrustedGatewayIntegrationRequiredError("authorizer required")
+        ),
+    )
+
+    assert main(["correction-serve"]) == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "unsupported",
+        "reason": "trusted_gateway_integration_required",
+    }
+
+
+def test_correction_retention_plan_is_bounded_and_non_destructive(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = fake_resolved()
+    resolved.settings.correction = SimpleNamespace(  # type: ignore[attr-defined]
+        store=SimpleNamespace(retention_seconds=37)
+    )
+    terminal = SimpleNamespace(value="cancelled", is_terminal=True)
+    job = SimpleNamespace(
+        job_id="job-1",
+        actor_id="actor-1",
+        state=terminal,
+        updated_at=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    store = SimpleNamespace(get_job=lambda job_id: job if job_id == "job-1" else None)
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: resolved)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(cli_module, "correction_retention_plan", lambda _resolved: ("job-1",))
+    monkeypatch.setattr(cli_module, "correction_store_from_runtime", lambda _resolved: store)
+
+    result = main(["correction-retention-plan"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 0
+    assert payload["retention_seconds"] == 37
+    assert payload["candidate_count"] == 1
+    assert payload["destructive_action_performed"] is False
+    assert payload["jobs"] == [
+        {
+            "actor_id": "actor-1",
+            "job_id": "job-1",
+            "state": "cancelled",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }
+    ]
 
 
 def test_flux2_private_qualification_requires_two_explicit_acknowledgements(
@@ -201,7 +321,7 @@ def test_flux2_private_qualification_forwards_explicit_prompt(
     assert json.loads(capsys.readouterr().out)["case_count"] == 2
 
 
-def test_verify_replay_is_bounded_injected_and_never_echoes_manifest_path(
+def test_verify_replay_uses_bound_importer_and_never_echoes_manifest_path(
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -209,19 +329,15 @@ def test_verify_replay_is_bounded_injected_and_never_echoes_manifest_path(
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     marker = "private-replay-name.json"
     seen: list[Path] = []
-
-    def hook(_resolved: object, manifest: Path) -> VerifyReplayResult:
-        seen.append(manifest)
-        return VerifyReplayResult(
-            passed=True,
-            verification_count=3,
-            luna_replay_count=1,
-        )
-
-    result = main(
-        ["verify-replay", "--replay-manifest", f"runs/{marker}"],
-        hooks=ExplicitCliHooks(verify_replay=hook),
+    monkeypatch.setattr(
+        cli_module,
+        "import_verify_replay_manifest",
+        lambda _resolved, manifest: (
+            seen.append(manifest) or SimpleNamespace(verification_count=3, luna_replay_count=1)
+        ),
     )
+
+    result = main(["verify-replay", "--replay-manifest", f"runs/{marker}"])
     output = capsys.readouterr().out
     payload = json.loads(output)
 
@@ -240,7 +356,7 @@ def test_verify_replay_is_bounded_injected_and_never_echoes_manifest_path(
         ["verify-replay", "--replay-manifest", "../private.json"],
     ],
 )
-def test_sprint4_cli_failures_redact_paths_and_do_not_run_hooks(
+def test_sprint4_cli_failures_redact_paths_and_do_not_run_runtimes(
     command: list[str],
     capsys: pytest.CaptureFixture[str],
     monkeypatch: pytest.MonkeyPatch,
@@ -248,14 +364,20 @@ def test_sprint4_cli_failures_redact_paths_and_do_not_run_hooks(
     monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: fake_resolved())
     monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
     calls: list[str] = []
-    hooks = ExplicitCliHooks(
-        editor_live_smoke=lambda *_args: calls.append("editor"),  # type: ignore[arg-type]
-        verify_replay=lambda *_args: calls.append("replay"),  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        cli_module,
+        "run_sdxl_editor_live_smoke",
+        lambda *_args, **_kwargs: calls.append("editor"),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "import_verify_replay_manifest",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("invalid manifest")),
     )
     argv = [*command]
     if argv[0] == "editor-live-smoke":
         argv.append("--confirm-live")
-    result = main(argv, hooks=hooks)
+    result = main(argv)
     output = capsys.readouterr().out
 
     assert result == 2

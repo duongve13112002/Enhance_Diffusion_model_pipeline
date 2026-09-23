@@ -46,6 +46,7 @@ def settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "batch_window_seconds": 0.02,
         "idle_timeout_seconds": 0.01,
         "max_ram_bytes": 512_000_000,
+        "idle_ram_tolerance_bytes": 64_000_000,
         "max_vram_bytes_per_worker": 0,
         "resource_probe_timeout_seconds": 0.25,
         "cache_path": root / ".cache/embeddings",
@@ -136,6 +137,7 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
         batch_window_seconds=0.03,
         idle_timeout_seconds=0.04,
         max_ram_bytes=999_999,
+        idle_ram_tolerance_bytes=64_000_000,
         max_vram_bytes_per_worker=888_888,
         resource_probe_timeout_seconds=0.75,
         snapshot_path=project_tmp / "models/custom",
@@ -147,6 +149,7 @@ def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> 
     assert config.device_ids == ("cuda:2", "cuda:5")
     assert config.max_batch_inputs == 11
     assert config.idle_timeout_seconds == 0.04
+    assert config.idle_ram_tolerance_bytes == 64_000_000
     assert config.max_vram_bytes_per_worker == 888_888
     assert config.max_length_tokens == 1024
 
@@ -240,6 +243,7 @@ async def test_compatible_requests_microbatch_and_worker_unloads_on_idle(
     assert second.prompt_tokens == 2
     assert factory.calls == [("alpha", "beta")]
     assert service.snapshot().max_observed_batch_inputs == 2
+    assert service.snapshot().max_observed_batch_requests == 2
 
     await asyncio.sleep(0.03)
     assert service.snapshot().worker_count == 0
@@ -424,15 +428,18 @@ async def test_close_deadline_fails_pending_work_without_leaving_callers_waiting
     )
     pending = asyncio.create_task(service.embed(("pending",)))
     await asyncio.sleep(0.01)
-    with pytest.raises(ManagedEmbeddingError) as close_error:
-        await service.close()
-    assert close_error.value.code == "managed_embedding_close_timeout"
+    close_task = asyncio.create_task(service.close())
+    await asyncio.sleep(0.04)
+    assert not close_task.done()
     with pytest.raises(ManagedEmbeddingError) as request_error:
         await pending
     assert request_error.value.code == "managed_embedding_close_timeout"
     assert service.snapshot().active_requests == 0
     gate.set()
-    await service.close()
+    with pytest.raises(ManagedEmbeddingError) as close_error:
+        await asyncio.wait_for(close_task, timeout=0.5)
+    assert close_error.value.code == "managed_embedding_close_timeout"
+    assert service.snapshot().worker_count == 0
 
 
 @pytest.mark.asyncio
@@ -550,7 +557,7 @@ async def test_queued_request_times_out_while_prior_thread_remains_blocked(
 
 
 @pytest.mark.asyncio
-async def test_close_timeout_does_not_unload_blocking_thread_backend(
+async def test_close_timeout_retains_ownership_until_blocking_thread_backend_exits(
     project_tmp: Path,
 ) -> None:
     started = threading.Event()
@@ -592,20 +599,139 @@ async def test_close_timeout_does_not_unload_blocking_thread_backend(
     pending = asyncio.create_task(service.embed(("blocking",)))
     assert await asyncio.to_thread(started.wait, 0.5)
 
-    with pytest.raises(ManagedEmbeddingError) as close_error:
-        await service.close()
-    assert close_error.value.code == "managed_embedding_close_timeout"
+    close_task = asyncio.create_task(service.close())
+    await asyncio.sleep(0.06)
+    assert not close_task.done()
     with pytest.raises(ManagedEmbeddingError) as request_error:
         await pending
     assert request_error.value.code == "managed_embedding_close_timeout"
     assert not closed.is_set()
 
     release.set()
+    with pytest.raises(ManagedEmbeddingError) as close_error:
+        await asyncio.wait_for(close_task, timeout=0.5)
+    assert close_error.value.code == "managed_embedding_close_timeout"
+    assert closed.is_set()
+    assert service.snapshot().worker_count == 0
+
+
+@pytest.mark.asyncio
+async def test_repeated_close_cancellation_still_joins_blocking_backend_cleanup(
+    project_tmp: Path,
+) -> None:
+    close_started = threading.Event()
+    release_close = threading.Event()
+    close_finished = threading.Event()
+
+    class BlockingCloseBackend(Backend):
+        async def aclose(self) -> None:
+            await asyncio.to_thread(
+                _block_until_released,
+                close_started,
+                release_close,
+            )
+            close_finished.set()
+
+    class BlockingCloseFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return BlockingCloseBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(
+            project_tmp,
+            close_timeout_seconds=0.02,
+            backend_close_timeout_seconds=0.02,
+            batch_window_seconds=0.0,
+            idle_timeout_seconds=0.01,
+        ),
+        BlockingCloseFactory(),
+    )
+    assert (await service.embed(("close",))).vectors
+    assert await asyncio.to_thread(close_started.wait, 0.5)
+
+    close_task = asyncio.create_task(service.close())
+    await asyncio.sleep(0.04)
+    close_task.cancel()
+    await asyncio.sleep(0)
+    close_task.cancel()
+    await asyncio.sleep(0.02)
+    assert not close_task.done()
+    assert not close_finished.is_set()
+
+    release_close.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(close_task, timeout=0.5)
+    assert close_finished.is_set()
+    assert service.snapshot().worker_count == 0
+
+
+@pytest.mark.asyncio
+async def test_idle_backend_cleanup_failure_poisons_service_and_close(
+    project_tmp: Path,
+) -> None:
+    class FailingCloseBackend(Backend):
+        async def aclose(self) -> None:
+            raise RuntimeError("synthetic cleanup failure")
+
+    class FailingCloseFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return FailingCloseBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(project_tmp, batch_window_seconds=0.0, idle_timeout_seconds=0.01),
+        FailingCloseFactory(),
+    )
+    assert (await service.embed(("idle-cleanup",))).vectors
     for _ in range(100):
-        if closed.is_set() and service.snapshot().worker_count == 0:
+        if service.snapshot().worker_count == 0:
             break
         await asyncio.sleep(0.005)
-    assert closed.is_set()
+
+    assert service.snapshot().cleanup_error_code == "managed_embedding_cleanup_failed"
+    with pytest.raises(ManagedEmbeddingError) as embed_error:
+        await service.embed(("must-not-reload",))
+    assert embed_error.value.code == "managed_embedding_cleanup_failed"
+    with pytest.raises(ManagedEmbeddingError) as close_error:
+        await service.close()
+    assert close_error.value.code == "managed_embedding_cleanup_failed"
+
+
+@pytest.mark.asyncio
+async def test_explicit_close_reports_backend_cleanup_failure(project_tmp: Path) -> None:
+    class FailingCloseBackend(Backend):
+        async def aclose(self) -> None:
+            raise RuntimeError("synthetic cleanup failure")
+
+    class FailingCloseFactory(Factory):
+        async def __call__(
+            self,
+            config: ManagedEmbeddingSettings,
+            *,
+            device_id: str,
+        ) -> Backend:
+            return FailingCloseBackend(self.calls, self.closed, device_id)
+
+    service = ManagedEmbeddingService(
+        settings(project_tmp, batch_window_seconds=0.0, idle_timeout_seconds=1.0),
+        FailingCloseFactory(),
+    )
+    assert (await service.embed(("explicit-cleanup",))).vectors
+
+    with pytest.raises(ManagedEmbeddingError) as close_error:
+        await service.close()
+
+    assert close_error.value.code == "managed_embedding_cleanup_failed"
+    assert service.snapshot().cleanup_error_code == "managed_embedding_cleanup_failed"
     assert service.snapshot().worker_count == 0
 
 

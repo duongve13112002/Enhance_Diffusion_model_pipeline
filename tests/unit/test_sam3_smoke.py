@@ -28,6 +28,7 @@ from image_correction.sam3_contracts import (
     SamWorkItem,
 )
 from image_correction.sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
+from tests.config_factories import managed_segmentation_settings
 
 
 def _png(color: str) -> bytes:
@@ -140,7 +141,13 @@ class _LeakingFakeService(_FakeService):
 def _resolved(project_tmp: Path) -> object:
     root = project_tmp / "sam3-smoke-root"
     root.mkdir(exist_ok=True)
-    return resolve_runtime_settings(RuntimeSettings(profile="sam3-smoke"), root)
+    return resolve_runtime_settings(
+        RuntimeSettings(
+            profile="sam3-smoke",
+            segmentation=managed_segmentation_settings(),
+        ),
+        root,
+    )
 
 
 def _fixtures(resolved: object) -> Path:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,8 @@ from types import MappingProxyType
 import pytest
 from pydantic import ValidationError
 
+import image_correction.knowledge_store as knowledge_store_module
+import image_correction.safe_artifact_io as safe_artifact_io
 from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
     AssetPayload,
@@ -531,3 +534,404 @@ def test_read_concurrency_limit_uses_injected_busy_timeout(
         pytest.raises(KnowledgeStoreLimitError, match="read concurrency"),
     ):
         store.list_current(1)
+
+
+def test_store_atomic_database_replacement_and_rollback_poison_instance(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    record = publisher_record("publisher-1", "publisher-v1")
+    store.create_version(
+        record,
+        actor_id="curator-1",
+        idempotency_key="original-store-record",
+        expected_version_id=None,
+    )
+    replacement_path = project_tmp / "replacement.sqlite3"
+    KnowledgeStore(
+        project_root,
+        replacement_path,
+        project_tmp / "replacement-blobs",
+        store_limits(),
+    )
+    original_backup = project_tmp / "original.sqlite3"
+    store.database_path.replace(original_backup)
+    replacement_path.replace(store.database_path)
+    try:
+        with pytest.raises(KnowledgeStoreError, match="file identity changed"):
+            store.get_current(record.record_id)
+    finally:
+        store.database_path.replace(replacement_path)
+        original_backup.replace(store.database_path)
+
+    with pytest.raises(KnowledgeStoreError, match="file identity changed"):
+        store.get_current(record.record_id)
+    restarted = make_store(project_root, project_tmp)
+    assert restarted.get_current(record.record_id) == record
+
+
+def test_store_persistent_identity_rejects_replacement_even_if_file_identity_matches(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    replacement_path = project_tmp / "replacement.sqlite3"
+    KnowledgeStore(
+        project_root,
+        replacement_path,
+        project_tmp / "replacement-blobs",
+        store_limits(),
+    )
+    original_backup = project_tmp / "original.sqlite3"
+    store.database_path.replace(original_backup)
+    replacement_path.replace(store.database_path)
+    monkeypatch.setattr(knowledge_store_module.os.path, "samestat", lambda _a, _b: True)
+    try:
+        with pytest.raises(KnowledgeStoreError, match="persistent identity changed"):
+            store.list_current(1)
+    finally:
+        store.database_path.replace(replacement_path)
+        original_backup.replace(store.database_path)
+
+
+def test_store_rejects_same_inode_same_instance_snapshot_rollback(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    first = publisher_record("publisher-1", "publisher-v1")
+    store.create_version(
+        first,
+        actor_id="curator-1",
+        idempotency_key="generation-one",
+        expected_version_id=None,
+    )
+    old_snapshot = project_tmp / "old-snapshot.sqlite3"
+    with (
+        sqlite3.connect(store.database_path) as source,
+        sqlite3.connect(old_snapshot) as destination,
+    ):
+        source.backup(destination)
+    second = publisher_record("publisher-2", "publisher-2-v1")
+    store.create_version(
+        second,
+        actor_id="curator-1",
+        idempotency_key="generation-two",
+        expected_version_id=None,
+    )
+    before_overwrite = store.database_path.lstat()
+    with sqlite3.connect(store.database_path) as connection:
+        live_identity = connection.execute(
+            "SELECT store_instance_id, commit_generation "
+            "FROM knowledge_store_identity WHERE singleton = 1"
+        ).fetchone()
+    with sqlite3.connect(old_snapshot) as connection:
+        old_identity = connection.execute(
+            "SELECT store_instance_id, commit_generation "
+            "FROM knowledge_store_identity WHERE singleton = 1"
+        ).fetchone()
+    assert live_identity is not None and old_identity is not None
+    assert live_identity[0] == old_identity[0]
+    assert live_identity[1] > old_identity[1]
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+
+    with (
+        old_snapshot.open("rb") as source,
+        store.database_path.open("r+b") as destination,
+    ):
+        destination.seek(0)
+        destination.write(source.read())
+        destination.truncate()
+        destination.flush()
+        os.fsync(destination.fileno())
+    assert os.path.samestat(before_overwrite, store.database_path.lstat())
+    with sqlite3.connect(store.database_path) as connection:
+        rolled_back_identity = connection.execute(
+            "SELECT store_instance_id, commit_generation "
+            "FROM knowledge_store_identity WHERE singleton = 1"
+        ).fetchone()
+    assert rolled_back_identity == old_identity
+
+    with pytest.raises(KnowledgeStoreError, match="generation rolled back"):
+        store.list_current(10)
+
+
+def test_store_accepts_monotonic_generation_from_concurrent_instances(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    first_store = make_store(project_root, project_tmp)
+    second_store = make_store(project_root, project_tmp)
+    first = publisher_record("publisher-1", "publisher-v1")
+    first_store.create_version(
+        first,
+        actor_id="curator-1",
+        idempotency_key="first-process-write",
+        expected_version_id=None,
+    )
+    assert second_store.get_current(first.record_id) == first
+
+    second = publisher_record("publisher-2", "publisher-2-v1")
+    second_store.create_version(
+        second,
+        actor_id="curator-2",
+        idempotency_key="second-process-write",
+        expected_version_id=None,
+    )
+    assert first_store.list_current(10) == (first, second)
+
+
+def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    legacy_path = project_tmp / "legacy.sqlite3"
+    with sqlite3.connect(legacy_path) as connection:
+        connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
+        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (1)")
+    KnowledgeStore(
+        project_root,
+        legacy_path,
+        project_tmp / "legacy-blobs",
+        store_limits(),
+    )
+    with sqlite3.connect(legacy_path) as connection:
+        assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
+            (2,)
+        ]
+        identity_rows = connection.execute(
+            "SELECT store_instance_id, commit_generation "
+            "FROM knowledge_store_identity WHERE singleton = 1"
+        ).fetchall()
+    assert len(identity_rows) == 1
+    assert len(str(identity_rows[0][0])) == 32
+    assert identity_rows[0][1] == 0
+
+    missing_identity_path = project_tmp / "missing-identity.sqlite3"
+    with sqlite3.connect(missing_identity_path) as connection:
+        connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
+        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (2)")
+    with pytest.raises(KnowledgeStoreError, match="persistent identity is unavailable"):
+        KnowledgeStore(
+            project_root,
+            missing_identity_path,
+            project_tmp / "missing-identity-blobs",
+            store_limits(),
+        )
+    with sqlite3.connect(missing_identity_path) as connection:
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'knowledge_store_identity'"
+            ).fetchall()
+            == []
+        )
+
+    newer_path = project_tmp / "newer.sqlite3"
+    with sqlite3.connect(newer_path) as connection:
+        connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
+        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (3)")
+    with pytest.raises(KnowledgeStoreError, match="schema is incompatible"):
+        KnowledgeStore(
+            project_root,
+            newer_path,
+            project_tmp / "newer-blobs",
+            store_limits(),
+        )
+    with sqlite3.connect(newer_path) as connection:
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'knowledge_store_identity'"
+            ).fetchall()
+            == []
+        )
+
+
+def test_store_database_creation_race_is_a_typed_failure(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def raced_open(*_args: object, **_kwargs: object) -> int:
+        raise FileExistsError("test-owned creation race")
+
+    monkeypatch.setattr(knowledge_store_module.os, "open", raced_open)
+
+    with pytest.raises(KnowledgeStoreError, match="regular no-link"):
+        KnowledgeStore(
+            project_root,
+            project_tmp / "raced.sqlite3",
+            project_tmp / "raced-blobs",
+            store_limits(),
+        )
+
+
+def test_store_database_path_must_be_a_regular_file(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    database_directory = project_tmp / "database-directory"
+    database_directory.mkdir()
+
+    with pytest.raises(KnowledgeStoreError, match="regular no-link"):
+        KnowledgeStore(
+            project_root,
+            database_directory,
+            project_tmp / "directory-blobs",
+            store_limits(),
+        )
+
+
+def test_blob_root_replacement_and_rollback_poison_store(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    original_root = store.blob_root.with_name("blobs-original")
+    store.blob_root.rename(original_root)
+    store.blob_root.mkdir()
+    digest = hashlib.sha256(PNG).hexdigest()
+    asset = ValidatedAsset(
+        bundle_path="assets/example.png",
+        sha256=digest,
+        content_type="image/png",
+        data=PNG,
+    )
+    try:
+        with pytest.raises(KnowledgeStoreError, match="blob root identity changed"):
+            store._materialize_blob(asset)
+        assert not (store.blob_root / digest[:2] / digest).exists()
+    finally:
+        store.blob_root.rmdir()
+        original_root.rename(store.blob_root)
+
+    with pytest.raises(KnowledgeStoreError, match="blob root identity changed"):
+        store._materialize_blob(asset)
+
+
+def test_blob_root_symlink_swap_is_rejected(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    original_root = store.blob_root.with_name("blobs-original")
+    replacement_root = store.blob_root.with_name("blobs-replacement")
+    replacement_root.mkdir()
+    store.blob_root.rename(original_root)
+    try:
+        try:
+            store.blob_root.symlink_to(replacement_root, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"directory symlink creation unavailable on this host: {error}")
+        asset = ValidatedAsset(
+            bundle_path="assets/example.png",
+            sha256=hashlib.sha256(PNG).hexdigest(),
+            content_type="image/png",
+            data=PNG,
+        )
+        with pytest.raises(KnowledgeStoreError, match="blob root path or identity changed"):
+            store._materialize_blob(asset)
+    finally:
+        if store.blob_root.is_symlink():
+            store.blob_root.unlink()
+        if original_root.exists():
+            original_root.rename(store.blob_root)
+        replacement_root.rmdir()
+
+
+def test_blob_root_junction_metadata_is_rejected(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    original_is_junction = getattr(Path, "is_junction", None)
+
+    def is_junction(path: Path) -> bool:
+        if path == store.blob_root:
+            return True
+        return bool(original_is_junction is not None and original_is_junction(path))
+
+    monkeypatch.setattr(Path, "is_junction", is_junction, raising=False)
+    asset = ValidatedAsset(
+        bundle_path="assets/example.png",
+        sha256=hashlib.sha256(PNG).hexdigest(),
+        content_type="image/png",
+        data=PNG,
+    )
+
+    with pytest.raises(KnowledgeStoreError, match="blob root path or identity changed"):
+        store._materialize_blob(asset)
+
+
+def test_blob_shard_replacement_and_rollback_poison_store(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    digest = hashlib.sha256(PNG).hexdigest()
+    asset = ValidatedAsset(
+        bundle_path="assets/example.png",
+        sha256=digest,
+        content_type="image/png",
+        data=PNG,
+    )
+    destination, created = store._materialize_blob(asset)
+    assert created is True
+    shard = destination.parent
+    original_shard = shard.with_name(f"{shard.name}-original")
+    shard.rename(original_shard)
+    shard.mkdir()
+    try:
+        with pytest.raises(KnowledgeStoreError, match="blob shard identity changed"):
+            store._materialize_blob(asset)
+    finally:
+        shard.rmdir()
+        original_shard.rename(shard)
+
+    with pytest.raises(KnowledgeStoreError, match="blob shard identity changed"):
+        store._materialize_blob(asset)
+
+
+def test_blob_existing_file_replacement_during_open_is_rejected(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    digest = hashlib.sha256(PNG).hexdigest()
+    asset = ValidatedAsset(
+        bundle_path="assets/example.png",
+        sha256=digest,
+        content_type="image/png",
+        data=PNG,
+    )
+    destination, created = store._materialize_blob(asset)
+    assert created is True
+    replacement = project_tmp / "replacement-blob"
+    replacement.write_bytes(PNG)
+    real_open = safe_artifact_io.os.open
+    replaced = False
+
+    def replace_then_open(
+        path: str | Path,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal replaced
+        if not replaced and Path(path) == destination:
+            replacement.replace(destination)
+            replaced = True
+        if dir_fd is None:
+            return real_open(path, flags, mode)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(safe_artifact_io.os, "open", replace_then_open)
+
+    with pytest.raises(KnowledgeStoreError, match="unsafe or different content"):
+        store._materialize_blob(asset)
+    assert replaced is True

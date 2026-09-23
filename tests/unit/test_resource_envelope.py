@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import io
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +16,7 @@ from image_correction.resource_envelope import (
     GIB_BYTES,
     MAX_CAPACITY_BYTES,
     MAX_GPU_DEVICE_COUNT,
+    MAX_MEMINFO_BYTES,
     DeviceMemory,
     DeviceResourceBudget,
     HostMemory,
@@ -96,6 +99,142 @@ def test_windows_and_linux_host_memory_adapters_are_injectable() -> None:
         probe_host_memory(platform_name="linux", linux_reader=lambda: "MemTotal: 1 kB\n")
     with pytest.raises(ResourceProbeError, match="repeated"):
         parse_linux_meminfo("MemTotal: 8 kB\nMemTotal: 8 kB\nMemAvailable: 4 kB\n")
+
+
+@pytest.mark.parametrize(
+    ("meminfo", "error"),
+    [
+        (123, "invalid bounded output"),
+        ("MemTotal: 8 GB\nMemAvailable: 4 kB\n", "invalid field"),
+        ("MemTotal: -8 kB\nMemAvailable: 4 kB\n", "invalid field"),
+        ("MemTotal: 123456789012345678901 kB\nMemAvailable: 4 kB\n", "invalid field"),
+        ("MemTotal: 8 kB\nMemAvailable: 9 kB\n", "capacity is invalid"),
+    ],
+)
+def test_linux_memory_parser_rejects_malformed_or_impossible_inventory(
+    meminfo: object,
+    error: str,
+) -> None:
+    with pytest.raises(ResourceProbeError, match=error):
+        parse_linux_meminfo(meminfo)  # type: ignore[arg-type]
+
+
+def test_host_probe_redacts_adapter_errors_and_rejects_unknown_platform() -> None:
+    def broken_windows_provider() -> tuple[int, int]:
+        raise OSError("private device details")
+
+    def broken_linux_reader() -> str:
+        raise OSError("private proc contents")
+
+    with pytest.raises(ResourceProbeError, match="Windows host-memory probe failed") as win_error:
+        probe_host_memory(platform_name="win32", windows_provider=broken_windows_provider)
+    with pytest.raises(ResourceProbeError, match="Linux host-memory probe failed") as linux_error:
+        probe_host_memory(platform_name="linux", linux_reader=broken_linux_reader)
+    with pytest.raises(ResourceProbeError, match="unsupported"):
+        probe_host_memory(platform_name="darwin")
+    assert "private" not in str(win_error.value)
+    assert "private" not in str(linux_error.value)
+
+
+def test_native_platform_memory_probe_adapters_fail_closed_on_unavailable_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(resource_envelope_module.ctypes, "windll", None, raising=False)
+    with pytest.raises(ResourceProbeError, match="capability is unavailable"):
+        resource_envelope_module._windows_memory_status()
+
+    def failed_probe(_status: object) -> int:
+        return 0
+
+    monkeypatch.setattr(
+        resource_envelope_module.ctypes,
+        "windll",
+        SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=failed_probe)),
+        raising=False,
+    )
+    with pytest.raises(ResourceProbeError, match="probe failed"):
+        resource_envelope_module._windows_memory_status()
+
+    def successful_probe(status_pointer: object) -> int:
+        status_pointer._obj.total_physical = _gib(32)  # type: ignore[attr-defined]
+        status_pointer._obj.available_physical = _gib(12)  # type: ignore[attr-defined]
+        return 1
+
+    monkeypatch.setattr(
+        resource_envelope_module.ctypes,
+        "windll",
+        SimpleNamespace(kernel32=SimpleNamespace(GlobalMemoryStatusEx=successful_probe)),
+        raising=False,
+    )
+    assert resource_envelope_module._windows_memory_status() == (_gib(32), _gib(12))
+
+
+@pytest.mark.parametrize(
+    ("data", "error"),
+    [
+        (b"x" * (MAX_MEMINFO_BYTES + 1), "oversized"),
+        (b"MemTotal: 8 kB\n\xff", "encoding"),
+    ],
+    ids=["oversized", "non-ascii"],
+)
+def test_linux_native_reader_rejects_oversized_or_non_ascii_input(
+    monkeypatch: pytest.MonkeyPatch,
+    data: bytes,
+    error: str,
+) -> None:
+    real_open = Path.open
+
+    def fake_open(path: Path, *args: object, **kwargs: object) -> io.BytesIO:
+        if path == Path("/proc/meminfo"):
+            return io.BytesIO(data)
+        return real_open(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "open", fake_open)
+    with pytest.raises(ResourceProbeError, match=error):
+        resource_envelope_module._read_linux_meminfo()
+
+
+def test_inventory_discovery_respects_gpu_selection_and_rejects_invalid_controls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = HostMemory(_gib(32), _gib(16))
+    device = DeviceMemory(2, _gib(8), _gib(6))
+    observed: list[float] = []
+
+    monkeypatch.setattr(resource_envelope_module, "probe_host_memory", lambda: host)
+
+    def gpu_probe(timeout: float) -> tuple[DeviceMemory, ...]:
+        observed.append(timeout)
+        return (device,)
+
+    monkeypatch.setattr(resource_envelope_module, "probe_nvidia_gpu_memory", gpu_probe)
+    assert resource_envelope_module.discover_resource_inventory(2.5, False) == ResourceInventory(
+        host, ()
+    )
+    assert observed == []
+    assert resource_envelope_module.discover_resource_inventory(3.5, True) == ResourceInventory(
+        host, (device,)
+    )
+    assert observed == [3.5]
+
+    with pytest.raises(ValueError, match="probe timeout"):
+        resource_envelope_module.discover_resource_inventory(float("nan"), True)
+    with pytest.raises(TypeError, match="boolean"):
+        resource_envelope_module.discover_resource_inventory(1.0, 1)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("output", "error"),
+    [
+        (b"0, 8, 4\n\xff", "encoding"),
+        (b"0, 0, 0\n", "capacity"),
+        (b"0, 8, 9\n", "capacity"),
+        (b"0, 999999999999999999999, 1\n", "field"),
+    ],
+)
+def test_gpu_parser_rejects_invalid_capacity_and_encoding(output: bytes, error: str) -> None:
+    with pytest.raises(ResourceProbeError, match=error):
+        parse_nvidia_smi_memory(output)
 
 
 def test_resource_gib_conversion_rejects_positive_sub_byte_values() -> None:
@@ -548,6 +687,69 @@ def test_resource_contracts_reject_cross_field_inconsistency() -> None:
     valid["host"]["per_worker_bytes"] = 1
     with pytest.raises(ValidationError, match="host resource evidence"):
         ResourceEnvelopeEvidence.model_validate(valid)
+
+
+def test_inventory_and_adjustment_contracts_reject_mutable_or_ambiguous_evidence() -> None:
+    host = HostMemory(_gib(16), _gib(12))
+    gpu = DeviceMemory(0, _gib(8), _gib(6))
+    with pytest.raises(ValueError, match="immutable"):
+        ResourceInventory(host, [gpu])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="item is invalid"):
+        ResourceInventory(host, ("gpu-zero",))  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="duplicate devices"):
+        ResourceInventory(host, (gpu, gpu))
+
+    code = ResourceAdjustmentCode.HOST_RAM_FRACTION_NORMALIZED
+    with pytest.raises(ValueError, match="identity"):
+        ResourceAdjustment(code, "")
+    with pytest.raises(ValueError, match="byte value"):
+        ResourceAdjustment(code, "ram", requested_bytes=True)
+    with pytest.raises(ValueError, match="device ID"):
+        ResourceAdjustment(code, "ram", device_id=MAX_GPU_DEVICE_COUNT)
+    with pytest.raises(ValueError, match="fraction"):
+        ResourceAdjustment(code, "ram", configured_fraction=float("nan"))
+
+
+def test_envelope_rejects_mismatched_device_ownership_and_mutable_adjustments() -> None:
+    baseline = _evaluate(_inventory())
+    device = baseline.device_budgets[0]
+    with pytest.raises(ValueError, match="requested host budget"):
+        replace(baseline, requested_host_ram_bytes=0)
+    with pytest.raises(ValueError, match="device resource budgets must be immutable"):
+        replace(baseline, device_budgets=[device])  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="repeat a device"):
+        replace(baseline, device_budgets=(device, device))
+    with pytest.raises(ValueError, match="summary is missing"):
+        replace(baseline, effective_device_vram_bytes=None)
+    with pytest.raises(ValueError, match="summary is inconsistent"):
+        replace(baseline, effective_device_vram_bytes=device.effective_bytes + 1)
+    with pytest.raises(ValueError, match="adjustments must be immutable"):
+        replace(baseline, adjustments=list(baseline.adjustments))  # type: ignore[arg-type]
+
+
+def test_serialized_resource_evidence_rejects_repeated_or_unbound_gpu_budgets() -> None:
+    baseline = _evaluate(_inventory()).evidence()
+    device = baseline["devices"][0]
+    assert isinstance(device, dict)
+    duplicated = dict(baseline)
+    duplicated["devices"] = [device, dict(device)]
+    with pytest.raises(ValidationError, match="repeats a device"):
+        ResourceEnvelopeEvidence.model_validate(duplicated)
+
+    missing_summary = dict(baseline)
+    missing_summary["effective_device_vram_bytes"] = None
+    with pytest.raises(ValidationError, match="missing its device budget summary"):
+        ResourceEnvelopeEvidence.model_validate(missing_summary)
+
+    wrong_summary = dict(baseline)
+    wrong_summary["effective_device_vram_bytes"] = device["effective_bytes"] + 1
+    with pytest.raises(ValidationError, match="inconsistent device budget summary"):
+        ResourceEnvelopeEvidence.model_validate(wrong_summary)
+
+    wrong_device = dict(baseline)
+    wrong_device["devices"] = [{**device, "effective_bytes": device["available_bytes"] + 1}]
+    with pytest.raises(ValidationError, match="device resource evidence is inconsistent"):
+        ResourceEnvelopeEvidence.model_validate(wrong_device)
 
 
 def test_envelope_and_adjustment_state_are_immutable_and_safe_for_parallel_reads() -> None:

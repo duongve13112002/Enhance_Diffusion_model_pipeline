@@ -21,6 +21,7 @@ from image_correction.requirement_planner import (
     RenderedPlannerPrompt,
     RequirementPlanningInvocation,
 )
+from image_correction.resources import wait_non_abandonable_task
 
 
 class GeminiLedgerPlannerProvider:
@@ -31,12 +32,19 @@ class GeminiLedgerPlannerProvider:
         *,
         provider: PlannerProvider,
         call_ledger: GeminiCallLedger,
+        max_safe_transport_attempts: int = 1,
     ) -> None:
         if provider.descriptor.provider_kind is not PlannerProviderKind.GEMINI_FLASH_LITE:
             raise ValueError("Gemini planner accounting requires a Flash-Lite provider")
         self.descriptor = provider.descriptor
         self._provider = provider
         self._call_ledger = call_ledger
+        if (
+            type(max_safe_transport_attempts) is not int
+            or not 1 <= max_safe_transport_attempts <= 3
+        ):
+            raise ValueError("Gemini planner attempt limit must be between one and three")
+        self._max_safe_transport_attempts = max_safe_transport_attempts
 
     async def complete(
         self,
@@ -57,18 +65,44 @@ class GeminiLedgerPlannerProvider:
                 GeminiCallRole.PLANNER,
                 f"{invocation.request_id}:requirement-planner-fallback",
             )
-            transport_claimed = await self._call_ledger.claim_transport_attempt(reservation)
-            if not transport_claimed:
-                raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
-            completion = await self._provider.complete(
-                invocation=invocation,
-                prompt=prompt,
-                attempt=attempt,
-                deadline=deadline,
-                work_deadline=work_deadline,
-            )
-            ledger_outcome = "completed"
-            return completion
+            for attempt_index in range(self._max_safe_transport_attempts):
+                transport_claimed = (
+                    await self._call_ledger.claim_transport_attempt(reservation)
+                    if self._max_safe_transport_attempts == 1
+                    else await self._call_ledger.claim_transport_attempt(
+                        reservation,
+                        max_attempts=self._max_safe_transport_attempts,
+                    )
+                )
+                if not transport_claimed:
+                    raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
+                try:
+                    completion = await self._provider.complete(
+                        invocation=invocation,
+                        prompt=prompt,
+                        attempt=attempt,
+                        deadline=deadline,
+                        work_deadline=work_deadline,
+                    )
+                except PlannerProviderError as error:
+                    final_attempt = attempt_index + 1 >= self._max_safe_transport_attempts
+                    if (
+                        error.retry_safe
+                        and error.outcome is PlannerAttemptOutcome.RATE_LIMITED
+                        and not final_attempt
+                    ):
+                        retryable = await self._call_ledger.mark_retryable_failure(
+                            reservation,
+                            "rate_limited",
+                        )
+                        if retryable:
+                            continue
+                    if error.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED:
+                        ledger_outcome = "timed_out"
+                    raise
+                ledger_outcome = "completed"
+                return completion
+            raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE)
         except GeminiBudgetExhaustedError as error:
             raise PlannerProviderError(PlannerAttemptOutcome.RATE_LIMITED) from error
         except GeminiCallLedgerError as error:
@@ -87,7 +121,7 @@ class GeminiLedgerPlannerProvider:
                 )
                 try:
                     if deadline is None:
-                        await asyncio.shield(settle_task)
+                        await wait_non_abandonable_task(settle_task)
                     else:
                         remaining = deadline - asyncio.get_running_loop().time()
                         if remaining <= 0:
@@ -96,10 +130,15 @@ class GeminiLedgerPlannerProvider:
                             asyncio.shield(settle_task),
                             timeout=remaining,
                         )
+                except asyncio.CancelledError as cancellation:
+                    settle_task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await wait_non_abandonable_task(settle_task)
+                    raise cancellation from None
                 except TimeoutError:
                     settle_task.cancel()
                     with suppress(asyncio.CancelledError):
-                        await settle_task
+                        await wait_non_abandonable_task(settle_task)
                     current_task = asyncio.current_task()
                     if current_task is None or not current_task.cancelling():
                         raise PlannerProviderError(

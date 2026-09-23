@@ -5,7 +5,7 @@ import json
 import os
 import time
 import zipfile
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 from io import BytesIO
 from pathlib import Path
 from threading import Lock, Thread
@@ -30,6 +30,7 @@ from image_correction.model_artifacts import (
     ArtifactBootstrapError,
     ArtifactBootstrapper,
     ArtifactDownloadDisabledError,
+    ArtifactDownloader,
     ArtifactDownloadRequest,
     ArtifactFile,
     ArtifactLockTimeoutError,
@@ -139,7 +140,7 @@ def _manifest(payloads: dict[str, bytes] | None = None) -> ArtifactManifest:
 
 def _enabled_bootstrapper(
     root: Path,
-    downloader: RecordingDownloader,
+    downloader: ArtifactDownloader,
     **kwargs: object,
 ) -> ArtifactBootstrapper:
     return ArtifactBootstrapper(
@@ -473,6 +474,24 @@ def test_hash_failure_removes_interrupted_staging_and_never_promotes(project_tmp
     assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.part"))
 
 
+def test_bootstrap_rejects_downloader_returning_unrequested_path(project_tmp: Path) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+
+    class MisroutingDownloader:
+        def download(self, request: ArtifactDownloadRequest) -> Path:
+            request.destination_file.parent.mkdir(parents=True, exist_ok=True)
+            request.destination_file.write_bytes(payloads[request.artifact.filename])
+            return root / ".tmp" / "unrequested.gguf"
+
+    with pytest.raises(ArtifactBootstrapError, match="unexpected staging destination"):
+        _enabled_bootstrapper(root, MisroutingDownloader()).ensure(manifest)
+
+    assert not (root / "models" / "test-model").exists()
+    assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.part"))
+
+
 def test_interrupted_download_cleans_current_and_abandoned_staging(project_tmp: Path) -> None:
     root = _test_root(project_tmp)
     payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
@@ -600,6 +619,40 @@ def test_verification_detects_post_bootstrap_tampering(project_tmp: Path) -> Non
 
     with pytest.raises(ArtifactVerificationError, match="size mismatch"):
         bootstrapper.verify(manifest)
+
+
+def test_verification_detects_same_size_hash_tampering(project_tmp: Path) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    bootstrapper = _enabled_bootstrapper(root, RecordingDownloader(payloads))
+    result = bootstrapper.ensure(manifest)
+    result.files[0].write_bytes(b"m0del")
+
+    with pytest.raises(ArtifactVerificationError, match="sha256 mismatch"):
+        bootstrapper.verify(manifest)
+
+
+@pytest.mark.parametrize(
+    "identity_change",
+    [
+        {"repository": "other/repository"},
+        {"revision": "b" * 40},
+    ],
+)
+def test_verification_binds_artifact_bytes_to_recorded_repository_identity(
+    project_tmp: Path,
+    identity_change: dict[str, str],
+) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    bootstrapper = _enabled_bootstrapper(root, RecordingDownloader(payloads))
+    bootstrapper.ensure(manifest)
+
+    changed_identity = replace(manifest, **identity_change)
+    with pytest.raises(ArtifactVerificationError, match="marker does not match"):
+        bootstrapper.verify(changed_identity)
 
 
 def test_verification_rejects_unmanifested_files_and_directories(project_tmp: Path) -> None:

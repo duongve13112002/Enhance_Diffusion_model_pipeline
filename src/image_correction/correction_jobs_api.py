@@ -1,0 +1,1139 @@
+"""Asynchronous durable correction job API around the production runtime."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator, Callable, Coroutine
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
+
+from fastapi import FastAPI, Request
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from starlette.middleware.cors import CORSMiddleware
+from starlette.responses import Response
+
+from image_correction.candidate_coordinator import CandidateReviewDecision
+from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, RegistryId
+from image_correction.correction_api import CorrectionApiLimits, _read_multipart
+from image_correction.correction_gate import CorrectionGateInvocation
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobConflictError,
+    CorrectionJobState,
+    DurableCorrectionJob,
+)
+from image_correction.correction_runtime import (
+    CorrectionRuntimeAdmissionError,
+    CorrectionRuntimeError,
+    CorrectionSubmission,
+    DurableCorrectionRuntime,
+)
+from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+
+
+class CorrectionJobsApiModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+
+class CorrectionJobSubmissionEnvelope(CorrectionJobsApiModel):
+    schema_version: Literal["correction-job-v1"] = "correction-job-v1"
+    idempotency_key: RegistryId
+    request: CorrectionRequest | CorrectionRequestV06 = Field(discriminator="schema_version")
+    reference_bundle: FrozenReferenceBundle | None = None
+    source_media_type: Literal["image/png", "image/jpeg", "image/webp"]
+    source_byte_count: StrictInt = Field(ge=1, le=134_217_728)
+
+
+class CorrectionPlanReviewRequest(CorrectionJobsApiModel):
+    authorization_id: RegistryId
+    expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CorrectionCandidateReviewRequest(CorrectionJobsApiModel):
+    decision: CandidateReviewDecision
+    expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CorrectionCancelRequest(CorrectionJobsApiModel):
+    expected_etag: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CorrectionJobReceipt(CorrectionJobsApiModel):
+    job_id: RegistryId
+    state: str
+    reason_code: str | None
+    candidate_index: int
+    cancel_requested: bool
+    etag: str
+    version: int
+
+
+class CorrectionAuthorizationReceipt(CorrectionJobsApiModel):
+    authorization_id: RegistryId
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionJobsApiLimits:
+    """Multipart request and response bounds injected from service configuration."""
+
+    multipart: CorrectionApiLimits
+    max_response_bytes: int
+    max_concurrent_jobs: int
+    max_queue_jobs: int
+    request_timeout_seconds: float
+    shutdown_timeout_seconds: float
+    allowed_origins: tuple[str, ...]
+    trusted_gateway_required: bool
+    development_actor_id: str | None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.multipart, CorrectionApiLimits):
+            raise TypeError("correction multipart limits are invalid")
+        if type(self.max_response_bytes) is not int or self.max_response_bytes <= 0:
+            raise ValueError("max_response_bytes must be a positive integer")
+        if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
+            raise ValueError("correction API concurrency must permit overlap")
+        if type(self.max_queue_jobs) is not int or self.max_queue_jobs < 0:
+            raise ValueError("correction API queue capacity is invalid")
+        for label, value in (
+            ("request_timeout_seconds", self.request_timeout_seconds),
+            ("shutdown_timeout_seconds", self.shutdown_timeout_seconds),
+        ):
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                raise ValueError(f"{label} must be positive")
+        if not isinstance(self.allowed_origins, tuple):
+            raise TypeError("correction API allowed origins are invalid")
+        if type(self.trusted_gateway_required) is not bool:
+            raise TypeError("correction gateway mode is invalid")
+        if self.trusted_gateway_required == (self.development_actor_id is not None):
+            raise ValueError("correction API authentication mode is inconsistent")
+        for origin in self.allowed_origins:
+            parsed = urlsplit(origin)
+            if (
+                origin in {"*", "null"}
+                or parsed.scheme not in {"http", "https"}
+                or not parsed.hostname
+                or parsed.username is not None
+                or parsed.password is not None
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+                or origin != f"{parsed.scheme}://{parsed.netloc}"
+            ):
+                raise ValueError("correction API origin is invalid")
+            if self.development_actor_id is not None and parsed.hostname not in {
+                "127.0.0.1",
+                "::1",
+                "localhost",
+            }:
+                raise ValueError("development correction origins must be loopback")
+
+
+class PlanningInvocationFactory(Protocol):
+    def __call__(
+        self,
+        submission: CorrectionSubmission,
+        source_bytes: bytes,
+    ) -> CorrectionGateInvocation: ...
+
+
+@dataclass(frozen=True, slots=True)
+class PlanReviewAuthorization:
+    """Trusted registry object; never reconstructed from untrusted HTTP JSON."""
+
+    authorization_id: RegistryId
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.authorization_id, str):
+            raise TypeError("plan review authorization identity is invalid")
+
+
+PlanReviewResolver = Callable[[str, str], PlanReviewAuthorization | None]
+ReviewedManifestImporter = Callable[[bytes, str, str, str], tuple[str, bool]]
+RequestAuthorizer = Callable[[Request], str]
+
+
+class CorrectionAuthenticationError(RuntimeError):
+    """Authentication or ownership failure safe to map at the HTTP boundary."""
+
+    def __init__(self, status_code: Literal[401, 403], code: str) -> None:
+        super().__init__(code)
+        self.status_code = status_code
+        self.code = code
+
+
+class _OwnedRequestOperations:
+    """Retain timed-out request work so mutations remain observed and drainable."""
+
+    def __init__(self, *, capacity: int, shutdown_timeout_seconds: float) -> None:
+        self._capacity = capacity
+        self._shutdown_timeout_seconds = shutdown_timeout_seconds
+        self._tasks: set[asyncio.Task[object]] = set()
+        self._closing = False
+        self._close_task: asyncio.Task[None] | None = None
+
+    async def run[T](
+        self,
+        awaitable: Coroutine[Any, Any, T],
+        *,
+        deadline_monotonic: float,
+    ) -> T:
+        if self._closing:
+            awaitable.close()
+            raise CorrectionRuntimeAdmissionError("correction request operations are closing")
+        if len(self._tasks) >= self._capacity:
+            awaitable.close()
+            raise CorrectionRuntimeAdmissionError("correction request operation limit reached")
+        task = asyncio.create_task(awaitable, name="correction-request-operation")
+        self._tasks.add(task)
+        task.add_done_callback(self._completed)
+        remaining = deadline_monotonic - asyncio.get_running_loop().time()
+        if remaining <= 0:
+            raise TimeoutError
+        done, _pending = await asyncio.wait((task,), timeout=remaining)
+        if not done:
+            raise TimeoutError
+        return task.result()
+
+    async def close(self) -> None:
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(
+                self._close_owned(),
+                name="correction-request-operations-close",
+            )
+        await wait_non_abandonable_task(self._close_task)
+
+    async def _close_owned(self) -> None:
+        self._closing = True
+        tasks = tuple(self._tasks)
+        if not tasks:
+            return
+        _done, pending = await asyncio.wait(
+            tasks,
+            timeout=self._shutdown_timeout_seconds,
+        )
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
+    def _completed(self, task: asyncio.Task[object]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            task.exception()
+
+
+class DurableCorrectionDispatcher:
+    """Own every accepted queued job until it pauses or reaches a terminal state."""
+
+    def __init__(
+        self,
+        *,
+        runtime: DurableCorrectionRuntime,
+        planning_factory: PlanningInvocationFactory,
+        max_concurrent_jobs: int,
+        max_queue_jobs: int,
+        shutdown_timeout_seconds: float,
+    ) -> None:
+        self._runtime = runtime
+        self._planning_factory = planning_factory
+        self._execution_slots = asyncio.Semaphore(max_concurrent_jobs)
+        self._capacity = max_concurrent_jobs + max_queue_jobs
+        self._shutdown_timeout_seconds = shutdown_timeout_seconds
+        self._lock = asyncio.Lock()
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._pending_starts: dict[
+            str,
+            tuple[Callable[[], Coroutine[Any, Any, object]], CorrectionJobState],
+        ] = {}
+        self._interrupts: dict[str, asyncio.Task[None]] = {}
+        self._closing = False
+        self._close_task: asyncio.Task[None] | None = None
+
+    async def submit(
+        self,
+        envelope: CorrectionJobSubmissionEnvelope,
+        source: bytes,
+        actor_id: str,
+    ) -> CorrectionSubmission:
+        async with self._lock:
+            if self._closing:
+                raise CorrectionRuntimeAdmissionError("correction dispatcher is closing")
+            existing = await run_non_abandonable_thread(
+                self._runtime.store.get_job,
+                envelope.request.request_id,
+            )
+            if existing is not None and existing.actor_id != actor_id:
+                raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+            needs_owner = existing is None or (
+                existing.state is CorrectionJobState.QUEUED and existing.job_id not in self._tasks
+            )
+            if needs_owner and len(self._tasks) >= self._capacity:
+                raise CorrectionRuntimeAdmissionError("correction dispatcher is full")
+            try:
+                submission = await run_non_abandonable_thread(
+                    self._runtime.submit,
+                    envelope.request,
+                    actor_id=actor_id,
+                    source_bytes=source,
+                    source_media_type=envelope.source_media_type,
+                    reference_bundle=envelope.reference_bundle,
+                    idempotency_key=envelope.idempotency_key,
+                    evaluated_at=_utc_now(),
+                )
+            except Exception:
+                await run_non_abandonable_thread(
+                    self._runtime.record_background_failure,
+                    envelope.request.request_id,
+                )
+                raise
+            if submission.job.state is CorrectionJobState.QUEUED:
+                await self._start_planning_locked(submission, source)
+            return submission
+
+    async def authorize_candidates(
+        self,
+        job_id: str,
+        *,
+        authorization: PlanReviewAuthorization,
+        expected_etag: str,
+        actor_id: str,
+    ) -> DurableCorrectionJob:
+        async with self._lock:
+            self._require_capacity_locked(job_id)
+            await self._require_owner_locked(job_id, actor_id)
+            job = await run_non_abandonable_thread(
+                self._runtime.authorize_registered_candidates,
+                job_id,
+                expected_etag=expected_etag,
+                authorization_id=authorization.authorization_id,
+            )
+            self._start_candidates_locked(job)
+            return job
+
+    async def review_candidate(
+        self,
+        job_id: str,
+        *,
+        decision: CandidateReviewDecision,
+        expected_etag: str,
+        actor_id: str,
+    ) -> DurableCorrectionJob:
+        async with self._lock:
+            if decision is CandidateReviewDecision.REJECT:
+                self._require_capacity_locked(job_id)
+            await self._require_owner_locked(job_id, actor_id)
+            job = await run_non_abandonable_thread(
+                self._runtime.review_candidate,
+                job_id,
+                decision=decision,
+                expected_etag=expected_etag,
+            )
+            if decision is CandidateReviewDecision.REJECT:
+                self._start_candidates_locked(job)
+            return job
+
+    async def cancel(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+        actor_id: str,
+    ) -> DurableCorrectionJob:
+        async with self._lock:
+            await self._require_owner_locked(job_id, actor_id)
+            job = await run_non_abandonable_thread(
+                self._runtime.request_cancel,
+                job_id,
+                expected_etag=expected_etag,
+            )
+            if not job.state.is_terminal and job_id not in self._interrupts:
+                self._start_interrupt_locked(job_id)
+            return job
+
+    async def recover(self) -> None:
+        """Pause ambiguous work and resume only integrity-checked queued jobs."""
+
+        async with self._lock:
+            await run_non_abandonable_thread(self._runtime.store.recover_interrupted)
+            runnable = await run_non_abandonable_thread(self._runtime.store.runnable_jobs)
+            if len(runnable) > self._capacity:
+                raise CorrectionRuntimeAdmissionError(
+                    "durable correction queue exceeds configured dispatcher capacity"
+                )
+            for job in runnable:
+                try:
+                    if job.state is CorrectionJobState.QUEUED:
+                        submission = await run_non_abandonable_thread(
+                            self._runtime.recover_submission,
+                            job.job_id,
+                            evaluated_at=_utc_now(),
+                        )
+                        source_record = next(
+                            item
+                            for item in await run_non_abandonable_thread(
+                                self._runtime.store.artifacts_for_job,
+                                job.job_id,
+                            )
+                            if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+                        )
+                        source = await run_non_abandonable_thread(
+                            self._runtime.store.read_artifact,
+                            source_record.artifact_id,
+                        )
+                        await self._start_planning_locked(submission, source)
+                    elif job.state is CorrectionJobState.CANDIDATE_QUEUED:
+                        self._start_candidates_locked(job)
+                except Exception:
+                    await run_non_abandonable_thread(
+                        self._runtime.record_background_failure,
+                        job.job_id,
+                    )
+
+    async def close(self) -> None:
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(
+                self._close_owned(),
+                name="correction-dispatcher-close",
+            )
+        await wait_non_abandonable_task(self._close_task)
+
+    async def _close_owned(self) -> None:
+        async with self._lock:
+            self._closing = True
+            self._pending_starts.clear()
+            tasks = tuple(self._tasks.values()) + tuple(self._interrupts.values())
+            for task in tasks:
+                task.cancel()
+        if tasks:
+            _done, pending = await asyncio.wait(
+                tasks,
+                timeout=self._shutdown_timeout_seconds,
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+                await self._runtime.close()
+                raise CorrectionRuntimeError(
+                    "correction dispatcher did not drain within its shutdown deadline"
+                )
+        await self._runtime.close()
+
+    async def _start_planning_locked(
+        self,
+        submission: CorrectionSubmission,
+        source: bytes,
+    ) -> None:
+        if submission.job.job_id in self._tasks:
+            return
+        try:
+            invocation = await run_non_abandonable_thread(
+                self._planning_factory,
+                submission,
+                source,
+            )
+        except Exception:
+            await run_non_abandonable_thread(
+                self._runtime.record_background_failure,
+                submission.job.job_id,
+            )
+            raise
+        self._start_locked(
+            submission.job.job_id,
+            lambda: self._runtime.execute_planning(submission, invocation),
+            required_state=CorrectionJobState.QUEUED,
+        )
+
+    def _start_candidates_locked(self, job: DurableCorrectionJob) -> None:
+        self._start_locked(
+            job.job_id,
+            lambda: self._runtime.run_candidates(job.job_id, expected_etag=job.etag),
+            required_state=CorrectionJobState.CANDIDATE_QUEUED,
+        )
+
+    def _start_locked(
+        self,
+        job_id: str,
+        start: Callable[[], Coroutine[Any, Any, object]],
+        *,
+        required_state: CorrectionJobState,
+    ) -> None:
+        if job_id in self._tasks:
+            if job_id in self._pending_starts:
+                raise CorrectionRuntimeError("correction job already has a pending successor")
+            self._pending_starts[job_id] = (start, required_state)
+            return
+
+        async def owned() -> None:
+            try:
+                async with self._execution_slots:
+                    await start()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await run_non_abandonable_thread(
+                    self._runtime.record_background_failure,
+                    job_id,
+                )
+            finally:
+                async with self._lock:
+                    if self._tasks.get(job_id) is asyncio.current_task():
+                        self._tasks.pop(job_id, None)
+                        pending = self._pending_starts.pop(job_id, None)
+                        if pending is not None and not self._closing:
+                            next_start, next_state = pending
+                            try:
+                                current = await run_non_abandonable_thread(
+                                    self._runtime.store.get_job,
+                                    job_id,
+                                )
+                            except Exception:
+                                self._start_locked(
+                                    job_id,
+                                    next_start,
+                                    required_state=next_state,
+                                )
+                            else:
+                                if current is not None and current.state is next_state:
+                                    self._start_locked(
+                                        job_id,
+                                        next_start,
+                                        required_state=next_state,
+                                    )
+
+        task = asyncio.create_task(owned(), name=f"correction-job:{job_id}")
+        self._tasks[job_id] = task
+
+    def _start_interrupt_locked(self, job_id: str) -> None:
+        async def interrupt() -> None:
+            try:
+                await self._runtime.interrupt_cancelled(job_id)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await run_non_abandonable_thread(
+                    self._runtime.record_interrupt_failure,
+                    job_id,
+                )
+            finally:
+                async with self._lock:
+                    if self._interrupts.get(job_id) is asyncio.current_task():
+                        self._interrupts.pop(job_id, None)
+
+        task = asyncio.create_task(interrupt(), name=f"correction-interrupt:{job_id}")
+        self._interrupts[job_id] = task
+
+    def _require_capacity_locked(self, job_id: str) -> None:
+        if self._closing:
+            raise CorrectionRuntimeAdmissionError("correction dispatcher is closing")
+        if job_id not in self._tasks and len(self._tasks) >= self._capacity:
+            raise CorrectionRuntimeAdmissionError("correction dispatcher is full")
+
+    async def _require_owner_locked(
+        self,
+        job_id: str,
+        actor_id: str,
+    ) -> DurableCorrectionJob:
+        job = await run_non_abandonable_thread(self._runtime.store.get_job, job_id)
+        if job is None:
+            raise CorrectionRuntimeError("correction job does not exist")
+        if job.actor_id != actor_id:
+            raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+        return job
+
+
+def create_correction_jobs_app(
+    *,
+    runtime: DurableCorrectionRuntime,
+    limits: CorrectionJobsApiLimits,
+    planning_factory: PlanningInvocationFactory,
+    review_resolver: PlanReviewResolver,
+    review_importer: ReviewedManifestImporter,
+    authorize_request: RequestAuthorizer,
+) -> FastAPI:
+    """Create the bounded API without starting models or reading credentials."""
+
+    if not isinstance(runtime, DurableCorrectionRuntime):
+        raise TypeError("correction jobs API runtime is invalid")
+    if not isinstance(limits, CorrectionJobsApiLimits):
+        raise TypeError("correction jobs API limits are invalid")
+    for dependency in (
+        planning_factory,
+        review_resolver,
+        review_importer,
+        authorize_request,
+    ):
+        if not callable(dependency):
+            raise TypeError("correction jobs API dependency is invalid")
+
+    dispatcher = DurableCorrectionDispatcher(
+        runtime=runtime,
+        planning_factory=planning_factory,
+        max_concurrent_jobs=limits.max_concurrent_jobs,
+        max_queue_jobs=limits.max_queue_jobs,
+        shutdown_timeout_seconds=limits.shutdown_timeout_seconds,
+    )
+    operations = _OwnedRequestOperations(
+        capacity=limits.max_concurrent_jobs + limits.max_queue_jobs,
+        shutdown_timeout_seconds=limits.shutdown_timeout_seconds,
+    )
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        await dispatcher.recover()
+        try:
+            yield
+        finally:
+            try:
+                await operations.close()
+            finally:
+                await dispatcher.close()
+
+    app = FastAPI(
+        title="Correction Jobs",
+        version="correction-jobs-v1",
+        lifespan=lifespan,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(limits.allowed_origins),
+        allow_credentials=True,
+        allow_methods=["GET", "POST"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "If-Match"],
+        expose_headers=["ETag"],
+    )
+
+    @app.get("/health/live")
+    async def live() -> dict[str, str]:
+        return {"status": "live"}
+
+    @app.post("/v1/correction/jobs")
+    async def submit(request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            async with asyncio.timeout(_remaining_request_seconds(deadline)):
+                metadata, binary, media = await _read_multipart(request, limits.multipart)
+            envelope, source = await operations.run(
+                run_non_abandonable_thread(
+                    _validate_submission_parts,
+                    metadata,
+                    binary,
+                    media,
+                ),
+                deadline_monotonic=deadline,
+            )
+            submission = await operations.run(
+                dispatcher.submit(envelope, source, actor_id),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(submission.job, 202 if submission.created else 200, limits)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except CorrectionJobConflictError:
+            return _error(409, "correction_conflict", limits)
+        except Exception:
+            return _error(422, "correction_submission_invalid", limits)
+
+    @app.get("/v1/correction/jobs/{job_id}")
+    async def status(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            job = await operations.run(
+                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
+            if job is None:
+                return _error(404, "correction_job_not_found", limits)
+            return _job_response(job, 200, limits)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except Exception:
+            return _error(422, "correction_status_invalid", limits)
+
+    @app.post("/v1/correction/jobs/{job_id}/plan-review")
+    async def plan_review(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            payload = await operations.run(
+                run_non_abandonable_thread(
+                    _parse_json,
+                    await _timed_json_body(request, limits, deadline),
+                    CorrectionPlanReviewRequest,
+                ),
+                deadline_monotonic=deadline,
+            )
+            authorization = await operations.run(
+                run_non_abandonable_thread(
+                    review_resolver,
+                    payload.authorization_id,
+                    actor_id,
+                ),
+                deadline_monotonic=deadline,
+            )
+            if authorization is None:
+                return _error(404, "plan_review_authorization_not_found", limits)
+            job = await operations.run(
+                dispatcher.authorize_candidates(
+                    job_id,
+                    authorization=authorization,
+                    expected_etag=payload.expected_etag,
+                    actor_id=actor_id,
+                ),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 202, limits)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except (CorrectionRuntimeError, CorrectionJobConflictError):
+            return _error(409, "plan_review_conflict", limits)
+        except Exception:
+            return _error(422, "plan_review_invalid", limits)
+
+    @app.get("/v1/correction/jobs/{job_id}/plan-review-bundle")
+    async def plan_review_bundle(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            job = await operations.run(
+                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
+            if job is None:
+                return _error(404, "correction_job_not_found", limits)
+            payload, bundle_etag = await operations.run(
+                run_non_abandonable_thread(_read_plan_review_bundle, runtime, job_id),
+                deadline_monotonic=deadline,
+            )
+            if len(payload) > limits.max_response_bytes:
+                return _error(413, "plan_review_bundle_too_large", limits)
+            return Response(
+                content=payload,
+                media_type="application/json",
+                headers={"ETag": bundle_etag},
+            )
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except CorrectionJobConflictError:
+            return _error(409, "plan_review_bundle_unavailable", limits)
+        except Exception:
+            return _error(422, "plan_review_bundle_invalid", limits)
+
+    @app.post("/v1/correction/jobs/{job_id}/reviewed-authorizations")
+    async def import_reviewed_authorization(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            job = await operations.run(
+                run_non_abandonable_thread(_owned_job, runtime, job_id, actor_id),
+                deadline_monotonic=deadline,
+            )
+            if job is None:
+                return _error(404, "correction_job_not_found", limits)
+            content_type = request.headers.get("content-type", "").strip().casefold()
+            if content_type != (
+                "application/vnd.image-correction.reviewed-authorization+json;version=1"
+            ):
+                raise ValueError("reviewed authorization media type is invalid")
+            idempotency_key = request.headers.get("idempotency-key", "")
+            if not idempotency_key:
+                raise ValueError("reviewed authorization idempotency key is missing")
+            payload = await _timed_bounded_body(request, limits, deadline)
+            authorization_id, created = await operations.run(
+                run_non_abandonable_thread(
+                    review_importer,
+                    payload,
+                    idempotency_key,
+                    actor_id,
+                    job_id,
+                ),
+                deadline_monotonic=deadline,
+            )
+            content = (
+                CorrectionAuthorizationReceipt(
+                    authorization_id=authorization_id,
+                    created=created,
+                )
+                .model_dump_json()
+                .encode()
+            )
+            if len(content) > limits.max_response_bytes:
+                return _error(500, "correction_response_too_large", limits)
+            return Response(
+                status_code=201 if created else 200,
+                content=content,
+                media_type="application/json",
+            )
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except CorrectionJobConflictError:
+            return _error(409, "reviewed_authorization_conflict", limits)
+        except Exception:
+            return _error(422, "reviewed_authorization_invalid", limits)
+
+    @app.post("/v1/correction/jobs/{job_id}/candidate-review")
+    async def candidate_review(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            payload = await operations.run(
+                run_non_abandonable_thread(
+                    _parse_json,
+                    await _timed_json_body(request, limits, deadline),
+                    CorrectionCandidateReviewRequest,
+                ),
+                deadline_monotonic=deadline,
+            )
+            job = await operations.run(
+                dispatcher.review_candidate(
+                    job_id,
+                    decision=payload.decision,
+                    expected_etag=payload.expected_etag,
+                    actor_id=actor_id,
+                ),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 202 if not job.state.is_terminal else 200, limits)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except (CorrectionRuntimeError, CorrectionJobConflictError):
+            return _error(409, "candidate_review_conflict", limits)
+        except Exception:
+            return _error(422, "candidate_review_invalid", limits)
+
+    @app.post("/v1/correction/jobs/{job_id}/cancel")
+    async def cancel(job_id: str, request: Request) -> Response:
+        deadline = _request_deadline(limits)
+        try:
+            actor_id = await operations.run(
+                run_non_abandonable_thread(_authorize, authorize_request, request),
+                deadline_monotonic=deadline,
+            )
+            payload = await operations.run(
+                run_non_abandonable_thread(
+                    _parse_json,
+                    await _timed_json_body(request, limits, deadline),
+                    CorrectionCancelRequest,
+                ),
+                deadline_monotonic=deadline,
+            )
+            job = await operations.run(
+                dispatcher.cancel(
+                    job_id,
+                    expected_etag=payload.expected_etag,
+                    actor_id=actor_id,
+                ),
+                deadline_monotonic=deadline,
+            )
+            return _job_response(job, 202 if not job.state.is_terminal else 200, limits)
+        except CorrectionAuthenticationError as error:
+            return _error(error.status_code, error.code, limits)
+        except TimeoutError:
+            return _error(408, "correction_request_timeout", limits)
+        except CorrectionRuntimeAdmissionError:
+            return _error(429, "correction_admission_full", limits)
+        except (CorrectionRuntimeError, CorrectionJobConflictError):
+            return _error(409, "correction_cancel_conflict", limits)
+        except Exception:
+            return _error(422, "correction_cancel_invalid", limits)
+
+    return app
+
+
+def correction_api_limits_from_runtime(resolved: object) -> CorrectionJobsApiLimits:
+    """Map the PM-owned HTTP limits without introducing server defaults."""
+
+    from image_correction.config import ResolvedRuntimeSettings
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    correction = resolved.settings.correction
+    if correction is None:
+        raise ValueError("correction runtime is not configured")
+    service = correction.service
+    return CorrectionJobsApiLimits(
+        multipart=CorrectionApiLimits(
+            max_metadata_bytes=service.max_metadata_bytes,
+            max_image_bytes=service.max_image_bytes,
+            max_total_body_bytes=service.max_request_bytes,
+            max_image_pixels=service.max_image_pixels,
+            max_parts=service.max_parts,
+            max_deadline_seconds=service.job_timeout_seconds,
+            cleanup_timeout_seconds=service.cleanup_timeout_seconds,
+        ),
+        max_response_bytes=service.max_response_bytes,
+        max_concurrent_jobs=min(
+            service.max_concurrent_jobs,
+            resolved.settings.execution.max_concurrent_requests,
+        ),
+        max_queue_jobs=service.max_queue_jobs,
+        request_timeout_seconds=service.request_timeout_seconds,
+        shutdown_timeout_seconds=service.graceful_shutdown_seconds,
+        allowed_origins=service.allowed_origins,
+        trusted_gateway_required=service.trusted_gateway_required,
+        development_actor_id=service.development_actor_id,
+    )
+
+
+def correction_jobs_app_from_runtime(
+    *,
+    resolved: object,
+    runtime: DurableCorrectionRuntime,
+    planning_factory: PlanningInvocationFactory,
+    review_resolver: PlanReviewResolver,
+    review_importer: ReviewedManifestImporter,
+    trusted_gateway_authorizer: RequestAuthorizer | None = None,
+) -> FastAPI:
+    """Create the configured app and fail closed when gateway auth is absent."""
+
+    limits = correction_api_limits_from_runtime(resolved)
+    if limits.trusted_gateway_required:
+        if trusted_gateway_authorizer is None:
+            raise ValueError("trusted gateway correction auth requires an authorizer")
+        authorizer = trusted_gateway_authorizer
+    else:
+        if limits.development_actor_id is None:
+            raise ValueError("loopback correction API requires a development actor")
+        development_actor_id = limits.development_actor_id
+
+        def authorizer(_request: Request) -> str:
+            return development_actor_id
+
+    return create_correction_jobs_app(
+        runtime=runtime,
+        limits=limits,
+        planning_factory=planning_factory,
+        review_resolver=review_resolver,
+        review_importer=review_importer,
+        authorize_request=authorizer,
+    )
+
+
+async def _timed_json_body(
+    request: Request,
+    limits: CorrectionJobsApiLimits,
+    deadline_monotonic: float,
+) -> bytes:
+    async with asyncio.timeout(_remaining_request_seconds(deadline_monotonic)):
+        return await _bounded_json_body(request, limits.multipart)
+
+
+async def _timed_bounded_body(
+    request: Request,
+    limits: CorrectionJobsApiLimits,
+    deadline_monotonic: float,
+) -> bytes:
+    async with asyncio.timeout(_remaining_request_seconds(deadline_monotonic)):
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limits.multipart.max_metadata_bytes:
+                raise ValueError("reviewed authorization exceeds its configured bound")
+            body.extend(chunk)
+        if not body:
+            raise ValueError("reviewed authorization is empty")
+        return bytes(body)
+
+
+def _request_deadline(limits: CorrectionJobsApiLimits) -> float:
+    return asyncio.get_running_loop().time() + limits.request_timeout_seconds
+
+
+def _remaining_request_seconds(deadline_monotonic: float) -> float:
+    remaining = deadline_monotonic - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise TimeoutError
+    return remaining
+
+
+def _validate_submission_parts(
+    metadata: bytes,
+    binary: dict[str, bytes],
+    media: dict[str, str],
+) -> tuple[CorrectionJobSubmissionEnvelope, bytes]:
+    envelope = _parse_json(metadata, CorrectionJobSubmissionEnvelope)
+    if set(binary) != {"source"} or media.get("metadata") != "application/json":
+        raise ValueError("correction submission parts are invalid")
+    source = binary["source"]
+    if (
+        media.get("source") != envelope.source_media_type
+        or len(source) != envelope.source_byte_count
+    ):
+        raise ValueError("correction source metadata does not match its bytes")
+    return envelope, source
+
+
+def _owned_job(
+    runtime: DurableCorrectionRuntime,
+    job_id: str,
+    actor_id: str,
+) -> DurableCorrectionJob | None:
+    job = runtime.store.get_job(job_id)
+    if job is not None and job.actor_id != actor_id:
+        raise CorrectionAuthenticationError(403, "correction_job_forbidden")
+    return job
+
+
+def _read_plan_review_bundle(
+    runtime: DurableCorrectionRuntime,
+    job_id: str,
+) -> tuple[bytes, str]:
+    records = tuple(
+        item
+        for item in runtime.store.artifacts_for_job(job_id)
+        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    )
+    if len(records) != 1:
+        raise CorrectionJobConflictError("plan review bundle is unavailable")
+    return runtime.store.read_artifact(records[0].artifact_id), records[0].sha256
+
+
+async def _bounded_json_body(request: Request, limits: CorrectionApiLimits) -> bytes:
+    content_type = request.headers.get("content-type", "").split(";", 1)[0].strip().casefold()
+    if content_type != "application/json":
+        raise ValueError("request content type is invalid")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > limits.max_metadata_bytes:
+            raise ValueError("request metadata exceeds its bound")
+        body.extend(chunk)
+    return bytes(body)
+
+
+def _parse_json[T: BaseModel](data: bytes, model: type[T]) -> T:
+    def reject_constant(_: str) -> None:
+        raise ValueError("non-finite JSON value")
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        value: dict[str, Any] = {}
+        for key, item in pairs:
+            if key in value:
+                raise ValueError("duplicate JSON key")
+            value[key] = item
+        return value
+
+    if not data:
+        raise ValueError("request metadata is empty")
+    payload = json.loads(
+        data,
+        parse_constant=reject_constant,
+        object_pairs_hook=unique_object,
+    )
+    return model.model_validate(payload)
+
+
+def _job_response(
+    job: DurableCorrectionJob,
+    status_code: int,
+    limits: CorrectionJobsApiLimits,
+) -> Response:
+    content = CorrectionJobReceipt(
+        job_id=job.job_id,
+        state=job.state.value,
+        reason_code=job.reason_code,
+        candidate_index=job.candidate_index,
+        cancel_requested=job.cancel_requested,
+        etag=job.etag,
+        version=job.version,
+    ).model_dump(mode="json")
+    encoded = json.dumps(content, separators=(",", ":")).encode()
+    if len(encoded) > limits.max_response_bytes:
+        return _error(500, "correction_response_too_large", limits)
+    return Response(
+        status_code=status_code,
+        content=encoded,
+        media_type="application/json",
+    )
+
+
+def _error(
+    status_code: int,
+    code: str,
+    limits: CorrectionJobsApiLimits,
+) -> Response:
+    encoded = json.dumps({"error": code}, separators=(",", ":")).encode()
+    if len(encoded) > limits.max_response_bytes:
+        return Response(status_code=500, content=b"")
+    return Response(status_code=status_code, content=encoded, media_type="application/json")
+
+
+def _authorize(authorizer: RequestAuthorizer, request: Request) -> str:
+    try:
+        actor_id = authorizer(request)
+    except CorrectionAuthenticationError:
+        raise
+    except Exception as error:
+        raise CorrectionAuthenticationError(401, "correction_authentication_required") from error
+    if not isinstance(actor_id, str) or not actor_id:
+        raise CorrectionAuthenticationError(401, "correction_authentication_required")
+    return actor_id
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+__all__ = [
+    "CorrectionAuthenticationError",
+    "CorrectionJobReceipt",
+    "CorrectionJobSubmissionEnvelope",
+    "CorrectionJobsApiLimits",
+    "CorrectionJobsApiModel",
+    "CorrectionPlanReviewRequest",
+    "DurableCorrectionDispatcher",
+    "PlanReviewAuthorization",
+    "correction_api_limits_from_runtime",
+    "correction_jobs_app_from_runtime",
+    "create_correction_jobs_app",
+]

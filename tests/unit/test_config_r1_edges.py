@@ -1,0 +1,517 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from image_correction.config import (
+    CorrectionCandidatePolicySettings,
+    EditorServiceSelectionSettings,
+    EditorSettings,
+    GeminiEditorSettings,
+    GeminiPlannerFallbackSettings,
+    KnowledgeApiSettings,
+    KnowledgeEmbeddingSettings,
+    KnowledgeImportSettings,
+    OpenAIImagesEditorSettings,
+    RetrievalSettings,
+    RuntimeSettings,
+    load_runtime_settings,
+)
+
+
+def _profile_payload(path: str) -> dict[str, object]:
+    root = Path(__file__).resolve().parents[2]
+    return load_runtime_settings(path, root).settings.model_dump(mode="python")
+
+
+def test_knowledge_index_accepts_non_default_build_budget_and_rejects_zero_weight() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    knowledge = payload["knowledge"]
+    assert isinstance(knowledge, dict)
+    index = knowledge["index"]
+    assert isinstance(index, dict)
+    index.update(build_timeout_seconds=2_400.5, lexical_weight=0.0, dense_weight=0.8)
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.knowledge is not None
+    assert settings.knowledge.index.build_timeout_seconds == 2_400.5
+    assert settings.knowledge.index.lexical_weight == 0.0
+    assert settings.knowledge.index.dense_weight == 0.8
+
+    index["dense_weight"] = 0.0
+    with pytest.raises(ValueError, match="at least one knowledge index weight"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("timeout", [0.0, float("nan"), float("inf"), 86_400.5])
+def test_knowledge_index_rejects_nonfinite_or_out_of_range_build_deadlines(
+    timeout: float,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["knowledge"]["index"]["build_timeout_seconds"] = timeout
+
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_managed_embedding_api_enforces_cross_component_admission_and_deadlines() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    knowledge = payload["knowledge"]
+    service = knowledge["embedding_service"]
+    embedding = knowledge["embedding"]
+    service.update(
+        max_concurrent_requests=3,
+        request_timeout_seconds=210.0,
+        cleanup_timeout_seconds=9.0,
+        server_graceful_shutdown_seconds=12,
+        port=8094,
+    )
+    embedding.update(max_concurrent_requests=3, request_timeout_seconds=180.0)
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.knowledge is not None
+    assert settings.knowledge.embedding_service.port == 8094
+    assert settings.knowledge.embedding_service.request_timeout_seconds == 210.0
+
+    service["max_concurrent_requests"] = 4
+    with pytest.raises(ValueError, match="admission exceeds scheduler concurrency"):
+        RuntimeSettings.model_validate(payload)
+
+    service["max_concurrent_requests"] = 3
+    service["request_timeout_seconds"] = 179.0
+    with pytest.raises(ValueError, match="cannot undercut inference deadline"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_knowledge_api_public_limits_cannot_exceed_transport_or_index_contract() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    api = payload["knowledge"]["api"]
+    api["public_max_payload_bytes"] = 1_024
+    api["public_page_size"] = 12
+    api["public_retrieval_default_limit"] = 5
+    api["public_retrieval_max_limit"] = 12
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.knowledge is not None
+    assert settings.knowledge.api.public_page_size == 12
+    assert settings.knowledge.api.public_retrieval_max_limit == 12
+
+    api["public_retrieval_default_limit"] = 13
+    with pytest.raises(ValueError, match="retrieval default exceeds its maximum"):
+        RuntimeSettings.model_validate(payload)
+
+    api["public_retrieval_default_limit"] = 5
+    api["enable_bundles"] = False
+    with pytest.raises(ValueError, match="capabilities must be enabled together"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_external_embeddings_accept_overrides_but_reject_local_claims_and_insecure_url() -> None:
+    resolved = load_runtime_settings(
+        "configs/external-embeddings.example.yaml",
+        Path(__file__).resolve().parents[2],
+    )
+    payload = resolved.settings.model_dump(mode="python")
+    payload["retrieval"].update(max_batch_size=96, request_timeout_seconds=45.0)
+
+    settings = RuntimeSettings.model_validate(payload)
+
+    assert settings.retrieval.max_batch_size == 96
+    assert settings.retrieval.request_timeout_seconds == 45.0
+
+    payload["retrieval"]["embedding_model_path"] = "./models/should-not-be-used"
+    with pytest.raises(ValueError, match="cannot claim a local device or model path"):
+        RuntimeSettings.model_validate(payload)
+
+    payload["retrieval"]["embedding_model_path"] = None
+    payload["retrieval"]["base_url"] = "http://embeddings.internal.example:8443/v1"
+    with pytest.raises(ValueError):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("mode", "service_ids", "error"),
+    [
+        ("single", ("sdxl", "flux"), "exactly one service"),
+        ("ordered", ("sdxl", "sdxl"), "must be unique"),
+        ("capability_aware", ("../sdxl",), "service ID is invalid"),
+    ],
+)
+def test_candidate_policy_rejects_ambiguous_or_hostile_route_lists(
+    mode: str,
+    service_ids: tuple[str, ...],
+    error: str,
+) -> None:
+    with pytest.raises(ValueError, match=error):
+        CorrectionCandidatePolicySettings(mode=mode, ordered_service_ids=service_ids)
+
+
+def test_candidate_policy_preserves_explicit_non_default_ordered_route() -> None:
+    policy = CorrectionCandidatePolicySettings(
+        mode="capability_aware",
+        ordered_service_ids=("local-primary", "external-review"),
+    )
+
+    assert policy.mode == "capability_aware"
+    assert policy.ordered_service_ids == ("local-primary", "external-review")
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"model_id": "bad model"}, "identity is invalid"),
+        ({"resource_domain": "../shared gpu"}, "identity is invalid"),
+        ({"evaluation_only": True}, "cannot be production eligible"),
+        ({"backend": "gemini"}, "project editor service backend is invalid"),
+        ({"base_url": None}, "requires an endpoint"),
+        ({"allow_remote_endpoint": True}, "requires a credential"),
+        ({"service_api_key_file": ".secrets/dummy"}, "cannot use a remote credential"),
+        (
+            {"protocol": "gemini_interactions", "backend": "sdxl_inpainting"},
+            "Gemini editor route must use its configured hosted boundary",
+        ),
+        (
+            {"protocol": "openai_images_edit", "backend": "external"},
+            "OpenAI Images route must use its configured adapter boundary",
+        ),
+    ],
+)
+def test_editor_route_rejects_ambiguous_identity_transport_and_eligibility(
+    overrides: dict[str, object],
+    error: str,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    route = payload["editor"]["services"]["sdxl"]
+    route.update(overrides)
+    with pytest.raises(ValueError, match=error):
+        EditorServiceSelectionSettings.model_validate(route)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        (
+            "correction.candidate_policy.ordered_service_ids",
+            ["not-registered"],
+            "unknown editor service",
+        ),
+        ("editor.services.sdxl.enabled", False, "disabled editor service"),
+        ("correction.technical_verification", {}, "requires technical verification profiles"),
+        ("execution.max_concurrent_requests", 1, "cannot undercut correction admission"),
+        ("execution.save_artifacts", False, "require artifact retention"),
+        ("requirement_planner", None, "requires configured requirement planning"),
+    ],
+)
+def test_correction_composition_rejects_missing_or_incompatible_runtime_binding(
+    field: str,
+    value: object,
+    error: str,
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    parts = field.split(".")
+    parent = payload
+    for part in parts[:-1]:
+        parent = parent[part]
+    parent[parts[-1]] = value
+    with pytest.raises(ValueError, match=error):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_editor_service_names_reject_path_like_route_keys() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    editor = payload["editor"]
+    editor["services"]["../shadow"] = editor["services"].pop("sdxl")
+    with pytest.raises(ValueError, match="editor service key is invalid"):
+        EditorSettings.model_validate(editor)
+
+
+def _with_gemini_evaluation_route() -> dict[str, object]:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["policy"]["allow_cloud"] = True
+    payload["editor"]["services"]["gemini-eval"] = {
+        "protocol": "gemini_interactions",
+        "backend": "gemini",
+        "model_id": payload["editor"]["gemini"]["model"],
+        "base_url": None,
+        "allow_remote_endpoint": False,
+        "service_api_key_file": None,
+        "enabled": True,
+        "production_eligible": False,
+        "evaluation_only": True,
+        "resource_domain": "paid-cloud",
+    }
+    return payload
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        ("missing_adapter", "requires its configured adapter"),
+        ("wrong_model", "model identity changed"),
+        ("cloud_disallowed", "requires cloud policy approval"),
+    ],
+)
+def test_gemini_candidate_route_requires_matching_explicit_cloud_authority(
+    mutation: str,
+    error: str,
+) -> None:
+    payload = _with_gemini_evaluation_route()
+    if mutation == "missing_adapter":
+        payload["editor"]["gemini"] = None
+    elif mutation == "wrong_model":
+        payload["editor"]["services"]["gemini-eval"]["model_id"] = "different-image-model"
+    else:
+        payload["policy"]["allow_cloud"] = False
+    with pytest.raises(ValueError, match=error):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy() -> None:
+    payload = _with_gemini_evaluation_route()
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["gemini-eval"]
+    payload["correction"]["technical_verification"]["gemini-eval"] = payload["correction"][
+        "technical_verification"
+    ]["sdxl"]
+    payload["correction"]["review"]["mode"] = "automatic"
+    with pytest.raises(ValueError, match="automatic review cannot use non-production"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_correction_service_rejects_occupied_port_and_undercut_planner_deadline() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["service"]["port"] = payload["knowledge"]["api"]["port"]
+    with pytest.raises(ValueError, match="port collides"):
+        RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["service"]["planning_timeout_seconds"] = 1.0
+    with pytest.raises(ValueError, match="cannot undercut planner deadline"):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("model", "another-embedding-model", "approved artifact"),
+        ("snapshot_path", None, "requires every local setting"),
+        ("base_url", "https://embeddings.example/v1", "cannot claim an external endpoint"),
+        ("allow_download", True, "offline and unload when idle"),
+        ("device_ids", ["CUDA0", "CUDA0"], "device IDs must be unique"),
+        ("worker_count", 2, "workers must equal selected devices"),
+    ],
+)
+def test_managed_embedding_profile_rejects_identity_resource_and_provider_drift(
+    field: str,
+    value: object,
+    error: str,
+) -> None:
+    embedding = _profile_payload("configs/dev.yaml")["knowledge"]["embedding"]
+    embedding[field] = value
+    with pytest.raises(ValueError, match=error):
+        KnowledgeEmbeddingSettings.model_validate(embedding)
+
+
+def test_embedding_aggregate_character_limit_cannot_undercut_one_input() -> None:
+    embedding = _profile_payload("configs/dev.yaml")["knowledge"]["embedding"]
+    embedding["max_input_characters"] = 10_000
+    embedding["max_total_characters"] = 9_999
+    with pytest.raises(ValueError, match="total character budget cannot be smaller"):
+        KnowledgeEmbeddingSettings.model_validate(embedding)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("device_ids", ["CUDA0"], "cannot claim managed model resources"),
+        ("backend_revision", "invalid/revision", "revision must be explicit and bounded"),
+        ("capability_evidence_sha256", "X" * 64, "SHA-256 is invalid"),
+        ("allow_remote_endpoint", False, "requires remote endpoint approval"),
+        ("base_url", None, "requires every protocol setting"),
+    ],
+)
+def test_external_embedding_profile_rejects_ambiguous_local_or_remote_identity(
+    field: str,
+    value: object,
+    error: str,
+) -> None:
+    embedding = _profile_payload("configs/external-knowledge.example.yaml")["knowledge"][
+        "embedding"
+    ]
+    embedding[field] = value
+    with pytest.raises(ValueError, match=error):
+        KnowledgeEmbeddingSettings.model_validate(embedding)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("trusted_gateway_required", True, "cannot mint a development curator identity"),
+        ("development_actor_id", "bad actor", "development curator identity is invalid"),
+        ("cleanup_timeout_seconds", 120.0, "cleanup timeout must be smaller"),
+        ("server_graceful_shutdown_seconds", 1, "shutdown must cover"),
+        ("max_response_bytes", 1_024, "payload limit exceeds"),
+        ("request_timeout_seconds", 1.0, "public request timeout exceeds"),
+        ("record_scan_limit", 10, "page size exceeds"),
+    ],
+)
+def test_knowledge_api_profile_rejects_unsafe_public_or_gateway_limits(
+    field: str,
+    value: object,
+    error: str,
+) -> None:
+    api = _profile_payload("configs/dev.yaml")["knowledge"]["api"]
+    api[field] = value
+    if field == "request_timeout_seconds":
+        api["cleanup_timeout_seconds"] = 0.5
+    with pytest.raises(ValueError, match=error):
+        KnowledgeApiSettings.model_validate(api)
+
+
+def test_development_curator_identity_cannot_be_exposed_on_remote_bind() -> None:
+    api = _profile_payload("configs/dev.yaml")["knowledge"]["api"]
+    api.update(bind_host="0.0.0.0", allow_remote_bind=True)
+    with pytest.raises(ValueError, match="development curator identity requires loopback bind"):
+        KnowledgeApiSettings.model_validate(api)
+
+
+@pytest.mark.parametrize(
+    ("mutation", "error"),
+    [
+        ("retrieval_limit", "public retrieval maximum exceeds the index result limit"),
+        ("managed_service_disabled", "requires its HTTP service"),
+        ("external_service_enabled", "cannot enable the managed HTTP service"),
+    ],
+)
+def test_knowledge_provider_and_public_index_bounds_fail_before_service_start(
+    mutation: str,
+    error: str,
+) -> None:
+    profile = (
+        "configs/external-knowledge.example.yaml"
+        if mutation == "external_service_enabled"
+        else "configs/dev.yaml"
+    )
+    payload = _profile_payload(profile)
+    knowledge = payload["knowledge"]
+    if mutation == "retrieval_limit":
+        knowledge["index"]["per_requirement_limit"] = 19
+    elif mutation == "managed_service_disabled":
+        service = knowledge["embedding_service"]
+        service.update(
+            {key: None for key in service if key not in {"enabled", "allow_remote_bind"}}
+        )
+        service.update(enabled=False, allow_remote_bind=False)
+    else:
+        knowledge["embedding_service"] = _profile_payload("configs/dev.yaml")["knowledge"][
+            "embedding_service"
+        ]
+    with pytest.raises(ValueError, match=error):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_disabled_correction_service_rejects_durable_runtime_composition() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["service"]["enabled"] = False
+    with pytest.raises(ValueError, match="configured correction runtime must enable"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    second_route = dict(payload["editor"]["services"]["sdxl"])
+    second_route["base_url"] = "http://127.0.0.1:8101/v1"
+    payload["editor"]["services"]["sdxl-second"] = second_route
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl", "sdxl-second"]
+    payload["correction"]["technical_verification"]["sdxl-second"] = payload["correction"][
+        "technical_verification"
+    ]["sdxl"]
+    with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_gemini_planner_fallback_rejects_implicit_transport_retry() -> None:
+    fallback = _profile_payload("configs/dev.yaml")["requirement_planner"]["gemini_fallback"]
+    fallback["transport_retries"] = 1
+    with pytest.raises(ValueError, match="does not permit automatic retries"):
+        GeminiPlannerFallbackSettings.model_validate(fallback)
+
+
+def test_knowledge_import_rejects_duplicate_media_validators() -> None:
+    limits = _profile_payload("configs/dev.yaml")["knowledge"]["import_limits"]
+    first_media_type = limits["allowed_media_types"][0]
+    limits["allowed_media_types"] = [first_media_type, first_media_type]
+    with pytest.raises(ValueError, match="media types must be unique"):
+        KnowledgeImportSettings.model_validate(limits)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("device", None, "requires an explicit device"),
+        ("base_url", "https://embeddings.example/v1", "cannot claim an external endpoint"),
+    ],
+)
+def test_local_retrieval_rejects_missing_device_or_external_endpoint_claim(
+    field: str,
+    value: object,
+    error: str,
+) -> None:
+    retrieval = _profile_payload("configs/dev.yaml")["retrieval"]
+    retrieval[field] = value
+    with pytest.raises(ValueError, match=error):
+        RetrievalSettings.model_validate(retrieval)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error"),
+    [
+        ("transport_retries", 1, "does not permit automatic retries"),
+        ("max_total_image_bytes", 1, "total image budget cannot be smaller"),
+    ],
+)
+def test_gemini_editor_budget_and_retry_contracts_are_explicit(
+    field: str,
+    value: object,
+    error: str,
+) -> None:
+    editor = _profile_payload("configs/dev.yaml")["editor"]["gemini"]
+    editor[field] = value
+    with pytest.raises(ValueError, match=error):
+        GeminiEditorSettings.model_validate(editor)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "error"),
+    [
+        ({"transport_retries": 1}, "does not permit automatic retries"),
+        ({"provider_id": "bad provider"}, "provider_id is invalid"),
+        ({"fixed_output_width": 1_024}, "must be configured together"),
+        (
+            {"fixed_output_width": 16_385, "fixed_output_height": 1_024},
+            "width is outside its finite supported range",
+        ),
+        (
+            {"fixed_output_width": 1_024, "fixed_output_height": 16_385},
+            "height is outside its finite supported range",
+        ),
+        (
+            {"fixed_output_width": 4_096, "fixed_output_height": 4_097},
+            "geometry exceeds the output pixel budget",
+        ),
+        ({"max_total_input_bytes": 1}, "total input budget cannot be smaller"),
+    ],
+)
+def test_openai_images_editor_rejects_unsafe_external_identity_or_geometry(
+    overrides: dict[str, object],
+    error: str,
+) -> None:
+    editor = _profile_payload("configs/external-openai-images.example.yaml")["editor"][
+        "openai_images"
+    ]
+    editor.update(overrides)
+    with pytest.raises(ValueError, match=error):
+        OpenAIImagesEditorSettings.model_validate(editor)

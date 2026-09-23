@@ -1,4 +1,18 @@
 schema_version: "0.5"
+segmentation:
+  service:
+    service_id: sam3
+    bind_host: 127.0.0.1
+    port: 8090
+    allow_remote_bind: false
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    server_header_enabled: false
+
 profile: external_openai_images_example
 editor:
   gemini: null
@@ -29,3 +43,15 @@ editor:
     backend_extension_policy: forbid
     capability_evidence_path: ./runs/capability-evidence/openai-images.json
     capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  services:
+    external-openai-images:
+      protocol: openai_images_edit
+      backend: external
+      model_id: operator-qualified-image-edit-model
+      base_url: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: remote-openai-images

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
 import os
 import re
 import sqlite3
+import stat
 import threading
+import time
 import uuid
 from collections.abc import Mapping, Set
 from contextlib import suppress
@@ -40,10 +43,16 @@ from image_correction.references import (
 from image_correction.requirement_ledger import LedgerRequirement
 
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
+_SQLITE_PROGRESS_OPCODES = 1_000
+_SNAPSHOT_VERIFY_CHUNK_BYTES = 1_048_576
 
 
 class HybridRetrievalError(RuntimeError):
     """A bounded snapshot creation or query failure."""
+
+
+class HybridRetrievalTimeoutError(HybridRetrievalError):
+    """Retrieval exhausted its configured absolute deadline."""
 
 
 class HybridRetrievalSettings(BaseModel):
@@ -383,28 +392,317 @@ class HybridReferenceRetriever:
             candidates=tuple(retrieved),
         )
 
+    async def retrieve_async(
+        self,
+        requirement: LedgerRequirement,
+        query_vector: tuple[float, ...],
+        *,
+        deadline_monotonic: float,
+    ) -> RequirementRetrievalResult:
+        """Retrieve cooperatively without abandoning SQLite work on cancellation."""
+
+        with self._lock:
+            snapshot = self._snapshot
+        if snapshot is None:
+            raise HybridRetrievalError("no retrieval snapshot is active")
+        if len(requirement.text) > self._settings.max_query_characters:
+            raise HybridRetrievalError("retrieval query exceeds its configured character bound")
+        vector = _validated_query_vector(query_vector, self._settings.dimensions)
+        cancellation = threading.Event()
+        lexical_worker = asyncio.create_task(
+            asyncio.to_thread(
+                self._lexical_scores_cancellable,
+                snapshot,
+                requirement.text,
+                cancellation,
+                deadline_monotonic,
+            )
+        )
+        try:
+            lexical_scores = await asyncio.shield(lexical_worker)
+        except asyncio.CancelledError:
+            cancellation.set()
+            current = asyncio.current_task()
+            while not lexical_worker.done():
+                if current is not None:
+                    current.uncancel()
+                try:
+                    await asyncio.shield(lexical_worker)
+                except asyncio.CancelledError:
+                    cancellation.set()
+                    continue
+                except Exception:
+                    break
+            with suppress(asyncio.CancelledError, Exception):
+                lexical_worker.result()
+            raise
+
+        dense_scores: dict[str, float] = {}
+        for record in snapshot.records:
+            if time.monotonic() >= deadline_monotonic:
+                raise HybridRetrievalTimeoutError("retrieval reached its configured deadline")
+            dense_scores[record.record_id] = _normalized_cosine(vector, record.vector)
+            await asyncio.sleep(0)
+        weights = self._settings.lexical_weight + self._settings.dense_weight
+        record_by_id = {record.record_id: record for record in snapshot.records}
+        ranked = sorted(
+            record_by_id,
+            key=lambda record_id: (
+                -(
+                    self._settings.lexical_weight * lexical_scores.get(record_id, 0.0)
+                    + self._settings.dense_weight * dense_scores[record_id]
+                )
+                / weights,
+                record_id,
+            ),
+        )[: self._settings.candidate_limit]
+
+        retrieved: list[RetrievedReference] = []
+        for record_id in ranked[: self._settings.per_requirement_limit]:
+            if time.monotonic() >= deadline_monotonic:
+                raise HybridRetrievalTimeoutError("retrieval reached its configured deadline")
+            record = record_by_id[record_id]
+            lexical = lexical_scores.get(record_id, 0.0)
+            dense = dense_scores[record_id]
+            fusion = (
+                self._settings.lexical_weight * lexical + self._settings.dense_weight * dense
+            ) / weights
+            if self._candidate_evaluator is None:
+                candidate = _fail_closed_candidate(requirement, record)
+            else:
+                try:
+                    candidate = self._candidate_evaluator(requirement, record)
+                except Exception:
+                    raise HybridRetrievalError(
+                        "requirement-specific candidate evaluation failed"
+                    ) from None
+                _validate_evaluated_candidate(requirement, record, candidate)
+            candidate_payload = candidate.model_dump(mode="python")
+            candidate_payload["retrieval_scores"] = {
+                "lexical": lexical,
+                "dense": dense,
+                "fusion": fusion,
+            }
+            candidate = ReferenceBindingCandidate.model_validate(candidate_payload)
+            binding = evaluate_reference_binding(candidate, record.rights_policy)
+            retrieved.append(
+                RetrievedReference(
+                    record_id=record_id,
+                    candidate=candidate,
+                    rights_policy=record.rights_policy,
+                    binding=binding,
+                    lexical_score=lexical,
+                    dense_score=dense,
+                    fusion_score=fusion,
+                )
+            )
+            await asyncio.sleep(0)
+        return RequirementRetrievalResult(
+            snapshot_id=snapshot.descriptor.snapshot_id,
+            requirement_id=requirement.id,
+            query_text=requirement.text,
+            candidates=tuple(retrieved),
+        )
+
     def _lexical_scores(
         self,
         snapshot: RetrievalSnapshot,
         query_text: str,
     ) -> dict[str, float]:
+        return self._lexical_scores_cancellable(
+            snapshot,
+            query_text,
+            threading.Event(),
+            math.inf,
+        )
+
+    def _lexical_scores_cancellable(
+        self,
+        snapshot: RetrievalSnapshot,
+        query_text: str,
+        cancellation: threading.Event,
+        deadline_monotonic: float,
+    ) -> dict[str, float]:
         tokens = tuple(dict.fromkeys(item.casefold() for item in _TOKEN.findall(query_text)))
         if not tokens:
             return {}
         expression = " OR ".join(f'"{token}"' for token in tokens)
-        connection = sqlite3.connect(":memory:", timeout=self._settings.sqlite_timeout_seconds)
+        database_matches = self._verify_snapshot_file_cancellable(
+            snapshot,
+            cancellation,
+            deadline_monotonic,
+        )
+        temporary_database: Path | None = None
+        database_path = snapshot.descriptor.database_path
+        if not database_matches:
+            temporary_database = self._materialize_snapshot_database_cancellable(
+                snapshot,
+                cancellation,
+                deadline_monotonic,
+            )
+            database_path = temporary_database
+        database_uri = database_path.resolve().as_uri()
+        connection: sqlite3.Connection | None = None
         try:
-            connection.deserialize(snapshot.database_bytes)
+            connection = sqlite3.connect(
+                f"{database_uri}?mode=ro&immutable=1",
+                uri=True,
+                timeout=self._settings.sqlite_timeout_seconds,
+            )
+            connection.set_progress_handler(
+                lambda: int(cancellation.is_set() or time.monotonic() >= deadline_monotonic),
+                _SQLITE_PROGRESS_OPCODES,
+            )
+            actual_records = tuple(
+                (str(row[0]), str(row[1]))
+                for row in connection.execute(
+                    "SELECT record_id, searchable_text FROM search_index ORDER BY record_id"
+                ).fetchall()
+            )
+            expected_records = tuple(
+                sorted((record.record_id, record.searchable_text) for record in snapshot.records)
+            )
+            if actual_records != expected_records:
+                raise HybridRetrievalError("lexical snapshot records are inconsistent")
             rows = connection.execute(
                 "SELECT record_id FROM search_index WHERE search_index MATCH ? "
                 "ORDER BY bm25(search_index), record_id LIMIT ?",
                 (expression, self._settings.candidate_limit),
             ).fetchall()
         except sqlite3.Error:
+            if cancellation.is_set():
+                raise HybridRetrievalError("retrieval was cancelled") from None
+            if time.monotonic() >= deadline_monotonic:
+                raise HybridRetrievalTimeoutError(
+                    "retrieval reached its configured deadline"
+                ) from None
             raise HybridRetrievalError("lexical snapshot query failed") from None
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()
+            if temporary_database is not None:
+                with suppress(FileNotFoundError):
+                    temporary_database.unlink()
         return {str(row[0]): 1.0 / rank for rank, row in enumerate(rows, start=1)}
+
+    def _verify_snapshot_file_cancellable(
+        self,
+        snapshot: RetrievalSnapshot,
+        cancellation: threading.Event,
+        deadline_monotonic: float,
+    ) -> bool:
+        expected_size = len(snapshot.database_bytes)
+        digest = hashlib.sha256()
+        read_size = 0
+        descriptor = -1
+        try:
+            path = self._validated_snapshot_path(snapshot.descriptor.database_path)
+            flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            descriptor = os.open(path, flags)
+            opened = os.fstat(descriptor)
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, path.lstat()):
+                raise HybridRetrievalError("lexical snapshot path changed during open")
+            while True:
+                if cancellation.is_set():
+                    raise HybridRetrievalError("retrieval was cancelled")
+                if time.monotonic() >= deadline_monotonic:
+                    raise HybridRetrievalTimeoutError("retrieval reached its configured deadline")
+                chunk = os.read(
+                    descriptor,
+                    min(_SNAPSHOT_VERIFY_CHUNK_BYTES, expected_size - read_size + 1),
+                )
+                if not chunk:
+                    break
+                read_size += len(chunk)
+                if read_size > expected_size:
+                    return False
+                digest.update(chunk)
+        except OSError:
+            raise HybridRetrievalError("lexical snapshot could not be verified") from None
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+        return (
+            read_size == expected_size and digest.hexdigest() == snapshot.descriptor.database_sha256
+        )
+
+    def _materialize_snapshot_database_cancellable(
+        self,
+        snapshot: RetrievalSnapshot,
+        cancellation: threading.Event,
+        deadline_monotonic: float,
+    ) -> Path:
+        parent = self._validated_snapshot_path(
+            snapshot.descriptor.database_path.parent,
+            require_file=False,
+        )
+        temporary = parent / f".{snapshot.descriptor.database_path.name}.{uuid.uuid4().hex}.query"
+        flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        descriptor = os.open(temporary, flags, 0o600)
+        try:
+            view = memoryview(snapshot.database_bytes)
+            offset = 0
+            while offset < len(view):
+                if cancellation.is_set():
+                    raise HybridRetrievalError("retrieval was cancelled")
+                if time.monotonic() >= deadline_monotonic:
+                    raise HybridRetrievalTimeoutError("retrieval reached its configured deadline")
+                written = os.write(
+                    descriptor,
+                    view[offset : offset + _SNAPSHOT_VERIFY_CHUNK_BYTES],
+                )
+                if written <= 0:
+                    raise HybridRetrievalError("lexical snapshot copy could not be written")
+                offset += written
+            os.fsync(descriptor)
+        except BaseException:
+            os.close(descriptor)
+            with suppress(FileNotFoundError):
+                temporary.unlink()
+            raise
+        os.close(descriptor)
+        try:
+            return self._validated_snapshot_path(temporary)
+        except BaseException:
+            with suppress(FileNotFoundError):
+                temporary.unlink()
+            raise
+
+    def _validated_snapshot_path(
+        self,
+        path: Path,
+        *,
+        require_file: bool = True,
+    ) -> Path:
+        root = self._settings.project_root.resolve(strict=True)
+        candidate = Path(os.path.abspath(path))
+        try:
+            relative = candidate.relative_to(root)
+        except ValueError as error:
+            raise HybridRetrievalError("lexical snapshot escaped the project root") from error
+        current = root
+        for part in relative.parts:
+            current /= part
+            try:
+                current.lstat()
+            except OSError as error:
+                raise HybridRetrievalError("lexical snapshot path is unavailable") from error
+            is_junction = getattr(current, "is_junction", lambda: False)
+            if current.is_symlink() or is_junction():
+                raise HybridRetrievalError("lexical snapshot path contains a link or junction")
+        if not candidate.resolve(strict=True).is_relative_to(root):
+            raise HybridRetrievalError("lexical snapshot escaped the project root")
+        if require_file and not candidate.is_file():
+            raise HybridRetrievalError("lexical snapshot is not a regular file")
+        if not require_file and not candidate.is_dir():
+            raise HybridRetrievalError("lexical snapshot parent is not a directory")
+        return candidate
 
 
 def _validated_query_vector(vector: tuple[float, ...], dimensions: int) -> tuple[float, ...]:

@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
+import os
 import sqlite3
+import stat
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from uuid import uuid4
 
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.resources import run_non_abandonable_thread
 
 GEMINI_IMAGE_EDIT_CALL_LIMIT = 5
 GEMINI_PLANNER_CALL_LIMIT = 3
@@ -50,8 +56,9 @@ class GeminiCallLedger:
     credentials, or exception text.
     """
 
-    _SCHEMA_VERSION = 1
+    _SCHEMA_VERSION = 3
     _TERMINAL_STATES = frozenset({"completed", "failed", "timed_out", "cancelled"})
+    _RETRYABLE_OUTCOMES = frozenset({"rate_limited"})
 
     def __init__(
         self,
@@ -60,6 +67,7 @@ class GeminiCallLedger:
         *,
         image_edit_limit: int = GEMINI_IMAGE_EDIT_CALL_LIMIT,
         planner_limit: int = GEMINI_PLANNER_CALL_LIMIT,
+        busy_timeout_ms: int = 5_000,
     ) -> None:
         self._project_root = resolve_project_root(project_root)
         try:
@@ -84,6 +92,9 @@ class GeminiCallLedger:
                 "planner",
             ),
         }
+        if type(busy_timeout_ms) is not int or not 1 <= busy_timeout_ms <= 60_000:
+            raise ValueError("Gemini ledger busy timeout must be between 1 and 60000 ms")
+        self._busy_timeout_ms = busy_timeout_ms
         self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self._path = resolve_project_path(
@@ -95,7 +106,17 @@ class GeminiCallLedger:
             raise GeminiCallLedgerError(
                 "Gemini call ledger path changed outside project storage"
             ) from error
-        self._initialize()
+        parent_stat = self._path.parent.stat()
+        self._parent_identity = (parent_stat.st_dev, parent_stat.st_ino)
+        self._database_identity: tuple[int, int] | None = None
+        self._store_instance_id: str | None = None
+        self._generation_lock = threading.Lock()
+        self._max_seen_generation = 0
+        self._store_instance_id = self._initialize()
+        database_stat = self._path.lstat()
+        if not stat.S_ISREG(database_stat.st_mode):
+            raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
+        self._database_identity = (database_stat.st_dev, database_stat.st_ino)
 
     @property
     def path(self) -> Path:
@@ -111,7 +132,10 @@ class GeminiCallLedger:
     async def used(self, role: GeminiCallRole) -> int:
         """Return durable reservations, including ambiguous dispatches."""
 
-        return await asyncio.to_thread(self._used_sync, self._validate_role(role))
+        return await run_non_abandonable_thread(
+            self._used_sync,
+            self._validate_role(role),
+        )
 
     async def reserve(
         self,
@@ -122,23 +146,59 @@ class GeminiCallLedger:
 
         validated_role = self._validate_role(role)
         logical_call_sha256 = _logical_call_sha256(logical_call_id)
-        return await asyncio.to_thread(
+        return await run_non_abandonable_thread(
             self._reserve_sync,
             validated_role,
             logical_call_sha256,
         )
 
-    async def claim_transport_attempt(self, reservation: GeminiCallReservation) -> bool:
-        """Atomically claim the only allowed transport attempt for a reservation.
+    async def claim_transport_attempt(
+        self,
+        reservation: GeminiCallReservation,
+        *,
+        max_attempts: int = 1,
+    ) -> bool:
+        """Atomically claim one configured transport attempt for a reservation.
 
-        A crash after this transition is deliberately fail-closed: a later
-        process cannot know whether the provider received the request, so it
-        must not submit another billable transport attempt.
+        Only a durably recorded explicit retry-safe provider response can make
+        another attempt claimable. A crash, timeout or disconnect after this
+        transition remains ``dispatch_started`` and is deliberately not
+        retryable because provider receipt is ambiguous.
         """
 
         if not isinstance(reservation, GeminiCallReservation):
             raise TypeError("reservation must be a GeminiCallReservation")
-        return await asyncio.to_thread(self._claim_transport_attempt_sync, reservation)
+        if type(max_attempts) is not int or not 1 <= max_attempts <= 3:
+            raise ValueError("Gemini transport attempt limit must be between one and three")
+        return await run_non_abandonable_thread(
+            self._claim_transport_attempt_sync,
+            reservation,
+            max_attempts,
+        )
+
+    async def mark_retryable_failure(
+        self,
+        reservation: GeminiCallReservation,
+        outcome: str,
+    ) -> bool:
+        """Record an explicit provider response that is safe to retry."""
+
+        if not isinstance(reservation, GeminiCallReservation):
+            raise TypeError("reservation must be a GeminiCallReservation")
+        if outcome not in self._RETRYABLE_OUTCOMES:
+            raise ValueError("Gemini retryable outcome is invalid")
+        return await run_non_abandonable_thread(
+            self._mark_retryable_failure_sync,
+            reservation,
+            outcome,
+        )
+
+    async def attempts_used(self, reservation: GeminiCallReservation) -> int:
+        """Return the durable number of outbound attempts for one logical call."""
+
+        if not isinstance(reservation, GeminiCallReservation):
+            raise TypeError("reservation must be a GeminiCallReservation")
+        return await run_non_abandonable_thread(self._attempts_used_sync, reservation)
 
     async def settle(
         self,
@@ -151,7 +211,7 @@ class GeminiCallLedger:
             raise TypeError("reservation must be a GeminiCallReservation")
         if outcome not in self._TERMINAL_STATES:
             raise ValueError("Gemini ledger outcome is invalid")
-        await asyncio.to_thread(self._settle_sync, reservation, outcome)
+        await run_non_abandonable_thread(self._settle_sync, reservation, outcome)
 
     @staticmethod
     def _validate_limit(value: int, maximum: int, label: str) -> int:
@@ -166,12 +226,119 @@ class GeminiCallLedger:
         return role
 
     def _connect(self) -> sqlite3.Connection:
-        connection = sqlite3.connect(self._path, timeout=5.0, isolation_level=None)
-        connection.execute("PRAGMA busy_timeout = 5000")
-        return connection
+        try:
+            current = resolve_project_path(
+                self._project_root,
+                self._path,
+                approved_directories={".tmp", "runs"},
+            )
+            parent_stat = current.parent.stat()
+        except (OSError, ProjectPathError) as error:
+            raise GeminiCallLedgerError(
+                "Gemini call ledger path changed outside project storage"
+            ) from error
+        if current != self._path or (parent_stat.st_dev, parent_stat.st_ino) != (
+            self._parent_identity
+        ):
+            raise GeminiCallLedgerError("Gemini call ledger parent changed after startup")
+        is_junction = getattr(current, "is_junction", lambda: False)
+        if current.is_symlink() or is_junction():
+            raise GeminiCallLedgerError("Gemini call ledger path cannot be a link")
+        try:
+            pre_connect = current.lstat()
+        except FileNotFoundError as error:
+            if self._database_identity is not None:
+                raise GeminiCallLedgerError("Gemini call ledger changed after startup") from error
+            pre_connect = None
+        except OSError as error:
+            raise GeminiCallLedgerError("Gemini call ledger identity is unavailable") from error
+        else:
+            assert pre_connect is not None
+            if not stat.S_ISREG(pre_connect.st_mode):
+                raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
+        try:
+            connection = sqlite3.connect(
+                current,
+                timeout=self._busy_timeout_ms / 1_000,
+                isolation_level=None,
+            )
+        except (OSError, sqlite3.Error) as error:
+            raise GeminiCallLedgerError("Gemini call ledger could not be opened safely") from error
+        try:
+            self._validate_open_database(connection, pre_connect=pre_connect)
+            connection.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
+            return connection
+        except BaseException:
+            connection.close()
+            raise
 
-    def _initialize(self) -> None:
-        with self._connect() as connection:
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            yield connection
+            self._validate_open_database(connection, pre_connect=None)
+        finally:
+            connection.close()
+
+    def _validate_open_database(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        pre_connect: os.stat_result | None,
+    ) -> None:
+        try:
+            current = self._path.lstat()
+        except OSError as error:
+            raise GeminiCallLedgerError("Gemini call ledger identity is unavailable") from error
+        if not stat.S_ISREG(current.st_mode):
+            raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
+        if pre_connect is not None and not os.path.samestat(pre_connect, current):
+            raise GeminiCallLedgerError("Gemini call ledger changed while opening")
+        if self._database_identity is None or self._store_instance_id is None:
+            return
+        if (current.st_dev, current.st_ino) != self._database_identity:
+            raise GeminiCallLedgerError("Gemini call ledger changed after startup")
+        try:
+            row = connection.execute(
+                "SELECT schema_version, store_instance_id, commit_generation "
+                "FROM gemini_call_ledger_meta"
+            ).fetchone()
+        except sqlite3.Error as error:
+            raise GeminiCallLedgerError("Gemini call ledger identity is invalid") from error
+        if (
+            row is None
+            or row[0] != self._SCHEMA_VERSION
+            or row[1] != self._store_instance_id
+            or type(row[2]) is not int
+            or row[2] < 0
+        ):
+            raise GeminiCallLedgerError("Gemini call ledger instance changed after startup")
+        self._observe_generation(int(row[2]))
+
+    def _observe_generation(self, generation: int) -> None:
+        with self._generation_lock:
+            if generation < self._max_seen_generation:
+                raise GeminiCallLedgerError("Gemini call ledger generation moved backwards")
+            self._max_seen_generation = generation
+
+    def _record_committed_generation(self, generation: int) -> None:
+        with self._generation_lock:
+            self._max_seen_generation = max(self._max_seen_generation, generation)
+
+    def _commit_write(self, connection: sqlite3.Connection) -> None:
+        generation_row = connection.execute(
+            "UPDATE gemini_call_ledger_meta "
+            "SET commit_generation = commit_generation + 1 "
+            "RETURNING commit_generation"
+        ).fetchone()
+        if generation_row is None or type(generation_row[0]) is not int:
+            raise GeminiCallLedgerError("Gemini call ledger generation is unavailable")
+        connection.execute("COMMIT")
+        self._record_committed_generation(int(generation_row[0]))
+
+    def _initialize(self) -> str:
+        with self._connection() as connection:
             connection.execute("PRAGMA journal_mode = WAL")
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -182,6 +349,7 @@ class GeminiCallLedger:
                         logical_call_sha256 TEXT NOT NULL,
                         sequence_number INTEGER NOT NULL,
                         state TEXT NOT NULL,
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
                         PRIMARY KEY (role, logical_call_sha256),
                         UNIQUE (role, sequence_number)
                     )
@@ -190,27 +358,105 @@ class GeminiCallLedger:
                 connection.execute(
                     """
                     CREATE TABLE IF NOT EXISTS gemini_call_ledger_meta (
-                        schema_version INTEGER PRIMARY KEY
+                        schema_version INTEGER PRIMARY KEY,
+                        store_instance_id TEXT,
+                        commit_generation INTEGER
                     )
                     """
                 )
+                meta_columns = {
+                    str(row[1])
+                    for row in connection.execute(
+                        "PRAGMA table_info(gemini_call_ledger_meta)"
+                    ).fetchall()
+                }
+                if "store_instance_id" not in meta_columns:
+                    connection.execute(
+                        "ALTER TABLE gemini_call_ledger_meta ADD COLUMN store_instance_id TEXT"
+                    )
+                if "commit_generation" not in meta_columns:
+                    connection.execute(
+                        "ALTER TABLE gemini_call_ledger_meta ADD COLUMN commit_generation INTEGER"
+                    )
                 rows = connection.execute(
-                    "SELECT schema_version FROM gemini_call_ledger_meta"
+                    "SELECT schema_version, store_instance_id, commit_generation "
+                    "FROM gemini_call_ledger_meta"
                 ).fetchall()
                 if not rows:
+                    instance_id = uuid4().hex
                     connection.execute(
-                        "INSERT INTO gemini_call_ledger_meta (schema_version) VALUES (?)",
-                        (self._SCHEMA_VERSION,),
+                        "INSERT INTO gemini_call_ledger_meta "
+                        "(schema_version, store_instance_id, commit_generation) "
+                        "VALUES (?, ?, 0)",
+                        (self._SCHEMA_VERSION, instance_id),
                     )
-                elif rows != [(self._SCHEMA_VERSION,)]:
+                elif (
+                    len(rows) == 1 and rows[0][0] == 1 and rows[0][1] is None and rows[0][2] is None
+                ):
+                    instance_id = uuid4().hex
+                    columns = {
+                        str(row[1])
+                        for row in connection.execute(
+                            "PRAGMA table_info(gemini_call_reservations)"
+                        ).fetchall()
+                    }
+                    if "attempt_count" not in columns:
+                        connection.execute(
+                            "ALTER TABLE gemini_call_reservations "
+                            "ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0"
+                        )
+                    connection.execute(
+                        """
+                        UPDATE gemini_call_reservations
+                        SET attempt_count = CASE WHEN state = 'reserved' THEN 0 ELSE 1 END
+                        """
+                    )
+                    connection.execute(
+                        "UPDATE gemini_call_ledger_meta "
+                        "SET schema_version = ?, store_instance_id = ?, "
+                        "commit_generation = 0",
+                        (self._SCHEMA_VERSION, instance_id),
+                    )
+                elif (
+                    len(rows) == 1 and rows[0][0] == 2 and rows[0][1] is None and rows[0][2] is None
+                ):
+                    instance_id = uuid4().hex
+                    connection.execute(
+                        "UPDATE gemini_call_ledger_meta "
+                        "SET schema_version = ?, store_instance_id = ?, "
+                        "commit_generation = 0",
+                        (self._SCHEMA_VERSION, instance_id),
+                    )
+                elif (
+                    len(rows) == 1
+                    and rows[0][0] == self._SCHEMA_VERSION
+                    and isinstance(rows[0][1], str)
+                    and len(rows[0][1]) == 32
+                    and all(character in "0123456789abcdef" for character in rows[0][1])
+                    and rows[0][2] is None
+                ):
+                    instance_id = str(rows[0][1])
+                    connection.execute("UPDATE gemini_call_ledger_meta SET commit_generation = 0")
+                elif (
+                    len(rows) == 1
+                    and rows[0][0] == self._SCHEMA_VERSION
+                    and isinstance(rows[0][1], str)
+                    and len(rows[0][1]) == 32
+                    and all(character in "0123456789abcdef" for character in rows[0][1])
+                    and type(rows[0][2]) is int
+                    and rows[0][2] >= 0
+                ):
+                    instance_id = str(rows[0][1])
+                else:
                     raise GeminiCallLedgerError("Gemini call ledger schema is incompatible")
-                connection.execute("COMMIT")
+                self._commit_write(connection)
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise
+        return instance_id
 
     def _used_sync(self, role: GeminiCallRole) -> int:
-        with self._connect() as connection:
+        with self._connection() as connection:
             row = connection.execute(
                 "SELECT COUNT(*) FROM gemini_call_reservations WHERE role = ?",
                 (role.value,),
@@ -224,7 +470,7 @@ class GeminiCallLedger:
         role: GeminiCallRole,
         logical_call_sha256: str,
     ) -> GeminiCallReservation:
-        with self._connect() as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 existing = connection.execute(
@@ -236,7 +482,7 @@ class GeminiCallLedger:
                     (role.value, logical_call_sha256),
                 ).fetchone()
                 if existing is not None:
-                    connection.execute("COMMIT")
+                    self._commit_write(connection)
                     return GeminiCallReservation(
                         role=role,
                         logical_call_sha256=logical_call_sha256,
@@ -263,7 +509,7 @@ class GeminiCallLedger:
                     """,
                     (role.value, logical_call_sha256, sequence_number),
                 )
-                connection.execute("COMMIT")
+                self._commit_write(connection)
                 return GeminiCallReservation(
                     role=role,
                     logical_call_sha256=logical_call_sha256,
@@ -275,37 +521,84 @@ class GeminiCallLedger:
                 connection.execute("ROLLBACK")
                 raise
 
-    def _claim_transport_attempt_sync(self, reservation: GeminiCallReservation) -> bool:
-        with self._connect() as connection:
+    def _claim_transport_attempt_sync(
+        self,
+        reservation: GeminiCallReservation,
+        max_attempts: int,
+    ) -> bool:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 changed = connection.execute(
                     """
                     UPDATE gemini_call_reservations
-                    SET state = 'dispatch_started'
-                    WHERE role = ? AND logical_call_sha256 = ? AND state = 'reserved'
+                    SET state = 'dispatch_started', attempt_count = attempt_count + 1
+                    WHERE role = ? AND logical_call_sha256 = ?
+                      AND state IN ('reserved', 'retryable')
+                      AND attempt_count < ?
                     """,
-                    (reservation.role.value, reservation.logical_call_sha256),
+                    (
+                        reservation.role.value,
+                        reservation.logical_call_sha256,
+                        max_attempts,
+                    ),
                 ).rowcount
-                connection.execute("COMMIT")
+                self._commit_write(connection)
                 return changed == 1
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise
 
+    def _mark_retryable_failure_sync(
+        self,
+        reservation: GeminiCallReservation,
+        outcome: str,
+    ) -> bool:
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                changed = connection.execute(
+                    """
+                    UPDATE gemini_call_reservations
+                    SET state = 'retryable'
+                    WHERE role = ? AND logical_call_sha256 = ? AND state = 'dispatch_started'
+                    """,
+                    (reservation.role.value, reservation.logical_call_sha256),
+                ).rowcount
+                self._commit_write(connection)
+                return changed == 1
+            except BaseException:
+                connection.execute("ROLLBACK")
+                raise
+
+    def _attempts_used_sync(self, reservation: GeminiCallReservation) -> int:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT attempt_count
+                FROM gemini_call_reservations
+                WHERE role = ? AND logical_call_sha256 = ?
+                """,
+                (reservation.role.value, reservation.logical_call_sha256),
+            ).fetchone()
+        if row is None:
+            raise GeminiCallLedgerError("Gemini call reservation is unavailable")
+        return int(row[0])
+
     def _settle_sync(self, reservation: GeminiCallReservation, outcome: str) -> None:
-        with self._connect() as connection:
+        with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             try:
                 connection.execute(
                     """
                     UPDATE gemini_call_reservations
                     SET state = ?
-                    WHERE role = ? AND logical_call_sha256 = ? AND state = 'dispatch_started'
+                    WHERE role = ? AND logical_call_sha256 = ?
+                      AND state IN ('dispatch_started', 'retryable')
                     """,
                     (outcome, reservation.role.value, reservation.logical_call_sha256),
                 )
-                connection.execute("COMMIT")
+                self._commit_write(connection)
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise

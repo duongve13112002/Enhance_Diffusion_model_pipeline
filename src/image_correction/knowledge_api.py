@@ -6,7 +6,8 @@ import asyncio
 import hashlib
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import MappingProxyType
@@ -49,6 +50,7 @@ from image_correction.knowledge_import import (
     KnowledgeImportLimits,
     ValidatedKnowledgeImport,
 )
+from image_correction.knowledge_index import RequirementApplicabilityContext
 from image_correction.knowledge_store import (
     KnowledgeConflictError,
     KnowledgeStore,
@@ -58,6 +60,7 @@ from image_correction.knowledge_store import (
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_retrieval import RequirementRetrievalResult
 from image_correction.references import RightsPolicy
+from image_correction.requirement_ledger import RequirementLedger
 
 _API_PREFIX = "/knowledge-v1"
 _CURATOR_MAPPING_VERSION = "curator-mapping-v1"
@@ -84,6 +87,40 @@ class _RequestTooLargeError(RuntimeError):
 
 class _ResponseTooLargeError(RuntimeError):
     pass
+
+
+async def _drain_task_nonabandoning[T](task: asyncio.Task[T]) -> bool:
+    """Wait for owned work to finish despite repeated caller cancellation."""
+
+    caller_cancelled = False
+    current = asyncio.current_task()
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            caller_cancelled = True
+            if current is not None and current.cancelling():
+                current.uncancel()
+        except Exception:
+            break
+    with suppress(asyncio.CancelledError, Exception):
+        task.result()
+    return caller_cancelled
+
+
+async def _run_owned_thread[**P, R](
+    function: Callable[P, R],
+    *args: P.args,
+    **kwargs: P.kwargs,
+) -> R:
+    """Run bounded thread work without detaching it when its request is cancelled."""
+
+    worker = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await _drain_task_nonabandoning(worker)
+        raise
 
 
 class StrictApiModel(BaseModel):
@@ -175,6 +212,10 @@ class RetrievalRequest(StrictApiModel):
     language: str = Field(min_length=1, max_length=64)
     domain: Literal["vietnamese_uniform", "hanoi_landmark", "other"]
     limit: StrictInt = Field(ge=1, le=_MAX_PAGE_SIZE)
+    ledger: RequirementLedger | None = None
+    applicability_context: RequirementApplicabilityContext | None = Field(
+        default=None, alias="applicabilityContext"
+    )
 
     model_config = ConfigDict(
         extra="forbid",
@@ -187,6 +228,8 @@ class BundleFreezeRequest(StrictApiModel):
     mapping_version: Literal["curator-mapping-v1"]
     retrieval_result: RequirementRetrievalResult
     selected_record_ids: tuple[str, ...] = Field(min_length=1, max_length=10_000)
+    retrieval_request: RetrievalRequest | None = None
+    ledger: RequirementLedger | None = None
 
 
 class KnowledgeProductionService(Protocol):
@@ -217,6 +260,9 @@ class KnowledgeProductionService(Protocol):
 
     async def get_bundle(self, bundle_id: str) -> FrozenReferenceBundle | None:
         """Load and integrity-check a durable frozen bundle."""
+
+    async def close(self) -> None:
+        """Drain owned embedding/build work and release provider resources."""
 
 
 class RecordUpdateBody(StrictApiModel):
@@ -326,8 +372,13 @@ class _KnowledgeBoundaryMiddleware:
         self._active = 0
         self._active_lock = asyncio.Lock()
         self._draining: set[asyncio.Task[None]] = set()
+        self._requests: set[asyncio.Task[None]] = set()
+        self._shutting_down = False
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "lifespan":
+            await self._run_lifespan(scope, receive, send)
+            return
         if scope["type"] != "http":
             await self._app(scope, receive, send)
             return
@@ -338,6 +389,15 @@ class _KnowledgeBoundaryMiddleware:
             )
             return
         async with self._active_lock:
+            if self._shutting_down:
+                await _send_error(
+                    send,
+                    503,
+                    "service_shutting_down",
+                    "Knowledge service is shutting down.",
+                    request_id,
+                )
+                return
             if self._active >= self._settings.max_concurrent_requests:
                 await _send_error(
                     send,
@@ -350,6 +410,8 @@ class _KnowledgeBoundaryMiddleware:
             self._active += 1
         discard_response = asyncio.Event()
         task = asyncio.create_task(self._serve(scope, receive, send, request_id, discard_response))
+        self._requests.add(task)
+        task.add_done_callback(self._requests.discard)
         release_capacity = True
         try:
             await asyncio.wait_for(
@@ -386,6 +448,7 @@ class _KnowledgeBoundaryMiddleware:
                 await self._release_capacity()
 
     async def _drain_timed_out_request(self, task: asyncio.Task[None]) -> None:
+        caller_cancelled = False
         try:
             try:
                 await asyncio.wait_for(
@@ -393,13 +456,49 @@ class _KnowledgeBoundaryMiddleware:
                     timeout=self._settings.cleanup_timeout_seconds,
                 )
             except TimeoutError:
-                await task
-        except asyncio.CancelledError:
-            pass
+                task.cancel()
+                caller_cancelled = await _drain_task_nonabandoning(task)
+            except asyncio.CancelledError:
+                if not task.done():
+                    task.cancel()
+                    caller_cancelled = True
+                    current = asyncio.current_task()
+                    if current is not None and current.cancelling():
+                        current.uncancel()
+                    caller_cancelled = await _drain_task_nonabandoning(task) or caller_cancelled
         except Exception:
             pass
         finally:
             await self._release_capacity()
+        if caller_cancelled:
+            raise asyncio.CancelledError
+
+    async def _run_lifespan(self, scope: Scope, receive: Receive, send: Send) -> None:
+        async def drain_before_shutdown(message: Message) -> None:
+            if message["type"] in {
+                "lifespan.shutdown.complete",
+                "lifespan.shutdown.failed",
+            }:
+                caller_cancelled = await self._shutdown_owned_requests()
+                if caller_cancelled:
+                    raise asyncio.CancelledError
+            await send(message)
+
+        await self._app(scope, receive, drain_before_shutdown)
+
+    async def _shutdown_owned_requests(self) -> bool:
+        async with self._active_lock:
+            self._shutting_down = True
+        requests = tuple(self._requests)
+        for task in requests:
+            task.cancel()
+        caller_cancelled = False
+        for task in requests:
+            caller_cancelled = await _drain_task_nonabandoning(task) or caller_cancelled
+        drains = tuple(self._draining)
+        for task in drains:
+            caller_cancelled = await _drain_task_nonabandoning(task) or caller_cancelled
+        return caller_cancelled
 
     async def _release_capacity(self) -> None:
         async with self._active_lock:
@@ -488,7 +587,18 @@ def create_knowledge_app(
         raise ValueError("public audit feature must match API capability configuration")
 
     content_validator = JsonlContentValidator(import_limits)
-    app = FastAPI(title="Knowledge Curator API", version="knowledge-v1")
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            if production_service is not None:
+                close = getattr(production_service, "close", None)
+                if close is not None:
+                    await close()
+
+    app = FastAPI(title="Knowledge Curator API", version="knowledge-v1", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(api_settings.allowed_origins),
@@ -551,8 +661,8 @@ def create_knowledge_app(
 
     @router.get("/dashboard")
     async def dashboard() -> dict[str, object]:
-        records = await asyncio.to_thread(store.list_current, record_scan_limit)
-        events = await asyncio.to_thread(store.list_audit_events, record_scan_limit)
+        records = await _run_owned_thread(store.list_current, record_scan_limit)
+        events = await _run_owned_thread(store.list_audit_events, record_scan_limit)
         counts = {state.value: 0 for state in KnowledgeLifecycleState}
         for record in records:
             counts[record.lifecycle_state.value] += 1
@@ -580,7 +690,7 @@ def create_knowledge_app(
         cursor: Annotated[str | None, Query(max_length=32)] = None,
         limit: Annotated[int, Query(ge=_MIN_PAGE_SIZE, le=_MAX_PAGE_SIZE)] = 25,
     ) -> dict[str, object]:
-        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(store.list_current, record_scan_limit)
         lowered = search.casefold().strip()
         filtered = tuple(
             record
@@ -592,7 +702,7 @@ def create_knowledge_app(
 
     @router.get("/records/{record_id}")
     async def get_record(record_id: str, response: Response) -> dict[str, object]:
-        record = await asyncio.to_thread(store.get_current, record_id)
+        record = await _run_owned_thread(store.get_current, record_id)
         if record is None:
             raise KnowledgeApiError(404, "record_not_found", "Knowledge record was not found.")
         response.headers["ETag"] = _opaque_etag(record)
@@ -602,7 +712,7 @@ def create_knowledge_app(
     async def get_record_version(
         record_id: str, version_id: str, response: Response
     ) -> dict[str, object]:
-        record = await asyncio.to_thread(store.get_version, version_id)
+        record = await _run_owned_thread(store.get_version, version_id)
         if record is None or record.record_id != record_id:
             raise KnowledgeApiError(
                 404, "record_version_not_found", "Knowledge version was not found."
@@ -634,7 +744,7 @@ def create_knowledge_app(
         revised = _revised_record(
             current, body.payload, actor_id, ReviewDecision(state=ReviewState.DRAFT)
         )
-        result = await asyncio.to_thread(
+        result = await _run_owned_thread(
             store.create_version,
             revised,
             actor_id=actor_id,
@@ -650,7 +760,7 @@ def create_knowledge_app(
     @router.post("/imports/validate")
     async def validate_import(body: ImportBody) -> dict[str, object]:
         try:
-            batch = await asyncio.to_thread(content_validator.validate, body.content)
+            batch = await _run_owned_thread(content_validator.validate, body.content)
         except KnowledgeImportError as error:
             return {
                 "valid": False,
@@ -681,13 +791,13 @@ def create_knowledge_app(
     ) -> dict[str, object]:
         actor_id = _require_actor(principal)
         try:
-            batch = await asyncio.to_thread(content_validator.validate, body.content)
+            batch = await _run_owned_thread(content_validator.validate, body.content)
         except KnowledgeImportError as error:
             raise KnowledgeApiError(422, "invalid_import", str(error)) from error
         expected_heads: dict[str, str | None] = {}
         for record in batch.records:
             expected_heads.setdefault(record.record_id, None)
-        result = await asyncio.to_thread(
+        result = await _run_owned_thread(
             store.import_validated,
             batch,
             actor_id=actor_id,
@@ -704,7 +814,7 @@ def create_knowledge_app(
 
     @router.get("/graph")
     async def graph() -> dict[str, object]:
-        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(store.list_current, record_scan_limit)
         return {
             "nodes": [
                 {
@@ -728,7 +838,7 @@ def create_knowledge_app(
 
     @router.get("/assets")
     async def list_assets() -> dict[str, object]:
-        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(store.list_current, record_scan_limit)
         assets = (
             _resource(record) for record in records if isinstance(record.payload, AssetPayload)
         )
@@ -751,7 +861,7 @@ def create_knowledge_app(
 
     @router.get("/rights")
     async def list_rights() -> dict[str, object]:
-        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(store.list_current, record_scan_limit)
         rights = (
             _resource(record)
             for record in records
@@ -789,7 +899,7 @@ def create_knowledge_app(
         revised = _revised_record(
             current, payload, actor_id, ReviewDecision(state=ReviewState.DRAFT)
         )
-        result = await asyncio.to_thread(
+        result = await _run_owned_thread(
             store.create_version,
             revised,
             actor_id=actor_id,
@@ -804,7 +914,7 @@ def create_knowledge_app(
 
     @router.get("/reviews")
     async def list_reviews() -> dict[str, object]:
-        records = await asyncio.to_thread(store.list_current, record_scan_limit)
+        records = await _run_owned_thread(store.list_current, record_scan_limit)
         reviews = (
             _resource(record)
             for record in records
@@ -845,7 +955,7 @@ def create_knowledge_app(
             actor_id,
             ReviewDecision(state=ReviewState.PENDING_REVIEW),
         )
-        result = await asyncio.to_thread(
+        result = await _run_owned_thread(
             store.create_version,
             revised,
             actor_id=actor_id,
@@ -865,7 +975,7 @@ def create_knowledge_app(
         principal: GatewayPrincipal | None = Depends(authenticate),  # noqa: B008
     ) -> dict[str, object]:
         actor_id = _require_actor(principal)
-        reviewed = await asyncio.to_thread(store.get_version, review_id)
+        reviewed = await _run_owned_thread(store.get_version, review_id)
         if reviewed is None:
             raise KnowledgeApiError(404, "review_not_found", "Review item was not found.")
         current = await _current_for_write(store, reviewed.record_id, if_match)
@@ -887,7 +997,7 @@ def create_knowledge_app(
             else KnowledgeLifecycleState.REJECTED
         )
         revised = _revised_record(current, current.payload, actor_id, review, lifecycle=lifecycle)
-        result = await asyncio.to_thread(
+        result = await _run_owned_thread(
             store.create_version,
             revised,
             actor_id=actor_id,
@@ -1002,7 +1112,7 @@ def create_knowledge_app(
     ) -> dict[str, object]:
         if not api_settings.enable_audit_history:
             raise KnowledgeApiError(404, "not_found", "Requested resource was not found.")
-        events = await asyncio.to_thread(store.list_audit_events, record_scan_limit)
+        events = await _run_owned_thread(store.list_audit_events, record_scan_limit)
         return _page(
             (event.model_dump(mode="json") for event in events),
             cursor,
@@ -1016,7 +1126,7 @@ def create_knowledge_app(
 async def _current_for_write(
     store: KnowledgeStore, record_id: str, if_match: str
 ) -> KnowledgeRecord:
-    current = await asyncio.to_thread(store.get_current, record_id)
+    current = await _run_owned_thread(store.get_current, record_id)
     if current is None:
         raise KnowledgeApiError(404, "record_not_found", "Knowledge record was not found.")
     if if_match != _opaque_etag(current):

@@ -54,9 +54,36 @@ from .resource_envelope import (
     evaluate_resource_envelope,
     validate_managed_cuda_environment,
 )
+from .resources import run_non_abandonable_thread
 
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
+
+
+class _EndpointAdmission:
+    """Non-blocking admission held across upload, validation, and compute."""
+
+    def __init__(self, capacity: int) -> None:
+        self._semaphore = threading.BoundedSemaphore(capacity)
+        self._lock = threading.Lock()
+        self._active = 0
+
+    def acquire(self) -> bool:
+        if not self._semaphore.acquire(blocking=False):
+            return False
+        with self._lock:
+            self._active += 1
+        return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._active -= 1
+        self._semaphore.release()
+
+    @property
+    def active(self) -> int:
+        with self._lock:
+            return self._active
 
 
 @dataclass(frozen=True, slots=True)
@@ -697,6 +724,7 @@ def create_editor_app(
             await run_in_threadpool(service.close)
 
     app = FastAPI(lifespan=lifespan)
+    endpoint_admission = _EndpointAdmission(service.config.max_concurrent_requests)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
@@ -712,28 +740,41 @@ def create_editor_app(
             "model_resident": service.model_resident,
             "capabilities": service.capabilities.model_dump(mode="json"),
             "capacity": asdict(service.config),
+            "active_endpoint_requests": endpoint_admission.active,
             "concurrency": asdict(service.snapshot()),
             "lifecycle": service.lifecycle_snapshot(),
         }
 
     @app.post("/v1/edit")
     async def edit(request: Request) -> Any:
+        deadline = asyncio.get_running_loop().time() + service.config.request_deadline_seconds
         authorize(request)
+        if not endpoint_admission.acquire():
+            return _error(JSONResponse, 429, "overloaded")
         try:
-            metadata, source, mask, content_types = await _read_editor_multipart(
-                request, service.config
-            )
-            edit_request = _restore_request(metadata, source, mask)
-            _validate_wire_roles(
-                edit_request,
-                content_types,
-                max_image_pixels=service.config.max_image_pixels,
-            )
-            result = await asyncio.to_thread(service.edit, edit_request)
-            return JSONResponse(
-                _result_wire(result, max_candidate_bytes=service.config.max_output_bytes),
-                status_code=200,
-            )
+            async with asyncio.timeout_at(deadline):
+                metadata, source, mask, content_types = await _read_editor_multipart(
+                    request, service.config
+                )
+                edit_request = _restore_request(metadata, source, mask)
+                _validate_wire_roles(
+                    edit_request,
+                    content_types,
+                    max_image_pixels=service.config.max_image_pixels,
+                )
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    raise TimeoutError
+                result = await run_non_abandonable_thread(
+                    service.edit,
+                    edit_request,
+                    timeout_seconds=remaining,
+                )
+                response = JSONResponse(
+                    _result_wire(result, max_candidate_bytes=service.config.max_output_bytes),
+                    status_code=200,
+                )
+            return response
         except ServiceBusyError:
             return _error(JSONResponse, 429, "overloaded")
         except ServiceDeadlineError:
@@ -754,6 +795,8 @@ def create_editor_app(
             return _error(JSONResponse, 504, "deadline_exceeded")
         except RuntimeError:
             return _error(JSONResponse, 500, "runtime_failed")
+        finally:
+            endpoint_admission.release()
 
     return app
 

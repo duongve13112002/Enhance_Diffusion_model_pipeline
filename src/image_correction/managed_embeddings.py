@@ -61,6 +61,7 @@ class ManagedEmbeddingSettings(BaseModel):
     batch_window_seconds: StrictFloat = Field(ge=0.0, le=1.0)
     idle_timeout_seconds: StrictFloat = Field(ge=0.0, le=600.0)
     max_ram_bytes: StrictInt = Field(ge=1)
+    idle_ram_tolerance_bytes: StrictInt = Field(ge=0, le=1_073_741_824)
     max_vram_bytes_per_worker: StrictInt = Field(ge=0)
     resource_probe_timeout_seconds: StrictFloat = Field(gt=0.0, le=60.0)
     cache_path: Path
@@ -138,6 +139,8 @@ class ManagedEmbeddingLifecycle:
     queue_depth: int
     worker_count: int
     max_observed_batch_inputs: int
+    max_observed_batch_requests: int
+    cleanup_error_code: str | None
     closed: bool
 
 
@@ -173,6 +176,8 @@ class ManagedEmbeddingService:
         self._rejected = 0
         self._active_requests = 0
         self._max_observed_batch_inputs = 0
+        self._max_observed_batch_requests = 0
+        self._cleanup_error: ManagedEmbeddingError | None = None
 
     async def __aenter__(self) -> ManagedEmbeddingService:
         return self
@@ -189,6 +194,8 @@ class ManagedEmbeddingService:
             queue_depth=self._queue.qsize(),
             worker_count=len(self._workers),
             max_observed_batch_inputs=self._max_observed_batch_inputs,
+            max_observed_batch_requests=self._max_observed_batch_requests,
+            cleanup_error_code=(None if self._cleanup_error is None else self._cleanup_error.code),
             closed=self._closed,
         )
 
@@ -205,6 +212,8 @@ class ManagedEmbeddingService:
                     "managed_embedding_closed",
                     "Managed embedding service is closed.",
                 )
+            if self._cleanup_error is not None:
+                raise self._cleanup_error
             if (
                 self._active_requests >= self._settings.max_concurrent_requests
                 or self._queue.full()
@@ -243,19 +252,33 @@ class ManagedEmbeddingService:
     async def close(self) -> None:
         async with self._lock:
             self._closed = True
+        drain_timed_out = False
+        caller_cancelled = False
         try:
             await asyncio.wait_for(
                 self._queue.join(),
                 timeout=self._settings.close_timeout_seconds,
             )
         except TimeoutError:
+            drain_timed_out = True
             self._fail_active("managed_embedding_close_timeout")
             self._fail_queued("managed_embedding_close_timeout")
+        except asyncio.CancelledError:
+            caller_cancelled = True
+            self._fail_active("managed_embedding_cancelled")
+            self._fail_queued("managed_embedding_cancelled")
+        try:
+            await self._cancel_workers()
+        except asyncio.CancelledError:
+            caller_cancelled = True
+        if caller_cancelled:
+            raise asyncio.CancelledError
+        if drain_timed_out:
             raise ManagedEmbeddingError(
                 "managed_embedding_close_timeout",
-                "Managed embedding service could not drain before its close deadline.",
+                "Managed embedding service exceeded its close deadline but retained "
+                "ownership until all workers and backends were released.",
             ) from None
-        await self._cancel_workers()
 
     def _validate_inputs(self, input_texts: Sequence[str]) -> tuple[str, ...]:
         if isinstance(input_texts, (str, bytes, bytearray)):
@@ -336,15 +359,20 @@ class ManagedEmbeddingService:
                     batch.append(candidate)
                     self._active_batches[slot] = tuple(batch)
                     input_count += candidate_count
-                self._max_observed_batch_inputs = max(
-                    self._max_observed_batch_inputs,
-                    input_count,
-                )
                 batch = self._discard_completed_requests(batch)
                 active_batch = batch or None
                 if not batch:
                     self._active_batches.pop(slot, None)
                     continue
+                input_count = sum(len(request.texts) for request in batch)
+                self._max_observed_batch_inputs = max(
+                    self._max_observed_batch_inputs,
+                    input_count,
+                )
+                self._max_observed_batch_requests = max(
+                    self._max_observed_batch_requests,
+                    len(batch),
+                )
                 self._active_batches[slot] = tuple(batch)
                 if backend is None:
                     remaining = self._remaining_seconds(batch)
@@ -397,11 +425,20 @@ class ManagedEmbeddingService:
             raise
         finally:
             self._active_batches.pop(slot, None)
+            cleanup_error: ManagedEmbeddingError | None = None
             if backend is not None:
-                await _close_backend_owned(backend)
+                try:
+                    await _close_backend_owned(backend)
+                except Exception:
+                    cleanup_error = ManagedEmbeddingError(
+                        "managed_embedding_cleanup_failed",
+                        "Managed embedding backend cleanup failed.",
+                    )
             async with self._lock:
+                if cleanup_error is not None and self._cleanup_error is None:
+                    self._cleanup_error = cleanup_error
                 self._workers.pop(slot, None)
-                if not self._closed and not self._queue.empty():
+                if not self._closed and self._cleanup_error is None and not self._queue.empty():
                     self._ensure_workers_locked()
 
     async def _next_request(self) -> _Request | None:
@@ -582,17 +619,37 @@ class ManagedEmbeddingService:
             workers = tuple(self._workers.values())
         for worker in workers:
             worker.cancel()
+        timed_out = False
+        caller_cancelled = False
         if workers:
-            _done, pending = await asyncio.wait(
-                workers,
-                timeout=self._settings.backend_close_timeout_seconds,
-            )
-            if pending:
-                raise ManagedEmbeddingError(
-                    "managed_embedding_close_timeout",
-                    "Managed embedding service could not release its backend "
-                    "before the close deadline.",
+            join_task = asyncio.create_task(_join_worker_tasks(workers))
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(join_task),
+                    timeout=self._settings.backend_close_timeout_seconds,
                 )
+            except TimeoutError:
+                timed_out = True
+            except asyncio.CancelledError:
+                caller_cancelled = True
+            if not join_task.done():
+                try:
+                    _result, drain_cancelled = await _drain_owned_task_observing_cancellation(
+                        join_task
+                    )
+                    caller_cancelled = caller_cancelled or drain_cancelled
+                except asyncio.CancelledError:
+                    caller_cancelled = True
+        if caller_cancelled:
+            raise asyncio.CancelledError
+        if self._cleanup_error is not None:
+            raise self._cleanup_error
+        if timed_out:
+            raise ManagedEmbeddingError(
+                "managed_embedding_close_timeout",
+                "Managed embedding service exceeded its backend close deadline but "
+                "retained ownership until physical cleanup completed.",
+            )
 
     def _fail_queued(self, code: str) -> None:
         while True:
@@ -627,6 +684,22 @@ async def _drain_owned_task[T](task: asyncio.Task[T]) -> T:
     return task.result()
 
 
+async def _drain_owned_task_observing_cancellation[T](
+    task: asyncio.Task[T],
+) -> tuple[T, bool]:
+    """Join physical work and report whether its caller was cancelled meanwhile."""
+
+    caller_cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            caller_cancelled = True
+        except Exception:
+            break
+    return task.result(), caller_cancelled
+
+
 async def _drain_backend_operation(task: asyncio.Task[object]) -> None:
     """Retain backend ownership until non-cancellable thread work really exits."""
 
@@ -638,5 +711,10 @@ async def _close_backend_owned(backend: ManagedEmbeddingBackend) -> None:
     """Keep a device slot until physical backend cleanup is complete."""
 
     close_task = asyncio.create_task(backend.aclose())
-    with suppress(asyncio.CancelledError, Exception):
-        await _drain_owned_task(close_task)
+    await _drain_owned_task(close_task)
+
+
+async def _join_worker_tasks(workers: Sequence[asyncio.Task[None]]) -> None:
+    """Join cancelled workers without allowing one worker failure to orphan another."""
+
+    await asyncio.gather(*workers, return_exceptions=True)

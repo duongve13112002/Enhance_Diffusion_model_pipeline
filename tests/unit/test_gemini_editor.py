@@ -299,6 +299,19 @@ class FakeInteractions:
             self.active -= 1
 
 
+class ScriptedInteractions(FakeInteractions):
+    def __init__(self, script: list[object]) -> None:
+        super().__init__(interaction())
+        self.script = script
+
+    async def create(self, **kwargs: Any) -> object:
+        self.calls.append(kwargs)
+        step = self.script.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        return step
+
+
 class FakeAsyncClient:
     def __init__(self, interactions_client: FakeInteractions) -> None:
         self.interactions = interactions_client
@@ -624,7 +637,7 @@ async def test_shared_budget_is_atomic_while_two_provider_calls_overlap() -> Non
     assert len(interactions_client.calls) == 2
     assert interactions_client.peak_active == 2
     assert await shared_ledger.used(GeminiCallRole.IMAGE_EDIT) == 2
-    assert len(factory.clients) == 3
+    assert len(factory.clients) == 2
     assert all(client.closed and client.aio.closed for client in factory.clients)
 
 
@@ -671,6 +684,71 @@ async def test_nextgen_timeout_and_connection_errors_are_redacted_and_bounded() 
     assert DUMMY_KEY not in repr(timeout_result)
     assert DUMMY_KEY not in repr(connection_result)
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 2
+
+
+@pytest.mark.asyncio
+async def test_editor_retries_only_explicit_safe_status_and_counts_each_attempt() -> None:
+    request = edit_request()
+    failure = genai_errors.APIError(
+        429,
+        {"status": "RESOURCE_EXHAUSTED", "message": DUMMY_KEY},
+    )
+    interactions_client = ScriptedInteractions([failure, interaction()])
+    instance, factory, _, ledger = adapter(
+        interactions_client,
+        settings=GeminiEditorSettings(max_safe_transport_attempts=3),
+    )
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+    reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
+
+    assert result.status is EditorResultStatus.COMPLETED
+    assert len(interactions_client.calls) == 2
+    assert len(factory.clients) == 2
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+    assert await ledger.attempts_used(reservation) == 2
+
+
+@pytest.mark.asyncio
+async def test_editor_does_not_retry_ambiguous_timeout_with_three_attempt_budget() -> None:
+    request = edit_request().model_copy(update={"request_id": "ambiguous-three-attempts"})
+    provider_request = httpx.Request("POST", "https://provider.invalid/interactions")
+    interactions_client = ScriptedInteractions(
+        [nextgen_errors.APITimeoutError(provider_request), interaction()]
+    )
+    instance, _, _, ledger = adapter(
+        interactions_client,
+        settings=GeminiEditorSettings(max_safe_transport_attempts=3),
+    )
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+    reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
+
+    assert result.status is EditorResultStatus.TIMED_OUT
+    assert len(interactions_client.calls) == 1
+    assert await ledger.attempts_used(reservation) == 1
+
+
+@pytest.mark.asyncio
+async def test_editor_does_not_retry_ambiguous_provider_5xx() -> None:
+    request = edit_request().model_copy(update={"request_id": "ambiguous-provider-5xx"})
+    failure = genai_errors.APIError(
+        503,
+        {"status": "UNAVAILABLE", "message": DUMMY_KEY},
+    )
+    interactions_client = ScriptedInteractions([failure, interaction()])
+    instance, _, _, ledger = adapter(
+        interactions_client,
+        settings=GeminiEditorSettings(max_safe_transport_attempts=3),
+    )
+
+    result = await instance.edit(request, compile_edit_instruction(request))
+    reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
+
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("gemini_provider_unavailable",)
+    assert len(interactions_client.calls) == 1
+    assert await ledger.attempts_used(reservation) == 1
 
 
 @pytest.mark.asyncio

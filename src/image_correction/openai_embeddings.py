@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import math
+import re
 import threading
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -25,7 +26,7 @@ from image_correction.qwen_client import CredentialProvider, validate_base_url
 OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
 OPENAI_EMBEDDINGS_ROUTE: Literal["/embeddings"] = "/embeddings"
-EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v1"] = "openai_embeddings_probe_v1"
+EMBEDDING_PROBE_REVISION: Literal["openai_embeddings_probe_v2"] = "openai_embeddings_probe_v2"
 MAX_EMBEDDING_DIMENSIONS = 65_536
 
 
@@ -106,12 +107,13 @@ class EmbeddingProbeEvidence(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    probe_revision: Literal["openai_embeddings_probe_v1"]
+    probe_revision: Literal["openai_embeddings_probe_v2"]
     protocol: Literal["openai_embeddings"]
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/embeddings"]
     base_url: str
     model: str
+    backend_revision: str
     dimensions: StrictInt
     encoding_format: Literal["float"]
     observed_batch_size: StrictInt
@@ -126,6 +128,13 @@ class EmbeddingProbeEvidence(BaseModel):
     @classmethod
     def validate_model(cls, value: str) -> str:
         return validate_openai_model_identifier(value)
+
+    @field_validator("backend_revision")
+    @classmethod
+    def validate_backend_revision(cls, value: str) -> str:
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", value):
+            raise ValueError("backend_revision must be explicit and bounded")
+        return value
 
     @field_validator("response_sha256")
     @classmethod
@@ -322,7 +331,22 @@ class AsyncOpenAIEmbeddingClient:
             if self._close_task is None or self._close_task.done():
                 self._close_task = asyncio.create_task(self._close_transport_when_idle())
             close_task = self._close_task
-        await asyncio.shield(close_task)
+        try:
+            await asyncio.shield(close_task)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            while not close_task.done():
+                if current is not None and current.cancelling():
+                    current.uncancel()
+                try:
+                    await asyncio.shield(close_task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            with suppress(asyncio.CancelledError, Exception):
+                close_task.result()
+            raise
 
     async def _close_transport_when_idle(self) -> None:
         await self._idle.wait()
@@ -428,11 +452,20 @@ class AsyncOpenAIEmbeddingClient:
             if release_here:
                 self._release_active_request()
 
-    async def probe(self, input_texts: Sequence[str]) -> EmbeddingProbeEvidence:
+    async def probe(
+        self,
+        input_texts: Sequence[str],
+        *,
+        backend_revision: str,
+    ) -> EmbeddingProbeEvidence:
         """Exercise the configured route and retain only non-secret identity evidence."""
 
         result = await self.embed(input_texts)
-        return _embedding_probe_evidence(self._config, result)
+        return _embedding_probe_evidence(
+            self._config,
+            result,
+            backend_revision=backend_revision,
+        )
 
     def _validate_inputs(self, input_texts: Sequence[str]) -> tuple[str, ...]:
         return _validate_embedding_inputs(self._config, input_texts)
@@ -560,11 +593,20 @@ class OpenAIEmbeddingClient:
                 if self._active_requests == 0:
                     self._condition.notify_all()
 
-    def probe(self, input_texts: Sequence[str]) -> EmbeddingProbeEvidence:
+    def probe(
+        self,
+        input_texts: Sequence[str],
+        *,
+        backend_revision: str,
+    ) -> EmbeddingProbeEvidence:
         """Exercise the synchronous route and retain non-secret identity evidence."""
 
         result = self.embed(input_texts)
-        return _embedding_probe_evidence(self._config, result)
+        return _embedding_probe_evidence(
+            self._config,
+            result,
+            backend_revision=backend_revision,
+        )
 
 
 def _validate_embedding_inputs(
@@ -716,6 +758,8 @@ def _validate_embedding_response_safely(
 def _embedding_probe_evidence(
     config: OpenAIEmbeddingConfig,
     result: EmbeddingBatchResult,
+    *,
+    backend_revision: str,
 ) -> EmbeddingProbeEvidence:
     return EmbeddingProbeEvidence(
         probe_revision=EMBEDDING_PROBE_REVISION,
@@ -724,6 +768,7 @@ def _embedding_probe_evidence(
         endpoint_route=config.endpoint_route,
         base_url=config.base_url,
         model=result.model,
+        backend_revision=backend_revision,
         dimensions=result.dimensions,
         encoding_format=config.encoding_format,
         observed_batch_size=len(result.vectors),

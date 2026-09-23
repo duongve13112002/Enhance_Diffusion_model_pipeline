@@ -393,6 +393,7 @@ async def test_http_failures_are_bounded_and_redacted(
         )
 
     assert captured.value.outcome is outcome
+    assert captured.value.retry_safe is (status_code == 429)
     assert DUMMY_KEY not in repr(captured.value)
     assert captured.value.__cause__ is None
     assert len(factory.models.calls) == 1

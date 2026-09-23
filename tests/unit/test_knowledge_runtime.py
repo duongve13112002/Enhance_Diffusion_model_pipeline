@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+import image_correction.safe_artifact_io as safe_artifact_io
 from image_correction.config import (
     RuntimeSettings,
     load_runtime_settings,
@@ -63,7 +65,7 @@ def test_external_profile_is_disjoint_and_preserves_capability_identity(
     assert runtime.external_embedding.config.protocol == "openai_embeddings"
     assert runtime.external_embedding.config.max_concurrent_requests == 8
     assert runtime.retrieval.embedding_revision == "qwen3-embedding-service-2026-09-19"
-    assert runtime.external_embedding.credential_path.parent.name == ".secrets"
+    assert Path(runtime.external_embedding.credential_configured_path).parts[0] == ".secrets"
 
 
 def test_non_default_knowledge_overrides_reach_runtime(project_root: Path) -> None:
@@ -198,7 +200,7 @@ def test_index_retrieval_and_bundle_capabilities_must_move_together(
     assert isinstance(knowledge, dict)
     api = knowledge["api"]
     assert isinstance(api, dict)
-    api["enable_index"] = True
+    api["enable_index"] = False
 
     with pytest.raises(ValueError, match="index, retrieval and bundle"):
         RuntimeSettings.model_validate(payload)
@@ -234,7 +236,10 @@ def test_knowledge_paths_cannot_escape_project(project_root: Path) -> None:
         resolve_runtime_settings(settings, project_root)
 
 
-def test_external_capability_evidence_is_hash_and_identity_bound(tmp_path: Path) -> None:
+def test_external_capability_evidence_is_hash_and_identity_bound(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
     config = OpenAIEmbeddingConfig(
         protocol="openai_embeddings",
         protocol_revision="openai-3.13.0",
@@ -252,23 +257,26 @@ def test_external_capability_evidence_is_hash_and_identity_bound(tmp_path: Path)
         backend_extension_policy="forbid",
     )
     evidence = EmbeddingProbeEvidence(
-        probe_revision="openai_embeddings_probe_v1",
+        probe_revision="openai_embeddings_probe_v2",
         protocol="openai_embeddings",
         protocol_revision="openai-3.13.0",
         endpoint_route="/embeddings",
         base_url=config.base_url,
         model=config.model,
+        backend_revision="revision-1",
         dimensions=4,
         encoding_format="float",
         observed_batch_size=2,
         response_sha256="b" * 64,
     )
     encoded = evidence.model_dump_json().encode("utf-8")
-    path = tmp_path / "embedding-evidence.json"
+    path = project_tmp / "embedding-evidence.json"
     path.write_bytes(encoded)
     runtime = ExternalEmbeddingRuntime(
         config=config,
-        credential_path=tmp_path / "opaque.key",
+        project_root=project_root,
+        instruction="Represent the query for retrieval:",
+        credential_configured_path=".secrets/opaque.key",
         capability_evidence_path=path,
         capability_evidence_sha256=hashlib.sha256(encoded).hexdigest(),
         backend_revision="revision-1",
@@ -281,7 +289,9 @@ def test_external_capability_evidence_is_hash_and_identity_bound(tmp_path: Path)
 
     wrong_hash = ExternalEmbeddingRuntime(
         config=runtime.config,
-        credential_path=runtime.credential_path,
+        project_root=runtime.project_root,
+        instruction=runtime.instruction,
+        credential_configured_path=runtime.credential_configured_path,
         capability_evidence_path=runtime.capability_evidence_path,
         capability_evidence_sha256="0" * 64,
         backend_revision=runtime.backend_revision,
@@ -291,3 +301,135 @@ def test_external_capability_evidence_is_hash_and_identity_bound(tmp_path: Path)
     )
     with pytest.raises(KnowledgeRuntimeConfigurationError, match="hash"):
         load_external_embedding_capability_evidence(wrong_hash)
+
+    wrong_revision = replace(runtime, backend_revision="revision-2")
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="does not match"):
+        load_external_embedding_capability_evidence(wrong_revision)
+
+    oversized_path = project_tmp / "oversized-evidence.json"
+    with oversized_path.open("wb") as handle:
+        handle.truncate(1_048_577)
+    oversized = replace(runtime, capability_evidence_path=oversized_path)
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="size limit"):
+        load_external_embedding_capability_evidence(oversized)
+
+
+def test_external_capability_evidence_rejects_replacement_before_open(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, evidence_bytes = _external_evidence_runtime(project_root, project_tmp)
+    replacement = project_tmp / "replacement-evidence.json"
+    replacement.write_bytes(evidence_bytes)
+    real_open = safe_artifact_io.os.open
+    replaced = False
+
+    def replace_then_open(
+        path: str | bytes | int | Path,
+        flags: int,
+        mode: int = 0o777,
+        *,
+        dir_fd: int | None = None,
+    ) -> int:
+        nonlocal replaced
+        if not replaced and Path(path) == runtime.capability_evidence_path:
+            replacement.replace(runtime.capability_evidence_path)
+            replaced = True
+        if dir_fd is None:
+            return real_open(path, flags, mode)
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(safe_artifact_io.os, "open", replace_then_open)
+
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="read safely"):
+        load_external_embedding_capability_evidence(runtime)
+    assert replaced is True
+
+
+def test_external_capability_evidence_rejects_symlink(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    runtime, evidence_bytes = _external_evidence_runtime(project_root, project_tmp)
+    target = project_tmp / "evidence-target.json"
+    target.write_bytes(evidence_bytes)
+    runtime.capability_evidence_path.unlink()
+    try:
+        runtime.capability_evidence_path.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"symlink creation unavailable on this host: {error}")
+
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="read safely"):
+        load_external_embedding_capability_evidence(runtime)
+
+
+def test_external_capability_evidence_rejects_junction_metadata(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime, _ = _external_evidence_runtime(project_root, project_tmp)
+    evidence_path = runtime.capability_evidence_path
+    original_is_junction = getattr(Path, "is_junction", None)
+
+    def is_junction(path: Path) -> bool:
+        if path == evidence_path:
+            return True
+        return bool(original_is_junction is not None and original_is_junction(path))
+
+    monkeypatch.setattr(Path, "is_junction", is_junction, raising=False)
+
+    with pytest.raises(KnowledgeRuntimeConfigurationError, match="read safely"):
+        load_external_embedding_capability_evidence(runtime)
+
+
+def _external_evidence_runtime(
+    project_root: Path,
+    project_tmp: Path,
+) -> tuple[ExternalEmbeddingRuntime, bytes]:
+    config = OpenAIEmbeddingConfig(
+        protocol="openai_embeddings",
+        protocol_revision="openai-3.13.0",
+        endpoint_route="/embeddings",
+        base_url="https://embedding.internal.example:8443/v1",
+        model="external-model",
+        dimensions=4,
+        encoding_format="float",
+        max_batch_size=2,
+        max_concurrent_requests=2,
+        request_timeout_seconds=5.0,
+        max_input_characters=100,
+        max_response_bytes=100_000,
+        transport_retries=0,
+        backend_extension_policy="forbid",
+    )
+    evidence = EmbeddingProbeEvidence(
+        probe_revision="openai_embeddings_probe_v2",
+        protocol=config.protocol,
+        protocol_revision=config.protocol_revision,
+        endpoint_route=config.endpoint_route,
+        base_url=config.base_url,
+        model=config.model,
+        backend_revision="revision-1",
+        dimensions=config.dimensions,
+        encoding_format=config.encoding_format,
+        observed_batch_size=2,
+        response_sha256="b" * 64,
+    )
+    encoded = evidence.model_dump_json().encode("utf-8")
+    evidence_path = project_tmp / "embedding-evidence.json"
+    evidence_path.write_bytes(encoded)
+    runtime = ExternalEmbeddingRuntime(
+        config=config,
+        project_root=project_root,
+        instruction="Represent the query for retrieval:",
+        credential_configured_path=".secrets/opaque.key",
+        capability_evidence_path=evidence_path,
+        capability_evidence_sha256=hashlib.sha256(encoded).hexdigest(),
+        backend_revision=evidence.backend_revision,
+        close_timeout_seconds=5.0,
+        max_queue_requests=4,
+        max_total_characters=200,
+    )
+    return runtime, encoded

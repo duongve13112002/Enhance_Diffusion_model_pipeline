@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 from typing import Any, cast
 
@@ -21,6 +22,54 @@ from image_correction.requirement_planner import (
     render_requirement_planner_prompt,
 )
 from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
+
+
+@pytest.mark.asyncio
+async def test_planner_wrapper_drains_settlement_before_repeated_cancellation(
+    project_tmp: Path,
+    monkeypatch,
+) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-wrapper-cancel.sqlite3")
+    original_settle = ledger._settle_sync
+    settlement_started = threading.Event()
+    release_settlement = threading.Event()
+
+    def delayed_settle(*args):  # type: ignore[no-untyped-def]
+        settlement_started.set()
+        assert release_settlement.wait(timeout=2.0)
+        original_settle(*args)
+
+    monkeypatch.setattr(ledger, "_settle_sync", delayed_settle)
+    delegate = ScriptedProvider(PlannerProviderKind.GEMINI_FLASH_LITE, [valid_payload()])
+    provider = GeminiLedgerPlannerProvider(provider=delegate, call_ledger=ledger)
+    work = invocation("wrapper-cancelled-settlement")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+    )
+    task = asyncio.create_task(
+        provider.complete(
+            invocation=work,
+            prompt=prompt,
+            attempt=PlannerAttemptKind.FALLBACK,
+        )
+    )
+    assert await asyncio.to_thread(settlement_started.wait, 1.0)
+    task.cancel()
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    assert not task.done()
+
+    release_settlement.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    replay = await ledger.reserve(
+        GeminiCallRole.PLANNER,
+        "wrapper-cancelled-settlement:requirement-planner-fallback",
+    )
+    assert replay.state == "completed"
 
 
 @pytest.mark.asyncio
@@ -82,6 +131,131 @@ async def test_gemini_planner_failure_is_settled_without_a_second_transport(
         )
     assert captured.value.outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
     assert await ledger.used(GeminiCallRole.PLANNER) == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_planner_retries_only_explicit_safe_provider_failures(
+    project_tmp: Path,
+) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-safe-planner.sqlite3")
+    delegate = ScriptedProvider(
+        PlannerProviderKind.GEMINI_FLASH_LITE,
+        [
+            PlannerProviderError(
+                PlannerAttemptOutcome.RATE_LIMITED,
+                retry_safe=True,
+            ),
+            valid_payload(),
+        ],
+    )
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate,
+        call_ledger=ledger,
+        max_safe_transport_attempts=3,
+    )
+    work = invocation("safe-planner-retry")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+    )
+
+    result = await provider.complete(
+        invocation=work,
+        prompt=prompt,
+        attempt=PlannerAttemptKind.FALLBACK,
+    )
+    reservation = await ledger.reserve(
+        GeminiCallRole.PLANNER,
+        "safe-planner-retry:requirement-planner-fallback",
+    )
+
+    assert result.provider_id == "gemini-fallback"
+    assert delegate.calls == [PlannerAttemptKind.FALLBACK, PlannerAttemptKind.FALLBACK]
+    assert await ledger.attempts_used(reservation) == 2
+
+
+@pytest.mark.asyncio
+async def test_gemini_planner_does_not_retry_ambiguous_deadline(
+    project_tmp: Path,
+) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-ambiguous-planner.sqlite3")
+    delegate = ScriptedProvider(
+        PlannerProviderKind.GEMINI_FLASH_LITE,
+        [
+            PlannerProviderError(
+                PlannerAttemptOutcome.DEADLINE_EXCEEDED,
+                retry_safe=False,
+            ),
+            valid_payload(),
+        ],
+    )
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate,
+        call_ledger=ledger,
+        max_safe_transport_attempts=3,
+    )
+    work = invocation("ambiguous-planner")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+    )
+
+    with pytest.raises(PlannerProviderError):
+        await provider.complete(
+            invocation=work,
+            prompt=prompt,
+            attempt=PlannerAttemptKind.FALLBACK,
+        )
+    reservation = await ledger.reserve(
+        GeminiCallRole.PLANNER,
+        "ambiguous-planner:requirement-planner-fallback",
+    )
+    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert await ledger.attempts_used(reservation) == 1
+
+
+@pytest.mark.asyncio
+async def test_gemini_planner_ignores_retry_safe_flag_for_provider_failure(
+    project_tmp: Path,
+) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-provider-failure.sqlite3")
+    delegate = ScriptedProvider(
+        PlannerProviderKind.GEMINI_FLASH_LITE,
+        [
+            PlannerProviderError(
+                PlannerAttemptOutcome.PROVIDER_FAILURE,
+                retry_safe=True,
+            ),
+            valid_payload(),
+        ],
+    )
+    provider = GeminiLedgerPlannerProvider(
+        provider=delegate,
+        call_ledger=ledger,
+        max_safe_transport_attempts=3,
+    )
+    work = invocation("provider-failure-planner")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+    )
+
+    with pytest.raises(PlannerProviderError) as captured:
+        await provider.complete(
+            invocation=work,
+            prompt=prompt,
+            attempt=PlannerAttemptKind.FALLBACK,
+        )
+    reservation = await ledger.reserve(
+        GeminiCallRole.PLANNER,
+        "provider-failure-planner:requirement-planner-fallback",
+    )
+    assert captured.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
+    assert delegate.calls == [PlannerAttemptKind.FALLBACK]
+    assert await ledger.attempts_used(reservation) == 1
 
 
 @pytest.mark.asyncio

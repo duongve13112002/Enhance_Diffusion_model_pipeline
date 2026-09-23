@@ -1,0 +1,992 @@
+"""Durable composition bridge for planning, references, review, and candidates."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import math
+import threading
+import time
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from image_correction.candidate_coordinator import (
+    CandidateCoordinator,
+    CandidateReviewDecision,
+)
+from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
+from image_correction.correction_gate import (
+    CorrectionGateInvocation,
+    PreEditorOutcome,
+    PreEditorStatus,
+)
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionArtifactRecord,
+    CorrectionAuthorizationRecord,
+    CorrectionJobState,
+    CorrectionJobStore,
+    DurableCorrectionJob,
+)
+from image_correction.image_headers import validate_encoded_image_header
+from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.reference_pipeline import (
+    BoundReferenceContext,
+    bind_schema_05_request,
+    bind_schema_06_request,
+)
+from image_correction.requirement_runtime import RequirementAuditRuntime
+from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+
+
+class CorrectionRuntimeError(RuntimeError):
+    """The durable composition root rejected an unsafe or inconsistent action."""
+
+
+class CorrectionRuntimeAdmissionError(CorrectionRuntimeError):
+    """The bounded planning admission queue is full."""
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionRuntimeSettings:
+    """Operational limits injected from validated correction configuration."""
+
+    max_concurrent_jobs: int
+    max_queue_jobs: int
+    job_timeout_seconds: float
+    planning_timeout_seconds: float
+    reference_timeout_seconds: float
+    shutdown_timeout_seconds: float
+    max_request_bytes: int
+    max_source_image_pixels: int
+    max_planner_logical_calls: int
+    max_edit_rounds: int
+    max_extra_vlm_calls: int
+    save_artifacts: bool
+    allow_cloud: bool
+    allow_pose_change: bool
+    allow_layout_change: bool
+    allow_global_edit: bool
+    allow_approved_placement: bool
+    require_same_size: bool
+    config_sha256: str
+
+    def __post_init__(self) -> None:
+        if type(self.max_concurrent_jobs) is not int or self.max_concurrent_jobs < 2:
+            raise ValueError("correction concurrency must permit independent overlap")
+        if type(self.max_queue_jobs) is not int or self.max_queue_jobs < 0:
+            raise ValueError("correction queue capacity is invalid")
+        for label, value in (
+            ("job_timeout_seconds", self.job_timeout_seconds),
+            ("planning_timeout_seconds", self.planning_timeout_seconds),
+            ("reference_timeout_seconds", self.reference_timeout_seconds),
+            ("shutdown_timeout_seconds", self.shutdown_timeout_seconds),
+        ):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value <= 0
+            ):
+                raise ValueError(f"{label} must be finite and positive")
+        if not self.shutdown_timeout_seconds < self.planning_timeout_seconds:
+            raise ValueError("correction shutdown timeout must fit planning timeout")
+        if not self.planning_timeout_seconds < self.job_timeout_seconds:
+            raise ValueError("correction planning timeout must fit job timeout")
+        if not self.reference_timeout_seconds < self.job_timeout_seconds:
+            raise ValueError("correction reference timeout must fit job timeout")
+        if type(self.max_request_bytes) is not int or not 1 <= self.max_request_bytes <= (
+            536_870_912
+        ):
+            raise ValueError("correction request byte bound is invalid")
+        if type(self.max_source_image_pixels) is not int or not (
+            1 <= self.max_source_image_pixels <= 268_435_456
+        ):
+            raise ValueError("correction source-image pixel bound is invalid")
+        if type(self.max_planner_logical_calls) is not int or self.max_planner_logical_calls != 1:
+            raise ValueError("each correction job permits one fallback planner logical call")
+        if type(self.max_edit_rounds) is not int or self.max_edit_rounds < 1:
+            raise ValueError("correction edit-round limit is invalid")
+        if type(self.max_extra_vlm_calls) is not int or self.max_extra_vlm_calls < 0:
+            raise ValueError("correction extra-VLM-call limit is invalid")
+        for label, value in (
+            ("save_artifacts", self.save_artifacts),
+            ("allow_cloud", self.allow_cloud),
+            ("allow_pose_change", self.allow_pose_change),
+            ("allow_layout_change", self.allow_layout_change),
+            ("allow_global_edit", self.allow_global_edit),
+            ("allow_approved_placement", self.allow_approved_placement),
+            ("require_same_size", self.require_same_size),
+        ):
+            if type(value) is not bool:
+                raise TypeError(f"{label} must be a boolean")
+        if not self.save_artifacts:
+            raise ValueError("durable correction runtime requires artifact retention")
+        if (
+            not isinstance(self.config_sha256, str)
+            or len(self.config_sha256) != 64
+            or any(character not in "0123456789abcdef" for character in self.config_sha256)
+        ):
+            raise ValueError("correction runtime config hash is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionSubmission:
+    """Admitted durable job plus the exact schema/reference projection used."""
+
+    job: DurableCorrectionJob
+    references: BoundReferenceContext
+    planning_request: CorrectionRequest
+    created: bool
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionRequestAssets:
+    """Integrity-checked durable request inputs for one destination projection."""
+
+    request: CorrectionRequest | CorrectionRequestV06
+    references: BoundReferenceContext
+    source_record: CorrectionArtifactRecord
+    source_bytes: bytes
+
+
+class DurableCorrectionRuntime:
+    """Compose existing Qwen-first planning and atomic candidate components."""
+
+    def __init__(
+        self,
+        *,
+        store: CorrectionJobStore,
+        requirement_runtime: RequirementAuditRuntime,
+        candidates: CandidateCoordinator,
+        settings: CorrectionRuntimeSettings,
+    ) -> None:
+        if not isinstance(store, CorrectionJobStore):
+            raise TypeError("correction runtime store is invalid")
+        if not isinstance(requirement_runtime, RequirementAuditRuntime):
+            raise TypeError("correction runtime requires the Qwen-first requirement runtime")
+        if not isinstance(candidates, CandidateCoordinator):
+            raise TypeError("correction runtime candidate coordinator is invalid")
+        if not isinstance(settings, CorrectionRuntimeSettings):
+            raise TypeError("correction runtime settings are invalid")
+        self._store = store
+        self._requirements = requirement_runtime
+        self._candidates = candidates
+        self._settings = settings
+        self._planning_slots = asyncio.Semaphore(settings.max_concurrent_jobs)
+        self._admission_lock = threading.Lock()
+        self._admitted = 0
+        self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
+        self._planning_tasks: dict[str, asyncio.Task[object]] = {}
+        self._closed = False
+        self._close_task: asyncio.Task[None] | None = None
+
+    @property
+    def store(self) -> CorrectionJobStore:
+        """Expose the durable read/write boundary to the service adapter."""
+
+        return self._store
+
+    def recover_submission(
+        self,
+        job_id: str,
+        *,
+        evaluated_at: datetime,
+    ) -> CorrectionSubmission:
+        """Rebuild only a safe queued submission from integrity-checked artifacts."""
+
+        job = self._store.get_job(job_id)
+        if job is None or job.state is not CorrectionJobState.QUEUED:
+            raise CorrectionRuntimeError("only a queued correction job can be resumed")
+        assets = self.load_request_assets(
+            job_id,
+            cloud_editor=False,
+            evaluated_at=evaluated_at,
+        )
+        return CorrectionSubmission(
+            job=job,
+            references=assets.references,
+            planning_request=_planning_request(assets.request),
+            created=False,
+        )
+
+    def load_request_assets(
+        self,
+        job_id: str,
+        *,
+        cloud_editor: bool,
+        evaluated_at: datetime,
+    ) -> CorrectionRequestAssets:
+        """Reload exact request bytes and bind rights for one editor destination."""
+
+        artifacts = self._store.artifacts_for_job(job_id)
+        singleton_kinds = {
+            CorrectionArtifactKind.REQUEST,
+            CorrectionArtifactKind.SOURCE_IMAGE,
+            CorrectionArtifactKind.REFERENCE_BUNDLE,
+        }
+        inputs = [item for item in artifacts if item.kind in singleton_kinds]
+        by_kind = {item.kind: item for item in inputs}
+        if len(by_kind) != len(inputs):
+            raise CorrectionRuntimeError("correction recovery artifacts are ambiguous")
+        try:
+            request_record = by_kind[CorrectionArtifactKind.REQUEST]
+            source_record = by_kind[CorrectionArtifactKind.SOURCE_IMAGE]
+            request_bytes = self._store.read_artifact(request_record.artifact_id)
+            source_bytes = self._store.read_artifact(source_record.artifact_id)
+            raw_request = json.loads(request_bytes)
+            if not isinstance(raw_request, dict):
+                raise ValueError("request artifact is not an object")
+            schema_version = raw_request.get("schema_version")
+            request = (
+                CorrectionRequestV06.model_validate(raw_request)
+                if schema_version == "0.6"
+                else CorrectionRequest.model_validate(raw_request)
+            )
+            bundle_record = by_kind.get(CorrectionArtifactKind.REFERENCE_BUNDLE)
+            bundle = (
+                None
+                if bundle_record is None
+                else FrozenReferenceBundle.model_validate_json(
+                    self._store.read_artifact(bundle_record.artifact_id)
+                )
+            )
+            validate_encoded_image_header(
+                source_bytes,
+                expected_sha256=request.source_sha256,
+                expected_width=request.source_size.width,
+                expected_height=request.source_size.height,
+                expected_media_type=source_record.media_type,
+                max_image_pixels=self._settings.max_source_image_pixels,
+            )
+            references = self._bind_references_bounded(
+                request,
+                bundle,
+                cloud_editor=cloud_editor,
+                evaluated_at=evaluated_at,
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise CorrectionRuntimeError("correction recovery artifacts are invalid") from error
+        return CorrectionRequestAssets(
+            request=request,
+            references=references,
+            source_record=source_record,
+            source_bytes=source_bytes,
+        )
+
+    def submit(
+        self,
+        request: CorrectionRequest | CorrectionRequestV06,
+        *,
+        actor_id: str,
+        source_bytes: bytes,
+        source_media_type: str,
+        reference_bundle: FrozenReferenceBundle | None,
+        idempotency_key: str,
+        evaluated_at: datetime,
+    ) -> CorrectionSubmission:
+        """Validate, bind, and durably queue one exact correction request."""
+
+        self._require_open()
+        if not isinstance(request, (CorrectionRequest, CorrectionRequestV06)):
+            raise TypeError("correction request has an unsupported schema")
+        if type(source_bytes) is not bytes or not source_bytes:
+            raise ValueError("correction source image must be immutable non-empty bytes")
+        self._validate_request_policy(request)
+        request_bytes = request.model_dump_json().encode("utf-8")
+        bundle_bytes = (
+            b"" if reference_bundle is None else reference_bundle.model_dump_json().encode("utf-8")
+        )
+        total_request_bytes = len(request_bytes) + len(source_bytes) + len(bundle_bytes)
+        if total_request_bytes > self._settings.max_request_bytes:
+            raise ValueError("correction request exceeds its configured byte bound")
+        validate_encoded_image_header(
+            source_bytes,
+            expected_sha256=request.source_sha256,
+            expected_width=request.source_size.width,
+            expected_height=request.source_size.height,
+            expected_media_type=source_media_type,
+            max_image_pixels=self._settings.max_source_image_pixels,
+        )
+        references = self._bind_references_bounded(
+            request,
+            reference_bundle,
+            cloud_editor=False,
+            evaluated_at=evaluated_at,
+        )
+        request_sha256 = hashlib.sha256(
+            b"correction-request-v1\0"
+            + request_bytes
+            + b"\0"
+            + hashlib.sha256(source_bytes).digest()
+            + b"\0"
+            + hashlib.sha256(bundle_bytes).digest()
+        ).hexdigest()
+        deadline_at = datetime.now(UTC) + timedelta(seconds=self._settings.job_timeout_seconds)
+        job, created = self._store.create_job(
+            request.request_id,
+            actor_id=actor_id,
+            idempotency_key=idempotency_key,
+            request_sha256=request_sha256,
+            deadline_at=deadline_at,
+        )
+        self._store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.REQUEST,
+            "application/json",
+            request_bytes,
+        )
+        self._store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.SOURCE_IMAGE,
+            source_media_type,
+            source_bytes,
+        )
+        if bundle_bytes:
+            self._store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.REFERENCE_BUNDLE,
+                "application/json",
+                bundle_bytes,
+            )
+        if job.state is CorrectionJobState.SUBMITTED:
+            job = self._store.transition(
+                job.job_id,
+                CorrectionJobState.QUEUED,
+                expected_etag=job.etag,
+            )
+        return CorrectionSubmission(
+            job=job,
+            references=references,
+            planning_request=_planning_request(request),
+            created=created,
+        )
+
+    @staticmethod
+    def bind_references(
+        request: CorrectionRequest | CorrectionRequestV06,
+        bundle: FrozenReferenceBundle | None,
+        *,
+        cloud_editor: bool,
+        evaluated_at: datetime,
+    ) -> BoundReferenceContext:
+        """Apply schema 0.5 isolation or exact schema 0.6 rights projection."""
+
+        if isinstance(request, CorrectionRequestV06):
+            return bind_schema_06_request(
+                request,
+                bundle,
+                cloud_editor=cloud_editor,
+                evaluated_at=evaluated_at,
+            )
+        if bundle is not None:
+            raise CorrectionRuntimeError("schema 0.5 cannot receive a reference bundle")
+        if cloud_editor and not request.policy.allow_cloud:
+            raise CorrectionRuntimeError("cloud editor is disallowed by correction policy")
+        return bind_schema_05_request(request)
+
+    def _bind_references_bounded(
+        self,
+        request: CorrectionRequest | CorrectionRequestV06,
+        bundle: FrozenReferenceBundle | None,
+        *,
+        cloud_editor: bool,
+        evaluated_at: datetime,
+    ) -> BoundReferenceContext:
+        started = time.monotonic()
+        result = self.bind_references(
+            request,
+            bundle,
+            cloud_editor=cloud_editor,
+            evaluated_at=evaluated_at,
+        )
+        if time.monotonic() - started > self._settings.reference_timeout_seconds:
+            raise CorrectionRuntimeError("reference binding exceeded its configured deadline")
+        return result
+
+    async def execute_planning(
+        self,
+        submission: CorrectionSubmission,
+        invocation: CorrectionGateInvocation,
+    ) -> tuple[DurableCorrectionJob, PreEditorOutcome | None]:
+        """Run the configured Qwen-first gate once and persist its exact evidence."""
+
+        self._require_open()
+        if not isinstance(submission, CorrectionSubmission):
+            raise TypeError("correction submission is invalid")
+        if not isinstance(invocation, CorrectionGateInvocation):
+            raise TypeError("correction gate invocation is invalid")
+        if invocation.request != submission.planning_request:
+            raise CorrectionRuntimeError("planning invocation does not match bound request")
+        with self._admission_lock:
+            if self._admitted >= self._max_admitted:
+                raise CorrectionRuntimeAdmissionError("correction planning admission is full")
+            self._admitted += 1
+        try:
+            async with self._planning_slots:
+                job = self._store.get_job(submission.job.job_id)
+                if job is None or job.etag != submission.job.etag:
+                    raise CorrectionRuntimeError("correction planning submission is stale")
+                if job.state is not CorrectionJobState.QUEUED:
+                    raise CorrectionRuntimeError("correction job is not queued for planning")
+                if job.deadline_expired:
+                    return (
+                        self._store.transition(
+                            job.job_id,
+                            CorrectionJobState.TIMED_OUT,
+                            expected_etag=job.etag,
+                            reason_code="job_deadline_exceeded",
+                        ),
+                        None,
+                    )
+                running = self._store.transition(
+                    job.job_id,
+                    CorrectionJobState.PLANNING,
+                    expected_etag=job.etag,
+                )
+                planning_task = asyncio.current_task()
+                if planning_task is None:
+                    raise CorrectionRuntimeError("correction planning task is unavailable")
+                self._planning_tasks[job.job_id] = planning_task
+                gate_task = asyncio.create_task(
+                    self._requirements.coordinator.run(invocation),
+                    name=f"correction-planning-gate:{job.job_id}",
+                )
+                try:
+                    timeout_seconds = min(
+                        self._settings.planning_timeout_seconds,
+                        max(
+                            0.0,
+                            (running.deadline_at - datetime.now(UTC)).total_seconds(),
+                        ),
+                    )
+                    done, _pending = await asyncio.wait(
+                        (gate_task,),
+                        timeout=timeout_seconds,
+                    )
+                    if not done:
+                        cleanup_task = asyncio.create_task(
+                            self._settle_cancelled_planning(job.job_id, gate_task),
+                            name=f"correction-planning-timeout-cleanup:{job.job_id}",
+                        )
+                        return await wait_non_abandonable_task(cleanup_task), None
+                    outcome = await gate_task
+                except asyncio.CancelledError as cancellation:
+                    cleanup_task = asyncio.create_task(
+                        self._settle_cancelled_planning(job.job_id, gate_task),
+                        name=f"correction-planning-cancel-cleanup:{job.job_id}",
+                    )
+                    try:
+                        settled = await wait_non_abandonable_task(cleanup_task)
+                    except asyncio.CancelledError:
+                        settled = cleanup_task.result()
+                    if settled.state is CorrectionJobState.CANCELLED:
+                        return settled, None
+                    raise cancellation from None
+                except Exception:
+                    current = self._store.get_job(job.job_id)
+                    if current is None:
+                        raise CorrectionRuntimeError("correction job disappeared") from None
+                    if current.cancel_requested:
+                        return (
+                            self._store.transition(
+                                job.job_id,
+                                CorrectionJobState.CANCELLED,
+                                expected_etag=current.etag,
+                                reason_code="cancellation_acknowledged",
+                            ),
+                            None,
+                        )
+                    return self._transition_planning_ambiguous(current), None
+                finally:
+                    if self._planning_tasks.get(job.job_id) is planning_task:
+                        self._planning_tasks.pop(job.job_id, None)
+                evidence = outcome.model_dump_json().encode("utf-8")
+                self._store.add_artifact(
+                    job.job_id,
+                    CorrectionArtifactKind.PLANNING_EVIDENCE,
+                    "application/json",
+                    evidence,
+                )
+                current = self._store.get_job(job.job_id)
+                if current is None:
+                    raise CorrectionRuntimeError("correction job disappeared")
+                if current.cancel_requested:
+                    return (
+                        self._store.transition(
+                            job.job_id,
+                            CorrectionJobState.CANCELLED,
+                            expected_etag=current.etag,
+                            reason_code="cancellation_acknowledged",
+                        ),
+                        outcome,
+                    )
+                if outcome.status is PreEditorStatus.NO_OP:
+                    return (
+                        self._store.transition(
+                            job.job_id,
+                            CorrectionJobState.COMPLETED,
+                            expected_etag=current.etag,
+                            reason_code="planning_no_op",
+                        ),
+                        outcome,
+                    )
+                if outcome.status is PreEditorStatus.NEEDS_REVIEW:
+                    return (
+                        self._store.transition(
+                            job.job_id,
+                            CorrectionJobState.NEEDS_REVIEW,
+                            expected_etag=current.etag,
+                            reason_code="planning_requires_review",
+                        ),
+                        outcome,
+                    )
+                if outcome.review_bundle is None:
+                    return (
+                        self._store.transition(
+                            job.job_id,
+                            CorrectionJobState.FAILED,
+                            expected_etag=current.etag,
+                            reason_code="planning_review_bundle_missing",
+                        ),
+                        outcome,
+                    )
+                self._store.add_artifact(
+                    job.job_id,
+                    CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+                    "application/json",
+                    outcome.review_bundle.model_dump_json().encode("utf-8"),
+                )
+                current = self._store.get_job(job.job_id)
+                if current is None:
+                    raise CorrectionRuntimeError("correction job disappeared")
+                return (
+                    self._store.transition(
+                        job.job_id,
+                        CorrectionJobState.AWAITING_PLAN_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code="reviewed_replay_required",
+                    ),
+                    outcome,
+                )
+        finally:
+            with self._admission_lock:
+                self._admitted -= 1
+
+    def authorize_registered_candidates(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+        authorization_id: str,
+    ) -> DurableCorrectionJob:
+        """Resume from a durable trusted authorization without parsing SkipValidation JSON."""
+
+        self._require_open()
+        record = self._store.get_authorization(authorization_id)
+        if not isinstance(record, CorrectionAuthorizationRecord):
+            raise CorrectionRuntimeError("review authorization is unavailable")
+        job = self._store.get_job(job_id)
+        if job is None or job.etag != expected_etag:
+            raise CorrectionRuntimeError("correction review ETag is stale")
+        if job.state not in {
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION,
+        }:
+            raise CorrectionRuntimeError("correction job is not awaiting plan review")
+        stored = [
+            item
+            for item in self._store.artifacts_for_job(job_id)
+            if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+        ]
+        if (
+            record.job_id != job_id
+            or record.actor_id != job.actor_id
+            or record.request_sha256 != job.request_sha256
+            or record.config_sha256 != self._settings.config_sha256
+            or len(stored) != 1
+            or stored[0].sha256 != record.review_bundle_sha256
+        ):
+            raise CorrectionRuntimeError("review authorization does not match planning evidence")
+        if record.expires_at is not None and datetime.now(UTC) >= record.expires_at:
+            raise CorrectionRuntimeError("review authorization destination rights have expired")
+        try:
+            self._candidates.require_current_route_authorization(
+                job_id,
+                candidate_index=job.candidate_index,
+                service_id=record.service_id,
+                capability_id=record.capability_id,
+                authorization_id=record.authorization_id,
+            )
+        except Exception as error:
+            raise CorrectionRuntimeError(
+                "review authorization does not match the current candidate route"
+            ) from error
+        self._store.read_artifact(record.payload_artifact_id)
+        authorization = json.dumps(
+            {
+                "authorization_id": record.authorization_id,
+                "authorization_etag": record.etag,
+                "capability_id": record.capability_id,
+                "service_id": record.service_id,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+        self._store.add_artifact(
+            job_id,
+            CorrectionArtifactKind.REVIEWED_PLAN,
+            "application/json",
+            authorization,
+        )
+        current = self._store.get_job(job_id)
+        if current is None:
+            raise CorrectionRuntimeError("correction job disappeared")
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            expected_etag=current.etag,
+            candidate_index=job.candidate_index,
+        )
+
+    async def run_candidates(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        """Delegate to configured candidates while preserving atomic pipelines."""
+
+        self._require_open()
+        try:
+            return await self._candidates.run_until_pause(job_id, expected_etag=expected_etag)
+        except asyncio.CancelledError:
+            current = self._store.get_job(job_id)
+            if current is not None and not current.state.is_terminal:
+                if current.cancel_requested:
+                    self._store.transition(
+                        job_id,
+                        CorrectionJobState.CANCELLED,
+                        expected_etag=current.etag,
+                        reason_code="cancellation_acknowledged",
+                    )
+                elif current.state is CorrectionJobState.CANDIDATE_RUNNING:
+                    self._store.transition(
+                        job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code="candidate_outcome_ambiguous",
+                    )
+            raise
+        except Exception:
+            current = self._store.get_job(job_id)
+            if current is None or current.state.is_terminal or current.state.is_review_pause:
+                raise
+            if current.cancel_requested:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.CANCELLED,
+                    expected_etag=current.etag,
+                    reason_code="cancellation_acknowledged",
+                )
+            target = (
+                CorrectionJobState.NEEDS_REVIEW
+                if current.state is CorrectionJobState.CANDIDATE_RUNNING
+                else CorrectionJobState.FAILED
+            )
+            reason = (
+                "candidate_outcome_ambiguous"
+                if target is CorrectionJobState.NEEDS_REVIEW
+                else "candidate_coordination_failed"
+            )
+            return self._store.transition(
+                job_id,
+                target,
+                expected_etag=current.etag,
+                reason_code=reason,
+            )
+
+    def review_candidate(
+        self,
+        job_id: str,
+        *,
+        decision: CandidateReviewDecision,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        return self._candidates.review_candidate(
+            job_id,
+            decision=decision,
+            expected_etag=expected_etag,
+        )
+
+    def request_cancel(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
+        job = self._candidates.request_cancel(job_id, expected_etag=expected_etag)
+        if job.state is CorrectionJobState.PLANNING:
+            task = self._planning_tasks.get(job_id)
+            if task is not None and not task.done():
+                task.cancel()
+        return job
+
+    async def request_cancel_and_interrupt(
+        self,
+        job_id: str,
+        *,
+        expected_etag: str,
+    ) -> DurableCorrectionJob:
+        job = self._store.get_job(job_id)
+        if job is None:
+            raise CorrectionRuntimeError("correction job does not exist")
+        if job.state is CorrectionJobState.PLANNING:
+            requested = self.request_cancel(job_id, expected_etag=expected_etag)
+            task = self._planning_tasks.get(job_id)
+            if task is not None:
+                await asyncio.gather(task, return_exceptions=True)
+            current = self._store.get_job(job_id)
+            return requested if current is None else current
+        return await self._candidates.request_cancel_and_interrupt(
+            job_id,
+            expected_etag=expected_etag,
+        )
+
+    async def interrupt_cancelled(self, job_id: str) -> None:
+        """Drain request-owned planning or editor work after cancellation was persisted."""
+
+        task = self._planning_tasks.get(job_id)
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+            return
+        await self._candidates.interrupt(job_id)
+
+    def record_interrupt_failure(self, job_id: str) -> DurableCorrectionJob | None:
+        """Persist an ambiguous stop when request-owned cleanup itself fails."""
+
+        current = self._store.get_job(job_id)
+        if current is None or current.state.is_terminal or current.state.is_review_pause:
+            return current
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.NEEDS_REVIEW,
+            expected_etag=current.etag,
+            reason_code="cancellation_cleanup_failed",
+        )
+
+    def record_background_failure(self, job_id: str) -> DurableCorrectionJob | None:
+        """Map an unexpected task failure to a durable fail-closed state."""
+
+        current = self._store.get_job(job_id)
+        if current is None or current.state.is_terminal or current.state.is_review_pause:
+            return current
+        if current.cancel_requested:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=current.etag,
+                reason_code="cancellation_acknowledged",
+            )
+        ambiguous = current.state in {
+            CorrectionJobState.PLANNING,
+            CorrectionJobState.CANDIDATE_RUNNING,
+        }
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.NEEDS_REVIEW if ambiguous else CorrectionJobState.FAILED,
+            expected_etag=current.etag,
+            reason_code=("background_outcome_ambiguous" if ambiguous else "background_task_failed"),
+        )
+
+    async def close(self) -> None:
+        """Stop owned Qwen resources within the configured shutdown bound."""
+
+        if self._closed:
+            return
+        if self._close_task is None:
+            self._close_task = asyncio.create_task(
+                self._close_owned(),
+                name="correction-runtime-close",
+            )
+        await wait_non_abandonable_task(self._close_task)
+
+    async def __aenter__(self) -> DurableCorrectionRuntime:
+        self._require_open()
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.close()
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise CorrectionRuntimeError("correction runtime is closed")
+
+    def _transition_planning_ambiguous(
+        self,
+        current: DurableCorrectionJob,
+    ) -> DurableCorrectionJob:
+        return self._store.transition(
+            current.job_id,
+            CorrectionJobState.NEEDS_REVIEW,
+            expected_etag=current.etag,
+            reason_code="planning_outcome_ambiguous",
+        )
+
+    async def _settle_cancelled_planning(
+        self,
+        job_id: str,
+        gate_task: asyncio.Task[PreEditorOutcome],
+    ) -> DurableCorrectionJob:
+        gate_task.cancel()
+        await run_non_abandonable_thread(self._requirements.cancel, job_id)
+        await asyncio.gather(gate_task, return_exceptions=True)
+        current = self._store.get_job(job_id)
+        if current is None:
+            raise CorrectionRuntimeError("correction job disappeared")
+        if current.cancel_requested:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=current.etag,
+                reason_code="cancellation_acknowledged",
+            )
+        return self._transition_planning_ambiguous(current)
+
+    async def _close_owned(self) -> None:
+        close_task = asyncio.create_task(
+            self._requirements.aclose(),
+            name="correction-requirements-close",
+        )
+        done, _pending = await asyncio.wait(
+            (close_task,),
+            timeout=self._settings.shutdown_timeout_seconds,
+        )
+        if not done:
+            await wait_non_abandonable_task(close_task)
+            self._closed = True
+            raise CorrectionRuntimeError(
+                "correction requirement runtime did not stop within its deadline"
+            )
+        await close_task
+        self._closed = True
+
+    def _validate_request_policy(
+        self,
+        request: CorrectionRequest | CorrectionRequestV06,
+    ) -> None:
+        policy = request.policy
+        if policy.max_edit_rounds > self._settings.max_edit_rounds:
+            raise CorrectionRuntimeError("request edit rounds exceed deployment policy")
+        if policy.max_extra_vlm_calls > self._settings.max_extra_vlm_calls:
+            raise CorrectionRuntimeError("request VLM calls exceed deployment policy")
+        permission_pairs = (
+            (policy.allow_cloud, self._settings.allow_cloud, "cloud"),
+            (policy.allow_pose_change, self._settings.allow_pose_change, "pose"),
+            (policy.allow_layout_change, self._settings.allow_layout_change, "layout"),
+            (policy.allow_global_edit, self._settings.allow_global_edit, "global edit"),
+        )
+        for requested, allowed, label in permission_pairs:
+            if requested and not allowed:
+                raise CorrectionRuntimeError(
+                    f"request {label} permission exceeds deployment policy"
+                )
+        if (
+            policy.placement_approval == "approved_scope"
+            and not self._settings.allow_approved_placement
+        ):
+            raise CorrectionRuntimeError("request placement scope exceeds deployment policy")
+        if self._settings.require_same_size and not policy.require_same_size:
+            raise CorrectionRuntimeError("request weakens the deployment canvas invariant")
+
+
+def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
+    """Construct the durable store from PM-owned validated configuration."""
+
+    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.correction_jobs import CorrectionStoreLimits
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    correction = resolved.settings.correction
+    if correction is None:
+        raise ValueError("correction runtime is not configured")
+    store = correction.store
+    if store.recovery_policy != "pause_incomplete":
+        raise ValueError("correction recovery policy is unsupported")
+    return CorrectionJobStore(
+        resolved.project_paths.root,
+        store.database_path,
+        store.artifact_root,
+        CorrectionStoreLimits(
+            busy_timeout_ms=store.busy_timeout_ms,
+            max_transaction_records=store.max_transaction_records,
+            max_recovery_jobs=store.max_recovery_jobs,
+            retention_seconds=store.retention_seconds,
+        ),
+    )
+
+
+def _planning_request(
+    request: CorrectionRequest | CorrectionRequestV06,
+) -> CorrectionRequest:
+    if isinstance(request, CorrectionRequest):
+        return request
+    payload = request.model_dump(mode="python")
+    payload["schema_version"] = "0.5"
+    payload.pop("prompt_evidence", None)
+    payload.pop("reference_bundle", None)
+    return CorrectionRequest.model_validate(payload)
+
+
+def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSettings:
+    """Map runtime-owned limits without silently introducing another default."""
+
+    from image_correction.config import ResolvedRuntimeSettings
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise TypeError("resolved settings are invalid")
+    correction = resolved.settings.correction
+    if correction is None:
+        raise ValueError("correction runtime is not configured")
+    service = correction.service
+    return CorrectionRuntimeSettings(
+        max_concurrent_jobs=min(
+            service.max_concurrent_jobs,
+            resolved.settings.execution.max_concurrent_requests,
+        ),
+        max_queue_jobs=service.max_queue_jobs,
+        job_timeout_seconds=service.job_timeout_seconds,
+        planning_timeout_seconds=service.planning_timeout_seconds,
+        reference_timeout_seconds=service.reference_timeout_seconds,
+        shutdown_timeout_seconds=service.cleanup_timeout_seconds,
+        max_request_bytes=service.max_request_bytes,
+        max_source_image_pixels=service.max_image_pixels,
+        max_planner_logical_calls=correction.cloud_budget.max_planner_logical_calls,
+        max_edit_rounds=resolved.settings.execution.max_edit_rounds,
+        max_extra_vlm_calls=resolved.settings.execution.max_extra_vlm_calls,
+        save_artifacts=resolved.settings.execution.save_artifacts,
+        allow_cloud=resolved.settings.policy.allow_cloud,
+        allow_pose_change=resolved.settings.policy.allow_pose_change,
+        allow_layout_change=resolved.settings.policy.allow_layout_change,
+        allow_global_edit=resolved.settings.policy.allow_global_edit,
+        allow_approved_placement=(resolved.settings.policy.placement_approval == "approved_scope"),
+        require_same_size=resolved.settings.policy.require_same_size,
+        config_sha256=hashlib.sha256(
+            json.dumps(
+                resolved.settings.model_dump(mode="json"),
+                ensure_ascii=False,
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode()
+        ).hexdigest(),
+    )
+
+
+__all__ = [
+    "CorrectionRequestAssets",
+    "CorrectionRuntimeAdmissionError",
+    "CorrectionRuntimeError",
+    "CorrectionRuntimeSettings",
+    "CorrectionSubmission",
+    "DurableCorrectionRuntime",
+    "correction_settings_from_runtime",
+    "correction_store_from_runtime",
+]

@@ -30,6 +30,7 @@ from image_correction.sam3_parity import (
     _require_project_venv,
     run_sam3_parity,
 )
+from tests.config_factories import managed_segmentation_settings
 
 WIDTH = 64
 HEIGHT = 64
@@ -38,7 +39,13 @@ HEIGHT = 64
 def _resolved(project_tmp: Path) -> object:
     root = project_tmp / "sam3-parity-root"
     root.mkdir(exist_ok=True)
-    return resolve_runtime_settings(RuntimeSettings(profile="sam3-parity"), root)
+    return resolve_runtime_settings(
+        RuntimeSettings(
+            profile="sam3-parity",
+            segmentation=managed_segmentation_settings(),
+        ),
+        root,
+    )
 
 
 def _fixture(resolved: object) -> Path:

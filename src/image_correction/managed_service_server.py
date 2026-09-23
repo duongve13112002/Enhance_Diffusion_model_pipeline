@@ -1,0 +1,284 @@
+"""Configured single-process ASGI runners for managed SAM and editor services."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import stat
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Protocol
+
+import uvicorn
+from fastapi import FastAPI
+
+from .editor_service import EditorManagedService, create_editor_app, editor_service_from_settings
+from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
+from .r1_cli_manifests import R1ManifestError
+from .sam3_service import Sam3ManagedService, create_sam3_app, sam3_service_from_settings
+
+
+class ManagedServiceServerError(RuntimeError):
+    """Fixed server-composition failure that does not expose artifact paths."""
+
+
+MAX_CAPABILITY_EVIDENCE_BYTES = 4 * 1024 * 1024
+
+
+class ManagedServiceRunner(Protocol):
+    def __call__(
+        self,
+        app: FastAPI,
+        *,
+        host: str,
+        port: int,
+        workers: int,
+        backlog: int,
+        limit_concurrency: int,
+        timeout_keep_alive: int,
+        timeout_graceful_shutdown: int,
+        access_log: bool,
+        proxy_headers: bool,
+        server_header: bool,
+        reload: bool,
+        factory: bool,
+        ws: str,
+    ) -> None: ...
+
+
+@dataclass(frozen=True, slots=True)
+class ManagedServiceComposition:
+    """One lazy ASGI application and its owned stop-on-idle service."""
+
+    app: FastAPI
+    service: Sam3ManagedService | EditorManagedService
+    service_id: str
+    api_settings: object
+
+
+def serve_sam3_service(
+    resolved: object,
+    *,
+    run_server: ManagedServiceRunner = uvicorn.run,
+) -> None:
+    """Serve the configured managed SAM 3 endpoint and always release workers."""
+
+    segmentation = _required_attr(_required_attr(resolved, "settings"), "segmentation")
+    if _required_attr(segmentation, "deployment_mode") != "managed_local":
+        raise ManagedServiceServerError("external SAM deployment cannot start a managed service")
+    api = _required_attr(segmentation, "service")
+    with managed_runtime_environment(resolved, _required_attr(api, "service_id")):
+        service = sam3_service_from_settings(resolved)
+        try:
+            composition = ManagedServiceComposition(
+                app=create_sam3_app(service),
+                service=service,
+                service_id=_required_attr(api, "service_id"),
+                api_settings=api,
+            )
+        except Exception:
+            service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
+            raise
+        _run_composition(composition, run_server)
+
+
+def serve_editor_service(
+    resolved: object,
+    *,
+    service_id: str,
+    run_server: ManagedServiceRunner = uvicorn.run,
+) -> None:
+    """Serve one selected, evidence-qualified managed editor service."""
+
+    editor = _required_attr(_required_attr(resolved, "settings"), "editor")
+    local = _required_attr(editor, "local")
+    if _required_attr(local, "deployment_mode") != "managed_local":
+        raise ManagedServiceServerError("external editor deployment cannot start a managed service")
+    api = _required_attr(local, "service")
+    configured_service_id = _required_attr(api, "service_id")
+    if service_id != configured_service_id:
+        raise ManagedServiceServerError("requested editor service is not configured")
+    with managed_runtime_environment(resolved, configured_service_id):
+        capabilities = _load_editor_capabilities(resolved, local, api)
+        service = editor_service_from_settings(resolved, capabilities=capabilities)
+        try:
+            composition = ManagedServiceComposition(
+                app=create_editor_app(service),
+                service=service,
+                service_id=configured_service_id,
+                api_settings=api,
+            )
+        except Exception:
+            service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
+            raise
+        _run_composition(composition, run_server)
+
+
+def _load_editor_capabilities(resolved: object, local: object, api: object) -> Any:
+    if _required_attr(local, "backend") != "sdxl_inpainting":
+        raise ManagedServiceServerError(
+            "configured editor backend has no production service capability evidence"
+        )
+    base_path, base_bytes = _verified_evidence(resolved, api, "capability_evidence")
+    concurrency_path, concurrency_bytes = _verified_evidence(resolved, api, "concurrency_evidence")
+    try:
+        return load_sdxl_editor_capabilities(
+            resolved,
+            base_path,
+            concurrency_path,
+            report_bytes=base_bytes,
+            service_concurrency_report_bytes=concurrency_bytes,
+        )
+    except (EditorLiveSmokeError, OSError, R1ManifestError, ValueError) as error:
+        raise ManagedServiceServerError("editor capability evidence is invalid") from error
+
+
+def _verified_evidence(resolved: object, api: object, prefix: str) -> tuple[Path, bytes]:
+    configured = _required_attr(api, f"{prefix}_path")
+    expected_sha256 = _required_attr(api, f"{prefix}_sha256")
+    if not isinstance(configured, str) or not isinstance(expected_sha256, str):
+        raise ManagedServiceServerError("managed editor evidence is not configured")
+    paths = _required_attr(resolved, "project_paths")
+    root = _required_attr(paths, "root")
+    component_paths = _required_attr(resolved, "component_paths")
+    if not isinstance(component_paths, Mapping):
+        raise ManagedServiceServerError("resolved editor evidence path is invalid")
+    configured_component = component_paths.get(f"editor_{prefix}")
+    if not isinstance(configured_component, Path):
+        raise ManagedServiceServerError("resolved editor evidence path is invalid")
+    try:
+        path = paths.resolve(configured, approved_directories={"runs"}, require_exists=True)
+        if not isinstance(path, Path) or path != configured_component:
+            raise ValueError("evidence path is invalid")
+        unresolved = Path(root, configured)
+        parent_identity = _directory_identity(path.parent)
+        expected = path.lstat()
+        if (
+            _is_link_like(unresolved)
+            or _is_link_like(path)
+            or not stat.S_ISREG(expected.st_mode)
+            or expected.st_size < 1
+        ):
+            raise ValueError("evidence file is invalid")
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(path, flags)
+        with os.fdopen(descriptor, "rb") as handle:
+            opened = os.fstat(descriptor)
+            if (
+                not stat.S_ISREG(opened.st_mode)
+                or not os.path.samestat(expected, opened)
+                or _directory_identity(path.parent) != parent_identity
+                or _is_link_like(path)
+                or not os.path.samestat(opened, path.lstat())
+            ):
+                raise ValueError("evidence file changed while opening")
+            evidence = handle.read(MAX_CAPABILITY_EVIDENCE_BYTES + 1)
+        if len(evidence) != opened.st_size or len(evidence) > MAX_CAPABILITY_EVIDENCE_BYTES:
+            raise ValueError("evidence file is invalid")
+        digest = hashlib.sha256(evidence).hexdigest()
+    except (OSError, ValueError) as error:
+        raise ManagedServiceServerError("managed editor evidence is invalid") from error
+    if digest != expected_sha256:
+        raise ManagedServiceServerError("managed editor evidence hash does not match configuration")
+    return path, evidence
+
+
+def _directory_identity(path: Path) -> tuple[int, int]:
+    if _is_link_like(path):
+        raise ValueError("evidence directory is link-like")
+    metadata = path.lstat()
+    if not stat.S_ISDIR(metadata.st_mode):
+        raise ValueError("evidence directory is invalid")
+    return metadata.st_dev, metadata.st_ino
+
+
+def _is_link_like(path: Path) -> bool:
+    if not path.exists() and not path.is_symlink():
+        return False
+    metadata = path.lstat()
+    reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    attributes = getattr(metadata, "st_file_attributes", 0)
+    return stat.S_ISLNK(metadata.st_mode) or bool(reparse and attributes & reparse)
+
+
+def _run_composition(
+    composition: ManagedServiceComposition, run_server: ManagedServiceRunner
+) -> None:
+    api = composition.api_settings
+    try:
+        run_server(
+            composition.app,
+            host=_required_attr(api, "bind_host"),
+            port=_required_attr(api, "port"),
+            workers=_required_attr(api, "server_workers"),
+            backlog=_required_attr(api, "server_backlog"),
+            # Uvicorn rejects when its current connection/task count is greater
+            # than or equal to this value. Reserve one protocol bookkeeping slot
+            # so the application's configured request capacity remains reachable.
+            limit_concurrency=composition.service.config.max_concurrent_requests + 1,
+            timeout_keep_alive=_required_attr(api, "keep_alive_timeout_seconds"),
+            timeout_graceful_shutdown=_required_attr(api, "graceful_shutdown_seconds"),
+            access_log=_required_attr(api, "access_log_enabled"),
+            proxy_headers=_required_attr(api, "proxy_headers_enabled"),
+            server_header=_required_attr(api, "server_header_enabled"),
+            reload=False,
+            factory=False,
+            ws="none",
+        )
+    finally:
+        composition.service.close(
+            timeout_seconds=composition.service.config.shutdown_timeout_seconds
+        )
+
+
+@contextmanager
+def managed_runtime_environment(resolved: object, service_id: str) -> Iterator[None]:
+    """Scope service caches and temporary files to validated managed paths."""
+
+    managed_paths = _required_attr(resolved, "managed_paths")
+    if not isinstance(managed_paths, Mapping):
+        raise ManagedServiceServerError("managed runtime paths are invalid")
+    cache_root = managed_paths.get("cache_root")
+    temp_root = managed_paths.get("temp_root")
+    if not isinstance(cache_root, Path) or not isinstance(temp_root, Path):
+        raise ManagedServiceServerError("managed cache or temporary path is invalid")
+    cache_directory = cache_root / service_id
+    temp_directory = temp_root / service_id
+    try:
+        cache_directory.mkdir(parents=True, exist_ok=True)
+        temp_directory.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise ManagedServiceServerError("managed cache or temporary path is unavailable") from error
+    values = {
+        "TEMP": str(temp_directory),
+        "TMP": str(temp_directory),
+        "TMPDIR": str(temp_directory),
+        "HF_HOME": str(cache_directory / "huggingface"),
+        "HF_HUB_CACHE": str(cache_directory / "huggingface" / "hub"),
+        "HF_XET_CACHE": str(cache_directory / "huggingface" / "xet"),
+        "TORCH_HOME": str(cache_directory / "torch"),
+        "XDG_CACHE_HOME": str(cache_directory / "xdg"),
+        "CUDA_CACHE_PATH": str(cache_directory / "cuda"),
+        "PYTHONPYCACHEPREFIX": str(cache_directory / "pycache"),
+        "IMAGE_CORRECTION_MANAGED_CACHE_ROOT": str(cache_directory),
+        "IMAGE_CORRECTION_MANAGED_TEMP_ROOT": str(temp_directory),
+    }
+    previous = {name: os.environ.get(name) for name in values}
+    try:
+        os.environ.update(values)
+        yield
+    finally:
+        for name, original in previous.items():
+            if original is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = original
+
+
+def _required_attr(value: object, name: str) -> Any:
+    result = getattr(value, name, None)
+    if result is None:
+        raise ManagedServiceServerError("managed service configuration is incomplete")
+    return result

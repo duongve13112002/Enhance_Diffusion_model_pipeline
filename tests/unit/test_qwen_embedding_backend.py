@@ -9,6 +9,7 @@ from typing import Any, ClassVar
 import pytest
 import torch
 
+import image_correction.qwen_embedding_backend as backend_module
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
 from image_correction.qwen_embedding_backend import (
     QwenEmbeddingBackendError,
@@ -44,6 +45,7 @@ def _settings(root: Path, **overrides: object) -> ManagedEmbeddingSettings:
         "batch_window_seconds": 0.0,
         "idle_timeout_seconds": 0.0,
         "max_ram_bytes": 4_000_000_000,
+        "idle_ram_tolerance_bytes": 64_000_000,
         "max_vram_bytes_per_worker": 0,
         "resource_probe_timeout_seconds": 0.25,
         "cache_path": root / ".cache/embedding-test",
@@ -127,6 +129,53 @@ class _ModelLoader:
         return cls.model
 
 
+class _HalfPrecisionModel(_Model):
+    def __call__(self, **batch: torch.Tensor) -> object:
+        outputs = super().__call__(**batch)
+        return SimpleNamespace(last_hidden_state=outputs.last_hidden_state.half())
+
+
+class _HalfPrecisionModelLoader:
+    @classmethod
+    def from_pretrained(cls, _path: str, **_kwargs: object) -> object:
+        return _HalfPrecisionModel()
+
+
+class _TrackedModel:
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def __del__(self) -> None:
+        self._events.append("model_released")
+
+
+class _ObservedCuda:
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def synchronize(self, _device_id: int) -> None:
+        self._events.append("synchronized")
+
+    @staticmethod
+    def is_available() -> bool:
+        return True
+
+    @staticmethod
+    def device_count() -> int:
+        return 1
+
+    def empty_cache(self) -> None:
+        self._events.append("cache_cleared")
+
+
+class _ObservedCore:
+    def __init__(self, events: list[str]) -> None:
+        self._events = events
+
+    def _cuda_clearCublasWorkspaces(self) -> None:  # noqa: N802
+        self._events.append("cublas_cleared")
+
+
 def _libraries() -> QwenEmbeddingLibraries:
     return QwenEmbeddingLibraries(
         torch=torch,
@@ -165,6 +214,7 @@ async def test_factory_loads_offline_and_encodes_with_official_query_shape(
         resource_probe=lambda timeout, include_gpus: (
             seen_probe.append((timeout, include_gpus)) or _inventory()
         ),
+        host_memory_releaser=lambda: None,
     )
 
     backend = await factory(settings, device_id="cpu")
@@ -212,6 +262,7 @@ async def test_document_embedding_omits_query_instruction(project_tmp: Path) -> 
         artifact_verifier=lambda _settings: settings.snapshot_path,
         library_loader=_libraries,
         resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
     )
     backend = await factory(settings, device_id="cpu")
 
@@ -221,6 +272,147 @@ async def test_document_embedding_omits_query_instruction(project_tmp: Path) -> 
     assert result.token_counts == (3,)
     assert _TokenizerLoader.tokenizer.calls[0][0] == ("authoritative source passage",)
     await backend.aclose()
+
+
+@pytest.mark.asyncio
+async def test_half_precision_hidden_state_is_normalized_in_float32(
+    project_tmp: Path,
+) -> None:
+    settings = _settings(project_tmp, dtype="float16")
+    base = _libraries()
+    libraries = QwenEmbeddingLibraries(
+        torch=base.torch,
+        auto_model=_HalfPrecisionModelLoader,
+        auto_tokenizer=base.auto_tokenizer,
+        transformers_version=base.transformers_version,
+        torch_version=base.torch_version,
+    )
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=lambda: libraries,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
+    )
+    backend = await factory(settings, device_id="cpu")
+
+    result = await backend.encode(("Hồ Hoàn Kiếm",), instruction=settings.instruction)
+
+    assert sum(value * value for value in result.vectors[0]) == pytest.approx(
+        1.0,
+        rel=1e-5,
+        abs=1e-6,
+    )
+    await backend.aclose()
+
+
+@pytest.mark.asyncio
+async def test_close_releases_model_before_clearing_cuda_cache(project_tmp: Path) -> None:
+    events: list[str] = []
+    libraries = QwenEmbeddingLibraries(
+        torch=SimpleNamespace(  # type: ignore[arg-type]
+            cuda=_ObservedCuda(events),
+            _C=_ObservedCore(events),
+        ),
+        auto_model=_ModelLoader,
+        auto_tokenizer=_TokenizerLoader,
+        transformers_version="5.17.0",
+        torch_version="2.14.0+cu130",
+    )
+    backend = backend_module._TransformersQwenEmbeddingBackend(
+        settings=_settings(project_tmp),
+        device=backend_module._DeviceSelection(torch_device="cuda:0", inventory_id=0),
+        libraries=libraries,
+        model=_TrackedModel(events),
+        tokenizer=object(),
+        host_memory_releaser=lambda: events.append("host_released"),
+    )
+
+    await backend.aclose()
+
+    assert events.index("model_released") < events.index("cache_cleared")
+    assert events.index("cache_cleared") < events.index("host_released")
+
+
+@pytest.mark.asyncio
+async def test_failed_model_evaluation_releases_partial_runtime_allocations(
+    project_tmp: Path,
+) -> None:
+    events: list[str] = []
+
+    class FailingEvalModel(_TrackedModel):
+        def eval(self) -> object:
+            events.append("eval_failed")
+            raise RuntimeError("synthetic evaluation failure")
+
+    class FailingModelLoader:
+        @classmethod
+        def from_pretrained(cls, _path: str, **_kwargs: object) -> object:
+            return FailingEvalModel(events)
+
+    libraries = QwenEmbeddingLibraries(
+        torch=SimpleNamespace(  # type: ignore[arg-type]
+            cuda=_ObservedCuda(events),
+            _C=_ObservedCore(events),
+            float16=object(),
+        ),
+        auto_model=FailingModelLoader,
+        auto_tokenizer=_TokenizerLoader,
+        transformers_version="5.17.0",
+        torch_version="2.14.0+cu130",
+    )
+    settings = _settings(
+        project_tmp,
+        device_ids=("CUDA0",),
+        dtype="float16",
+        max_vram_bytes_per_worker=4_000_000_000,
+    )
+    factory = TransformersQwenEmbeddingBackendFactory(
+        artifact_verifier=lambda _settings: settings.snapshot_path,
+        library_loader=lambda: libraries,
+        resource_probe=lambda _timeout, _include_gpus: _inventory(with_cuda=True),
+        cuda_environment_validator=lambda: None,
+        host_memory_releaser=lambda: events.append("host_released"),
+    )
+
+    with pytest.raises(QwenEmbeddingBackendError) as caught:
+        await factory(settings, device_id="CUDA0")
+
+    assert caught.value.code == "managed_embedding_backend_unavailable"
+    assert "model_released" in events
+    assert events.index("model_released") < events.index("cache_cleared")
+    assert events.index("cache_cleared") < events.index("host_released")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_failure_still_shuts_down_owned_executor(project_tmp: Path) -> None:
+    libraries = QwenEmbeddingLibraries(
+        torch=torch,
+        auto_model=_ModelLoader,
+        auto_tokenizer=_TokenizerLoader,
+        transformers_version="5.17.0",
+        torch_version="2.14.0+cpu",
+    )
+
+    def fail_host_release() -> None:
+        raise QwenEmbeddingBackendError(
+            "managed_embedding_cleanup_failed",
+            "synthetic cleanup failure",
+        )
+
+    backend = backend_module._TransformersQwenEmbeddingBackend(
+        settings=_settings(project_tmp),
+        device=backend_module._DeviceSelection(torch_device="cpu", inventory_id=None),
+        libraries=libraries,
+        model=_TrackedModel([]),
+        tokenizer=object(),
+        host_memory_releaser=fail_host_release,
+    )
+
+    with pytest.raises(QwenEmbeddingBackendError) as caught:
+        await backend.aclose()
+
+    assert caught.value.code == "managed_embedding_cleanup_failed"
+    assert backend._executor._shutdown
 
 
 @pytest.mark.asyncio
@@ -263,6 +455,7 @@ async def test_factory_fails_before_optional_runtime_when_budget_is_unsafe(
         library_loader=loader,
         resource_probe=lambda _timeout, _include_gpus: inventory,
         cuda_environment_validator=lambda: None,
+        host_memory_releaser=lambda: None,
     )
 
     with pytest.raises(QwenEmbeddingBackendError) as caught:
@@ -280,6 +473,7 @@ async def test_factory_rejects_wrong_device_dimension_and_runtime_without_payloa
         artifact_verifier=lambda _settings: settings.snapshot_path,
         library_loader=_libraries,
         resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
     )
 
     with pytest.raises(QwenEmbeddingBackendError) as wrong_device:
@@ -302,6 +496,7 @@ async def test_factory_rejects_wrong_device_dimension_and_runtime_without_payloa
         artifact_verifier=lambda _settings: compatible_settings.snapshot_path,
         library_loader=lambda: incompatible,
         resource_probe=lambda _timeout, _include_gpus: _inventory(),
+        host_memory_releaser=lambda: None,
     )
     with pytest.raises(QwenEmbeddingBackendError) as runtime:
         await incompatible_factory(compatible_settings, device_id="cpu")

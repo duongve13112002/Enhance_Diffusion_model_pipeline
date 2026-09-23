@@ -64,6 +64,31 @@ def test_knowledge_serve_uses_configured_runtime_without_opening_a_real_port(
     assert len(observed) == 1
 
 
+def test_knowledge_serve_truthfully_refuses_uninjected_trusted_gateway_profile(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+
+    result = main(
+        [
+            "knowledge-serve",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/linux-h200.yaml",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 2
+    assert payload == {
+        "status": "unsupported",
+        "reason": "trusted_gateway_integration_required",
+    }
+
+
 def test_embedding_serve_uses_configured_runtime_without_opening_a_real_port(
     project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -88,6 +113,154 @@ def test_embedding_serve_uses_configured_runtime_without_opening_a_real_port(
 
     assert result == 0
     assert len(observed) == 1
+
+
+def test_embedding_bootstrap_consumes_explicit_policy_without_loading_model(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[dict[str, object]] = []
+
+    def bootstrap(_settings: object, **kwargs: object) -> object:
+        observed.append(kwargs)
+        return SimpleNamespace(manifest_sha256="a" * 64, downloaded=False)
+
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(cli_module, "bootstrap_qwen3_embedding_snapshot", bootstrap)
+
+    result = main(
+        [
+            "embedding-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 0 and len(observed) == 1
+    assert observed[0]["policy"].enabled is False
+    assert observed[0]["secret_loader"] is None
+    assert payload["embedding"]["runtime_offline_only"] is True
+    assert payload["credential_mode"] == "anonymous"
+    assert payload["model_loaded"] is False
+
+
+def test_embedding_bootstrap_rejects_external_or_unconfirmed_token_mode(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "bootstrap_qwen3_embedding_snapshot",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("bootstrap must not run")),
+    )
+
+    external = main(
+        [
+            "embedding-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/external-knowledge.example.yaml",
+        ]
+    )
+    assert external == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "embedding_artifact_setup"
+
+    token_without_download = main(
+        [
+            "embedding-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+            "--use-hf-token",
+        ]
+    )
+    assert token_without_download == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "embedding_artifact_setup"
+
+
+def test_embedding_bootstrap_passes_opaque_token_loader_only_when_confirmed(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    observed: list[dict[str, object]] = []
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(
+        cli_module,
+        "bootstrap_qwen3_embedding_snapshot",
+        lambda _settings, **kwargs: (
+            observed.append(kwargs) or SimpleNamespace(manifest_sha256="b" * 64, downloaded=True)
+        ),
+    )
+
+    result = main(
+        [
+            "embedding-bootstrap",
+            "--project-root",
+            str(project_root),
+            "--config",
+            "configs/dev.yaml",
+            "--download",
+            "--use-hf-token",
+        ]
+    )
+    payload = json.loads(capsys.readouterr().out)
+
+    assert result == 0 and len(observed) == 1
+    assert observed[0]["policy"].enabled is True
+    assert observed[0]["secret_loader"] is not None
+    assert payload["credential_mode"] == "token"
+    assert payload["secrets_exposed"] is False
+
+
+def test_embedding_live_smoke_requires_confirmation_and_reports_evidence(
+    project_root: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[object] = []
+
+    async def run(resolved: object, *, output_directory: Path) -> object:
+        calls.append((resolved, output_directory))
+        return SimpleNamespace(
+            passed=True,
+            schema_version="embedding-live-smoke-v3",
+            semantic_smoke_passed=True,
+            concurrency_passed=True,
+            vram_released=True,
+            service_closed=True,
+            evidence_path="runs/embedding/evidence.json",
+        )
+
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    monkeypatch.setattr(cli_module, "run_managed_embedding_live_smoke", run)
+    common = [
+        "embedding-live-smoke",
+        "--project-root",
+        str(project_root),
+        "--config",
+        "configs/dev.yaml",
+        "--output-dir",
+        "runs/embedding",
+    ]
+
+    assert main(common) == 2
+    assert not calls
+    assert json.loads(capsys.readouterr().out)["reason"] == "embedding_live_smoke"
+
+    assert main([*common, "--confirm-live"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert len(calls) == 1
+    assert payload["status"] == "passed"
+    assert payload["evidence_path"] == "runs/embedding/evidence.json"
 
 
 def test_qwen_bootstrap_rejects_external_profile_without_loading_credentials(

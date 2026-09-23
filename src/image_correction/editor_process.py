@@ -155,25 +155,27 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
     environment = {
         name: os.environ[name] for name in system_environment_names if name in os.environ
     }
+    cache_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_CACHE_ROOT", ".cache/editor")
+    temp_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_TEMP_ROOT", ".tmp/editor")
     directories = {
-        "TEMP": ".tmp/editor",
-        "TMP": ".tmp/editor",
-        "TMPDIR": ".tmp/editor",
-        "HF_HOME": ".cache/editor/huggingface",
-        "HF_HUB_CACHE": ".cache/editor/huggingface/hub",
-        "HF_XET_CACHE": ".cache/editor/huggingface/xet",
-        "TORCH_HOME": ".cache/editor/torch",
-        "XDG_CACHE_HOME": ".cache/editor/xdg",
-        "CUDA_CACHE_PATH": ".cache/editor/cuda",
-        "PYTHONPYCACHEPREFIX": ".cache/editor/pycache",
-        "USERPROFILE": ".cache/editor/home",
-        "APPDATA": ".cache/editor/appdata",
-        "LOCALAPPDATA": ".cache/editor/localappdata",
-        "TRITON_CACHE_DIR": ".cache/editor/triton",
-        "TORCHINDUCTOR_CACHE_DIR": ".cache/editor/inductor",
+        "TEMP": temp_root,
+        "TMP": temp_root,
+        "TMPDIR": temp_root,
+        "HF_HOME": cache_root / "huggingface",
+        "HF_HUB_CACHE": cache_root / "huggingface" / "hub",
+        "HF_XET_CACHE": cache_root / "huggingface" / "xet",
+        "TORCH_HOME": cache_root / "torch",
+        "XDG_CACHE_HOME": cache_root / "xdg",
+        "CUDA_CACHE_PATH": cache_root / "cuda",
+        "PYTHONPYCACHEPREFIX": cache_root / "pycache",
+        "USERPROFILE": cache_root / "home",
+        "APPDATA": cache_root / "appdata",
+        "LOCALAPPDATA": cache_root / "localappdata",
+        "TRITON_CACHE_DIR": cache_root / "triton",
+        "TORCHINDUCTOR_CACHE_DIR": cache_root / "inductor",
     }
-    for name, relative in directories.items():
-        path = resolve_project_path(root, relative)
+    for name, configured in directories.items():
+        path = resolve_project_path(root, configured)
         path.mkdir(parents=True, exist_ok=True)
         environment[name] = str(resolve_project_path(root, path, require_exists=True))
     executable = project_editor_python(root)
@@ -202,6 +204,12 @@ def project_editor_environment(config: EditorProcessConfig) -> dict[str, str]:
         CUDA_DEVICE_ORDER="PCI_BUS_ID",
     )
     return environment
+
+
+def _managed_runtime_root(root: Path, variable: str, fallback: str) -> Path:
+    """Read a service-scoped root injected by the configured parent runner."""
+
+    return resolve_project_path(root, os.environ.get(variable, fallback))
 
 
 def _creation_flags() -> int:

@@ -13,25 +13,36 @@ from threading import RLock
 LifecycleCallback = Callable[[], Awaitable[None] | None]
 
 
+async def wait_non_abandonable_task[R](task: asyncio.Task[R]) -> R:
+    """Delay caller cancellation until an already-owned task has terminated."""
+
+    cancellation: asyncio.CancelledError | None = None
+    while True:
+        try:
+            result = await asyncio.shield(task)
+        except asyncio.CancelledError as error:
+            if task.done():
+                if cancellation is not None:
+                    raise cancellation from None
+                raise
+            cancellation = error
+            continue
+        except BaseException:
+            if cancellation is not None:
+                raise cancellation from None
+            raise
+        if cancellation is not None:
+            raise cancellation
+        return result
+
+
 async def run_non_abandonable_thread[**P, R](
     function: Callable[P, R], /, *args: P.args, **kwargs: P.kwargs
 ) -> R:
     """Run blocking owned work and delay cancellation until its thread exits."""
 
     task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError as cancellation:
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-            except BaseException:
-                break
-        if not task.cancelled():
-            task.exception()
-        raise cancellation
+    return await wait_non_abandonable_task(task)
 
 
 class ResourceState(StrEnum):

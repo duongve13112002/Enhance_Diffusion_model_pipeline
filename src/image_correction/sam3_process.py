@@ -99,26 +99,28 @@ def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
         for name in ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL")
         if name in os.environ
     }
+    cache_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_CACHE_ROOT", ".cache/sam3")
+    temp_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_TEMP_ROOT", ".tmp/sam3")
     directories = {
-        "TEMP": ".tmp/sam3",
-        "TMP": ".tmp/sam3",
-        "TMPDIR": ".tmp/sam3",
-        "HF_HOME": ".cache/sam3/huggingface",
-        "HF_HUB_CACHE": ".cache/sam3/huggingface/hub",
-        "HF_XET_CACHE": ".cache/sam3/huggingface/xet",
-        "TORCH_HOME": ".cache/sam3/torch",
-        "XDG_CACHE_HOME": ".cache/sam3/xdg",
-        "CUDA_CACHE_PATH": ".cache/sam3/cuda",
-        "PYTHONPYCACHEPREFIX": ".cache/sam3/pycache",
-        "HOME": ".cache/sam3/home",
-        "USERPROFILE": ".cache/sam3/home",
-        "APPDATA": ".cache/sam3/appdata",
-        "LOCALAPPDATA": ".cache/sam3/localappdata",
-        "TRITON_CACHE_DIR": ".cache/sam3/triton",
-        "TORCHINDUCTOR_CACHE_DIR": ".cache/sam3/inductor",
+        "TEMP": temp_root,
+        "TMP": temp_root,
+        "TMPDIR": temp_root,
+        "HF_HOME": cache_root / "huggingface",
+        "HF_HUB_CACHE": cache_root / "huggingface" / "hub",
+        "HF_XET_CACHE": cache_root / "huggingface" / "xet",
+        "TORCH_HOME": cache_root / "torch",
+        "XDG_CACHE_HOME": cache_root / "xdg",
+        "CUDA_CACHE_PATH": cache_root / "cuda",
+        "PYTHONPYCACHEPREFIX": cache_root / "pycache",
+        "HOME": cache_root / "home",
+        "USERPROFILE": cache_root / "home",
+        "APPDATA": cache_root / "appdata",
+        "LOCALAPPDATA": cache_root / "localappdata",
+        "TRITON_CACHE_DIR": cache_root / "triton",
+        "TORCHINDUCTOR_CACHE_DIR": cache_root / "inductor",
     }
-    for name, relative in directories.items():
-        path = resolve_project_path(root, relative)
+    for name, configured in directories.items():
+        path = resolve_project_path(root, configured)
         path.mkdir(parents=True, exist_ok=True)
         environment[name] = str(resolve_project_path(root, path, require_exists=True))
     executable = project_python(root)
@@ -141,6 +143,12 @@ def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
         OPENBLAS_NUM_THREADS=str(config.cpu_threads),
     )
     return environment
+
+
+def _managed_runtime_root(root: Path, variable: str, fallback: str) -> Path:
+    """Read a service-scoped root injected by the configured parent runner."""
+
+    return resolve_project_path(root, os.environ.get(variable, fallback))
 
 
 def project_python(root: Path) -> Path:

@@ -113,7 +113,7 @@ def retrieved(
         transfer_policy=TransferPolicy(allowed_properties={"geometry"}),
         retrieval_scores={"lexical": 0.8, "dense": 0.9, "fusion": 0.86},
     )
-    binding = evaluate_reference_binding(candidate, policy)
+    binding = evaluate_reference_binding(candidate, policy, evaluated_at=NOW)
     return RetrievedReference(
         record_id=f"record-{name}",
         candidate=candidate,

@@ -2,13 +2,13 @@
 
 Date: 2026-09-19. Status: `TESTING`.
 
-Sprint 6 component implementation and bounded CPU/browser verification pass. This report does not certify the requested production corpus, retrieval quality, a live managed or external embedding provider, a real cross-stack browser/API workflow, Linux/H200, physical multi-GPU execution, production security/load or SLA.
+Sprint 6 component implementation, bounded CPU/browser verification and the exact managed checkpoint's Windows live smoke pass. This report does not certify the requested production corpus, corpus-level retrieval quality, a live external embedding provider, a real cross-stack browser/API workflow, Linux/H200, physical multi-GPU execution, production security/load or SLA.
 
 ## Scope and environment
 
 - Windows 11, Python 3.12.10 in the project-owned `.venv`.
 - Node 26.5.0 and pnpm 11.19.0 with dependency store, caches, temporary files, browsers and build output below `frontend/`.
-- No real credential was opened, displayed or copied. No paid provider call, model download, model load or GPU allocation was made during Sprint 6 verification.
+- No real credential was opened, displayed or copied by an agent or shell tool. The project bootstrap loaded the Hugging Face token opaquely for one explicitly authorized snapshot acquisition. No paid provider call was made.
 - The checked-in development curator service is store/review/audit capable. Public index, retrieval, bundle, asset-region and conflict mutation features remain disabled until their durable production adapters and data gates exist.
 
 ## Executed verification
@@ -31,7 +31,7 @@ The first Sprint 6 Actions run `35456012659` is not accepted as the final gate d
 | Immutable typed records, revisions and audit | passed | New content versions replace no row in place; graph identity, domain, currentness and cycle constraints fail closed. |
 | JSONL/asset-bundle import security | passed, bounded CPU evidence | Traversal, link escape, archive expansion, digest mismatch, malformed media, duplicate/non-finite/deep JSON and unreviewed activation fail closed. |
 | SQLite WAL store and atomic index activation | passed | Readers retain a complete old snapshot while a new snapshot is built and activated. |
-| Managed/external embedding contracts | passed, contract evidence | OpenAI-compatible roles, exact usage, concurrency, micro-batching, topology and lifecycle are tested with doubles. Admission-scheduled request expiry and blocking-thread load/inference/release cases prove prompt caller deadlines without same-device overlap or early unload. The real Qwen checkpoint/GPU and external HTTPS provider remain `not_run`. |
+| Managed/external embedding contracts | managed live passed; external contract only | OpenAI-compatible roles, exact usage, concurrency, topology and lifecycle are tested with doubles. The exact managed Qwen checkpoint additionally passed current implementation-bound Windows semantic, two-request microbatch, activity, driver/runtime and RAM/VRAM release gates. The external HTTPS provider remains `not_run`. |
 | Hybrid retrieval deterministic gates | passed, synthetic evidence | Similarity cannot override lifecycle, provenance, applicability, identity, negation, version or rights conflicts. |
 | Retrieval quality thresholds | **not run** | No curator-reviewed active pilot or labelled Vietnamese/English hard-negative evaluation set exists; Recall@20 and all-mandatory-covered@20 are not claimed. |
 | Frozen `ReferenceBundle` and cloud isolation | passed | Accepted/rejected/review decisions, hashes, scores, facts, rights evidence and TTL are frozen. Cloud projections exclude references without transfer permission. |
@@ -39,8 +39,8 @@ The first Sprint 6 Actions run `35456012659` is not accepted as the final gate d
 | Curator API/service | passed, bounded CPU evidence | Import, version, review, rights, audit and public runtime contracts use ETag/idempotency, admission and deadlines. Unsupported production capabilities remain disabled. |
 | Curator SPA | passed, mocked-route browser evidence | Dashboard, graph, provenance, asset/rights/review/conflict/index/retrieval/bundle/audit flows render and handle declared error states. Real cross-stack E2E remains open. |
 | Concurrent retrieval/embedding | passed with CPU doubles | At least two requests overlap or micro-batch; overload, cancellation, timeout, crash and shutdown stay bounded. |
-| Corpus production pilot | **not done** | Zero records are represented as curator-approved production-active. The required 300–800 sourced records remain human curation work. |
-| Windows managed embedding GPU live | **not run** | The checkpoint was not acquired or loaded for this sprint verification. |
+| Corpus production pilot | **not done** | Zero records are represented as curator-approved production-active. The later user-approved 400 sourced records across uniform, landmark and food categories remain human curation work. |
+| Windows managed embedding GPU live | **passed, bounded smoke** | Qualification v9/schema v3 binds current implementation SHA-256 `95d01a77fc887fff88e90ae15ed53f753c35b1a5198b6dd79489391f5f9c97a4`; exact pinned snapshot; two independent callers in one compatible batch; four positive-over-hard-negative cases; 1,255,118,848-byte peak allocated and 1,285,554,176-byte peak reserved; both zero after close; process RSS within the configured 64 MiB tolerance; NVIDIA driver 616.92. This is not the 400-record quality benchmark. |
 | Linux/H200, physical multi-GPU and production load/security | **not run** | These remain Sprint 7 certification gates. |
 
 ## Configuration audit
@@ -53,9 +53,9 @@ C06 remains negative evidence. SDXL preserved the 1536x1024 canvas but replaced 
 
 ## Open release gates
 
-- Curate and human-review the 300–800-record Vietnamese-uniform and Hanoi-landmark pilot, with lifecycle counts reported separately.
+- Curate and human-review the user-approved 400-record pilot across Vietnamese police/army/navy uniforms, Hanoi and other landmarks, and varied foods; report category and lifecycle counts separately.
 - Build the labelled bilingual/multi-format hard-negative set and meet the declared retrieval thresholds using active records only.
-- Qualify the pinned managed embedding checkpoint on Windows GPU and a configured external HTTPS provider without inferring remote resource ownership.
+- Qualify a configured external HTTPS provider without inferring remote resource ownership; retain the completed Windows managed smoke as bounded artifact/lifecycle evidence only.
 - Add a real Python API/database/browser cross-stack test before describing the SPA path as full end-to-end deployment evidence.
 - Complete Linux/H200, physical multi-GPU, public authentication, production security/load and SLA certification in Sprint 7.
 
@@ -63,5 +63,5 @@ C06 remains negative evidence. SDXL preserved the 1536x1024 canvas but replaced 
 
 - **Current status:** Sprint 6 component code is in `TESTING`; bounded CPU/static/frontend gates pass, while corpus, quality and live-service gates remain open.
 - **What was already done:** Immutable knowledge/import/store, managed/external embedding boundaries, hybrid retrieval, frozen bundles, schema 0.6 pipeline binding, curator API/service and SPA are implemented and configuration-audited.
-- **What the next agent must do:** Produce reviewed corpus and benchmark evidence, then run live managed/external and real cross-stack qualification without weakening deterministic gates.
+- **What the next agent must do:** Produce reviewed corpus and benchmark evidence, then run live external and real cross-stack qualification without weakening deterministic gates.
 - **What must not be repeated:** Do not fabricate active records, infer quality from synthetic vectors, expose rights-denied evidence, enable unavailable feature flags, rerun paid C06 calls or represent mocked browser routes as a production E2E pass.

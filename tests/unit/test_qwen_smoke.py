@@ -26,6 +26,7 @@ from image_correction.qwen_smoke import (
     run_qwen_concurrency_smoke,
     run_qwen_image_dependence_smoke,
 )
+from tests.config_factories import managed_segmentation_settings
 
 
 def _png(width: int = 32, height: int = 24) -> bytes:
@@ -35,7 +36,13 @@ def _png(width: int = 32, height: int = 24) -> bytes:
 def _resolved(project_tmp: Path):
     root = project_tmp / f"qwen-smoke-{uuid4().hex}"
     root.mkdir()
-    return resolve_runtime_settings(RuntimeSettings(profile="smoke-test"), root)
+    return resolve_runtime_settings(
+        RuntimeSettings(
+            profile="smoke-test",
+            segmentation=managed_segmentation_settings(),
+        ),
+        root,
+    )
 
 
 class FakeSupervisor:
@@ -402,6 +409,7 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
     settings = RuntimeSettings.model_validate(
         {
             "profile": "delayed-startup",
+            "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": {"startup_timeout_seconds": 31.0, "request_timeout_seconds": 2.0},
         }
     )

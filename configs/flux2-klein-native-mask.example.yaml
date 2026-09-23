@@ -1,4 +1,18 @@
 schema_version: "0.5"
+segmentation:
+  service:
+    service_id: sam3
+    bind_host: 127.0.0.1
+    port: 8090
+    allow_remote_bind: false
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    server_header_enabled: false
+
 profile: flux2_klein_native_mask_example
 model_setup:
   download_missing: true
@@ -14,6 +28,7 @@ requirement_planner:
   cleanup_timeout_seconds: 25.0
   max_response_bytes: 1048576
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
+  gemini_ledger_busy_timeout_ms: 5000
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
@@ -33,7 +48,7 @@ editor:
     model_package_support_status: implemented_private_evaluation
     deployment_mode: managed_local
     external_protocol: null
-    base_url: http://127.0.0.1:8100/v1
+    base_url: http://127.0.0.1:8101/v1
     allow_remote_endpoint: false
     service_api_key_file: null
     artifact_repository: black-forest-labs/FLUX.2-klein-4B
@@ -95,3 +110,31 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    service:
+      service_id: flux2-klein-editor
+      bind_host: 127.0.0.1
+      port: 8101
+      allow_remote_bind: false
+      server_workers: 1
+      server_backlog: 256
+      keep_alive_timeout_seconds: 5
+      graceful_shutdown_seconds: 20
+      access_log_enabled: true
+      proxy_headers_enabled: false
+      server_header_enabled: false
+      capability_evidence_path: ./runs/sprint5-flux-private-v13/flux2-private-qualification.json
+      capability_evidence_sha256: a08803a3b637c4f41739fbb1b23641e44b2cb924b3aa80e78fb4c91d17cce2c4
+      concurrency_evidence_path: ./runs/sprint5-flux-service-concurrency-v2/flux2-private-service-concurrency.json
+      concurrency_evidence_sha256: c9428c5cc8b658b478e76e3cdac115b83f92e64b1ff098bb73718a45ef332fe9
+  services:
+    flux2-klein:
+      protocol: project_editor_v1
+      backend: flux2_klein_native_mask
+      model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      base_url: http://127.0.0.1:8101/v1
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: false
+      evaluation_only: true
+      resource_domain: gpu-0-editors

@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import platform
 import sys
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
@@ -24,10 +23,22 @@ from .config import (
     ResolvedRuntimeSettings,
     load_runtime_settings,
 )
+from .correction_production import (
+    CorrectionProductionError,
+    CorrectionTrustedGatewayIntegrationRequiredError,
+    correction_retention_plan,
+    serve_correction_jobs,
+)
+from .correction_runtime import correction_store_from_runtime
 from .editor_artifacts import (
     SdxlArtifactError,
     bootstrap_sdxl_inpaint_snapshot,
     verify_sdxl_inpaint_snapshot,
+)
+from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
+from .embedding_live_smoke import (
+    EmbeddingLiveSmokeError,
+    run_managed_embedding_live_smoke,
 )
 from .embedding_server import serve_managed_embedding_service
 from .flux2_artifacts import (
@@ -36,9 +47,18 @@ from .flux2_artifacts import (
     verify_flux2_artifact_bundle,
 )
 from .flux2_smoke import Flux2PrivateEvaluationError, run_flux2_private_qualification
-from .knowledge_runtime import KnowledgeRuntimeConfigurationError
-from .knowledge_server import serve_curator_service
+from .knowledge_runtime import (
+    KnowledgeRuntimeConfigurationError,
+    assemble_knowledge_runtime_settings,
+)
+from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
+from .managed_service_server import (
+    ManagedServiceServerError,
+    managed_runtime_environment,
+    serve_editor_service,
+    serve_sam3_service,
+)
 from .model_artifacts import (
     APPROVED_LLAMA_CPP_RELEASE_MANIFEST_SHA256,
     APPROVED_LLAMA_CPP_RELEASE_TAG,
@@ -60,6 +80,10 @@ from .model_artifacts import (
     relocate_artifact_manifest,
     relocate_manifest_for_files,
 )
+from .qwen_embedding_artifacts import (
+    QwenEmbeddingArtifactError,
+    bootstrap_qwen3_embedding_snapshot,
+)
 from .qwen_service import QwenServiceError
 from .qwen_smoke import (
     QwenLiveSmokeError,
@@ -67,8 +91,14 @@ from .qwen_smoke import (
     run_qwen_concurrency_smoke,
     run_qwen_image_dependence_smoke,
 )
+from .r1_cli_manifests import (
+    R1ManifestError,
+    import_verify_replay_manifest,
+    load_editor_live_smoke_manifest,
+    resolve_managed_output_path,
+)
 from .sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
-from .secrets import SecretLoader
+from .secrets import SecretLoader, SecretLoadError
 from .service_contracts import unconfigured_service_info
 
 
@@ -93,31 +123,6 @@ class VerifyReplayResult(_CliResultModel):
         if self.luna_replay_count > self.verification_count:
             raise ValueError("Luna replay count cannot exceed verification count")
         return self
-
-
-class EditorLiveSmokeHook(Protocol):
-    def __call__(
-        self,
-        resolved: ResolvedRuntimeSettings,
-        request_manifest: Path,
-        output_directory: Path,
-    ) -> EditorLiveSmokeResult: ...
-
-
-class VerifyReplayHook(Protocol):
-    def __call__(
-        self,
-        resolved: ResolvedRuntimeSettings,
-        replay_manifest: Path,
-    ) -> VerifyReplayResult: ...
-
-
-@dataclass(frozen=True, slots=True)
-class ExplicitCliHooks:
-    """Explicit integration seams; absent hooks cannot start live or replay work."""
-
-    editor_live_smoke: EditorLiveSmokeHook | None = None
-    verify_replay: VerifyReplayHook | None = None
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -169,6 +174,23 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Load the configured Hugging Face token only if a model download is required",
     )
 
+    embedding_bootstrap = subparsers.add_parser(
+        "embedding-bootstrap",
+        help="Verify or explicitly acquire the pinned Qwen3 embedding snapshot",
+    )
+    embedding_bootstrap.add_argument("--project-root", type=Path, default=Path.cwd())
+    embedding_bootstrap.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    embedding_bootstrap.add_argument(
+        "--download",
+        action="store_true",
+        help="Permit network acquisition only when the selected config also permits it",
+    )
+    embedding_bootstrap.add_argument(
+        "--use-hf-token",
+        action="store_true",
+        help="Load the configured Hugging Face token only if a snapshot download is required",
+    )
+
     smoke = subparsers.add_parser(
         "qwen-live-smoke",
         help="Run bounded real inference on distinct fox and car PNG inputs",
@@ -208,6 +230,13 @@ def _build_parser() -> argparse.ArgumentParser:
     sam3_smoke.add_argument("--fixture-dir", type=Path, required=True)
     sam3_smoke.add_argument("--output-dir", type=Path, required=True)
 
+    sam3_serve = subparsers.add_parser(
+        "sam3-serve",
+        help="Run the configured managed SAM 3 ASGI service",
+    )
+    sam3_serve.add_argument("--project-root", type=Path, default=Path.cwd())
+    sam3_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
     editor_bootstrap = subparsers.add_parser(
         "editor-bootstrap",
         help="Verify the exact approved local editor snapshot without network access",
@@ -227,13 +256,21 @@ def _build_parser() -> argparse.ArgumentParser:
 
     editor_smoke = subparsers.add_parser(
         "editor-live-smoke",
-        help="Run an explicitly injected bounded local-editor live smoke",
+        help="Run a confirmed manifest-bound local-editor live smoke",
     )
     editor_smoke.add_argument("--project-root", type=Path, default=Path.cwd())
     editor_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     editor_smoke.add_argument("--request-manifest", type=Path, required=True)
     editor_smoke.add_argument("--output-dir", type=Path, required=True)
     editor_smoke.add_argument("--confirm-live", action="store_true")
+
+    editor_serve = subparsers.add_parser(
+        "editor-serve",
+        help="Run one configured evidence-qualified managed editor ASGI service",
+    )
+    editor_serve.add_argument("--project-root", type=Path, default=Path.cwd())
+    editor_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    editor_serve.add_argument("--service-id", required=True)
 
     flux2_private = subparsers.add_parser(
         "flux2-private-qualification",
@@ -251,7 +288,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     verify_replay = subparsers.add_parser(
         "verify-replay",
-        help="Validate an explicitly injected reviewed verification replay",
+        help="Import a manifest-bound reviewed verification replay",
     )
     verify_replay.add_argument("--project-root", type=Path, default=Path.cwd())
     verify_replay.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
@@ -270,6 +307,29 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     embedding_serve.add_argument("--project-root", type=Path, default=Path.cwd())
     embedding_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
+    embedding_smoke = subparsers.add_parser(
+        "embedding-live-smoke",
+        help="Run bounded real Qwen3 embedding quality, concurrency and unload checks",
+    )
+    embedding_smoke.add_argument("--project-root", type=Path, default=Path.cwd())
+    embedding_smoke.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    embedding_smoke.add_argument("--output-dir", type=Path, required=True)
+    embedding_smoke.add_argument("--confirm-live", action="store_true")
+
+    correction_serve = subparsers.add_parser(
+        "correction-serve",
+        help="Run the configured durable correction jobs API",
+    )
+    correction_serve.add_argument("--project-root", type=Path, default=Path.cwd())
+    correction_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
+    retention = subparsers.add_parser(
+        "correction-retention-plan",
+        help="List bounded terminal correction jobs eligible for operator archival",
+    )
+    retention.add_argument("--project-root", type=Path, default=Path.cwd())
+    retention.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
 
     subparsers.add_parser("service-info", help="Print the truthful unconfigured service contract")
     return parser
@@ -565,6 +625,66 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
+def _embedding_bootstrap(args: argparse.Namespace) -> int:
+    """Verify or acquire only the exact pinned managed embedding snapshot."""
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        setup = resolved.settings.model_setup
+        knowledge = assemble_knowledge_runtime_settings(resolved)
+        managed = knowledge.managed_embedding
+        if managed is None:
+            raise ConfigurationError("external embedding services do not own local artifacts")
+        if args.download and not (setup.download_missing and setup.allow_network):
+            raise ConfigurationError("selected config does not authorize artifact download")
+        if args.use_hf_token and not args.download:
+            raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        authentication = (
+            DownloadAuthentication.TOKEN if args.use_hf_token else DownloadAuthentication.ANONYMOUS
+        )
+        policy = DownloadPolicy(
+            enabled=bool(args.download),
+            authentication=authentication,
+            token_path=setup.hf_token_file if args.use_hf_token else None,
+        )
+        verified = bootstrap_qwen3_embedding_snapshot(
+            managed,
+            policy=policy,
+            secret_loader=(SecretLoader(resolved.project_paths) if args.use_hf_token else None),
+        )
+    except (
+        ConfigurationError,
+        KnowledgeRuntimeConfigurationError,
+        QwenEmbeddingArtifactError,
+        SecretLoadError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "embedding_artifact_setup"}))
+        return 2
+
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "profile": resolved.settings.profile,
+                "host_os": platform.system().casefold(),
+                "embedding": {
+                    "manifest_sha256": verified.manifest_sha256,
+                    "acquired": verified.downloaded,
+                    "runtime_offline_only": managed.allow_download is False,
+                },
+                "credential_mode": authentication.value,
+                "secrets_exposed": False,
+                "model_loaded": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _qwen_live_smoke(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -692,6 +812,17 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
     return 0 if result.passed else 3
 
 
+def _sam3_serve(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        serve_sam3_service(resolved)
+    except (ConfigurationError, ManagedServiceServerError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "sam3_service_setup"}))
+        return 2
+    return 0
+
+
 def _editor_bootstrap(args: argparse.Namespace) -> int:
     """Verify only the selected local-editor artifacts; never acquire or load them."""
 
@@ -782,25 +913,31 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
     return 0
 
 
-def _editor_live_smoke(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int:
+def _editor_live_smoke(args: argparse.Namespace) -> int:
     try:
-        if not args.confirm_live or hooks.editor_live_smoke is None:
-            raise ConfigurationError("editor live smoke requires explicit confirmation and hook")
+        if not args.confirm_live:
+            raise ConfigurationError("editor live smoke requires explicit confirmation")
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        request_manifest = resolved.project_paths.resolve(
-            args.request_manifest,
-            approved_directories={"runs"},
-            require_exists=True,
-        )
-        output_directory = resolved.project_paths.resolve(
-            args.output_dir,
-            approved_directories={"runs"},
-        )
-        result = hooks.editor_live_smoke(resolved, request_manifest, output_directory)
-        if not isinstance(result, EditorLiveSmokeResult):
-            raise TypeError("editor smoke hook returned invalid data")
-    except Exception:
+        manifest = load_editor_live_smoke_manifest(resolved, args.request_manifest)
+        local = resolved.settings.editor.local
+        if local is None or local.deployment_mode != "managed_local":
+            raise ConfigurationError("editor live smoke requires a managed local editor")
+        service = getattr(local, "service", None)
+        if service is None or service.service_id != manifest.service_id:
+            raise ConfigurationError("editor smoke manifest service identity is not configured")
+        if local.backend != manifest.backend:
+            raise ConfigurationError(
+                "editor smoke manifest backend does not match the selected service"
+            )
+        output_directory = resolve_managed_output_path(resolved, args.output_dir)
+        with managed_runtime_environment(resolved, service.service_id):
+            result = run_sdxl_editor_live_smoke(
+                resolved,
+                source_image=manifest.source.path,
+                output_directory=output_directory,
+            )
+    except (ConfigurationError, EditorLiveSmokeError, OSError, R1ManifestError, ValueError):
         print(json.dumps({"status": "failed", "reason": "editor_live_smoke"}))
         return 2
     print(
@@ -816,6 +953,17 @@ def _editor_live_smoke(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int
         )
     )
     return 0 if result.passed else 3
+
+
+def _editor_serve(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        serve_editor_service(resolved, service_id=args.service_id)
+    except (ConfigurationError, ManagedServiceServerError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "editor_service_setup"}))
+        return 2
+    return 0
 
 
 def _flux2_private_qualification(args: argparse.Namespace) -> int:
@@ -854,21 +1002,17 @@ def _flux2_private_qualification(args: argparse.Namespace) -> int:
     return 0
 
 
-def _verify_replay(args: argparse.Namespace, hooks: ExplicitCliHooks) -> int:
+def _verify_replay(args: argparse.Namespace) -> int:
     try:
-        if hooks.verify_replay is None:
-            raise ConfigurationError("verify replay requires an explicit hook")
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        replay_manifest = resolved.project_paths.resolve(
-            args.replay_manifest,
-            approved_directories={"runs"},
-            require_exists=True,
+        verified = import_verify_replay_manifest(resolved, args.replay_manifest)
+        result = VerifyReplayResult(
+            passed=True,
+            verification_count=verified.verification_count,
+            luna_replay_count=verified.luna_replay_count,
         )
-        result = hooks.verify_replay(resolved, replay_manifest)
-        if not isinstance(result, VerifyReplayResult):
-            raise TypeError("verify replay hook returned invalid data")
-    except Exception:
+    except (ConfigurationError, OSError, R1ManifestError, ValueError):
         print(json.dumps({"status": "failed", "reason": "verify_replay"}))
         return 2
     print(
@@ -891,6 +1035,11 @@ def _knowledge_serve(args: argparse.Namespace) -> int:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
         serve_curator_service(resolved)
+    except TrustedGatewayIntegrationRequiredError:
+        print(
+            json.dumps({"status": "unsupported", "reason": "trusted_gateway_integration_required"})
+        )
+        return 2
     except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
         print(json.dumps({"status": "failed", "reason": "knowledge_service_setup"}))
         return 2
@@ -908,10 +1057,101 @@ def _embedding_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _embedding_live_smoke(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_live:
+            raise ConfigurationError("embedding live smoke requires explicit confirmation")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        evidence = asyncio.run(
+            run_managed_embedding_live_smoke(
+                resolved,
+                output_directory=args.output_dir,
+            )
+        )
+    except (
+        ConfigurationError,
+        EmbeddingLiveSmokeError,
+        KnowledgeRuntimeConfigurationError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "embedding_live_smoke"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if evidence.passed else "failed",
+                "schema_version": evidence.schema_version,
+                "semantic_smoke_passed": evidence.semantic_smoke_passed,
+                "concurrency_passed": evidence.concurrency_passed,
+                "vram_released": evidence.vram_released,
+                "service_closed": evidence.service_closed,
+                "evidence_path": evidence.evidence_path,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if evidence.passed else 3
+
+
+def _correction_serve(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        serve_correction_jobs(resolved)
+    except CorrectionTrustedGatewayIntegrationRequiredError:
+        print(
+            json.dumps({"status": "unsupported", "reason": "trusted_gateway_integration_required"})
+        )
+        return 2
+    except (ConfigurationError, CorrectionProductionError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "correction_service_setup"}))
+        return 2
+    return 0
+
+
+def _correction_retention_plan(args: argparse.Namespace) -> int:
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        job_ids = correction_retention_plan(resolved)
+        store = correction_store_from_runtime(resolved)
+        jobs = tuple(store.get_job(job_id) for job_id in job_ids)
+        if any(job is None or not job.state.is_terminal for job in jobs):
+            raise CorrectionProductionError("retention candidate changed during reporting")
+        correction = resolved.settings.correction
+        if correction is None:
+            raise CorrectionProductionError("correction retention is not configured")
+    except (ConfigurationError, CorrectionProductionError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "correction_retention_plan"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "retention_seconds": correction.store.retention_seconds,
+                "candidate_count": len(jobs),
+                "jobs": [
+                    {
+                        "job_id": job.job_id,
+                        "actor_id": job.actor_id,
+                        "state": job.state.value,
+                        "updated_at": job.updated_at.isoformat(),
+                    }
+                    for job in jobs
+                    if job is not None
+                ],
+                "destructive_action_performed": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def main(
     argv: Sequence[str] | None = None,
-    *,
-    hooks: ExplicitCliHooks | None = None,
 ) -> int:
     """Run one bounded command without starting a long-lived service."""
 
@@ -922,6 +1162,8 @@ def main(
         return _qwen_bootstrap(args)
     if args.command == "sam3-bootstrap":
         return _sam3_bootstrap(args)
+    if args.command == "embedding-bootstrap":
+        return _embedding_bootstrap(args)
     if args.command == "qwen-live-smoke":
         return _qwen_live_smoke(args)
     if args.command == "qwen-audit-smoke":
@@ -930,19 +1172,28 @@ def main(
         return _qwen_concurrency_smoke(args)
     if args.command == "sam3-live-smoke":
         return _sam3_live_smoke(args)
+    if args.command == "sam3-serve":
+        return _sam3_serve(args)
     if args.command == "editor-bootstrap":
         return _editor_bootstrap(args)
-    active_hooks = hooks or ExplicitCliHooks()
     if args.command == "editor-live-smoke":
-        return _editor_live_smoke(args, active_hooks)
+        return _editor_live_smoke(args)
+    if args.command == "editor-serve":
+        return _editor_serve(args)
     if args.command == "flux2-private-qualification":
         return _flux2_private_qualification(args)
     if args.command == "verify-replay":
-        return _verify_replay(args, active_hooks)
+        return _verify_replay(args)
     if args.command == "knowledge-serve":
         return _knowledge_serve(args)
     if args.command == "embedding-serve":
         return _embedding_serve(args)
+    if args.command == "embedding-live-smoke":
+        return _embedding_live_smoke(args)
+    if args.command == "correction-serve":
+        return _correction_serve(args)
+    if args.command == "correction-retention-plan":
+        return _correction_retention_plan(args)
     if args.command == "service-info":
         print(unconfigured_service_info().model_dump_json())
         return 0

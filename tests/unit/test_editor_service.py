@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 
@@ -87,6 +88,7 @@ def service(
     batch_size: int = 2,
     batch_window_seconds: float = 0.03,
     max_output_bytes: int = 1_000_000,
+    request_deadline_seconds: float = 2,
 ) -> EditorManagedService:
     def factory(slot: int) -> EditorBackendRegistry:
         registry = EditorBackendRegistry()
@@ -103,7 +105,7 @@ def service(
             max_batch_size=batch_size,
             max_concurrent_requests=max(2, worker_count * 2),
             batch_window_seconds=batch_window_seconds,
-            request_deadline_seconds=2,
+            request_deadline_seconds=request_deadline_seconds,
             worker_count=worker_count,
         ),
         capabilities(max_concurrent_requests=max(2, worker_count * 2)),
@@ -407,6 +409,64 @@ async def test_asgi_and_external_client_share_bounded_multipart_contract() -> No
             assert response.json()["request_id"] == request.request_id
             denied = await client.get("/v1/service-info")
             assert denied.status_code == 401
+    finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
+async def test_asgi_deadline_covers_slow_request_stream_and_releases_admission() -> None:
+    state = tracker()
+    managed = service(
+        1,
+        state,
+        batch_window_seconds=0,
+        request_deadline_seconds=0.05,
+    )
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
+    request = make_request(active_capabilities=managed.capabilities)
+    assert request.native_mask is not None
+    prepared = httpx.Request(
+        "POST",
+        "http://test/v1/edit",
+        files=(
+            ("metadata", ("request.json", _request_metadata(request), "application/json")),
+            ("source", ("source.png", request.source.data, "image/png")),
+            ("mask", ("mask.png", request.native_mask.image.data, "image/png")),
+        ),
+    )
+    body = prepared.read()
+    content_type = prepared.headers["content-type"]
+
+    class SlowBody(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            await asyncio.sleep(0.1)
+            yield body
+
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            timed_out = await client.post(
+                "/v1/edit",
+                headers={
+                    "Authorization": "Bearer service-test",
+                    "Content-Type": content_type,
+                },
+                content=SlowBody(),
+            )
+            assert timed_out.status_code == 504
+            assert timed_out.json()["error"]["code"] == "deadline_exceeded"
+
+            recovered = await client.post(
+                "/v1/edit",
+                headers={"Authorization": "Bearer service-test"},
+                content=b"invalid-follow-up",
+            )
+            assert recovered.status_code == 422
+            info = await client.get(
+                "/v1/service-info",
+                headers={"Authorization": "Bearer service-test"},
+            )
+            assert info.json()["active_endpoint_requests"] == 0
     finally:
         managed.close()
 

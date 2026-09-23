@@ -1,4 +1,18 @@
 schema_version: "0.5"
+segmentation:
+  service:
+    service_id: sam3
+    bind_host: 127.0.0.1
+    port: 8090
+    allow_remote_bind: false
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    server_header_enabled: false
+
 profile: external_knowledge_embedding_example
 knowledge:
   enabled: true
@@ -52,6 +66,7 @@ knowledge:
     batch_window_seconds: null
     idle_timeout_seconds: null
     max_ram_bytes: null
+    idle_ram_tolerance_bytes: null
     max_vram_bytes_per_worker: null
     resource_probe_timeout_seconds: null
     cache_path: null
@@ -89,6 +104,7 @@ knowledge:
     server_header_enabled: null
   index:
     snapshot_path: ./data/knowledge/index/current.sqlite3
+    build_timeout_seconds: 1800.0
     lexical_backend: sqlite_fts5
     dense_backend: exact_cosine
     fusion_algorithm: weighted_sum_v1
@@ -132,7 +148,7 @@ knowledge:
     public_retrieval_max_limit: 20
     enable_asset_regions: false
     enable_conflicts: false
-    enable_index: false
-    enable_retrieval: false
-    enable_bundles: false
+    enable_index: true
+    enable_retrieval: true
+    enable_bundles: true
     enable_audit_history: true

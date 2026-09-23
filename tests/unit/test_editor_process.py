@@ -302,11 +302,17 @@ def test_worker_environment_is_offline_project_local_and_credential_free(
     with pytest.raises(ResourceAdmissionError, match="PCI_BUS_ID"):
         project_editor_environment(adapter.config)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+    cache_root = project_root / ".cache" / "r1-editor-process"
+    temp_root = project_root / ".tmp" / "r1-editor-process"
+    monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_CACHE_ROOT", str(cache_root))
+    monkeypatch.setenv("IMAGE_CORRECTION_MANAGED_TEMP_ROOT", str(temp_root))
     environment = project_editor_environment(adapter.config)
 
     assert "HF_TOKEN" not in environment and "GEMINI_API_KEY" not in environment
     assert environment["HF_HUB_OFFLINE"] == "1"
     assert environment["DIFFUSERS_OFFLINE"] == "1"
+    assert Path(environment["HF_HOME"]).is_relative_to(cache_root)
+    assert Path(environment["TEMP"]).is_relative_to(temp_root)
     assert "CUDA_VISIBLE_DEVICES" not in environment
     assert environment["CUDA_DEVICE_ORDER"] == "PCI_BUS_ID"
     if sys.platform == "win32":

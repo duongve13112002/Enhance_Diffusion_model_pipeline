@@ -31,7 +31,7 @@ Which primary sources may seed the Sprint 6 pilot corpus, and what does the appr
 
 - Pin the managed artifact identity and revision in validated configuration and artifact manifests.
 - Use FTS5 plus exact cosine for the pilot size, while deterministic provenance, applicability, lifecycle, negation and rights gates retain decision authority.
-- Seed only traceable draft records during automated implementation. The 300–800 production pilot count is a curation deliverable, not a reason to manufacture assertions or label unreviewed rows active.
+- Seed only traceable draft records during automated implementation. The user later fixed the production pilot at 400 records and expanded it beyond this note's initial uniform/Hanoi source set to police/army/navy uniforms, landmarks outside Hanoi and varied foods. The count is a curation deliverable, not a reason to manufacture assertions or label unreviewed rows active.
 - Permit metadata indexing only when the applicable rights policy grants `index_text`. Do not ingest remote binary assets automatically.
 
 ## Validation still required
