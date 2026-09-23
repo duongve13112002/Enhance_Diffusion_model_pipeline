@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import time
+import traceback
 import zipfile
 from dataclasses import FrozenInstanceError, replace
 from io import BytesIO
@@ -562,7 +563,13 @@ def test_concurrent_bootstraps_download_only_one_complete_set(project_tmp: Path)
     for thread in threads:
         thread.join(timeout=3)
 
-    assert all(not isinstance(item, BaseException) for item in results)
+    for item in results:
+        if isinstance(item, BaseException):
+            traceback.print_exception(item)
+    assert all(not isinstance(item, BaseException) for item in results), [
+        "".join(traceback.format_exception(item)) if isinstance(item, BaseException) else item
+        for item in results
+    ]
     assert len(results) == 2
     assert len(downloader.requests) == len(manifest.files)
 

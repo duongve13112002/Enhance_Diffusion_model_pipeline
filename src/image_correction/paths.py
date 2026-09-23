@@ -23,13 +23,29 @@ def _contains_parent_reference(path: str | Path) -> bool:
     return ".." in text.split("/")
 
 
+def _without_extended_drive_prefix(path: str | Path) -> str:
+    """Compare equivalent Windows drive paths without altering device or UNC paths."""
+
+    text = str(path)
+    if (
+        text.startswith("\\\\?\\")
+        and len(text) >= 7
+        and text[4].isascii()
+        and text[4].isalpha()
+        and text[5] == ":"
+        and text[6] in {"\\", "/"}
+    ):
+        return text[4:]
+    return text
+
+
 def _has_foreign_windows_drive(candidate: str | Path, root: Path) -> bool:
     """Reject a Windows drive-qualified path that cannot be inside ``root``."""
 
-    windows_candidate = PureWindowsPath(str(candidate))
+    windows_candidate = PureWindowsPath(_without_extended_drive_prefix(candidate))
     if not windows_candidate.drive:
         return False
-    root_drive = PureWindowsPath(str(root)).drive
+    root_drive = PureWindowsPath(_without_extended_drive_prefix(root)).drive
     return not root_drive or windows_candidate.drive.casefold() != root_drive.casefold()
 
 
@@ -71,7 +87,9 @@ def resolve_project_path(
         raise ProjectPathError("Path could not be resolved safely.") from error
 
     try:
-        relative = resolved.relative_to(resolved_root)
+        relative = Path(_without_extended_drive_prefix(resolved)).relative_to(
+            Path(_without_extended_drive_prefix(resolved_root))
+        )
     except ValueError as error:
         raise ProjectPathError("Path must remain inside the project root.") from error
 
