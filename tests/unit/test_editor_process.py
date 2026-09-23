@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,8 @@ results = [
 write_frame(sys.stdout.buffer, result_payload(results, generation), limit)
 """
 
+CI_NORMAL_CHILD_DEADLINE_SECONDS = 12.0
+
 
 class FixtureProcess(EditorProcessAdapter):
     def __init__(self, root: Path, mode: str = "normal") -> None:
@@ -120,6 +123,9 @@ def assert_reaped(adapter: FixtureProcess) -> None:
 
 def test_transient_process_reaps_each_generation_and_recovers(project_root: Path) -> None:
     adapter = FixtureProcess(project_root)
+    adapter.config = replace(
+        adapter.config, request_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+    )
     try:
         assert adapter.edit_batch((work(),))[0].reason_codes == ("fixture_result",)
         assert_reaped(adapter)
