@@ -26,8 +26,13 @@ from image_correction.correction_pipeline import (
     PipelineStage,
     PipelineStatus,
 )
+from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
 from image_correction.resources import run_non_abandonable_thread
-from image_correction.technical_verifier import TechnicalOutcome
+from image_correction.technical_verifier import (
+    TechnicalCheckId,
+    TechnicalCheckStatus,
+    TechnicalOutcome,
+)
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -324,23 +329,6 @@ class CandidateCoordinator:
                     reason_code="job_deadline_exceeded",
                 )
             route = routes[ordinal]
-            if self._settings.policy_mode is CandidatePolicyMode.CAPABILITY_AWARE:
-                try:
-                    supported = route.supports(job_id)
-                except Exception:
-                    supported = False
-                if type(supported) is not bool:
-                    raise CandidateCoordinatorError(
-                        "candidate capability predicate returned a non-boolean value"
-                    )
-                if not supported:
-                    return self._store.transition(
-                        job_id,
-                        CorrectionJobState.NEEDS_REVIEW,
-                        expected_etag=job.etag,
-                        reason_code="candidate_route_unsupported",
-                        candidate_index=ordinal,
-                    )
             authorization = self._store.authorization_for_job_route(
                 job_id,
                 route.service_id,
@@ -366,6 +354,39 @@ class CandidateCoordinator:
                 expected_etag=job.etag,
                 candidate_index=ordinal,
             )
+            try:
+                supported = route.supports(job_id)
+                if type(supported) is not bool:
+                    raise TypeError("candidate capability predicate returned a non-boolean value")
+            except Exception:
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=running.etag,
+                    reason_code="candidate_support_probe_failed",
+                )
+            if not supported:
+                self._persist_unsupported_skip(job_id, route, ordinal)
+                current = self._store.get_job(job_id)
+                if current is None:
+                    raise CandidateCoordinatorError("candidate job disappeared")
+                next_index = ordinal + 1
+                if next_index >= len(routes):
+                    return self._store.transition(
+                        job_id,
+                        CorrectionJobState.NEEDS_REVIEW,
+                        expected_etag=current.etag,
+                        reason_code="candidate_routes_exhausted",
+                        candidate_index=next_index,
+                    )
+                job = self._store.transition(
+                    job_id,
+                    CorrectionJobState.CANDIDATE_QUEUED,
+                    expected_etag=current.etag,
+                    reason_code="candidate_route_unsupported",
+                    candidate_index=next_index,
+                )
+                continue
             remaining_job_seconds = (running.deadline_at - datetime.now(UTC)).total_seconds()
             timeout_seconds = min(
                 self._settings.candidate_timeout_seconds,
@@ -530,7 +551,7 @@ class CandidateCoordinator:
                     expected_etag=current.etag,
                     reason_code="candidate_review_required",
                 )
-            if not _may_advance(result):
+            if not _may_advance(result, route):
                 state = (
                     CorrectionJobState.CANCELLED
                     if result.status is PipelineStatus.CANCELLED
@@ -723,6 +744,48 @@ class CandidateCoordinator:
             )
         )
 
+    def _persist_unsupported_skip(
+        self,
+        job_id: str,
+        route: CandidateRoute,
+        ordinal: int,
+    ) -> None:
+        """Record a confirmed pre-call skip with explicit zero-call accounting."""
+
+        summary = {
+            "job_id": job_id,
+            "service_id": route.service_id,
+            "capability_id": route.capability_id,
+            "status": PipelineStatus.UNSUPPORTED.value,
+            "reason_codes": ["candidate_route_unsupported"],
+            "editor_logical_calls": 0,
+            "editor_transport_attempts": 0,
+            "candidate": None,
+        }
+        summary_bytes = json.dumps(summary, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        artifact, _ = self._store.add_artifact(
+            job_id,
+            CorrectionArtifactKind.FINAL_REPORT,
+            "application/json",
+            summary_bytes,
+        )
+        self._store.record_candidate(
+            CandidateAttemptRecord(
+                job_id=job_id,
+                ordinal=ordinal,
+                service_id=route.service_id,
+                pipeline_status=PipelineStatus.UNSUPPORTED.value,
+                result_sha256=hashlib.sha256(summary_bytes).hexdigest(),
+                result_artifact_id=artifact.artifact_id,
+                raw_candidate_artifact_id=None,
+                reason_codes=("candidate_route_unsupported",),
+                production_eligible=route.production_eligible,
+                evaluation_only=route.evaluation_only,
+                reviewable=False,
+                created_at=datetime.now(UTC),
+            )
+        )
+
     def _cancelled_in_store(self, job_id: str) -> bool:
         job = self._store.get_job(job_id)
         return job is None or job.cancel_requested or job.deadline_expired
@@ -816,34 +879,86 @@ def _is_reviewable(result: CorrectionPipelineResult) -> bool:
         in {
             PipelineStatus.PASSED_AUTOMATED_CHECKS,
             PipelineStatus.NEEDS_REVIEW,
+            PipelineStatus.NOT_COMPLETED,
         }
         and editor is not None
         and editor.candidate is not None
         and technical is not None
         and technical.outcome is TechnicalOutcome.PASSED
+        and (result.status is not PipelineStatus.NOT_COMPLETED or _has_bound_raw_candidate(result))
     )
 
 
-def _may_advance(result: CorrectionPipelineResult) -> bool:
-    if result.status in {PipelineStatus.UNSUPPORTED, PipelineStatus.NOT_COMPLETED}:
-        return True
-    if result.status is not PipelineStatus.FAILED:
+_SAFE_TECHNICAL_REJECTIONS = frozenset({TechnicalCheckId.SOURCE_REUSE})
+
+
+def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
+    editor = result.editor_result
+    if editor is None or editor.status is not EditorResultStatus.COMPLETED:
         return False
-    ambiguous = {
-        "editor_execution_failed",
-        "editor_timed_out",
-        "deadline_exceeded",
-    }
-    if ambiguous.intersection(result.reason_codes):
+    candidate = editor.candidate
+    provenance = editor.provenance
+    technical = result.technical_report
+    decision = result.final_decision
+    return (
+        candidate is not None
+        and provenance is not None
+        and technical is not None
+        and decision is not None
+        and result.replay_key.capability_id == editor.capability_id
+        and provenance.capability_id == editor.capability_id
+        and provenance.request_id == editor.request_id
+        and provenance.raw_candidate_image_id == candidate.descriptor.image_id
+        and provenance.raw_candidate_sha256 == candidate.descriptor.sha256
+        and provenance.raw_candidate_byte_count == len(candidate.data)
+        and provenance.raw_candidate_retained
+        and technical.source_sha256 == result.replay_key.source_sha256
+        and technical.candidate_sha256 == candidate.descriptor.sha256
+        and decision.candidate_retained_sha256 == candidate.descriptor.sha256
+        and decision.reason_codes == result.reason_codes
+    )
+
+
+def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> bool:
+    """Admit only a proven pre-call rejection or a retained quality failure."""
+
+    if result.status is PipelineStatus.UNSUPPORTED:
+        return (
+            result.terminal_stage is PipelineStage.PREFLIGHT
+            and result.editor_result is None
+            and bool(result.reason_codes)
+            and set(result.reason_codes).issubset({item.value for item in EditorSupportCode})
+        )
+    if result.status not in {PipelineStatus.FAILED, PipelineStatus.NOT_COMPLETED}:
         return False
-    return result.terminal_stage in {
-        PipelineStage.PREFLIGHT,
-        PipelineStage.COMPILE,
-        PipelineStage.EDIT,
-        PipelineStage.TECHNICAL_VERIFY,
-        PipelineStage.VISUAL_VERIFY,
-        PipelineStage.RESULT_GATE,
+    if not _has_bound_raw_candidate(result):
+        return False
+    editor = result.editor_result
+    if editor is None or editor.capability_id != route.capability_id:
+        return False
+    technical = result.technical_report
+    if technical is None:
+        return False
+    expected_technical_outcomes = {
+        (PipelineStatus.FAILED, TechnicalOutcome.FAILED): ("technical_verification_failed",),
+        (PipelineStatus.NOT_COMPLETED, TechnicalOutcome.NOT_COMPLETED): (
+            "technical_candidate_rejected",
+        ),
     }
+    if (
+        result.terminal_stage is not PipelineStage.RESULT_GATE
+        or result.reason_codes
+        != expected_technical_outcomes.get((result.status, technical.outcome))
+    ):
+        return False
+    failed_checks = {
+        check.check_id for check in technical.checks if check.status is TechnicalCheckStatus.FAILED
+    }
+    return (
+        bool(failed_checks)
+        and failed_checks.issubset(_SAFE_TECHNICAL_REJECTIONS)
+        and all(check.status is not TechnicalCheckStatus.UNVERIFIABLE for check in technical.checks)
+    )
 
 
 def _result_summary(result: CorrectionPipelineResult) -> dict[str, object]:
@@ -868,6 +983,11 @@ def _result_summary(result: CorrectionPipelineResult) -> dict[str, object]:
                 "width": candidate.descriptor.size.width,
                 "height": candidate.descriptor.size.height,
             }
+        ),
+        "raw_candidate_provenance": (
+            None
+            if editor is None or editor.provenance is None
+            else editor.provenance.model_dump(mode="json")
         ),
         "technical_report": (
             None

@@ -31,7 +31,7 @@ editor:
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
-  local:
+  local: &external_project_editor
     backend: null
     model_package_id: null
     model_family: null
@@ -107,6 +107,8 @@ editor:
     idle_grace_seconds: null
     allow_warm_pool: null
     service: null
+  local_services:
+    external-editor: *external_project_editor
   services:
     external-editor:
       protocol: project_editor_v1
@@ -119,6 +121,12 @@ editor:
       production_eligible: false
       evaluation_only: true
       resource_domain: remote-editor
+      capability_evidence_path: ./runs/external-editor-qualification/project-editor-capability.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      expected_backend_id: operator-qualified-backend
+      expected_provider_id: operator-qualified-provider
+      expected_model_revision: operator-qualified-model-revision
+      expected_runtime_revision: operator-qualified-runtime-revision
 requirement_planner:
   enabled: true
   qwen_provider: configured_vision

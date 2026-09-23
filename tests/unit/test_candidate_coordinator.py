@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import threading
 import time
 from dataclasses import replace
@@ -37,9 +38,17 @@ from image_correction.correction_jobs import (
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
     CorrectionPipelineResult,
+    PipelineStage,
+    PipelineStatus,
     SupportStatus,
 )
-from image_correction.technical_verifier import TechnicalOutcome
+from image_correction.editor_contracts import EditorResultStatus
+from image_correction.result_gate import FinalResultStatus
+from image_correction.technical_verifier import (
+    TechnicalCheckId,
+    TechnicalCheckStatus,
+    TechnicalOutcome,
+)
 
 
 def job_store(project_tmp) -> CorrectionJobStore:
@@ -134,13 +143,50 @@ def passed_result(job_id: str = "job-1") -> CorrectionPipelineResult:
     return _with_job(result, job_id)
 
 
-def technical_failure(job_id: str = "job-1") -> CorrectionPipelineResult:
+def technical_failure(
+    job_id: str = "job-1", capability_id: str = "capability-1"
+) -> CorrectionPipelineResult:
+    reported = technical_report(TechnicalOutcome.FAILED)
+    reported = reported.model_copy(
+        update={
+            "checks": tuple(
+                check.model_copy(
+                    update={
+                        "status": (
+                            TechnicalCheckStatus.FAILED
+                            if check.check_id is TechnicalCheckId.SOURCE_REUSE
+                            else TechnicalCheckStatus.PASSED
+                        )
+                    }
+                )
+                for check in reported.checks
+            )
+        }
+    )
     result = CorrectionPipeline(
         editor=lambda _request, _instruction: editor_result(),
-        technical_verifier=lambda _request, _result: technical_report(TechnicalOutcome.FAILED),
+        technical_verifier=lambda _request, _result: reported,
         visual_verifier=lambda _request, _result, _technical: visual_report(),
     ).run(pipeline_input())
-    return _with_job(result, job_id)
+    result = _with_job(result, job_id)
+    editor = result.editor_result
+    assert editor is not None and editor.provenance is not None
+    return result.model_copy(
+        update={
+            "replay_key": result.replay_key.model_copy(update={"capability_id": capability_id}),
+            "editor_result": editor.model_copy(
+                update={
+                    "capability_id": capability_id,
+                    "provenance": editor.provenance.model_copy(
+                        update={
+                            "capability_id": capability_id,
+                            "provider_response_id": "provider-response-1",
+                        }
+                    ),
+                }
+            ),
+        }
+    )
 
 
 def cancelled_result(job_id: str = "job-1") -> CorrectionPipelineResult:
@@ -244,10 +290,16 @@ def test_candidate_route_callbacks_require_exact_callable_capabilities() -> None
         replace(callbacks, cancel_and_cleanup=None)
 
 
-@pytest.mark.parametrize("support_result", [False, RuntimeError("probe failed")])
+@pytest.mark.parametrize(
+    ("support_result", "expected_reason", "expected_records"),
+    [
+        (False, "candidate_routes_exhausted", 1),
+        (RuntimeError("probe failed"), "candidate_support_probe_failed", 0),
+    ],
+)
 @pytest.mark.asyncio
 async def test_capability_aware_policy_rejects_unavailable_route_before_execution(
-    project_tmp, support_result: object
+    project_tmp, support_result: object, expected_reason: str, expected_records: int
 ) -> None:
     store = job_store(project_tmp)
     job = queue_candidate(store, "capability-job")
@@ -273,8 +325,344 @@ async def test_capability_aware_policy_rejects_unavailable_route_before_executio
     )
     blocked = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
     assert blocked.state is CorrectionJobState.NEEDS_REVIEW
-    assert blocked.reason_code == "candidate_route_unsupported"
+    assert blocked.reason_code == expected_reason
     assert calls == []
+    assert len(store.candidates_for_job(job.job_id)) == expected_records
+
+
+@pytest.mark.parametrize(
+    "policy_mode", [CandidatePolicyMode.ORDERED, CandidatePolicyMode.CAPABILITY_AWARE]
+)
+@pytest.mark.asyncio
+async def test_confirmed_unsupported_skip_is_zero_call_and_does_not_replay(
+    project_tmp, policy_mode: CandidatePolicyMode
+) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "skip-job", "sdxl", "flux")
+    calls: list[str] = []
+    skipped = replace(
+        route("sdxl", lambda _ctx: pytest.fail("unsupported route executed"), lambda: None),
+        supports=lambda _job_id: False,
+    )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            skipped,
+            route(
+                "flux",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+            ),
+        ),
+        settings=replace(settings("sdxl", "flux"), policy_mode=policy_mode),
+    )
+
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert calls == ["flux"]
+    attempts = store.candidates_for_job(job.job_id)
+    assert len(attempts) == 2
+    assert attempts[0].raw_candidate_artifact_id is None
+    skip = json.loads(store.read_artifact(attempts[0].result_artifact_id))
+    assert skip["editor_logical_calls"] == skip["editor_transport_attempts"] == 0
+    assert skip["status"] == "unsupported"
+    resumed = coordinator.review_candidate(
+        job.job_id,
+        decision=CandidateReviewDecision.REJECT,
+        expected_etag=paused.etag,
+    )
+    exhausted = await coordinator.run_until_pause(job.job_id, expected_etag=resumed.etag)
+    assert exhausted.reason_code == "candidate_routes_exhausted"
+    assert calls == ["flux"]
+
+
+@pytest.mark.asyncio
+async def test_missing_authorization_prevents_support_probe_and_skip(project_tmp) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "unauthorized-skip-job", "sdxl")
+    probes: list[str] = []
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            replace(
+                route("flux", lambda _ctx: pytest.fail("route executed"), lambda: None),
+                supports=lambda job_id: probes.append(job_id) or False,
+            ),
+        ),
+        settings=settings("flux"),
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.AWAITING_ROUTE_AUTHORIZATION
+    assert probes == []
+    assert store.candidates_for_job(job.job_id) == ()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_skip_resume_has_one_owner(project_tmp) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "concurrent-skip-job", "sdxl", "flux")
+    calls: list[str] = []
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            replace(
+                route("sdxl", lambda _ctx: pytest.fail("skip executed"), lambda: None),
+                supports=lambda _job_id: False,
+            ),
+            route(
+                "flux",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+            ),
+        ),
+        settings=settings("sdxl", "flux"),
+    )
+    outcomes = await asyncio.gather(
+        coordinator.run_until_pause(job.job_id, expected_etag=job.etag),
+        coordinator.run_until_pause(job.job_id, expected_etag=job.etag),
+        return_exceptions=True,
+    )
+    assert (
+        sum(
+            getattr(item, "state", None) is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+            for item in outcomes
+        )
+        == 1
+    )
+    assert calls == ["flux"]
+    assert len(store.candidates_for_job(job.job_id)) == 2
+    assert sum(isinstance(item, Exception) for item in outcomes) == 1
+
+
+@pytest.mark.asyncio
+async def test_crash_after_immutable_skip_never_replays_route(project_tmp, monkeypatch) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "crash-skip-job", "sdxl", "flux")
+    probes: list[str] = []
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            replace(
+                route("sdxl", lambda _ctx: pytest.fail("skip executed"), lambda: None),
+                supports=lambda job_id: probes.append(job_id) or False,
+            ),
+            route("flux", lambda _ctx: pytest.fail("next route executed"), lambda: None),
+        ),
+        settings=settings("sdxl", "flux"),
+    )
+    original_transition = store.transition
+
+    def crash_at_advance(job_id, state, **kwargs):
+        if state is CorrectionJobState.CANDIDATE_QUEUED and kwargs.get("candidate_index") == 1:
+            raise RuntimeError("injected worker crash after skip write")
+        return original_transition(job_id, state, **kwargs)
+
+    monkeypatch.setattr(store, "transition", crash_at_advance)
+    with pytest.raises(RuntimeError, match="injected worker crash"):
+        await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    monkeypatch.setattr(store, "transition", original_transition)
+    recovered = store.recover_interrupted()
+    assert len(recovered) == 1
+    assert recovered[0].state is CorrectionJobState.NEEDS_REVIEW
+    assert recovered[0].reason_code == "restart_after_ambiguous_work"
+    assert probes == [job.job_id]
+    assert len(store.candidates_for_job(job.job_id)) == 1
+
+
+@pytest.mark.asyncio
+async def test_crash_between_skip_artifact_and_record_leaves_orphan_report(
+    project_tmp, monkeypatch
+) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "orphan-skip-job", "sdxl")
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            replace(
+                route("sdxl", lambda _ctx: pytest.fail("skip executed"), lambda: None),
+                supports=lambda _job_id: False,
+            ),
+        ),
+        settings=settings("sdxl"),
+    )
+    original_record = store.record_candidate
+
+    def fail_record(_record):
+        raise RuntimeError("injected crash before candidate record")
+
+    monkeypatch.setattr(store, "record_candidate", fail_record)
+    with pytest.raises(RuntimeError, match="injected crash"):
+        await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    monkeypatch.setattr(store, "record_candidate", original_record)
+    reports = [
+        item
+        for item in store.artifacts_for_job(job.job_id)
+        if item.kind is CorrectionArtifactKind.FINAL_REPORT
+    ]
+    assert len(reports) == 1
+    assert store.candidates_for_job(job.job_id) == ()
+    recovered = store.recover_interrupted()
+    assert len(recovered) == 1
+    assert recovered[0].state is CorrectionJobState.NEEDS_REVIEW
+    assert recovered[0].reason_code == "restart_after_ambiguous_work"
+
+
+@pytest.mark.asyncio
+async def test_visual_failure_requires_human_rejection_before_paid_next_route(project_tmp) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, "visual-review-job", "sdxl", "gemini")
+    calls: list[str] = []
+
+    def visual_failure(context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        calls.append(context.service_id)
+        base = passed_result(context.job_id)
+        decision = base.final_decision
+        assert decision is not None
+        reasons = ("mandatory_visual_failure", "mandatory_requirement_failed")
+        return base.model_copy(
+            update={
+                "status": PipelineStatus.NOT_COMPLETED,
+                "reason_codes": reasons,
+                "final_decision": decision.model_copy(
+                    update={"status": FinalResultStatus.NOT_COMPLETED, "reason_codes": reasons}
+                ),
+            }
+        )
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            route("sdxl", visual_failure, lambda: None),
+            route(
+                "gemini",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+                production_eligible=False,
+                evaluation_only=True,
+                resource_domain="hosted-editors",
+            ),
+        ),
+        settings=settings("sdxl", "gemini"),
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert calls == ["sdxl"]
+    queued = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+    )
+    resumed = await coordinator.run_until_pause(job.job_id, expected_etag=queued.etag)
+    assert resumed.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert calls == ["sdxl", "gemini"]
+
+
+@pytest.mark.parametrize(
+    "failure_kind",
+    [
+        "provider_blocked",
+        "budget_exhausted",
+        "canvas",
+        "outside_support",
+        "provenance",
+        "rights",
+        "unknown",
+    ],
+)
+@pytest.mark.asyncio
+async def test_unsafe_candidate_failure_never_advances(project_tmp, failure_kind: str) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, f"unsafe-{failure_kind}", "sdxl", "flux")
+    calls: list[str] = []
+
+    def failed(context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        calls.append(context.service_id)
+        base = technical_failure(context.job_id, context.capability_id)
+        editor = base.editor_result
+        technical = base.technical_report
+        assert editor is not None and editor.provenance is not None
+        assert technical is not None
+        if failure_kind in {"provider_blocked", "budget_exhausted"}:
+            reason = (
+                "editor_provider_blocked"
+                if failure_kind == "provider_blocked"
+                else "cloud_budget_exhausted"
+            )
+            return base.model_copy(
+                update={
+                    "status": PipelineStatus.FAILED,
+                    "terminal_stage": PipelineStage.EDIT,
+                    "reason_codes": (reason,),
+                    "editor_result": editor.model_copy(
+                        update={
+                            "status": EditorResultStatus.PROVIDER_BLOCKED,
+                            "candidate": None,
+                            "provenance": None,
+                            "reason_codes": (reason,),
+                        }
+                    ),
+                    "technical_report": None,
+                    "final_decision": None,
+                }
+            )
+        if failure_kind in {"canvas", "outside_support", "unknown"}:
+            changed_id = (
+                TechnicalCheckId.CANDIDATE_CANVAS
+                if failure_kind == "canvas"
+                else (
+                    TechnicalCheckId.OUTSIDE_SUPPORT_CHANGES
+                    if failure_kind == "outside_support"
+                    else TechnicalCheckId.SOURCE_REUSE
+                )
+            )
+            changed_status = (
+                TechnicalCheckStatus.FAILED
+                if failure_kind in {"canvas", "outside_support"}
+                else TechnicalCheckStatus.UNVERIFIABLE
+            )
+            checks = tuple(
+                check.model_copy(
+                    update={
+                        "status": changed_status if check.check_id is changed_id else check.status
+                    }
+                )
+                for check in technical.checks
+            )
+            return base.model_copy(
+                update={"technical_report": technical.model_copy(update={"checks": checks})}
+            )
+        if failure_kind == "provenance":
+            changed_editor = editor.model_copy(
+                update={
+                    "provenance": editor.provenance.model_copy(
+                        update={"raw_candidate_sha256": "0" * 64}
+                    )
+                }
+            )
+            return base.model_copy(update={"editor_result": changed_editor})
+        return base.model_copy(
+            update={
+                "status": PipelineStatus.FAILED,
+                "terminal_stage": PipelineStage.PREFLIGHT,
+                "reason_codes": ("destination_rights_mismatch",),
+            }
+        )
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            route("sdxl", failed, lambda: None),
+            route(
+                "flux",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+            ),
+        ),
+        settings=settings("sdxl", "flux"),
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.NEEDS_REVIEW
+    assert paused.reason_code == "candidate_outcome_not_retry_safe"
+    assert calls == ["sdxl"]
+    assert len(store.candidates_for_job(job.job_id)) == 1
 
 
 @pytest.mark.parametrize(
@@ -362,7 +750,9 @@ async def test_verified_failure_advances_review_reject_resumes_without_rerun(
         routes=(
             route(
                 "sdxl",
-                lambda ctx: calls.append(ctx.service_id) or technical_failure(ctx.job_id),
+                lambda ctx: (
+                    calls.append(ctx.service_id) or technical_failure(ctx.job_id, ctx.capability_id)
+                ),
                 lambda: cleanups.append("sdxl"),
             ),
             route(
@@ -383,6 +773,15 @@ async def test_verified_failure_advances_review_reject_resumes_without_rerun(
         "sdxl",
         "flux",
     ]
+    first_attempt = store.candidates_for_job(job.job_id)[0]
+    assert first_attempt.raw_candidate_artifact_id is not None
+    retained = json.loads(store.read_artifact(first_attempt.result_artifact_id))
+    assert retained["raw_candidate_provenance"]["capability_id"] == "sdxl-capability"
+    assert (
+        retained["raw_candidate_provenance"]["raw_candidate_sha256"]
+        == retained["candidate"]["sha256"]
+    )
+    assert retained["raw_candidate_provenance"]["provider_response_id"] == ("provider-response-1")
 
     resumed = coordinator.review_candidate(
         job.job_id,
@@ -456,7 +855,10 @@ async def test_route_progression_requires_a_separate_exact_authorization(project
         routes=(
             route(
                 "sdxl",
-                lambda ctx: calls.append(ctx.authorization_id) or technical_failure(ctx.job_id),
+                lambda ctx: (
+                    calls.append(ctx.authorization_id)
+                    or technical_failure(ctx.job_id, ctx.capability_id)
+                ),
                 lambda: None,
             ),
             route(

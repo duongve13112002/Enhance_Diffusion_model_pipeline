@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 
 import uvicorn
 from fastapi import FastAPI
+from pydantic import BaseModel, ConfigDict
 
 from image_correction.audit_service import AuditInvocation
 from image_correction.candidate_coordinator import (
@@ -21,7 +22,11 @@ from image_correction.candidate_coordinator import (
     candidate_routes_from_runtime,
     candidate_settings_from_runtime,
 )
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.config import (
+    LocalEditorSettings,
+    ResolvedRuntimeSettings,
+    resolve_runtime_settings,
+)
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -49,10 +54,16 @@ from image_correction.editor_client import (
     EditorExternalClientConfig,
     editor_response_body_limit,
 )
-from image_correction.editor_contracts import EditorCapabilities
+from image_correction.editor_contracts import (
+    CanvasMode,
+    EditorCapabilities,
+    MaskTransport,
+    ReferenceSupport,
+)
 from image_correction.managed_service_server import (
     ManagedServiceServerError,
     _load_editor_capabilities,
+    _verified_evidence,
 )
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
@@ -75,6 +86,18 @@ class CorrectionProductionError(RuntimeError):
 
 class CorrectionTrustedGatewayIntegrationRequiredError(CorrectionProductionError):
     """The selected profile requires a deployment-owned gateway authorizer."""
+
+
+class _ExternalProjectEditorEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    schema_version: Literal["project_editor_capability_evidence_v1"]
+    service_id: str
+    base_url: str
+    capabilities: EditorCapabilities
+
+
+_PRIVATE_FLUX_PROVIDER_ID = "weellm_diffusers_private_evaluation"
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,7 +323,7 @@ def correction_production_from_settings(
     capability_ids: dict[str, str] = {}
     for service_id in correction.candidate_policy.ordered_service_ids:
         selected = settings.editor.services[service_id]
-        if selected.protocol != "project_editor_v1" or selected.backend != "sdxl_inpainting":
+        if selected.protocol != "project_editor_v1":
             raise CorrectionProductionError(
                 "configured correction route lacks a qualified production adapter"
             )
@@ -526,15 +549,86 @@ def _load_route_capabilities(
 ) -> EditorCapabilities:
     settings = resolved.settings
     selected = settings.editor.services[service_id]
-    local = settings.editor.local
-    if local is None or local.service is None or selected.model_id != "sdxl-inpaint-1.0":
-        raise CorrectionProductionError("SDXL route capability evidence is unavailable")
-    try:
-        capabilities = _load_editor_capabilities(resolved, local, local.service)
-    except ManagedServiceServerError as error:
-        raise CorrectionProductionError("editor qualification evidence is invalid") from error
+    route_lookup = getattr(settings.editor, "local_for_route", None)
+    local = cast(
+        LocalEditorSettings | None,
+        route_lookup(service_id) if callable(route_lookup) else settings.editor.local,
+    )
+    if local is None:
+        raise CorrectionProductionError("editor route has no exact local settings binding")
+    backend = getattr(selected, "backend", "sdxl_inpainting")
+    if backend == "flux2_klein_native_mask":
+        raise CorrectionProductionError(
+            "private FLUX evaluation requires a separately qualified service boundary; "
+            "normal project-editor capability and license gates remain closed"
+        )
+    if backend == "external":
+        capabilities = _load_external_route_capabilities(resolved, service_id)
+    else:
+        if local.service is None or selected.model_id != "sdxl-inpaint-1.0":
+            raise CorrectionProductionError("SDXL route capability evidence is unavailable")
+        route_resolved = resolved
+        if settings.editor.local is not local:
+            route_settings = settings.model_copy(
+                update={"editor": settings.editor.model_copy(update={"local": local})}
+            )
+            route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
+        try:
+            capabilities = _load_editor_capabilities(route_resolved, local, local.service)
+        except ManagedServiceServerError as error:
+            raise CorrectionProductionError("editor qualification evidence is invalid") from error
     if not isinstance(capabilities, EditorCapabilities):
         raise CorrectionProductionError("editor qualification capability is invalid")
+    expected_backend = "sdxl_inpaint" if backend == "sdxl_inpainting" else None
+    if isinstance(resolved, ResolvedRuntimeSettings) and (
+        capabilities.model_id != selected.model_id
+        or (expected_backend is not None and capabilities.backend_id != expected_backend)
+        or (
+            capabilities.max_concurrent_requests != 1
+            and capabilities.max_concurrent_requests < local.max_concurrent_requests
+        )
+        or (backend == "external" and capabilities.max_concurrent_requests == 1)
+    ):
+        raise CorrectionProductionError("editor route capability identity or capacity differs")
+    return capabilities
+
+
+def _load_external_route_capabilities(
+    resolved: ResolvedRuntimeSettings, service_id: str
+) -> EditorCapabilities:
+    selected = resolved.settings.editor.services[service_id]
+    configured = selected.capability_evidence_path
+    digest = selected.capability_evidence_sha256
+    if configured is None or digest is None:
+        raise CorrectionProductionError("external editor capability evidence is unavailable")
+    try:
+        _, raw = _verified_evidence(
+            resolved,
+            selected,
+            "capability_evidence",
+            component_key=f"editor_route:{service_id}:external_evidence",
+        )
+        evidence = _ExternalProjectEditorEvidence.model_validate_json(raw)
+    except (ManagedServiceServerError, ValueError) as error:
+        raise CorrectionProductionError("external editor capability evidence is invalid") from error
+    if (
+        evidence.service_id != service_id
+        or evidence.base_url != selected.base_url
+        or evidence.capabilities.model_id != selected.model_id
+        or evidence.capabilities.backend_id != selected.expected_backend_id
+        or evidence.capabilities.provider_id != selected.expected_provider_id
+        or evidence.capabilities.model_revision != selected.expected_model_revision
+        or evidence.capabilities.runtime_revision != selected.expected_runtime_revision
+    ):
+        raise CorrectionProductionError("external editor capability identity differs")
+    capabilities = evidence.capabilities
+    if (
+        capabilities.mask_transport is not MaskTransport.NATIVE_MASK
+        or capabilities.reference_support is not ReferenceSupport.NONE
+        or CanvasMode.SOURCE_SIZE not in capabilities.canvas_modes
+        or capabilities.provider_id == _PRIVATE_FLUX_PROVIDER_ID
+    ):
+        raise CorrectionProductionError("external editor capability exceeds client contract")
     return capabilities
 
 
@@ -555,7 +649,7 @@ def _editor_client(
 ) -> EditorExternalClient:
     settings = resolved.settings
     selected = settings.editor.services[service_id]
-    local = settings.editor.local
+    local = settings.editor.local_for_route(service_id)
     if local is None or selected.base_url is None:
         raise CorrectionProductionError("editor client settings are incomplete")
     loopback = urlsplit(selected.base_url).hostname in {"127.0.0.1", "::1"}

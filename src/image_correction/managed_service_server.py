@@ -92,8 +92,30 @@ def serve_editor_service(
 ) -> None:
     """Serve one selected, evidence-qualified managed editor service."""
 
-    editor = _required_attr(_required_attr(resolved, "settings"), "editor")
-    local = _required_attr(editor, "local")
+    from image_correction.config import resolve_runtime_settings
+
+    settings = _required_attr(resolved, "settings")
+    editor = _required_attr(settings, "editor")
+    local_services = getattr(editor, "local_services", {})
+    named = tuple(
+        local
+        for local in local_services.values()
+        if local.service is not None and local.service.service_id == service_id
+    )
+    if len(named) > 1:
+        raise ManagedServiceServerError("managed editor service ID is ambiguous")
+    if named:
+        local = named[0]
+        route_settings = settings.model_copy(
+            update={"editor": editor.model_copy(update={"local": local})}
+        )
+        resolved = resolve_runtime_settings(
+            route_settings, _required_attr(resolved, "project_paths").root
+        )
+    elif local_services:
+        raise ManagedServiceServerError("requested editor service has no named binding")
+    else:
+        local = _required_attr(editor, "local")
     if _required_attr(local, "deployment_mode") != "managed_local":
         raise ManagedServiceServerError("external editor deployment cannot start a managed service")
     api = _required_attr(local, "service")
@@ -135,7 +157,13 @@ def _load_editor_capabilities(resolved: object, local: object, api: object) -> A
         raise ManagedServiceServerError("editor capability evidence is invalid") from error
 
 
-def _verified_evidence(resolved: object, api: object, prefix: str) -> tuple[Path, bytes]:
+def _verified_evidence(
+    resolved: object,
+    api: object,
+    prefix: str,
+    *,
+    component_key: str | None = None,
+) -> tuple[Path, bytes]:
     configured = _required_attr(api, f"{prefix}_path")
     expected_sha256 = _required_attr(api, f"{prefix}_sha256")
     if not isinstance(configured, str) or not isinstance(expected_sha256, str):
@@ -145,7 +173,7 @@ def _verified_evidence(resolved: object, api: object, prefix: str) -> tuple[Path
     component_paths = _required_attr(resolved, "component_paths")
     if not isinstance(component_paths, Mapping):
         raise ManagedServiceServerError("resolved editor evidence path is invalid")
-    configured_component = component_paths.get(f"editor_{prefix}")
+    configured_component = component_paths.get(component_key or f"editor_{prefix}")
     if not isinstance(configured_component, Path):
         raise ManagedServiceServerError("resolved editor evidence path is invalid")
     try:

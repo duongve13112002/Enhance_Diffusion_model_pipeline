@@ -1251,10 +1251,25 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     production_eligible: StrictBool
     evaluation_only: StrictBool
     resource_domain: str = Field(min_length=1, max_length=128)
+    capability_evidence_path: str | None = None
+    capability_evidence_sha256: str | None = None
+    expected_backend_id: str | None = None
+    expected_provider_id: str | None = None
+    expected_model_revision: str | None = None
+    expected_runtime_revision: str | None = None
 
-    @field_validator("model_id", "resource_domain")
+    @field_validator(
+        "model_id",
+        "resource_domain",
+        "expected_backend_id",
+        "expected_provider_id",
+        "expected_model_revision",
+        "expected_runtime_revision",
+    )
     @classmethod
-    def validate_identifier(cls, value: str) -> str:
+    def validate_identifier(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value) is None:
             raise ValueError("editor service identity is invalid")
         return value
@@ -1278,6 +1293,36 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
                 raise ValueError("remote project editor service requires a credential")
             if not self.allow_remote_endpoint and self.service_api_key_file is not None:
                 raise ValueError("loopback project editor service cannot use a remote credential")
+            if self.backend == "external":
+                if not self.allow_remote_endpoint or not self.evaluation_only:
+                    raise ValueError("external project editor requires HTTPS evaluation mode")
+                if self.capability_evidence_path is None or self.capability_evidence_sha256 is None:
+                    raise ValueError(
+                        "external project editor requires hash-bound capability evidence"
+                    )
+                if re.fullmatch(r"[0-9a-f]{64}", self.capability_evidence_sha256) is None:
+                    raise ValueError("external project editor evidence hash is invalid")
+                if any(
+                    value is None
+                    for value in (
+                        self.expected_backend_id,
+                        self.expected_provider_id,
+                        self.expected_model_revision,
+                        self.expected_runtime_revision,
+                    )
+                ):
+                    raise ValueError("external project editor requires exact runtime identity")
+                if self.expected_provider_id == "weellm_diffusers_private_evaluation":
+                    raise ValueError("private FLUX provider is not an external route capability")
+            elif (
+                self.capability_evidence_path is not None
+                or self.capability_evidence_sha256 is not None
+                or self.expected_backend_id is not None
+                or self.expected_provider_id is not None
+                or self.expected_model_revision is not None
+                or self.expected_runtime_revision is not None
+            ):
+                raise ValueError("managed editor route evidence belongs to its service settings")
         elif self.protocol == "gemini_interactions":
             if (
                 self.backend != "gemini"
@@ -1294,12 +1339,22 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
                 or self.service_api_key_file is not None
             ):
                 raise ValueError("OpenAI Images route must use its configured adapter boundary")
+        if self.protocol != "project_editor_v1" and (
+            self.capability_evidence_path is not None
+            or self.capability_evidence_sha256 is not None
+            or self.expected_backend_id is not None
+            or self.expected_provider_id is not None
+            or self.expected_model_revision is not None
+            or self.expected_runtime_revision is not None
+        ):
+            raise ValueError("project editor evidence cannot bind a cloud route")
         return self
 
 
 class EditorSettings(FrozenConfigModel):
     gemini: GeminiEditorSettings | None = None
     local: LocalEditorSettings | None = None
+    local_services: dict[str, LocalEditorSettings] = Field(default_factory=dict)
     openai_images: OpenAIImagesEditorSettings | None = None
     services: dict[str, EditorServiceSelectionSettings] = Field(default_factory=dict)
 
@@ -1313,6 +1368,35 @@ class EditorSettings(FrozenConfigModel):
             if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", service_id) is None:
                 raise ValueError("editor service key is invalid")
         return value
+
+    @field_validator("local_services")
+    @classmethod
+    def validate_local_service_names(
+        cls, value: dict[str, LocalEditorSettings]
+    ) -> dict[str, LocalEditorSettings]:
+        for service_id in value:
+            if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", service_id) is None:
+                raise ValueError("local editor service key is invalid")
+        return value
+
+    def local_for_route(self, service_id: str) -> LocalEditorSettings | None:
+        named = self.local_services.get(service_id)
+        if named is not None:
+            return named
+        if self.local_services:
+            return None
+        return self.local
+
+    @model_validator(mode="after")
+    def validate_named_managed_service_ids(self) -> EditorSettings:
+        managed_ids = [
+            local.service.service_id
+            for local in self.local_services.values()
+            if local.deployment_mode == "managed_local" and local.service is not None
+        ]
+        if len(managed_ids) != len(set(managed_ids)):
+            raise ValueError("named managed editor service IDs must be unique")
+        return self
 
 
 class GeminiPlannerFallbackSettings(FrozenConfigModel):
@@ -2147,6 +2231,45 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError("enabled OpenAI Images route requires its adapter")
                 if route.model_id != self.editor.openai_images.model:
                     raise ValueError("OpenAI Images route model identity changed")
+        from image_correction.qwen_client import validate_base_url
+
+        route_endpoints: set[str] = set()
+        for service_id in ordered:
+            route = self.editor.services[service_id]
+            if route.protocol != "project_editor_v1":
+                continue
+            local = self.editor.local_for_route(service_id)
+            if local is None:
+                raise ValueError("project editor route lacks its exact local settings binding")
+            if (
+                route.base_url != local.base_url
+                or route.allow_remote_endpoint != local.allow_remote_endpoint
+                or route.service_api_key_file != local.service_api_key_file
+            ):
+                raise ValueError("project editor route endpoint or credential differs from binding")
+            if local.deployment_mode == "external":
+                if route.backend != "external" or local.external_protocol != route.protocol:
+                    raise ValueError("external project editor route identity differs from binding")
+            elif (
+                route.backend != local.backend
+                or (route.backend == "sdxl_inpainting" and route.model_id != "sdxl-inpaint-1.0")
+                or (
+                    route.backend == "flux2_klein_native_mask"
+                    and route.model_id != local.model_package_id
+                )
+            ):
+                raise ValueError(
+                    "managed project editor route backend or model differs from binding"
+                )
+            if route.base_url is None:
+                raise ValueError("project editor route endpoint is missing")
+            endpoint = validate_base_url(
+                route.base_url,
+                allow_remote_endpoint=route.allow_remote_endpoint,
+            )
+            if endpoint in route_endpoints:
+                raise ValueError("project editor routes cannot share one endpoint")
+            route_endpoints.add(endpoint)
         if correction.review.mode == "automatic" and any(
             not self.editor.services[service_id].production_eligible for service_id in ordered
         ):
@@ -2156,6 +2279,7 @@ class RuntimeSettings(FrozenConfigModel):
             self.vision.base_url,
             self.segmentation.base_url,
             self.editor.local.base_url if self.editor.local is not None else None,
+            *(local.base_url for local in self.editor.local_services.values()),
         ):
             if base_url is None:
                 continue
@@ -2212,6 +2336,9 @@ class RuntimeSettings(FrozenConfigModel):
             service_locations.append(
                 (self.editor.local.deployment_mode, self.editor.local.base_url)
             )
+        service_locations.extend(
+            (local.deployment_mode, local.base_url) for local in self.editor.local_services.values()
+        )
         for deployment_mode, base_url in service_locations:
             other = urlsplit(base_url)
             if (
@@ -2426,12 +2553,40 @@ def resolve_runtime_settings(
                         configured,
                         approved_directories={"runs"},
                     )
+    for service_id, local in settings.editor.local_services.items():
+        for name, configured, directory in (
+            ("snapshot", local.model_snapshot_path, "models"),
+            ("transformer_gguf", local.transformer_gguf_path, "models"),
+            ("text_encoder_gguf", local.text_encoder_gguf_path, "models"),
+            ("artifact_manifest", local.artifact_manifest_path, "configs"),
+            ("transformer_manifest", local.transformer_artifact_manifest_path, "configs"),
+            ("text_encoder_manifest", local.text_encoder_artifact_manifest_path, "configs"),
+            (
+                "capability_evidence",
+                local.service.capability_evidence_path if local.service else None,
+                "runs",
+            ),
+            (
+                "concurrency_evidence",
+                local.service.concurrency_evidence_path if local.service else None,
+                "runs",
+            ),
+        ):
+            if configured is not None:
+                components[f"editor_route:{service_id}:{name}"] = project_paths.resolve(
+                    configured, approved_directories={directory}
+                )
     if settings.editor.openai_images is not None:
         components["openai_images_capability_evidence"] = project_paths.resolve(
             settings.editor.openai_images.capability_evidence_path,
             approved_directories={"configs", "runs"},
         )
     for service_id, service in settings.editor.services.items():
+        if service.capability_evidence_path is not None:
+            components[f"editor_route:{service_id}:external_evidence"] = project_paths.resolve(
+                service.capability_evidence_path,
+                approved_directories={"runs"},
+            )
         if service.service_api_key_file is not None:
             credentials[f"editor_route:{service_id}"] = _resolve_direct_secret(
                 project_paths,

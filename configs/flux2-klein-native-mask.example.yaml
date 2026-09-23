@@ -35,7 +35,7 @@ requirement_planner:
     transport_retries: 0
 editor:
   openai_images: null
-  local:
+  local: &flux2_private_editor
     backend: flux2_klein_native_mask
     model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
     model_family: flux2
@@ -126,6 +126,8 @@ editor:
       capability_evidence_sha256: a08803a3b637c4f41739fbb1b23641e44b2cb924b3aa80e78fb4c91d17cce2c4
       concurrency_evidence_path: ./runs/sprint5-flux-service-concurrency-v2/flux2-private-service-concurrency.json
       concurrency_evidence_sha256: c9428c5cc8b658b478e76e3cdac115b83f92e64b1ff098bb73718a45ef332fe9
+  local_services:
+    flux2-klein: *flux2_private_editor
   services:
     flux2-klein:
       protocol: project_editor_v1
