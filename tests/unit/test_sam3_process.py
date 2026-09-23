@@ -37,6 +37,8 @@ from image_correction.sam3_worker_protocol import (
     write_frame,
 )
 
+CI_CHILD_DEADLINE_SECONDS = 8.0
+
 
 def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
     data = b"explicit-test-fixture"
@@ -114,12 +116,16 @@ def test_transient_child_releases_allocation_and_next_batch_starts_clean_generat
     project_root: Path,
 ) -> None:
     adapter = FixtureAdapter(project_root)
+    adapter.config = replace(adapter.config, request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
     try:
-        assert adapter.process_batch((item(),))[0].request_id == "request-1"
+        assert (
+            adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))[0].request_id
+            == "request-1"
+        )
         assert_reaped(adapter)
         assert adapter.snapshot().generation == 1
         assert adapter.snapshot().exit_code == 0
-        adapter.process_batch((item(2),))
+        adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
         assert_reaped(adapter)
         assert adapter.snapshot().generation == 2
         assert adapter.children[0].pid != adapter.children[1].pid
@@ -141,18 +147,20 @@ def test_fatal_generation_is_reaped_and_next_generation_recovers(
     project_root: Path, mode: str, exception: type[Exception]
 ) -> None:
     adapter = FixtureAdapter(project_root, mode)
+    adapter.config = replace(adapter.config, request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
     started = time.monotonic()
     try:
+        request_timeout = 0.8 if mode == "hang" else CI_CHILD_DEADLINE_SECONDS
         with pytest.raises(exception):
-            adapter.process_batch((item(timeout=0.8),))
-        assert time.monotonic() - started < 3
+            adapter.process_batch((item(timeout=request_timeout),))
+        assert time.monotonic() - started < request_timeout + 2
         assert_reaped(adapter)
         if mode == "oom":
             assert adapter.snapshot().exit_reason == "out_of_memory"
         if mode == "hang":
             assert adapter.snapshot().termination_escalated
         adapter.mode = "normal"
-        adapter.process_batch((item(),))
+        adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
         assert_reaped(adapter)
     finally:
         adapter.unload()

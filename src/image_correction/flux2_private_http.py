@@ -1028,7 +1028,7 @@ def _stop_owned(process: subprocess.Popen[bytes], job: WindowsJob | None, timeou
         return
     else:
         with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)  # type: ignore[attr-defined]
+            os.killpg(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
