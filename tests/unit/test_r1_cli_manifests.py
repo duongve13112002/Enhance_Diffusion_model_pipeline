@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from collections.abc import Iterator
 from pathlib import Path
 from uuid import uuid4
 
@@ -45,9 +47,23 @@ def _resolved(project_root: Path) -> object:
     return load_runtime_settings(project_root / "configs" / "dev.yaml", project_root)
 
 
+# The manifests must live under the configured `runs/` output root, so these
+# tests cannot use pytest's tmp_path; each created directory is removed after
+# the test instead of accumulating in the real project `runs/` folder.
+_CREATED_RUN_DIRS: list[Path] = []
+
+
+@pytest.fixture(autouse=True)
+def _remove_created_run_dirs() -> Iterator[None]:
+    yield
+    while _CREATED_RUN_DIRS:
+        shutil.rmtree(_CREATED_RUN_DIRS.pop(), ignore_errors=True)
+
+
 def _run_dir(project_root: Path) -> Path:
     path = project_root / "runs" / f"r1-cli-artifact-test-{uuid4().hex}"
     path.mkdir(parents=True)
+    _CREATED_RUN_DIRS.append(path)
     return path
 
 

@@ -203,8 +203,13 @@ Why: SDXL, FLUX.2 Klein and Qwen-Image-2.1 edit in a VAE latent space, so decodi
 
 ## Completion report
 
-- **Work completed:** not started.
-- **Result and evidence:** none yet.
+- **Work completed:** WP0 (PM, 2026-09-25).
+- **Result and evidence:**
+  - WP0 baseline on unchanged commit `389c2e9` (plus the test-hygiene fix below, which did not affect this run): Flake8, Ruff check/format, strict mypy (120 files), compileall and `pip check` pass; `pytest --cov-fail-under=85` 2,673 passed, 17 skipped, 85.26% branch-aware coverage in 162.7 s (Windows, Python 3.12.10). Log: ignored `runs/r2-baseline/gates.log`.
+  - Baseline environment: ignored `runs/r2-baseline/pip-freeze.txt` (90 lines, SHA-256 `2028de7ab913b3efdf412e15bb3856733fff632378e826c2a7e7ef63f8ee3377`): torch 2.14.0+cu130, diffusers 0.40.0, transformers 5.17.0, accelerate 1.15.0, gguf 0.19.0, huggingface-hub 1.31.0, safetensors 0.8.0, numpy 2.5.3, google-genai 2.23.0, openai 3.13.0, WeeLLM `0a60b4d1335d4d79f11bc56d6c17d36be068dc5a`.
+  - Evidence bound before R2 (SHA-256): SDXL Sprint 4 `runs/sprint4-sdxl-live/qualification-v4/sdxl-editor-qualification.json` `4126e574…9685` (still referenced by `configs/dev.yaml`, `linux-h200.yaml` and two R1 examples although the SDXL adapter changed in N026, so these bindings were already stale); SDXL N026 re-qualification `runs/claude-e2e/sdxl-requal/qualification/sdxl-editor-qualification.json` `45ee143e…0f30` and `…/service-concurrency/sdxl-editor-service-concurrency.json` `02e635e8…97`; private FLUX `runs/r1-flux-refresh-base-v1/flux2-private-qualification.json` `a32550e6…4be1d`, `runs/r1-flux-refresh-service-v2/flux2-private-service-concurrency.json` `639440ee…21d8`, `runs/r1-flux-refresh-http-v4/flux2-private-http-qualification.json` `dd0792a7…b8c7`. All become stale for the changed paths after WP1.
+  - Rollback recipe: `git revert` the R2 commits, then with project-local `TEMP`/`TMP`/`PIP_CACHE_DIR` run `.venv\Scripts\python.exe -m pip install --no-deps -r runs/r2-baseline/pip-freeze.txt` (add `--index-url https://download.pytorch.org/whl/cu130` only if torch changed), uninstall packages absent from the freeze (compare `pip freeze`), and run `pip check`.
+  - Test hygiene found during WP0: `tests/unit/test_r1_cli_manifests.py` created a uniquely named directory under the real `runs/` for every test and never removed it; 1,396 such directories (about 405 MB) had accumulated. The test now removes each directory it creates (14 passed, zero left behind), and the leftovers were deleted.
 - **Important changes and reasons:** none yet.
 - **Problems, risks and remaining work:** Diffusers main is unreleased and may break SDXL or FLUX; Qwen-Image-2.1 on 8 GB through WeeLLM may take many minutes per image; the Qwen Research License is acceptable only for this research project and must be revisited before any commercial use.
 
