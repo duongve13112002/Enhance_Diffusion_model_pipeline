@@ -18,6 +18,7 @@ The authoritative rule is section 13 of `CLAUDE.md`. Finish every delegated task
 7. **What was already done:** facts the next agent can rely on.
 8. **What the next agent must do:** concrete next steps.
 9. **What must not be repeated:** approaches that failed, evidence that is now stale, calls that must not be spent again.
+10. **Lessons learned:** any mistake that recurred or needed several attempts to fix, with symptom, root cause and prevention rule. The PM appends these to `tasks/LESSONS_LEARNED.md`.
 
 ## Honesty rules
 
