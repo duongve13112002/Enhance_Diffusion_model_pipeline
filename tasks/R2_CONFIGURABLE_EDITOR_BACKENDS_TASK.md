@@ -34,7 +34,7 @@
 
 ## Work packages
 
-Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7 → WP8. Stop and report after any failed gate instead of loosening it.
+Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7 → WP10 → WP9 → WP8. WP10 comes before WP9 because the diagnostic needs per-request thinking; WP8 runs last with the best qualified VLM configuration. Stop and report after any failed gate instead of loosening it.
 
 ### WP0 Baseline and safety net
 
@@ -108,6 +108,44 @@ The user asked that, once WP0-WP7 are done, the complete flow is run on many cas
 6. Output for the user: a private HTML comparison page (published as an artifact; one row per case with source, mask and the SDXL, FLUX.2 Klein and Qwen-Image-2.1 results) built from a per-case, per-model gallery (source, mask, raw candidate, final candidate, verifier verdict, agent judgement, time, peak VRAM/RAM) in an ignored project folder `runs/r2-editor-comparison/<run-id>/`, plus a summary table ranking the three editors by accepted cases, preservation failures, unsupported cases and cost.
 7. Only one heavy model is resident at a time on the 8 GB machine; every service is stopped and the GPU returned to baseline after each editor pass.
 8. Acceptance: every case has a recorded outcome for every editor (`accepted`, `rejected`, `review`, `unsupported` or a precise failure code); the gallery and summary exist; no outcome is claimed without its image having been viewed.
+
+### WP9 Gemini diagnostic: is the vi/JSON/zh weakness a Qwen model limit? (user requirement, 2026-09-24)
+
+Background: in N026 the application-owned segmentation parsed tags, JSON, XML, prose and CJK correctly, and xml-umbrella was correct. The failures are semantic. json-lake's audit described the current sky instead of the target. vi-mug's audit added spurious table edits. zh-mug's planner could not split the sentence into atomic excerpts. Every profile used `thinking: false` and greedy or near-greedy sampling. The user asked to call Gemini on the same inputs to see whether Qwen3.5-2B is the cause.
+
+1. Current capability (code inspection): Gemini exists only as the planner fallback (`requirement_planner.gemini_fallback`, model `gemini-3.1-flash-lite`). `audit_service.py`, `observation_audit.py`, `visual_verifier.py` and `observation_verify.py` call only the configured Qwen vision service. A Gemini diagnostic of the audit and verifier therefore needs a provider-neutral VLM stage client, not a hidden fallback.
+2. Design: add an explicitly labelled `diagnostic` provider selection per stage (planner, audit, verifier) that can target Gemini with the same observation schemas and prompt revisions. It must be off by default, allowed only with `allow_cloud=true` and a per-run paid-call cap, and recorded as evaluation evidence. It is not a production fallback and must not change the Qwen-first rule for Sprint 4 cases.
+3. Experiment matrix: vi-mug, json-lake, zh-mug, plus xml-umbrella and tags-mug as controls. For each case run Qwen with thinking off, Qwen with thinking on (budget from WP10) and Gemini. Keep identical images, prompts and schemas, and record raw replies, parsed plans and agent plan-review verdicts.
+4. Decision rule: if Gemini is correct where Qwen fails on the same schema, record a model-capacity limit and propose a stronger VLM or thinking profile. If Gemini fails the same way, the prompt or schema design is the cause and must be fixed before blaming the model.
+5. Cost and permission: the user approved the diagnostic in principle on 2026-09-24. The exact call cap (planned at most 15 logical calls, five cases × three stages) is confirmed with the user right before the run. Credentials are loaded only by project code from `.secrets/`.
+6. Output: note N029 with the matrix, raw-evidence paths and conclusion, and an update of N026's remaining-work list.
+
+### WP10 Complete, provider-aware VLM configuration for llama.cpp, vLLM and SGLang (user requirement, 2026-09-24)
+
+The user may deploy the VLM with llama.cpp, vLLM or SGLang behind an OpenAI-compatible API and wants every relevant setting supported.
+
+Current state (code inspection, `config.py` `VisionSettings`, `qwen_service.py`, `qwen_client.py`):
+
+| Setting | Current support |
+|---|---|
+| `thinking`, `reasoning_budget_tokens` | Server-wide llama.cpp launch flags `--reasoning on/off` and `--reasoning-budget`; not per request, and nothing is sent to an external server |
+| reasoning effort | None for Qwen; Gemini editor only has `thinking_level` |
+| `sampling_temperature`, `sampling_top_p`, `sampling_presence_penalty` | Sent per request through the `openai` SDK |
+| `sampling_top_k`, `sampling_min_p` | Sent through `extra_body` for managed llama.cpp only; external endpoints reject them as unqualified |
+| seed, `repetition_penalty`, `frequency_penalty`, stop sequences | Not supported |
+| Per-stage settings (planner, audit, verifier) | None; all stages share the `vision` block |
+
+Plan:
+
+1. Research first (official docs plus the pinned source of each runtime version): how llama.cpp b10883, vLLM and SGLang accept per-request thinking control (for example `chat_template_kwargs.enable_thinking` for Qwen templates), thinking budget, reasoning output separation, `top_k`, `min_p`, `repetition_penalty`, `seed`, stop sequences and structured output (`response_format` JSON schema and grammar backends). Record the supported and unsupported fields per runtime and version in a note. Do not invent parameter names.
+2. Introduce an explicit `vision.runtime` identity (`llama_cpp` | `vllm` | `sglang`) with pinned version, plus a runtime adapter that maps one provider-neutral settings model to that runtime's documented request fields. An unsupported field fails validation at startup instead of being silently dropped.
+3. Add the settings: per-request `thinking` and `thinking_budget_tokens` (with a separate server-launch default for managed llama.cpp), seed, `repetition_penalty`, `frequency_penalty`, stop sequences, and the existing temperature, top-p, top-k, min-p and presence penalty. Every field gets a strict type, bounds, a place in every profile and a non-default override test.
+4. Per-stage overrides: optional `requirement_planner.vision_overrides`, `audit_vision_overrides` and `verification_vision_overrides` limited to sampling, thinking and output-token fields, merged over `vision` and validated against the runtime adapter.
+5. Reasoning output: persist separated reasoning text only as ignored evaluation evidence if the user approves, never inside contracts; count reasoning tokens against `max_output_tokens` according to the runtime's documented behavior.
+6. Qualification: CPU contract tests with recorded request payloads per runtime; live qualification of managed llama.cpp on this machine; vLLM and SGLang marked `not_run` until the user supplies endpoints, then qualified per endpoint and version.
+7. Example profiles: `configs/vlm-llamacpp.example.yaml`, `configs/vlm-vllm.example.yaml`, `configs/vlm-sglang.example.yaml`.
+
+Configuration impact (WP9-WP10): new `vision.runtime` and version identity; per-request thinking and budget fields; seed, repetition and frequency penalties and stop fields; per-stage override blocks; a per-stage diagnostic provider selection with paid-call cap; `top_k`/`min_p` allowed on external runtimes once qualified. Each needs validation, profile entries and override or failure tests.
 
 ## Completion report
 
