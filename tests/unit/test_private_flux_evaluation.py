@@ -140,6 +140,61 @@ def test_reviewable_two_route_example_is_local_and_evaluation_only(
     assert settings.policy.preservation_mode == "semantic"
 
 
+def test_direct_named_route_validates_selected_flux_without_rebinding_evidence_paths(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.managed_service_server as server_module
+    import image_correction.private_flux_evaluation as private_module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    assert resolved.settings.editor.local is not None
+    assert resolved.settings.editor.local.backend == "sdxl_inpainting"
+    reports = _stubbed_reports(monkeypatch, resolved)
+    verified_from: list[object] = []
+    validated_from: list[object] = []
+
+    def verified_evidence(original, _service, prefix, *, component_key):
+        verified_from.append(original)
+        assert component_key == f"editor_route:flux2-klein:{prefix}"
+        return Path(f"{prefix}.json"), b"{}"
+
+    def validate_base(projected, _path):
+        validated_from.append(projected)
+        assert projected.settings.editor.local is projected.settings.editor.local_for_route(
+            "flux2-klein"
+        )
+        return reports["base"]
+
+    def validate_service(projected, _base_path, _service_path):
+        validated_from.append(projected)
+        assert projected.settings.editor.local is projected.settings.editor.local_for_route(
+            "flux2-klein"
+        )
+        return reports["concurrent"]
+
+    monkeypatch.setattr(server_module, "_verified_evidence", verified_evidence)
+    monkeypatch.setattr(
+        private_module, "validate_flux2_private_qualification_report", validate_base
+    )
+    monkeypatch.setattr(
+        private_module, "validate_flux2_private_service_concurrency_report", validate_service
+    )
+    binding = load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    assert binding.route_id == "flux2-klein"
+    assert verified_from == [resolved, resolved]
+    assert len(validated_from) == 2 and validated_from[0] is validated_from[1]
+
+    with pytest.raises(PrivateFluxEvaluationError, match="no exact managed binding"):
+        load_private_flux_evaluation_binding(resolved, "missing")
+    reports["concurrent"] = reports["concurrent"].model_copy(
+        update={"base_report_sha256": "0" * 64}
+    )
+    with pytest.raises(PrivateFluxEvaluationError, match="measured capability differs"):
+        load_private_flux_evaluation_binding(resolved, "flux2-klein")
+
+
 def test_private_loader_binds_both_live_reports_and_route_identity(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

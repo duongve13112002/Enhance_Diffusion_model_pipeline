@@ -263,6 +263,8 @@ class _ManagedSuiteAudit:
                 project_root=self._paths.root,
                 config=client_config,
             ),
+            # Sprint 4 replays the full-plan protocol recorded in its evidence.
+            protocol="full_audit_plan_v06",
             artifact_registry=ArtifactRegistry(),
         )
         return audit.audit(invocation)
@@ -277,7 +279,8 @@ def managed_sprint4_evaluation_runner(
 ) -> Sprint4EvaluationRunner:
     """Assemble the runner around one actual managed pool lease and its selected endpoint."""
 
-    if resolved.settings.vision.deployment_mode != "managed_local":  # type: ignore[attr-defined]
+    vision = resolved.settings.require_vision()  # type: ignore[attr-defined]
+    if vision.deployment_mode != "managed_local":
         raise ValueError("Sprint 4 managed evaluation requires managed-local Qwen")
     paths = resolved.project_paths  # type: ignore[attr-defined]
     selected_pool = pool or managed_qwen_supervisor_pool(resolved)

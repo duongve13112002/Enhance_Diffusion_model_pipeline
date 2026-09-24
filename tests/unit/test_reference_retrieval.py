@@ -65,7 +65,7 @@ def ledger():
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope)
+    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
 
 
 def gates(*, unknown: GateName | None = None, failed: GateName | None = None):

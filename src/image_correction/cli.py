@@ -8,6 +8,7 @@ import json
 import platform
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
@@ -26,8 +27,14 @@ from .config import (
 from .correction_production import (
     CorrectionProductionError,
     CorrectionTrustedGatewayIntegrationRequiredError,
+    correction_production_from_settings,
     correction_retention_plan,
     serve_correction_jobs,
+)
+from .correction_review_operator import (
+    OperatorReviewError,
+    parse_operator_review_decision,
+    register_human_reviewed_plan,
 )
 from .correction_runtime import correction_store_from_runtime
 from .editor_artifacts import (
@@ -338,6 +345,15 @@ def _build_parser() -> argparse.ArgumentParser:
     correction_serve.add_argument("--project-root", type=Path, default=Path.cwd())
     correction_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
 
+    correction_review = subparsers.add_parser(
+        "correction-review-register",
+        help="Register a locally reviewed durable correction plan for one exact editor route",
+    )
+    correction_review.add_argument("--project-root", type=Path, default=Path.cwd())
+    correction_review.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    correction_review.add_argument("--review-decision", type=Path, required=True)
+    correction_review.add_argument("--confirm-reviewed-plan", action="store_true")
+
     retention = subparsers.add_parser(
         "correction-retention-plan",
         help="List bounded terminal correction jobs eligible for operator archival",
@@ -388,7 +404,7 @@ def _require_project_environment(resolved: ResolvedRuntimeSettings) -> None:
 
 
 def _target_platform(resolved: ResolvedRuntimeSettings) -> ArtifactPlatform:
-    vision = resolved.settings.vision
+    vision = resolved.settings.require_vision()
     if (
         vision.runtime_os is None
         or vision.runtime_architecture is None
@@ -406,7 +422,7 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        vision = resolved.settings.vision
+        vision = resolved.settings.require_vision()
         setup = resolved.settings.model_setup
         if vision.deployment_mode != "managed_local":
             raise ConfigurationError("external Qwen services do not own local artifacts")
@@ -1157,6 +1173,59 @@ def _correction_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _correction_review_register(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_reviewed_plan:
+            raise OperatorReviewError("operator confirmation is required")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        correction = resolved.settings.correction
+        if correction is None or correction.service.development_actor_id is None:
+            raise OperatorReviewError("local operator review requires a loopback development actor")
+        decision_path = resolved.project_paths.resolve(
+            args.review_decision,
+            approved_directories={"runs"},
+            require_exists=True,
+        )
+        maximum = correction.service.max_metadata_bytes
+        with decision_path.open("rb") as decision_file:
+            payload = decision_file.read(maximum + 1)
+        decision = parse_operator_review_decision(payload, max_bytes=maximum)
+        if decision.actor_id != correction.service.development_actor_id:
+            raise OperatorReviewError("review actor differs from the local service actor")
+        composition = correction_production_from_settings(resolved)
+        try:
+            authorization_id, created = register_human_reviewed_plan(
+                composition,
+                decision,
+                evaluated_at=datetime.now(UTC),
+            )
+        finally:
+            asyncio.run(composition.runtime.close())
+    except (
+        ConfigurationError,
+        CorrectionProductionError,
+        OperatorReviewError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "correction_review_registration"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "registered",
+                "job_id": decision.job_id,
+                "authorization_id": authorization_id,
+                "created": created,
+                "model_or_editor_invoked": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _correction_retention_plan(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -1240,6 +1309,8 @@ def main(
         return _embedding_live_smoke(args)
     if args.command == "correction-serve":
         return _correction_serve(args)
+    if args.command == "correction-review-register":
+        return _correction_review_register(args)
     if args.command == "correction-retention-plan":
         return _correction_retention_plan(args)
     if args.command == "service-info":

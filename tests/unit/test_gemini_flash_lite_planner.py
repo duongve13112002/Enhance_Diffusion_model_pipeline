@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import copy
 import inspect
 import json
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, Literal
 
 import httpx
 import pytest
@@ -19,6 +22,10 @@ from image_correction.gemini_flash_lite_planner import (
     GEMINI_PLANNER_RUNTIME_REVISION,
     GeminiFlashLitePlannerProvider,
     GeminiFlashLitePlannerSettings,
+    _project_provider_json_schema,
+    _provider_response_json_schema,
+    _safe_api_rejection_kind,
+    _safe_schema_field_violation,
 )
 from image_correction.gemini_requirement_provider import GeminiLedgerPlannerProvider
 from image_correction.requirement_ledger import (
@@ -31,12 +38,58 @@ from image_correction.requirement_planner import (
     PlannerProviderDescriptor,
     PlannerProviderError,
     PlannerProviderKind,
+    PlannerServiceDecision,
+    RequirementPlannerService,
     render_requirement_planner_prompt,
 )
 from image_correction.secrets import LoadedSecret
-from tests.unit.test_requirement_planner import invocation
+from tests.unit.test_requirement_planner import ScriptedProvider, invocation, valid_payload
 
 DUMMY_KEY = "unit-test-planner-key-never-sent"
+
+# Google responseJsonSchema subset, https://ai.google.dev/api/generate-content#GenerationConfig.
+_JSON_SCHEMA_FIELDS = frozenset(
+    {
+        "$id",
+        "$defs",
+        "$ref",
+        "$anchor",
+        "type",
+        "format",
+        "title",
+        "description",
+        "enum",
+        "items",
+        "prefixItems",
+        "minItems",
+        "maxItems",
+        "minimum",
+        "maximum",
+        "anyOf",
+        "oneOf",
+        "properties",
+        "additionalProperties",
+        "required",
+        "propertyOrdering",
+    }
+)
+
+
+def _schema_wire_field_names(schema: dict[str, Any]) -> set[str]:
+    fields = set(schema)
+    for name, value in schema.items():
+        if name in {"properties", "$defs"}:
+            assert isinstance(value, dict)
+            for child in value.values():
+                fields.update(_schema_wire_field_names(child))
+        elif name == "items":
+            assert isinstance(value, dict)
+            fields.update(_schema_wire_field_names(value))
+        elif name in {"anyOf", "oneOf", "prefixItems"}:
+            assert isinstance(value, list)
+            for child in value:
+                fields.update(_schema_wire_field_names(child))
+    return fields
 
 
 def descriptor(*, model_id: str = GEMINI_FLASH_LITE_PLANNER_MODEL) -> PlannerProviderDescriptor:
@@ -153,7 +206,7 @@ def provider(
     factory = FakeClientFactory(models)
     return (
         GeminiFlashLitePlannerProvider(
-            settings or GeminiFlashLitePlannerSettings(),
+            settings or GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
             actual_loader,  # type: ignore[arg-type]
             provider_descriptor or descriptor(),
             client_factory=factory,
@@ -169,6 +222,8 @@ def fallback_prompt() -> tuple[Any, Any]:
         work,
         attempt=PlannerAttemptKind.FALLBACK,
         previous_content=None,
+        include_source_image=True,
+        max_atomic_excerpt_units=4,
     )
 
 
@@ -207,11 +262,11 @@ async def test_async_generate_content_uses_inline_source_schema_system_text_and_
     config = call["config"]
     assert config.system_instruction == prompt.system_text
     assert config.response_mime_type == "application/json"
-    assert config.response_schema is RequirementPlannerPayload
-    assert config.response_json_schema is None
+    assert config.response_schema is None
+    assert config.response_json_schema == _provider_response_json_schema()
     assert config.automatic_function_calling is not None
     assert config.automatic_function_calling.disable is True
-    assert config.candidate_count == 1 and config.temperature == 0.0
+    assert config.candidate_count is None and config.temperature is None
     assert config.tools is None and config.cached_content is None
     assert config.http_options is not None
     assert config.http_options.retry_options is not None
@@ -220,7 +275,36 @@ async def test_async_generate_content_uses_inline_source_schema_system_text_and_
 
 
 @pytest.mark.asyncio
-async def test_cleanup_is_cancelled_at_absolute_planner_deadline() -> None:
+@pytest.mark.parametrize("mode", ["provider_json_schema", "prompt_only"])
+async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_projection(
+    mode: Literal["provider_json_schema", "prompt_only"],
+) -> None:
+    work, prompt = fallback_prompt()
+    models = FakeModels(response())
+    transport, _, _ = provider(
+        models,
+        settings=GeminiFlashLitePlannerSettings(response_format_mode=mode),
+    )
+
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+
+    user_payload = json.loads(prompt.user_text)
+    assert user_payload["output_schema"] == prompt.response_schema
+    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "2"
+    config = models.calls[0]["config"]
+    if mode == "provider_json_schema":
+        assert config.response_json_schema == _provider_response_json_schema()
+        assert "pattern" not in json.dumps(config.response_json_schema)
+    else:
+        assert config.response_json_schema is None
+        assert config.response_mime_type is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format_mode", ["provider_json_schema", "prompt_only"])
+async def test_cleanup_is_cancelled_at_absolute_planner_deadline(
+    response_format_mode: Literal["provider_json_schema", "prompt_only"],
+) -> None:
     work, prompt = fallback_prompt()
     models = FakeModels(response())
     cleanup_cancelled = asyncio.Event()
@@ -244,7 +328,7 @@ async def test_cleanup_is_cancelled_at_absolute_planner_deadline() -> None:
         return client
 
     transport = GeminiFlashLitePlannerProvider(
-        GeminiFlashLitePlannerSettings(),
+        GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,  # type: ignore[arg-type]
@@ -299,7 +383,12 @@ async def test_real_sdk_mock_transport_observes_one_attempt_for_retryable_status
 
 
 @pytest.mark.asyncio
-async def test_real_sdk_normalizes_pydantic_schema_before_transport() -> None:
+@pytest.mark.parametrize("sampling_temperature", [None, 0.8])
+@pytest.mark.parametrize("response_format_mode", ["provider_json_schema", "prompt_only"])
+async def test_real_sdk_sends_audited_json_schema_before_transport(
+    sampling_temperature: float | None,
+    response_format_mode: Literal["provider_json_schema", "prompt_only"],
+) -> None:
     requests: list[httpx.Request] = []
 
     async def transport(request: httpx.Request) -> httpx.Response:
@@ -342,7 +431,10 @@ async def test_real_sdk_normalizes_pydantic_schema_before_transport() -> None:
 
     work, prompt = fallback_prompt()
     planner = GeminiFlashLitePlannerProvider(
-        GeminiFlashLitePlannerSettings(),
+        GeminiFlashLitePlannerSettings(
+            sampling_temperature=sampling_temperature,
+            response_format_mode=response_format_mode,
+        ),
         FakeSecretLoader(),  # type: ignore[arg-type]
         descriptor(),
         client_factory=factory,  # type: ignore[arg-type]
@@ -357,13 +449,125 @@ async def test_real_sdk_normalizes_pydantic_schema_before_transport() -> None:
     assert completion.content
     assert len(requests) == 1
     body = json.loads(requests[0].content)
-    schema = body["generationConfig"]["responseSchema"]
-    assert schema["properties"]["contract_version"]["enum"] == ["1"]
-    assert "$defs" not in schema and "const" not in json.dumps(schema)
-    assert "responseJsonSchema" not in body["generationConfig"]
+    assert set(body) == {"contents", "systemInstruction", "generationConfig"}
+    assert body["systemInstruction"]["parts"] == [{"text": prompt.system_text}]
+    assert body["contents"][0]["parts"][0] == {"text": prompt.user_text}
+    assert body["contents"][0]["parts"][1]["inlineData"]["mimeType"] == "image/png"
+    assert (
+        base64.b64decode(body["contents"][0]["parts"][1]["inlineData"]["data"])
+        == work.source_image.data
+    )
+    if response_format_mode == "prompt_only":
+        if sampling_temperature is None:
+            assert body["generationConfig"] == {}
+        else:
+            assert body["generationConfig"] == {"temperature": sampling_temperature}
+        return
+    schema = body["generationConfig"]["responseJsonSchema"]
+    assert schema["properties"]["contract_version"]["enum"] == ["2"]
+    assert schema["properties"]["stage"]["enum"] == ["requirement_planning"]
+    assert schema["additionalProperties"] is False
+    assert schema["$defs"]["PlannerRequirementItem"]["additionalProperties"] is False
+    assert schema["properties"]["requirements"]["items"] == {
+        "$ref": "#/$defs/PlannerRequirementItem"
+    }
+    assert _schema_wire_field_names(schema) <= _JSON_SCHEMA_FIELDS
+    assert schema["required"] == ["requirements"]
+    assert schema["$defs"]["PlannerRequirementItem"]["required"] == [
+        "segment",
+        "kind",
+        "excerpt",
+    ]
+    assert "responseSchema" not in body["generationConfig"]
+    assert "candidateCount" not in body["generationConfig"]
+    if sampling_temperature is None:
+        assert "temperature" not in body["generationConfig"]
+    else:
+        assert body["generationConfig"]["temperature"] == sampling_temperature
+
+
+@pytest.mark.parametrize("keyword", ["const", "default", "maxLength", "minLength", "pattern"])
+def test_provider_projection_accounts_for_local_only_keywords(keyword: str) -> None:
+    schema: dict[str, object] = {"type": "string", keyword: "x"}
+    if keyword == "const":
+        assert _project_provider_json_schema(schema, {}) == {"type": "string", "enum": ["x"]}
+    else:
+        assert _project_provider_json_schema(schema, {}) == {"type": "string"}
+
+
+def test_provider_projection_rejects_unknown_keyword_and_invalid_reference() -> None:
+    with pytest.raises(ValueError, match="unsupported keyword"):
+        _project_provider_json_schema({"type": "object", "newKeyword": True}, {})
+    with pytest.raises(ValueError, match="unsupported keyword"):
+        _project_provider_json_schema({"type": "string", "format": "date"}, {})
+    with pytest.raises(ValueError, match="unsupported keyword"):
+        _project_provider_json_schema(
+            {"$defs": {"Nested": {"type": "object", "newKeyword": True}}},
+            {"Nested": {"type": "object", "newKeyword": True}},
+        )
+    with pytest.raises(ValueError, match="siblings"):
+        _project_provider_json_schema(
+            {"$ref": "#/$defs/RequirementDraft", "title": "extra"},
+            {"RequirementDraft": {"type": "object"}},
+        )
+    with pytest.raises(ValueError, match="siblings"):
+        _project_provider_json_schema(
+            {"items": {"$ref": "#/$defs/RequirementDraft", "title": "extra"}},
+            {"RequirementDraft": {"type": "object"}},
+        )
+    with pytest.raises(ValueError, match="invalid"):
+        _project_provider_json_schema({"$ref": "#/$defs/Missing"}, {})
+    with pytest.raises(ValueError, match="constant"):
+        _project_provider_json_schema({"type": "integer", "const": 1}, {})
+
+
+@pytest.mark.parametrize("value", [True, None, {}, {"type": "string"}])
+def test_provider_projection_rejects_non_strict_additional_properties(value: object) -> None:
+    with pytest.raises(ValueError, match="forbid additional properties"):
+        _project_provider_json_schema({"type": "object", "additionalProperties": value}, {})
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"injected_extra": "reject"},
+        {"contract_version": "1"},
+        {"stage": "wrong_stage"},
+        {"requirements": [{}]},
+        {"requirements": [{"segment": -1, "kind": "entity", "excerpt": "X"}]},
+        {"requirements": [{"segment": 0, "kind": "entity", "excerpt": " "}]},
+        {"requirements": [{"segment": 0, "kind": "entity", "excerpt": "X", "extra": "reject"}]},
+    ],
+)
+def test_provider_projection_does_not_relax_local_response_validation(
+    change: dict[str, object],
+) -> None:
+    valid = {
+        "contract_version": "2",
+        "stage": "requirement_planning",
+        "requirements": [{"segment": 0, "kind": "entity", "excerpt": "X"}],
+        "non_visual": [],
+    }
+    RequirementPlannerPayload.model_validate(valid)
+    with pytest.raises(ValueError):
+        RequirementPlannerPayload.model_validate({**valid, **change})
+
+
+def test_provider_projection_keeps_strict_objects_and_required_identity() -> None:
+    original = copy.deepcopy(RequirementPlannerPayload.model_json_schema())
+    projected = _provider_response_json_schema()
+    assert original["additionalProperties"] is False
+    assert projected["additionalProperties"] is False
+    assert projected["$defs"]["PlannerRequirementItem"]["additionalProperties"] is False
+    assert projected["properties"]["contract_version"]["enum"] == ["2"]
+    assert projected["properties"]["stage"]["enum"] == ["requirement_planning"]
+    assert "default" not in json.dumps(projected)
+    assert "pattern" not in json.dumps(projected)
+    assert _schema_wire_field_names(projected) <= _JSON_SCHEMA_FIELDS
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("response_format_mode", ["provider_json_schema", "prompt_only"])
 @pytest.mark.parametrize(
     ("status_code", "outcome"),
     [
@@ -382,10 +586,15 @@ async def test_real_sdk_normalizes_pydantic_schema_before_transport() -> None:
 async def test_http_failures_are_bounded_and_redacted(
     status_code: int,
     outcome: PlannerAttemptOutcome,
+    caplog: pytest.LogCaptureFixture,
+    response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
     work, prompt = fallback_prompt()
     error = genai_errors.APIError(status_code, {"message": DUMMY_KEY, "status": "SECRET"})
-    transport, factory, _ = provider(FakeModels(response(), failure=error))
+    transport, factory, _ = provider(
+        FakeModels(response(), failure=error),
+        settings=GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+    )
 
     with pytest.raises(PlannerProviderError) as captured:
         await transport.complete(
@@ -396,11 +605,132 @@ async def test_http_failures_are_bounded_and_redacted(
     assert captured.value.retry_safe is (status_code == 429)
     assert DUMMY_KEY not in repr(captured.value)
     assert captured.value.__cause__ is None
+    assert f"gemini_planner_http_failure http_status={status_code}" in caplog.text
+    assert DUMMY_KEY not in caplog.text
     assert len(factory.models.calls) == 1
     assert all(client.closed and client.aio.closed for client in factory.clients)
 
 
 @pytest.mark.asyncio
+async def test_structured_schema_field_is_logged_without_raw_provider_body(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    safe_path = "generation_config.response_schema.properties[0].value.items"
+    body = {
+        "error": {
+            "message": DUMMY_KEY,
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.BadRequest",
+                    "fieldViolations": [
+                        {"field": safe_path, "description": DUMMY_KEY},
+                    ],
+                }
+            ],
+        }
+    }
+    work, prompt = fallback_prompt()
+    error = genai_errors.APIError(400, body)
+    transport, _, _ = provider(FakeModels(response(), failure=error))
+    with pytest.raises(PlannerProviderError):
+        await transport.complete(
+            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
+        )
+    assert f"http_status=400 schema_field={safe_path}" in caplog.text
+    assert DUMMY_KEY not in caplog.text
+
+
+def test_structured_json_schema_field_path_is_bounded() -> None:
+    safe_path = "generation_config.response_json_schema.properties[0].value.items"
+    payload = {
+        "error": {
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.BadRequest",
+                    "fieldViolations": [{"field": safe_path, "description": DUMMY_KEY}],
+                }
+            ]
+        }
+    }
+    assert _safe_schema_field_violation(SimpleNamespace(body=payload)) == safe_path
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "generation_config.response_schema.secret_prompt_fragment",
+        "generation_config.response_schema.properties[999].value",
+        "generation_config.response_schema.properties[0].value;" + DUMMY_KEY,
+        DUMMY_KEY,
+    ],
+)
+def test_structured_rejection_field_rejects_unlisted_or_malicious_paths(field: str) -> None:
+    payload = {
+        "error": {
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.BadRequest",
+                    "fieldViolations": [{"field": field, "description": DUMMY_KEY}],
+                }
+            ]
+        }
+    }
+    assert _safe_schema_field_violation(SimpleNamespace(body=payload)) == "unavailable"
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (
+            'Invalid JSON payload received. Unknown name "additional_properties" at '
+            "'generation_config.response_schema': Cannot find field.",
+            "unknown_schema_field_additional_properties",
+        ),
+        (
+            'Unknown name "new_private_field" at '
+            "'generation_config.response_schema.properties[0].value'",
+            "unknown_schema_field_unlisted",
+        ),
+        (
+            'Unknown name "additional_properties" at '
+            "'generation_config.response_schema.private_prompt'",
+            "unknown_field_untrusted_path",
+        ),
+        (DUMMY_KEY, "unavailable"),
+        (DUMMY_KEY * 700, "unavailable"),
+    ],
+)
+def test_error_message_classifier_emits_only_fixed_labels(
+    message: str,
+    expected: str,
+) -> None:
+    result = _safe_api_rejection_kind(SimpleNamespace(message=message))
+    assert result == expected
+    assert DUMMY_KEY not in result
+
+
+@pytest.mark.asyncio
+async def test_http_400_unknown_field_message_is_classified_without_raw_text(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    raw_message = (
+        DUMMY_KEY
+        + ' Invalid JSON payload received. Unknown name "additional_properties" at '
+        + "'generation_config.response_schema': Cannot find field."
+    )
+    error = genai_errors.APIError(400, {"message": raw_message, "status": "INVALID_ARGUMENT"})
+    work, prompt = fallback_prompt()
+    transport, _, _ = provider(FakeModels(response(), failure=error))
+    with pytest.raises(PlannerProviderError):
+        await transport.complete(
+            invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK
+        )
+    assert "rejection_kind=unknown_schema_field_additional_properties" in caplog.text
+    assert DUMMY_KEY not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_format_mode", ["provider_json_schema", "prompt_only"])
 @pytest.mark.parametrize(
     ("failure", "outcome"),
     [
@@ -412,9 +742,14 @@ async def test_http_failures_are_bounded_and_redacted(
 async def test_timeout_and_connection_failures_are_redacted(
     failure: BaseException,
     outcome: PlannerAttemptOutcome,
+    caplog: pytest.LogCaptureFixture,
+    response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
     work, prompt = fallback_prompt()
-    transport, factory, _ = provider(FakeModels(response(), failure=failure))
+    transport, factory, _ = provider(
+        FakeModels(response(), failure=failure),
+        settings=GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+    )
 
     with pytest.raises(PlannerProviderError) as captured:
         await transport.complete(
@@ -424,10 +759,14 @@ async def test_timeout_and_connection_failures_are_redacted(
     assert captured.value.outcome is outcome
     assert DUMMY_KEY not in repr(captured.value)
     assert captured.value.__cause__ is None
+    if isinstance(failure, httpx.ConnectError):
+        assert "gemini_planner_network_failure" in caplog.text
+    assert DUMMY_KEY not in caplog.text
     assert all(client.closed and client.aio.closed for client in factory.clients)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("response_format_mode", ["provider_json_schema", "prompt_only"])
 @pytest.mark.parametrize(
     "bad_response",
     [
@@ -445,9 +784,13 @@ async def test_timeout_and_connection_failures_are_redacted(
 )
 async def test_invalid_response_is_provider_failure_and_client_is_closed(
     bad_response: FakeResponse,
+    response_format_mode: Literal["provider_json_schema", "prompt_only"],
 ) -> None:
     work, prompt = fallback_prompt()
-    transport, factory, _ = provider(FakeModels(bad_response))
+    transport, factory, _ = provider(
+        FakeModels(bad_response),
+        settings=GeminiFlashLitePlannerSettings(response_format_mode=response_format_mode),
+    )
 
     with pytest.raises(PlannerProviderError) as captured:
         await transport.complete(
@@ -473,7 +816,9 @@ async def test_safety_block_never_promotes_a_completion() -> None:
 
 
 @pytest.mark.asyncio
-async def test_invalid_source_media_or_secret_error_stops_before_transport() -> None:
+async def test_invalid_source_media_or_secret_error_stops_before_transport(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     work, prompt = fallback_prompt()
     invalid_media = work.model_copy(
         update={"source_image": work.source_image.model_copy(update={"media_type": "image/gif"})}
@@ -499,20 +844,26 @@ async def test_invalid_source_media_or_secret_error_stops_before_transport() -> 
     assert captured.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
     assert DUMMY_KEY not in repr(captured.value)
     assert captured.value.__cause__ is None
+    assert "gemini_planner_local_failure" in caplog.text
+    assert DUMMY_KEY not in caplog.text
     assert factory.clients == []
 
 
 def test_provider_model_and_fallback_binding_are_strict() -> None:
+    with pytest.raises(ValueError):
+        GeminiFlashLitePlannerSettings()
+    with pytest.raises(ValueError):
+        GeminiFlashLitePlannerSettings(response_format_mode="unrecognized")
     with pytest.raises(ValueError, match="model binding"):
         GeminiFlashLitePlannerProvider(
-            GeminiFlashLitePlannerSettings(),
+            GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
             FakeSecretLoader(),  # type: ignore[arg-type]
             descriptor(model_id="other-model"),
         )
     wrong_descriptor = descriptor().model_copy(update={"provider_kind": PlannerProviderKind.QWEN})
     with pytest.raises(ValueError, match="provider kind"):
         GeminiFlashLitePlannerProvider(
-            GeminiFlashLitePlannerSettings(),
+            GeminiFlashLitePlannerSettings(response_format_mode="provider_json_schema"),
             FakeSecretLoader(),  # type: ignore[arg-type]
             wrong_descriptor,
         )
@@ -542,3 +893,63 @@ async def test_raw_transport_only_accepts_fallback_and_is_ledger_wrappable(
 
     with pytest.raises(ValueError, match="fallback"):
         await raw.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.NORMAL)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_content",
+    [
+        "not-json",
+        '{"contract_version":"1","stage":"requirement_planning",'
+        '"requirements":[],"coverage_complete":false,'
+        '"unresolved_reasons":["invalid reason"]}',
+        valid_payload(bad_source=True),
+    ],
+)
+async def test_prompt_only_response_keeps_strict_planner_review_gate(
+    project_tmp: Any,
+    bad_content: str,
+) -> None:
+    from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
+
+    qwen = ScriptedProvider(PlannerProviderKind.QWEN, ["not-json", "not-json"])
+    raw, factory, _ = provider(
+        FakeModels(response(bad_content)),
+        settings=GeminiFlashLitePlannerSettings(response_format_mode="prompt_only"),
+    )
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-prompt-only-review.sqlite3")
+    service = RequirementPlannerService(
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+        qwen=qwen,
+        fallback=GeminiLedgerPlannerProvider(provider=raw, call_ledger=ledger),
+        fallback_enabled=True,
+    )
+
+    result = await service.plan(invocation("prompt-only-review", allow_cloud=True))
+
+    assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+    assert result.fallback_used
+    assert qwen.calls == [PlannerAttemptKind.NORMAL, PlannerAttemptKind.REPAIR]
+    assert len(factory.models.calls) == 1
+    assert await ledger.used(GeminiCallRole.PLANNER) == 1
+    assert all(client.closed and client.aio.closed for client in factory.clients)
+
+
+@pytest.mark.asyncio
+async def test_prompt_only_extraction_sends_no_source_image_part() -> None:
+    work = invocation("flash-lite-text-only")
+    prompt = render_requirement_planner_prompt(
+        work,
+        attempt=PlannerAttemptKind.FALLBACK,
+        previous_content=None,
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
+    )
+    transport, factory, _loader = provider(FakeModels(response()))
+
+    await transport.complete(invocation=work, prompt=prompt, attempt=PlannerAttemptKind.FALLBACK)
+
+    content = factory.models.calls[0]["contents"]
+    assert content.parts is not None and len(content.parts) == 1
+    assert content.parts[0].text == prompt.user_text

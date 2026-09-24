@@ -413,12 +413,12 @@ class CorrectionPipeline:
                 disposition,
                 compiled=compiled,
             )
-        except Exception:
+        except Exception as error:
             return _result(
                 work,
                 PipelineStatus.FAILED,
                 PipelineStage.EDIT,
-                ("editor_execution_failed",),
+                ("editor_execution_failed", *_failure_details("editor_error", error)),
                 key,
                 disposition,
                 compiled=compiled,
@@ -512,12 +512,12 @@ class CorrectionPipeline:
                 return stop
             try:
                 visual = self._visual_verifier(request, editor_result, technical)
-            except Exception:
+            except Exception as error:
                 return _result(
                     work,
                     PipelineStatus.FAILED,
                     PipelineStage.VISUAL_VERIFY,
-                    ("visual_verifier_failed",),
+                    ("visual_verifier_failed", *_failure_details("visual_error", error)),
                     key,
                     disposition,
                     compiled=compiled,
@@ -664,6 +664,26 @@ class CorrectionPipeline:
 
 def _contract_preflight(request: EditRequest) -> tuple[str, ...]:
     return tuple(item.value for item in editor_support_issues(request))
+
+
+def _failure_details(prefix: str, error: BaseException) -> tuple[RegistryId, ...]:
+    """Name a swallowed failure by its fixed code or class, never by its message.
+
+    Codes and class names are source-defined identifiers, so they carry no request
+    data; without them a live failure cannot be told apart from another afterwards.
+    The direct cause is included because wrappers often hide the transport code.
+    """
+
+    details: list[str] = []
+    for item in (error, error.__cause__):
+        if item is None:
+            continue
+        code = getattr(item, "code", None)
+        token = code if isinstance(code, str) else type(item).__name__
+        detail = f"{prefix}:{token.lower()}"
+        if _REASON_CODE.fullmatch(detail) and detail not in details:
+            details.append(detail)
+    return tuple(details)
 
 
 def _validate_reason_codes(values: object) -> tuple[RegistryId, ...]:

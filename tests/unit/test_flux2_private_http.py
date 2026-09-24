@@ -13,7 +13,7 @@ import time
 from contextlib import suppress
 from copy import deepcopy
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import httpx
@@ -160,6 +160,9 @@ def _report_payload() -> dict[str, object]:
 def test_report_requires_two_overlapping_callers_and_actual_batch() -> None:
     valid = _report_payload()
     PrivateFluxHttpReport.model_validate(valid)
+    same_masks = deepcopy(valid)
+    same_masks["inputs"][1]["mask_sha256"] = "7" * 64
+    assert PrivateFluxHttpReport.model_validate(same_masks).inputs[1].mask_sha256 == "7" * 64
     mutations = []
     sequential = deepcopy(valid)
     sequential["callers"][0]["completed_monotonic"] = 1.4
@@ -197,9 +200,6 @@ def test_report_requires_two_overlapping_callers_and_actual_batch() -> None:
     wrong_artifact_name = deepcopy(valid)
     wrong_artifact_name["candidates"][0]["output_file"] = "candidate-flux-http-b.png"
     mutations.append(wrong_artifact_name)
-    same_masks = deepcopy(valid)
-    same_masks["inputs"][1]["mask_sha256"] = "7" * 64
-    mutations.append(same_masks)
     foreign_source = deepcopy(valid)
     foreign_source["inputs"][1]["source_sha256"] = "9" * 64
     mutations.append(foreign_source)
@@ -225,9 +225,15 @@ def test_config_pair_topology_and_non_default_qualification_overrides(project_ro
         "configs/r1-private-flux-evaluation.example.yaml", project_root
     )
     route = resolved.settings.editor.services["flux2-klein"]
-    assert route.private_http_evidence_path is None
+    assert route.private_http_evidence_path == (
+        "./runs/r1-flux-refresh-http-v4/flux2-private-http-qualification.json"
+    )
+    assert route.private_http_evidence_sha256 is not None
     assert route.http_qualification.startup_timeout_seconds == 120.0
     original = route.model_dump(mode="python")
+    original["private_http_evidence_path"] = None
+    original["private_http_evidence_sha256"] = None
+    EditorServiceSelectionSettings.model_validate(original)
     for changed in (
         {"private_http_evidence_path": "./runs/test/evidence.json"},
         {"private_http_evidence_sha256": "a" * 64},
@@ -474,6 +480,107 @@ def test_cpu_or_foreign_http_evidence_cannot_open_correction_gate(
     assert swapped
 
 
+def test_equal_approved_masks_still_require_each_frozen_caller_binding(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.service is not None
+    binding = SimpleNamespace(
+        route_id="flux2-klein",
+        managed_service_id="flux2-klein-editor",
+        base_url="http://127.0.0.1:8101/v1",
+        capabilities=SimpleNamespace(
+            capability_id="flux2-private-evaluation-example",
+            backend_id="flux2_klein_native_mask",
+            provider_id="weellm_diffusers_private_evaluation",
+            model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
+            model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
+            runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        ),
+        base_report_sha256=local.service.capability_evidence_sha256,
+        service_report_sha256=local.service.concurrency_evidence_sha256,
+        source_sha256="6" * 64,
+        source_width=64,
+        source_height=64,
+        batch_a_mask_sha256="7" * 64,
+        batch_b_mask_sha256="7" * 64,
+    )
+    payload = _report_payload()
+    payload["base_report_sha256"] = binding.base_report_sha256
+    payload["service_report_sha256"] = binding.service_report_sha256
+    payload["configuration_sha256"] = configuration_sha256(resolved, binding)
+    payload["implementation_sha256"] = "e" * 64
+    payload["inputs"][1]["mask_sha256"] = "7" * 64
+    for candidate, color in zip(payload["candidates"], ((3, 4, 5), (6, 7, 8)), strict=True):
+        image = png(64, 64, color=color)
+        image_sha256 = hashlib.sha256(image).hexdigest()
+        candidate["image_sha256"] = image_sha256
+        candidate["byte_count"] = len(image)
+        (project_tmp / candidate["output_file"]).write_bytes(image)
+        provenance = json.dumps(
+            {
+                "provenance_id": f"{candidate['request_id']}-provenance",
+                "request_id": candidate["request_id"],
+                "capability_id": binding.capabilities.capability_id,
+                "raw_candidate_image_id": f"{candidate['request_id']}-candidate",
+                "raw_candidate_sha256": image_sha256,
+                "raw_candidate_byte_count": len(image),
+                "raw_candidate_retained": True,
+                "client_postprocessing": "none",
+            }
+        ).encode()
+        candidate["provenance_sha256"] = hashlib.sha256(provenance).hexdigest()
+        (project_tmp / candidate["provenance_file"]).write_bytes(provenance)
+    monkeypatch.setattr(module, "implementation_sha256", lambda: "e" * 64)
+    monkeypatch.setattr(module, "_wire_config_digests", lambda *_args: ("c" * 64, "d" * 64))
+    monkeypatch.setattr(
+        module,
+        "_verified_evidence",
+        lambda *_args, **_kwargs: (project_tmp / "report.json", json.dumps(payload).encode()),
+    )
+    monkeypatch.setattr(module, "resolve_project_path", lambda _root, path, **_kw: Path(path))
+    report = validate_private_flux_http_report(resolved, binding)
+    assert report.inputs[0].mask_sha256 == report.inputs[1].mask_sha256
+
+    first_candidate = payload["candidates"][0]
+    provenance_path = project_tmp / first_candidate["provenance_file"]
+    original_provenance = provenance_path.read_bytes()
+    tampered_provenance = json.loads(original_provenance)
+    tampered_provenance["reference_inputs"] = [
+        {
+            "order_index": 0,
+            "reference_id": "ref-a",
+            "image_id": "image-ref-a",
+            "role": "illustration",
+            "sha256": "a" * 64,
+        }
+    ]
+    tampered_bytes = json.dumps(tampered_provenance).encode()
+    provenance_path.write_bytes(tampered_bytes)
+    first_candidate["provenance_sha256"] = hashlib.sha256(tampered_bytes).hexdigest()
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    provenance_path.write_bytes(original_provenance)
+    first_candidate["provenance_sha256"] = hashlib.sha256(original_provenance).hexdigest()
+
+    payload["inputs"][1]["mask_sha256"] = "8" * 64
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    payload["inputs"][1]["mask_sha256"] = "7" * 64
+    payload["inputs"][1]["source_sha256"] = "9" * 64
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+    payload["inputs"][1]["source_sha256"] = "6" * 64
+    payload["callers"][0]["completed_monotonic"] = 1.4
+    with pytest.raises(PrivateFluxHttpError):
+        validate_private_flux_http_report(resolved, binding)
+
+
 def test_http_caller_cancellation_reaps_owned_service_threads(
     project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -593,7 +700,9 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
     assert not (project_tmp / module.REPORT_NAME).exists()
 
 
-def test_owned_server_teardown_escalates_and_allows_fresh_restart() -> None:
+def test_owned_server_teardown_escalates_and_allows_fresh_restart(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import image_correction.flux2_private_http as module
 
     events: list[str] = []
@@ -609,7 +718,7 @@ def test_owned_server_teardown_escalates_and_allows_fresh_restart() -> None:
             self.reaped = False
 
         def wait(self, timeout: float) -> int:
-            assert timeout == 1.5
+            assert 0 <= timeout <= 1.5
             if self.delay:
                 self.delay = False
                 raise subprocess.TimeoutExpired("test-owned-server", timeout)
@@ -617,13 +726,19 @@ def test_owned_server_teardown_escalates_and_allows_fresh_restart() -> None:
             events.append(f"reaped-{self.pid}")
             return 0
 
+        def close(self) -> None:
+            events.append(f"closed-{self.pid}")
+
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(module, "WindowsOwnedProcess", Process)
+
     first = Process(101, delay=True)
     module._stop_owned(first, Job(), 1.5)
     assert first.reaped
-    assert events[:3] == ["job_terminated", "job_terminated", "reaped-101"]
+    assert events[:4] == ["job_terminated", "job_terminated", "reaped-101", "closed-101"]
     second = Process(102, delay=False)
     module._stop_owned(second, Job(), 1.5)
-    assert second.reaped and events[-2:] == ["job_terminated", "reaped-102"]
+    assert second.reaped and events[-3:] == ["job_terminated", "reaped-102", "closed-102"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process group only")
@@ -831,7 +946,9 @@ def test_linux_procfs_identity_scan_is_bounded_and_rejects_malformed_entries(
         ownership.LinuxDescendantTracker._scan()
 
 
-def test_windows_cleanup_falls_back_if_job_termination_fails() -> None:
+def test_windows_cleanup_fails_closed_if_job_termination_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import image_correction.flux2_private_http as module
 
     events: list[str] = []
@@ -843,23 +960,16 @@ def test_windows_cleanup_falls_back_if_job_termination_fails() -> None:
 
     class Process:
         pid = 411
-        stopped = False
 
-        def poll(self) -> int | None:
-            return 0 if self.stopped else None
+        def close(self) -> None:
+            events.append("owned_process_closed")
 
-        def terminate(self) -> None:
-            events.append("direct_terminate")
-            self.stopped = True
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(module, "WindowsOwnedProcess", Process)
 
-        def wait(self, timeout: float) -> int:
-            events.append("direct_wait")
-            assert self.stopped
-            return 0
-
-    with pytest.raises(PrivateFluxHttpError, match="job cleanup failed"):
+    with pytest.raises(PrivateFluxHttpError, match="Job cleanup failed"):
         module._stop_owned(Process(), Job(), 1.5)
-    assert events == ["job_terminate_failed", "direct_terminate", "direct_wait"]
+    assert events == ["job_terminate_failed", "owned_process_closed"]
 
 
 def test_http_wire_info_and_wrong_capability_parser_fail_closed(
@@ -1226,6 +1336,7 @@ def test_report_publication_rejects_staging_substitution(
     "failure_stage",
     (
         "startup_exit",
+        "cli_startup_exit",
         "sampler_failure",
         "foreign_pid",
         "capacity",
@@ -1240,8 +1351,8 @@ def test_report_publication_rejects_staging_substitution(
         "process_not_reaped",
         "tree_not_reaped",
         "report_validation",
-        "assignment_failure",
-        "assignment_cleanup_failure",
+        "spawn_failure",
+        "spawn_rollback_failure",
     ),
 )
 def test_injected_http_runner_failure_reaps_child_without_live_report(
@@ -1256,8 +1367,8 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
 
     if sys.platform == "linux":
         monkeypatch.setattr(module, "sys", SimpleNamespace(platform="win32"))
-    if failure_stage.startswith("assignment_") and os.name != "nt":
-        pytest.skip("Windows Job assignment is Windows-only")
+    if failure_stage.startswith("spawn_") and os.name != "nt":
+        pytest.skip("Windows atomic Job launch is Windows-only")
 
     actual = load_runtime_settings("configs/r1-private-flux-evaluation.example.yaml", project_root)
     source = png(64, 64, color=(15, 25, 35))
@@ -1299,7 +1410,15 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         service_report_sha256="2" * 64,
     )
     monkeypatch.setattr(module, "load_private_flux_evaluation_binding", lambda *_args: binding)
-    monkeypatch.setattr(module, "validate_flux2_private_qualification_report", lambda *_a: base)
+
+    def validate_named_route(projected, _base_path):
+        assert projected.settings.editor.local is projected.settings.editor.local_for_route(
+            "flux2-klein"
+        )
+        assert projected.settings.editor.local.backend == "flux2_klein_native_mask"
+        return base
+
+    monkeypatch.setattr(module, "validate_flux2_private_qualification_report", validate_named_route)
     monkeypatch.setattr(module, "verify_flux2_artifact_bundle", lambda *_a, **_k: object())
     monkeypatch.setattr(
         module,
@@ -1336,11 +1455,17 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         def __init__(self) -> None:
             events.append("job_created")
 
-        def assign(self, pid: int) -> None:
-            assert pid == 123
-            events.append("assigned")
-            if failure_stage.startswith("assignment_"):
-                raise RuntimeError("test-owned Job assignment failure")
+        def spawn_project_python(self, **kwargs: object) -> Process:
+            assert kwargs["cleanup_timeout_seconds"] == (
+                resolved.settings.editor.services[
+                    "flux2-klein"
+                ].http_qualification.teardown_timeout_seconds
+            )
+            events.append("spawn_attempt")
+            if failure_stage.startswith("spawn_"):
+                events.append("helper_rollback")
+                raise RuntimeError("test-owned atomic spawn failure")
+            return child
 
         def process_ids(self) -> tuple[int, ...]:
             return (123,)
@@ -1355,19 +1480,9 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
             self.stopped = False
 
         def poll(self) -> int | None:
-            if failure_stage == "startup_exit":
+            if failure_stage in {"startup_exit", "cli_startup_exit"}:
                 return 1
             return 0 if self.stopped else None
-
-        def terminate(self) -> None:
-            events.append("direct_terminate")
-            if failure_stage == "assignment_cleanup_failure":
-                raise OSError("test-owned first cleanup failure")
-            self.stopped = True
-
-        def kill(self) -> None:
-            events.append("direct_kill")
-            self.stopped = True
 
         def wait(self, timeout: float) -> int:
             events.append("direct_wait")
@@ -1377,7 +1492,11 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
 
     monkeypatch.setattr(module, "WindowsJob", Job)
     child = Process()
-    monkeypatch.setattr(module.subprocess, "Popen", lambda *_a, **_k: child)
+    monkeypatch.setattr(
+        module.subprocess,
+        "Popen",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("unsafe Popen")),
+    )
     monkeypatch.setattr(
         module,
         "_sample_owned",
@@ -1429,22 +1548,29 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         monkeypatch.setattr(module, "_json_sha256", lambda *_a: next(digests))
     info_calls = iter((before, after))
     monkeypatch.setattr(module, "_service_info", lambda *_a: next(info_calls))
+    call_attempts: list[bool] = []
     if failure_stage == "transport":
 
         def fail_calls(*_args: object, **_kwargs: object) -> None:
+            call_attempts.append(True)
             raise RuntimeError("synthetic transport failure")
 
         monkeypatch.setattr(module, "_exercise_http_callers", fail_calls)
     else:
         synthetic = _report_payload()
-        monkeypatch.setattr(
-            module,
-            "_exercise_http_callers",
-            lambda *_a, **_k: {
+
+        def complete_calls(*_args: object, **_kwargs: object) -> dict[str, object]:
+            call_attempts.append(True)
+            return {
                 "inputs": synthetic["inputs"],
                 "callers": synthetic["callers"],
                 "candidates": synthetic["candidates"],
-            },
+            }
+
+        monkeypatch.setattr(
+            module,
+            "_exercise_http_callers",
+            complete_calls,
         )
         monkeypatch.setattr(module, "configuration_sha256", lambda *_a: "4" * 64)
         if failure_stage == "report_validation":
@@ -1460,41 +1586,55 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         child.stopped = failure_stage != "process_not_reaped"
         events.append("stopped")
 
-    if not failure_stage.startswith("assignment_"):
+    if not failure_stage.startswith("spawn_"):
         monkeypatch.setattr(module, "_stop_owned", stop_child)
     monkeypatch.setattr(module, "_owned_tree_gone", lambda *_a: failure_stage != "tree_not_reaped")
     expected = (
         "publication failed" if failure_stage == "report_validation" else "qualification failed"
     )
-    with pytest.raises(PrivateFluxHttpError, match=expected):
-        module.run_private_flux_http_qualification(
-            resolved,
-            config_path=project_root / "configs/dev.yaml",
-            route_id="flux2-klein",
-            prompt="Improve local texture",
-            seed_a=3,
-            seed_b=5,
+    if failure_stage == "cli_startup_exit":
+        import image_correction.cli as cli_module
+
+        monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_a: resolved)
+        monkeypatch.setattr(cli_module, "_require_project_environment", lambda *_a: None)
+        assert (
+            cli_module.main(
+                [
+                    "flux2-private-http-qualification",
+                    "--project-root",
+                    str(project_root),
+                    "--config",
+                    "configs/r1-private-flux-evaluation.example.yaml",
+                    "--route-id",
+                    "flux2-klein",
+                    "--prompt",
+                    "Improve local texture",
+                    "--seed-a",
+                    "3",
+                    "--seed-b",
+                    "5",
+                    "--confirm-private-evaluation",
+                    "--acknowledge-license-ambiguity",
+                ]
+            )
+            == 2
         )
-    if failure_stage == "assignment_failure":
-        assert events == [
-            "job_created",
-            "assigned",
-            "direct_terminate",
-            "direct_wait",
-            "job_closed",
-        ]
-    elif failure_stage == "assignment_cleanup_failure":
-        assert events == [
-            "job_created",
-            "assigned",
-            "direct_terminate",
-            "direct_wait",
-            "direct_kill",
-            "direct_wait",
-            "job_closed",
-        ]
     else:
-        assert events == ["job_created", "assigned", "stopped", "job_closed"]
+        with pytest.raises(PrivateFluxHttpError, match=expected):
+            module.run_private_flux_http_qualification(
+                resolved,
+                config_path=project_root / "configs/dev.yaml",
+                route_id="flux2-klein",
+                prompt="Improve local texture",
+                seed_a=3,
+                seed_b=5,
+            )
+    if failure_stage.startswith("spawn_"):
+        assert events == ["job_created", "spawn_attempt", "helper_rollback", "job_closed"]
+    else:
+        assert events == ["job_created", "spawn_attempt", "stopped", "job_closed"]
+    if failure_stage == "foreign_pid":
+        assert not call_attempts
     assert (output / "private-http-failure.json").is_file()
     assert not (output / module.REPORT_NAME).exists()
 
@@ -1590,7 +1730,7 @@ def test_runner_preflight_rejects_unbounded_prompt_and_seed_without_gpu(
         )
 
 
-def test_qualification_child_entrypoint_checks_parent_without_starting_server(
+def test_qualification_child_entrypoint_preserves_linux_parent_death_and_windows_launcher(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import image_correction.config as config_module
@@ -1632,5 +1772,71 @@ def test_qualification_child_entrypoint_checks_parent_without_starting_server(
         with pytest.raises(RuntimeError, match="parent identity mismatch"):
             module.main()
     else:
+        assert module.main() == 0
+        args[3] = "0"
+        monkeypatch.setattr(module.sys, "argv", args)
         assert module.main() == 2
-    assert events == ["flux2-klein-editor"]
+    assert events == (
+        ["flux2-klein-editor"]
+        if module.sys.platform == "linux"
+        else [
+            "flux2-klein-editor",
+            "flux2-klein-editor",
+        ]
+    )
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows venv launcher and Job only")
+def test_windows_venv_launcher_and_real_child_share_the_owned_job(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from image_correction.editor_process import _creation_flags, project_editor_python
+    from image_correction.sam3_process_ownership import WindowsJob
+
+    environment = {}
+    for name in ("SystemRoot", "WINDIR", "COMSPEC"):
+        matching = next((key for key in os.environ if key.casefold() == name.casefold()), None)
+        if matching is not None:
+            environment[matching] = os.environ[matching]
+    environment.update(
+        TEMP=str(project_tmp),
+        TMP=str(project_tmp),
+        PYTHONPYCACHEPREFIX=str(project_tmp / "pycache"),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    job = WindowsJob()
+    process = job.spawn_project_python(
+        project_root=project_root,
+        argv=[
+            str(project_editor_python(project_root)),
+            "-c",
+            "import os,time; print(os.getpid(), os.getppid(), flush=True); time.sleep(10)",
+        ],
+        cwd=project_root,
+        env=environment,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=_creation_flags(),
+        cleanup_timeout_seconds=12.0,
+    )
+    try:
+        assert process.stdout is not None
+        output: list[bytes] = []
+        reader = Thread(target=lambda: output.append(process.stdout.readline()), daemon=True)
+        reader.start()
+        reader.join(timeout=5)
+        assert not reader.is_alive() and len(output) == 1
+        real_pid, wrapper_parent_pid = (int(value) for value in output[0].split())
+        ids = job.process_ids()
+        assert wrapper_parent_pid == process.pid != os.getpid()
+        assert {process.pid, real_pid}.issubset(ids)
+    finally:
+        try:
+            job.terminate()
+        finally:
+            try:
+                process.close()
+            finally:
+                job.close()
+    assert process.poll() is not None

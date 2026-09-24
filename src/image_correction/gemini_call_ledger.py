@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 import sqlite3
 import stat
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -18,7 +20,9 @@ from image_correction.paths import ProjectPathError, resolve_project_path, resol
 from image_correction.resources import run_non_abandonable_thread
 
 GEMINI_IMAGE_EDIT_CALL_LIMIT = 5
-GEMINI_PLANNER_CALL_LIMIT = 3
+GEMINI_PLANNER_CALL_LIMIT = 6
+GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
+_WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
 class GeminiCallRole(StrEnum):
@@ -67,6 +71,7 @@ class GeminiCallLedger:
         *,
         image_edit_limit: int = GEMINI_IMAGE_EDIT_CALL_LIMIT,
         planner_limit: int = GEMINI_PLANNER_CALL_LIMIT,
+        allow_inactive_planner_history: bool = False,
         busy_timeout_ms: int = 5_000,
     ) -> None:
         self._project_root = resolve_project_root(project_root)
@@ -88,10 +93,13 @@ class GeminiCallLedger:
             ),
             GeminiCallRole.PLANNER: self._validate_limit(
                 planner_limit,
-                GEMINI_PLANNER_CALL_LIMIT,
+                GEMINI_PLANNER_CALL_SAFETY_MAXIMUM,
                 "planner",
             ),
         }
+        if type(allow_inactive_planner_history) is not bool:
+            raise ValueError("Inactive planner history mode must be a boolean")
+        self._allow_inactive_planner_history = allow_inactive_planner_history
         if type(busy_timeout_ms) is not int or not 1 <= busy_timeout_ms <= 60_000:
             raise ValueError("Gemini ledger busy timeout must be between 1 and 60000 ms")
         self._busy_timeout_ms = busy_timeout_ms
@@ -141,15 +149,23 @@ class GeminiCallLedger:
         self,
         role: GeminiCallRole,
         logical_call_id: str,
+        *,
+        expected_sequence: int | None = None,
     ) -> GeminiCallReservation:
         """Atomically reserve a role slot or return its prior idempotent record."""
 
         validated_role = self._validate_role(role)
+        if expected_sequence is not None and (
+            type(expected_sequence) is not int
+            or not 1 <= expected_sequence <= self.limit_for(validated_role)
+        ):
+            raise ValueError("Expected Gemini call sequence is invalid")
         logical_call_sha256 = _logical_call_sha256(logical_call_id)
         return await run_non_abandonable_thread(
             self._reserve_sync,
             validated_role,
             logical_call_sha256,
+            expected_sequence,
         )
 
     async def claim_transport_attempt(
@@ -338,9 +354,21 @@ class GeminiCallLedger:
         self._record_committed_generation(int(generation_row[0]))
 
     def _initialize(self) -> str:
+        deadline = time.monotonic() + self._busy_timeout_ms / 1_000
         with self._connection() as connection:
-            connection.execute("PRAGMA journal_mode = WAL")
-            connection.execute("BEGIN IMMEDIATE")
+            self._enable_wal_before_deadline(connection, deadline)
+            remaining_ms = math.ceil((deadline - time.monotonic()) * 1_000)
+            if remaining_ms <= 0:
+                raise GeminiCallLedgerError(
+                    "Gemini call ledger bootstrap exceeded its busy deadline"
+                )
+            connection.execute(f"PRAGMA busy_timeout = {min(remaining_ms, self._busy_timeout_ms)}")
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as error:
+                if self._is_sqlite_busy(error):
+                    raise GeminiCallLedgerError("Gemini call ledger bootstrap is busy") from error
+                raise
             try:
                 connection.execute(
                     """
@@ -449,11 +477,53 @@ class GeminiCallLedger:
                     instance_id = str(rows[0][1])
                 else:
                     raise GeminiCallLedgerError("Gemini call ledger schema is incompatible")
+                for role, limit in self._limits.items():
+                    used = connection.execute(
+                        "SELECT COUNT(*) FROM gemini_call_reservations WHERE role = ?",
+                        (role.value,),
+                    ).fetchone()
+                    observed = int(used[0]) if used is not None else -1
+                    permitted_inactive_history = (
+                        role is GeminiCallRole.PLANNER
+                        and self._allow_inactive_planner_history
+                        and observed <= GEMINI_PLANNER_CALL_SAFETY_MAXIMUM
+                    )
+                    if observed < 0 or (observed > limit and not permitted_inactive_history):
+                        raise GeminiCallLedgerError(
+                            f"Gemini {role.value} durable usage exceeds configured limit"
+                        )
                 self._commit_write(connection)
             except BaseException:
                 connection.execute("ROLLBACK")
                 raise
         return instance_id
+
+    @staticmethod
+    def _is_sqlite_busy(error: sqlite3.OperationalError) -> bool:
+        code = getattr(error, "sqlite_errorcode", None)
+        return type(code) is int and code & 0xFF == sqlite3.SQLITE_BUSY
+
+    def _enable_wal_before_deadline(
+        self,
+        connection: sqlite3.Connection,
+        deadline: float,
+    ) -> None:
+        while True:
+            try:
+                row = connection.execute("PRAGMA journal_mode = WAL").fetchone()
+            except sqlite3.OperationalError as error:
+                if not self._is_sqlite_busy(error):
+                    raise
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise GeminiCallLedgerError(
+                        "Gemini call ledger WAL bootstrap is busy"
+                    ) from error
+                time.sleep(min(_WAL_BUSY_POLL_SECONDS, remaining))
+            else:
+                if row is None or str(row[0]).lower() != "wal":
+                    raise GeminiCallLedgerError("Gemini call ledger WAL bootstrap failed")
+                return
 
     def _used_sync(self, role: GeminiCallRole) -> int:
         with self._connection() as connection:
@@ -469,6 +539,7 @@ class GeminiCallLedger:
         self,
         role: GeminiCallRole,
         logical_call_sha256: str,
+        expected_sequence: int | None = None,
     ) -> GeminiCallReservation:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -482,6 +553,10 @@ class GeminiCallLedger:
                     (role.value, logical_call_sha256),
                 ).fetchone()
                 if existing is not None:
+                    if expected_sequence is not None and int(existing[0]) != expected_sequence:
+                        raise GeminiCallLedgerError(
+                            "Gemini call sequence does not match the expected slot"
+                        )
                     self._commit_write(connection)
                     return GeminiCallReservation(
                         role=role,
@@ -497,6 +572,10 @@ class GeminiCallLedger:
                 if used is None:
                     raise GeminiCallLedgerError("Gemini call ledger count is unavailable")
                 sequence_number = int(used[0]) + 1
+                if expected_sequence is not None and sequence_number != expected_sequence:
+                    raise GeminiCallLedgerError(
+                        "Gemini call sequence does not match the expected slot"
+                    )
                 if sequence_number > self.limit_for(role):
                     raise GeminiBudgetExhaustedError(
                         f"Gemini {role.value} call budget is exhausted"
@@ -536,11 +615,13 @@ class GeminiCallLedger:
                     WHERE role = ? AND logical_call_sha256 = ?
                       AND state IN ('reserved', 'retryable')
                       AND attempt_count < ?
+                      AND sequence_number <= ?
                     """,
                     (
                         reservation.role.value,
                         reservation.logical_call_sha256,
                         max_attempts,
+                        self.limit_for(reservation.role),
                     ),
                 ).rowcount
                 self._commit_write(connection)

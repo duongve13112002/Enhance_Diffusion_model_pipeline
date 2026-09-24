@@ -68,6 +68,7 @@ from .resource_envelope import (
 )
 from .sam3_process_ownership import (
     WindowsJob,
+    WindowsOwnedProcess,
     establish_linux_parent_death,
     linux_process_group_ids,
 )
@@ -290,14 +291,14 @@ class SubprocessFlux2QualificationRunner:
     def __init__(self, plan: Flux2PrivateQualificationPlan, process: EditorProcessConfig) -> None:
         self.plan = plan
         self.process = process
-        self._child: subprocess.Popen[bytes] | None = None
+        self._child: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
         self._job: WindowsJob | None = None
         self._log: Any | None = None
         self._closed = False
 
     @property
     def teardown_complete(self) -> bool:
-        return self._closed and self._child is None
+        return self._closed and self._child is None and self._job is None and self._log is None
 
     def run(self) -> Flux2QualificationProcessEvidence:
         if self._closed or self._child is not None:
@@ -368,29 +369,43 @@ class SubprocessFlux2QualificationRunner:
                 raise Flux2PrivateEvaluationError(
                     "private qualification supports Windows and Linux"
                 )
-            self._child = subprocess.Popen(
-                [
-                    str(project_editor_python(self.plan.project_root)),
-                    "-m",
-                    "image_correction.flux2_smoke",
-                    "--qualification-child",
-                    "--parent-pid",
-                    str(os.getpid()),
-                    "--launch",
-                    str(launch),
-                ],
-                cwd=self.plan.project_root,
-                env=project_editor_environment(self.process),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=self._log,
-                shell=False,
-                close_fds=True,
-                creationflags=_creation_flags(),
-                start_new_session=sys.platform == "linux",
-            )
+            argv = [
+                str(project_editor_python(self.plan.project_root)),
+                "-m",
+                "image_correction.flux2_smoke",
+                "--qualification-child",
+                "--parent-pid",
+                str(os.getpid()),
+                "--launch",
+                str(launch),
+            ]
             if self._job is not None:
-                self._job.assign(self._child.pid)
+                self._child = self._job.spawn_project_python(
+                    project_root=self.plan.project_root,
+                    argv=argv,
+                    cwd=self.plan.project_root,
+                    env=project_editor_environment(self.process),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._log,
+                    creationflags=_creation_flags(),
+                    cleanup_timeout_seconds=(
+                        self.process.shutdown_seconds + self.process.kill_seconds
+                    ),
+                )
+            else:
+                self._child = subprocess.Popen(
+                    argv,
+                    cwd=self.plan.project_root,
+                    env=project_editor_environment(self.process),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._log,
+                    shell=False,
+                    close_fds=True,
+                    creationflags=_creation_flags(),
+                    start_new_session=True,
+                )
             pid = self._child.pid
             deadline = time.monotonic() + self.plan.timeout_seconds
             while self._child.poll() is None:
@@ -444,13 +459,15 @@ class SubprocessFlux2QualificationRunner:
         return generation, rss, samples, reaped, _resources_returned(baseline, after) and reaped
 
     def close(self) -> None:
-        if self._closed:
+        if self._closed and self._child is None and self._job is None and self._log is None:
             return
         self._closed = True
         self._reap_active_child()
 
     def _reap_active_child(self) -> None:
         child = self._child
+        failure: BaseException | None = None
+        owned_closed = not isinstance(child, WindowsOwnedProcess)
         try:
             if child is not None and child.poll() is None:
                 if self._job is not None:
@@ -471,14 +488,37 @@ class SubprocessFlux2QualificationRunner:
                     child.wait(timeout=self.process.kill_seconds)
             if child is not None:
                 child.wait(timeout=self.process.kill_seconds)
+        except BaseException as error:
+            failure = error
         finally:
+            if isinstance(child, WindowsOwnedProcess):
+                try:
+                    child.close()
+                    owned_closed = True
+                except BaseException as error:
+                    failure = failure or error
             if self._job is not None:
-                self._job.close()
-                self._job = None
+                try:
+                    self._job.close()
+                    self._job = None
+                except BaseException as error:
+                    failure = failure or error
             if self._log is not None:
-                self._log.close()
-                self._log = None
-            self._child = None
+                try:
+                    self._log.close()
+                    self._log = None
+                except BaseException as error:
+                    failure = failure or error
+            if child is None:
+                self._child = None
+            elif owned_closed:
+                try:
+                    if child.poll() is not None:
+                        self._child = None
+                except BaseException as error:
+                    failure = failure or error
+        if failure is not None:
+            raise failure
 
 
 RunnerFactory = Callable[[Flux2PrivateQualificationPlan, EditorProcessConfig], QualificationRunner]

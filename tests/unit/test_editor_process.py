@@ -25,6 +25,7 @@ from image_correction.editor_worker_protocol import (
 )
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.resource_envelope import ResourceAdmissionError
+from image_correction.sam3_process_ownership import WindowsOwnedProcess
 
 _FIXTURE_PROGRAM = r"""
 import sys
@@ -73,6 +74,13 @@ write_frame(sys.stdout.buffer, result_payload(results, generation), limit)
 
 CI_NORMAL_CHILD_DEADLINE_SECONDS = 12.0
 
+_OWNED_DESCENDANT_PROGRAM = (
+    "import os, subprocess, sys; "
+    "child=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], "
+    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+    "print(os.getpid(), child.pid, flush=True); child.wait()"
+)
+
 
 class FixtureProcess(EditorProcessAdapter):
     def __init__(self, root: Path, mode: str = "normal") -> None:
@@ -92,7 +100,7 @@ class FixtureProcess(EditorProcessAdapter):
             )
         )
         self.mode = mode
-        self.children: list[subprocess.Popen[bytes]] = []
+        self.children: list[subprocess.Popen[bytes] | WindowsOwnedProcess] = []
 
     def _command(self, generation: int) -> list[str]:
         executable = (
@@ -102,7 +110,7 @@ class FixtureProcess(EditorProcessAdapter):
         )
         return [str(executable), "-c", _FIXTURE_PROGRAM, self.mode, str(generation)]
 
-    def _start(self) -> subprocess.Popen[bytes]:
+    def _start(self) -> subprocess.Popen[bytes] | WindowsOwnedProcess:
         process = super()._start()
         self.children.append(process)
         return process
@@ -119,6 +127,58 @@ def assert_reaped(adapter: FixtureProcess) -> None:
     assert not snapshot.io_worker_alive
     assert snapshot.generations_reaped == snapshot.generation
     assert all(child.poll() is not None for child in adapter.children)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
+def test_windows_editor_callsite_owns_venv_interpreter_and_descendant(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FixtureProcess(project_root)
+    executable = project_root / ".venv" / "Scripts" / "python.exe"
+    monkeypatch.setattr(
+        adapter, "_command", lambda _generation: [str(executable), "-c", _OWNED_DESCENDANT_PROGRAM]
+    )
+    job = None
+    try:
+        process = adapter._start()
+        job = adapter._job
+        assert isinstance(process, WindowsOwnedProcess) and job is not None
+        assert process.stdout is not None
+        interpreter_pid, descendant_pid = map(int, process.stdout.readline().split())
+        assert {process.pid, interpreter_pid, descendant_pid} <= set(job.process_ids())
+    finally:
+        adapter._stop("closed", graceful=False)
+    assert job is not None and job.process_ids() == ()
+    assert_reaped(adapter)
+
+
+def test_editor_windows_spawn_failure_never_falls_back_to_popen(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[bool] = []
+
+    class FailedJob:
+        def spawn_project_python(self, **kwargs: object) -> None:
+            assert kwargs["cleanup_timeout_seconds"] == 0.73
+            raise OSError("test-owned atomic launch failure")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(process_module.sys, "platform", "win32")
+    monkeypatch.setattr(process_module, "WindowsJob", FailedJob)
+    monkeypatch.setattr(process_module, "_creation_flags", lambda: 0)
+    monkeypatch.setattr(
+        process_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("unowned Popen fallback"),
+    )
+    adapter = FixtureProcess(project_root)
+    adapter.config = replace(adapter.config, kill_seconds=0.73)
+    with pytest.raises(OSError, match="atomic launch failure"):
+        adapter._start()
+    assert closed == [True]
+    assert adapter._process is None and adapter._job is None
 
 
 def test_transient_process_reaps_each_generation_and_recovers(project_root: Path) -> None:

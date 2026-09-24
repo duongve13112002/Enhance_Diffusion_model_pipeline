@@ -357,9 +357,34 @@ def test_pipeline_maps_preflight_compile_and_editor_exceptions_without_leaking()
         capability_preflight=lambda _: (),
         **common,  # type: ignore[arg-type]
     ).run(work)
-    assert editor_failure.reason_codes == ("editor_execution_failed",)
+    # The class name identifies the failure; the private message never appears.
+    assert editor_failure.reason_codes == (
+        "editor_execution_failed",
+        "editor_error:runtimeerror",
+    )
     assert editor_failure.terminal_stage is PipelineStage.EDIT
     assert "private" not in " ".join(editor_failure.reason_codes)
+
+    class CodedError(RuntimeError):
+        code = "service_unavailable"
+
+    def raise_coded(*_: object) -> object:
+        try:
+            raise CodedError("private transport detail")
+        except CodedError as cause:
+            raise ValueError("private wrapper detail") from cause
+
+    coded_failure = CorrectionPipeline(
+        editor=raise_coded,  # type: ignore[arg-type]
+        capability_preflight=lambda _: (),
+        **common,  # type: ignore[arg-type]
+    ).run(work)
+    assert coded_failure.reason_codes == (
+        "editor_execution_failed",
+        "editor_error:valueerror",
+        "editor_error:service_unavailable",
+    )
+    assert "private" not in " ".join(coded_failure.reason_codes)
 
     invalid_output = CorrectionPipeline(
         editor=lambda *_: object(),  # type: ignore[arg-type,return-value]

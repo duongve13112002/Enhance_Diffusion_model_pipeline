@@ -19,7 +19,7 @@ from contextlib import (
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from threading import Event
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from urllib.parse import urlsplit, urlunsplit
 
 from pydantic import ValidationError
@@ -173,6 +173,12 @@ class QwenClientConfig:
 
     base_url: str
     expected_model: str
+    structured_output: Literal["json_schema", "json_object"]
+    sampling_temperature: float
+    sampling_top_p: float
+    sampling_top_k: int | None
+    sampling_min_p: float | None
+    sampling_presence_penalty: float
     timeout_seconds: float = 60.0
     max_output_tokens: int = 4_096
     max_response_bytes: int = 1_048_576
@@ -191,6 +197,11 @@ class QwenClientConfig:
             raise ValueError("expected_model must be an explicit bounded model identifier")
         if any(character in self.expected_model for character in "\r\n\x00"):
             raise ValueError("expected_model contains an invalid character")
+        if type(self.structured_output) is not str or self.structured_output not in {
+            "json_schema",
+            "json_object",
+        }:
+            raise ValueError("structured_output must be json_schema or json_object")
         if (
             isinstance(self.timeout_seconds, bool)
             or not isinstance(self.timeout_seconds, (int, float))
@@ -216,6 +227,78 @@ class QwenClientConfig:
             )
         if not isinstance(self.allow_remote_endpoint, bool):
             raise ValueError("allow_remote_endpoint must be a boolean")
+        for name, sample_value, minimum, maximum, minimum_inclusive in (
+            ("sampling_temperature", self.sampling_temperature, 0.0, 2.0, True),
+            ("sampling_top_p", self.sampling_top_p, 0.0, 1.0, False),
+            ("sampling_presence_penalty", self.sampling_presence_penalty, -2.0, 2.0, True),
+        ):
+            if (
+                type(sample_value) is not float
+                or not math.isfinite(sample_value)
+                or sample_value > maximum
+                or (sample_value < minimum if minimum_inclusive else sample_value <= minimum)
+            ):
+                raise ValueError(f"{name} is outside its finite supported range")
+        if self.sampling_top_k is not None and (
+            type(self.sampling_top_k) is not int or not 0 <= self.sampling_top_k <= 65_536
+        ):
+            raise ValueError("sampling_top_k is outside its finite supported range")
+        if self.sampling_min_p is not None and (
+            type(self.sampling_min_p) is not float
+            or not math.isfinite(self.sampling_min_p)
+            or not 0.0 <= self.sampling_min_p <= 1.0
+        ):
+            raise ValueError("sampling_min_p is outside its finite supported range")
+        if (self.sampling_top_k is None) != (self.sampling_min_p is None):
+            raise ValueError("top-k and min-p sampler extensions must be paired")
+        if self.allow_remote_endpoint and (
+            self.sampling_top_k is not None or self.sampling_min_p is not None
+        ):
+            raise ValueError("external Qwen sampler extensions are unqualified")
+
+    def sampler_extensions(self) -> dict[str, int | float] | None:
+        """Return only locally qualified llama.cpp sampling extension fields."""
+
+        if self.sampling_top_k is None and self.sampling_min_p is None:
+            return None
+        assert self.sampling_top_k is not None and self.sampling_min_p is not None
+        return {"top_k": self.sampling_top_k, "min_p": self.sampling_min_p}
+
+
+_SCHEMA_REPAIR_ENVELOPE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "repair_status": {"enum": ["repaired", "unrepairable"]},
+        "repaired": {
+            "anyOf": [
+                {"type": "object", "additionalProperties": True},
+                {"type": "null"},
+            ]
+        },
+        "reason": {"type": "string", "minLength": 1, "maxLength": 512},
+    },
+    "required": ["repair_status", "repaired", "reason"],
+    "additionalProperties": False,
+}
+
+
+def _configured_response_format(
+    config: QwenClientConfig, response_schema: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    if config.structured_output == "json_object":
+        return {"type": "json_object"}
+    if response_schema is None:
+        raise QwenClientError(
+            "response_schema_required", "Configured JSON-schema mode requires a response schema."
+        )
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": "validated_response",
+            "strict": True,
+            "schema": dict(response_schema),
+        },
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,6 +392,7 @@ class _OfficialOpenAITransport:
             raise ValueError("remote Qwen endpoint requires an opaque credential provider")
         # llama.cpp intentionally exposes an OpenAI-shaped extension boundary whose
         # accepted multimodal mappings are wider than the hosted SDK's static union.
+        self._config = config
         self._client: Any = OpenAI(
             api_key=credential_provider or (lambda: "local-service-no-credential"),
             base_url=config.base_url,
@@ -326,27 +410,19 @@ class _OfficialOpenAITransport:
         max_output_tokens: int,
         response_schema: Mapping[str, Any] | None,
     ) -> Any:
-        response_format: dict[str, Any]
-        if response_schema is None:
-            response_format = {"type": "json_object"}
-        else:
-            response_format = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "validated_response",
-                    "strict": True,
-                    "schema": dict(response_schema),
-                },
-            }
+        response_format = _configured_response_format(self._config, response_schema)
         return self._client.chat.completions.create(
             messages=messages,
             model=model,
             timeout=timeout_seconds,
             max_tokens=max_output_tokens,
-            temperature=0,
+            temperature=self._config.sampling_temperature,
+            top_p=self._config.sampling_top_p,
+            presence_penalty=self._config.sampling_presence_penalty,
             n=1,
             stream=False,
             response_format=response_format,
+            extra_body=self._config.sampler_extensions(),
         )
 
     def close(self) -> None:
@@ -373,6 +449,7 @@ class _OfficialAsyncOpenAITransport:
 
         # llama.cpp intentionally exposes an OpenAI-shaped extension boundary whose
         # accepted multimodal mappings are wider than the hosted SDK's static union.
+        self._config = config
         self._client: Any = AsyncOpenAI(
             api_key=api_key,
             base_url=config.base_url,
@@ -392,28 +469,20 @@ class _OfficialAsyncOpenAITransport:
     ) -> Any:
         from openai import APITimeoutError
 
-        response_format: dict[str, Any]
-        if response_schema is None:
-            response_format = {"type": "json_object"}
-        else:
-            response_format = {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "validated_response",
-                    "strict": True,
-                    "schema": dict(response_schema),
-                },
-            }
+        response_format = _configured_response_format(self._config, response_schema)
         try:
             return await self._client.chat.completions.create(
                 messages=messages,
                 model=model,
                 timeout=timeout_seconds,
                 max_tokens=max_output_tokens,
-                temperature=0,
+                temperature=self._config.sampling_temperature,
+                top_p=self._config.sampling_top_p,
+                presence_penalty=self._config.sampling_presence_penalty,
                 n=1,
                 stream=False,
                 response_format=response_format,
+                extra_body=self._config.sampler_extensions(),
             )
         except APITimeoutError as error:
             raise TimeoutError from error
@@ -513,7 +582,7 @@ class QwenClient:
                     prompt=repair_prompt,
                     images=(),
                     owner_run_id=owner_run_id,
-                    response_schema=None,
+                    response_schema=_SCHEMA_REPAIR_ENVELOPE_SCHEMA,
                 )
             except QwenClientError as repair_request_error:
                 raise QwenClientError(
@@ -568,7 +637,7 @@ class QwenClient:
         if prompt_bytes > 1_048_576:
             raise QwenClientError("prompt_too_large", "Qwen prompt exceeds its budget.")
         attachments = tuple(images)
-        if not attachments or len(attachments) > 66:
+        if len(attachments) > 66:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         image_ids = [item.image_id for item in attachments]
         if len(image_ids) != len(set(image_ids)):
@@ -768,7 +837,7 @@ class AsyncQwenClient:
         if prompt_bytes > 1_048_576:
             raise QwenClientError("prompt_too_large", "Qwen prompt exceeds its budget.")
         attachments = tuple(images)
-        if not attachments or len(attachments) > 66:
+        if len(attachments) > 66:
             raise QwenClientError("image_budget_exceeded", "Image payload exceeds its budget.")
         image_ids = [item.image_id for item in attachments]
         if len(image_ids) != len(set(image_ids)):
@@ -901,10 +970,16 @@ def qwen_client_config_from_settings(
 ) -> QwenClientConfig:
     """Build the transport contract shared by managed and external deployments."""
 
-    vision = resolved.settings.vision
+    vision = resolved.settings.require_vision()
     return QwenClientConfig(
         base_url=vision.base_url if base_url is None else base_url,
         expected_model=vision.model_alias,
+        structured_output=vision.structured_output,
+        sampling_temperature=vision.sampling_temperature,
+        sampling_top_p=vision.sampling_top_p,
+        sampling_top_k=vision.sampling_top_k,
+        sampling_min_p=vision.sampling_min_p,
+        sampling_presence_penalty=vision.sampling_presence_penalty,
         timeout_seconds=vision.request_timeout_seconds,
         max_output_tokens=vision.max_output_tokens,
         max_response_bytes=vision.max_response_bytes,
@@ -919,8 +994,9 @@ def qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> QwenClient:
     """Create one client without reading an external credential before SDK use."""
 
     credential_provider: CredentialProvider | None = None
-    if resolved.settings.vision.deployment_mode == "external":
-        configured_path = resolved.settings.vision.service_api_key_file
+    vision = resolved.settings.require_vision()
+    if vision.deployment_mode == "external":
+        configured_path = vision.service_api_key_file
         if configured_path is None:
             raise ValueError("external Qwen endpoint is missing its credential path")
         credential_provider = ProjectSecretCredentialProvider(
@@ -966,7 +1042,7 @@ class ManagedQwenClientPool:
         pool: QwenSupervisorPool | None = None,
         client_context_builder: ManagedClientContextBuilder | None = None,
     ) -> None:
-        if resolved.settings.vision.deployment_mode != "managed_local":
+        if resolved.settings.require_vision().deployment_mode != "managed_local":
             raise ValueError("managed Qwen clients require managed-local deployment")
         if pool is None:
             from image_correction.qwen_service import managed_qwen_supervisor_pool
@@ -1024,7 +1100,7 @@ class AsyncManagedQwenClientPool:
         pool: QwenSupervisorPool,
         client_context_builder: AsyncManagedClientContextBuilder | None = None,
     ) -> None:
-        if resolved.settings.vision.deployment_mode != "managed_local":
+        if resolved.settings.require_vision().deployment_mode != "managed_local":
             raise ValueError("managed Qwen clients require managed-local deployment")
         self._resolved = resolved
         self._pool = pool
@@ -1187,8 +1263,9 @@ def async_qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> AsyncQ
     """Create one async external client without eagerly reading its credential."""
 
     credential_provider: CredentialProvider | None = None
-    if resolved.settings.vision.deployment_mode == "external":
-        configured_path = resolved.settings.vision.service_api_key_file
+    vision = resolved.settings.require_vision()
+    if vision.deployment_mode == "external":
+        configured_path = vision.service_api_key_file
         if configured_path is None:
             raise ValueError("external Qwen endpoint is missing its credential path")
         credential_provider = ProjectSecretCredentialProvider(

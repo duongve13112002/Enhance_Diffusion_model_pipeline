@@ -41,7 +41,7 @@ from .flux2_smoke import (
 from .image_headers import read_encoded_image_header
 from .paths import resolve_project_path, resolve_project_root
 from .resource_envelope import GIB_BYTES
-from .sam3_process_ownership import WindowsJob
+from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 
 _CASES = (("a", ("a",)), ("b", ("b",)), ("a_b", ("a", "b")))
 _MAX_PROBE_SIDE = 512  # Test-only bound for one development-machine trial.
@@ -217,20 +217,20 @@ def _run_case(
     launch_path = output / f"launch-{case}.json"
     _write_new_json(launch_path, launch)
     job: WindowsJob | None = None
-    child: subprocess.Popen[bytes] | None = None
+    child: WindowsOwnedProcess | None = None
     peak_rss = 0
     peak_gpu = baseline.memory_used_mib
     samples = 0
     log_path = output / f"child-{case}.log"
     completed: dict[str, Any] | None = None
-    assigned_to_job = False
     try:
         if sys.platform != "win32":
             raise FluxReferenceProbeError("Linux GPU child ownership is not qualified")
         job = WindowsJob()
         with log_path.open("xb") as log:
-            child = subprocess.Popen(
-                [
+            child = job.spawn_project_python(
+                project_root=root,
+                argv=[
                     str(project_editor_python(root)),
                     "-m",
                     "image_correction.flux2_reference_smoke",
@@ -245,13 +245,9 @@ def _run_case(
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=log,
-                shell=False,
-                close_fds=True,
                 creationflags=subprocess.CREATE_NO_WINDOW,
+                cleanup_timeout_seconds=process.shutdown_seconds + process.kill_seconds,
             )
-            if job is not None:
-                job.assign(child.pid)
-                assigned_to_job = True
             deadline = time.monotonic() + process.request_timeout_seconds
             while child.poll() is None:
                 if time.monotonic() >= deadline:
@@ -287,7 +283,7 @@ def _run_case(
             "samples": samples,
         }
     finally:
-        _reap_child(child, job, assigned_to_job, process)
+        _reap_child(child, job, process)
     if completed is None or child is None:
         raise FluxReferenceProbeError("probe child did not complete")
     completed["process_reaped"] = child.poll() is not None
@@ -295,30 +291,40 @@ def _run_case(
 
 
 def _reap_child(
-    child: subprocess.Popen[bytes] | None,
+    child: WindowsOwnedProcess | None,
     job: WindowsJob | None,
-    assigned_to_job: bool,
     process: Any,
 ) -> None:
-    """Reap even a launched Windows child whose Job assignment failed."""
+    """Reap an atomically Job-owned Windows child and close every owned handle."""
 
+    failure: BaseException | None = None
     try:
-        if child is None:
-            return
-        if child.poll() is None:
-            if job is not None and assigned_to_job:
+        if child is not None:
+            if job is None:
+                raise FluxReferenceProbeError("probe child has no owned Windows Job")
+            if child.poll() is None:
                 job.terminate()
-            else:
-                child.terminate()
-            try:
-                child.wait(timeout=process.shutdown_seconds)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=process.kill_seconds)
-        child.wait(timeout=process.kill_seconds)
+                try:
+                    child.wait(timeout=process.shutdown_seconds)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait(timeout=process.kill_seconds)
+            child.wait(timeout=process.kill_seconds)
+    except BaseException as error:
+        failure = error
     finally:
+        if child is not None:
+            try:
+                child.close()
+            except BaseException as error:
+                failure = failure or error
         if job is not None:
-            job.close()
+            try:
+                job.close()
+            except BaseException as error:
+                failure = failure or error
+    if failure is not None:
+        raise failure
 
 
 def _pixel_mae(first: Path, second: Path) -> float:

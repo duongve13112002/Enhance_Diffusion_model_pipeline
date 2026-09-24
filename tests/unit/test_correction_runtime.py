@@ -99,6 +99,7 @@ def gate_invocation(project_tmp: Path, correction_request: CorrectionRequest, so
     )
     planning = RequirementPlanningInvocation(
         request_id=correction_request.request_id,
+        allow_cloud=correction_request.policy.allow_cloud,
         original_prompt=original,
         source_image=PlannerImage(
             image_id=correction_request.source_image_id,
@@ -203,9 +204,12 @@ def composed_runtime(
     project_tmp: Path,
     *,
     auditor: ScriptedAuditor | None = None,
+    allow_cloud: bool = False,
 ) -> DurableCorrectionRuntime:
     store = durable_store(project_tmp)
-    planner = RequirementPlannerService(qwen=UnusedQwenProvider())
+    planner = RequirementPlannerService(
+        include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+    )
     active_auditor = auditor or ScriptedAuditor(mode="edit")
     requirement_runtime = RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(planner=planner, auditor=active_auditor),
@@ -240,7 +244,7 @@ def composed_runtime(
         store=store,
         requirement_runtime=requirement_runtime,
         candidates=candidates,
-        settings=runtime_settings(),
+        settings=replace(runtime_settings(), allow_cloud=allow_cloud),
     )
 
 
@@ -273,6 +277,27 @@ async def test_qwen_first_planning_persists_review_and_exact_resume(project_tmp:
         CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
     }
 
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_profile_without_cloud_permission_rejects_cloud_request(project_tmp: Path) -> None:
+    runtime = composed_runtime(project_tmp, allow_cloud=False)
+    source = png_bytes()
+    correction_request = request(source).model_copy(
+        update={"policy": CorrectionPolicy(allow_cloud=True, max_extra_vlm_calls=0)}
+    )
+
+    with pytest.raises(CorrectionRuntimeError, match="cloud permission exceeds deployment policy"):
+        runtime.submit(
+            correction_request,
+            actor_id="actor-1",
+            source_bytes=source,
+            source_media_type="image/png",
+            reference_bundle=None,
+            idempotency_key="cloud-policy-rejected",
+            evaluated_at=datetime.now(UTC),
+        )
     await runtime.close()
 
 

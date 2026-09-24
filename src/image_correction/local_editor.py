@@ -31,6 +31,7 @@ from .editor_contracts import (
     MaskTransport,
     RawCandidateProvenance,
     ReferenceSupport,
+    RequirementDisposition,
 )
 from .paths import resolve_project_path, resolve_project_root
 
@@ -291,7 +292,11 @@ class SdxlDiffusersBackend:
             source, mask = self._decode_inputs(request)
             sources.append(source)
             masks.append(mask)
-            prompts.append(compile_edit_instruction(request).text)
+            # The compiled V06 instruction stays the bound provenance record; SDXL is
+            # not instruction-tuned and reads only 77 CLIP tokens, so it receives a
+            # deterministic projection of the same validated request.
+            compile_edit_instruction(request)
+            prompts.append(sdxl_native_prompt(request))
         raw_items = tuple(
             SdxlRawInferenceItem(
                 prompt=prompt,
@@ -341,6 +346,8 @@ class SdxlDiffusersBackend:
         ):
             raise LocalEditorError("invalid_image", "SDXL raw batch geometry is invalid.")
         pipeline, torch = self._load()
+        for item in items:
+            _require_prompt_within_encoder_limits(pipeline, item.prompt)
         generators = [
             torch.Generator(device=self._generator_device()).manual_seed(item.seed)
             for item in items
@@ -527,6 +534,46 @@ def _request_seed(request: EditRequest) -> int:
     instruction = compile_edit_instruction(request)
     material = f"{request.request_id}:{request.plan_sha256}:{instruction.sha256}".encode()
     return int.from_bytes(hashlib.sha256(material).digest()[:8], "big") & 0x7FFF_FFFF_FFFF_FFFF
+
+
+def sdxl_native_prompt(request: EditRequest) -> str:
+    """Project a validated request onto a short prompt for a CLIP-conditioned inpainter.
+
+    Target states of the repaired requirements come first, then the reviewed change
+    instructions. Preserved content is deliberately omitted: naming it in the prompt
+    pulls the masked region toward the content that must change (for example a
+    "white ceramic mug" keeps a handle white). Order and text are deterministic, so
+    the projection is reproducible from the same request.
+    """
+
+    targets = ", ".join(
+        dict.fromkeys(
+            " ".join(item.text.split())
+            for item in request.requirements
+            if item.disposition is RequirementDisposition.REPAIR
+        )
+    )
+    parts = [targets] if targets else []
+    parts.extend(" ".join(edit.change_instruction.split()) for edit in request.edits)
+    return ". ".join(dict.fromkeys(part.rstrip(". ") for part in parts if part.strip())) + "."
+
+
+def _require_prompt_within_encoder_limits(pipeline: Any, prompt: str) -> None:
+    """Fail instead of letting a text encoder silently truncate the edit request."""
+
+    for name in ("tokenizer", "tokenizer_2"):
+        tokenizer = getattr(pipeline, name, None)
+        if tokenizer is None:
+            continue
+        limit = getattr(tokenizer, "model_max_length", None)
+        if type(limit) is not int or limit <= 0:
+            raise LocalEditorError("setup_required", "SDXL tokenizer limit is unavailable.")
+        count = len(tokenizer(prompt, truncation=False)["input_ids"])
+        if count > limit:
+            raise LocalEditorError(
+                "prompt_too_long",
+                "SDXL prompt exceeds the text encoder token limit.",
+            )
 
 
 def _is_out_of_memory(error: BaseException, torch: ModuleType) -> bool:

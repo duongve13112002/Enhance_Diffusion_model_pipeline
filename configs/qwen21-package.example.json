@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "official_destination": "models/editors/qwen-image-2.1/official",
+  "transformer_destination": "models/editors/qwen-image-2.1/transformer",
+  "text_encoder_destination": "models/editors/qwen-image-2.1/text_encoder",
+  "vae_destination": "models/editors/qwen-image-2.1/vae",
+  "allow_network": false,
+  "download_missing": false,
+  "authentication": "anonymous",
+  "token_path": null
+}

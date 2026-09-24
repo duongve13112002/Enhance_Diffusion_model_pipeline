@@ -351,7 +351,7 @@ def _requirement() -> LedgerRequirement:
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope).requirements[0]
+    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4).requirements[0]
 
 
 def _ledger() -> RequirementLedger:
@@ -361,7 +361,7 @@ def _ledger() -> RequirementLedger:
         raw_content="identity:blue shoulder insignia",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(envelope)
+    return build_structured_requirement_ledger(envelope, max_atomic_excerpt_units=4)
 
 
 def _context(**overrides: object) -> RequirementApplicabilityContext:

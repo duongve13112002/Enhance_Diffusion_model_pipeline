@@ -76,37 +76,20 @@ def test_probe_rejects_input_outside_runs(project_tmp: Path) -> None:
         _input_image(project_tmp, image, max_bytes=10_000, max_pixels=4_096)
 
 
-def test_unassigned_child_is_directly_terminated() -> None:
-    class UnassignedJob:
+def test_failed_atomic_spawn_closes_empty_job() -> None:
+    class EmptyJob:
         closed = False
-
-        def terminate(self) -> None:
-            raise AssertionError("an unassigned Job cannot own the child")
 
         def close(self) -> None:
             self.closed = True
 
-    job = UnassignedJob()
-    child = subprocess.Popen(
-        [sys.executable, "-c", "import time; time.sleep(10)"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    job = EmptyJob()
+    _reap_child(
+        None,
+        job,  # type: ignore[arg-type]
+        process=SimpleNamespace(shutdown_seconds=2.0, kill_seconds=2.0),
     )
-    try:
-        _reap_child(
-            child,
-            job,  # type: ignore[arg-type]
-            assigned_to_job=False,
-            process=SimpleNamespace(shutdown_seconds=2.0, kill_seconds=2.0),
-        )
-        assert child.poll() is not None
-        assert job.closed
-    finally:
-        if child.poll() is None:
-            child.kill()
-            child.wait(timeout=2)
+    assert job.closed
 
 
 def test_linux_live_probe_fails_before_config_or_model(
@@ -300,13 +283,21 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
 
     class FakeJob:
         closed = False
-        assigned = False
+        spawned = False
 
         def __init__(self) -> None:
             jobs.append(self)
 
-        def assign(self, _pid: int) -> None:
-            self.assigned = True
+        def spawn_project_python(self, **kwargs: Any) -> FakeOwned:
+            assert kwargs["cleanup_timeout_seconds"] == 2
+            assert kwargs["stdin"] == subprocess.DEVNULL
+            assert kwargs["stdout"] == subprocess.DEVNULL
+            self.spawned = True
+            (output / "candidate-a.png").write_bytes(candidate)
+            (output / "child-a.json").write_text(
+                json.dumps({"raw_output_sha256": probe._digest(candidate)}), encoding="utf-8"
+            )
+            return FakeOwned()
 
         def process_ids(self) -> tuple[int, ...]:
             return (123,)
@@ -317,15 +308,10 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
         def close(self) -> None:
             self.closed = True
 
-    class FakePopen:
+    class FakeOwned:
         pid = 123
         polls = 0
-
-        def __init__(self, _argv: list[str], **_kwargs: Any) -> None:
-            (output / "candidate-a.png").write_bytes(candidate)
-            (output / "child-a.json").write_text(
-                json.dumps({"raw_output_sha256": probe._digest(candidate)}), encoding="utf-8"
-            )
+        closed = False
 
         def poll(self) -> int | None:
             self.polls += 1
@@ -334,10 +320,17 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
         def wait(self, **_kwargs: Any) -> int:
             return 0
 
+        def close(self) -> None:
+            self.closed = True
+
     monkeypatch.setattr(probe.sys, "platform", "win32")
     monkeypatch.setattr(probe.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(probe, "WindowsJob", FakeJob)
-    monkeypatch.setattr(probe.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(
+        probe.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unsafe Popen")),
+    )
     monkeypatch.setattr(probe, "project_editor_python", lambda _root: Path(sys.executable))
     monkeypatch.setattr(probe, "project_editor_environment", lambda _process: {})
     monkeypatch.setattr(probe, "_process_tree_rss_bytes", lambda _pids: 100)
@@ -356,15 +349,14 @@ def test_probe_parent_case_measures_and_reaps_fake_owned_child(
 
     assert result["process_reaped"] is True
     assert result["peak_process_tree_rss_bytes"] == 100
-    assert jobs[0].assigned and jobs[0].closed
+    assert jobs[0].spawned and jobs[0].closed
 
 
-def test_probe_parent_directly_reaps_child_when_job_assignment_fails(
+def test_probe_parent_closes_job_when_atomic_spawn_fails(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     output = project_tmp / "runs" / "trial"
     output.mkdir(parents=True)
-    children: list[Any] = []
     jobs: list[Any] = []
 
     class RejectingJob:
@@ -373,39 +365,25 @@ def test_probe_parent_directly_reaps_child_when_job_assignment_fails(
         def __init__(self) -> None:
             jobs.append(self)
 
-        def assign(self, _pid: int) -> None:
-            raise RuntimeError("test-owned Job assignment failure")
-
-        def terminate(self) -> None:
-            raise AssertionError("unassigned Job cannot terminate the child")
+        def spawn_project_python(self, **kwargs: Any) -> None:
+            assert kwargs["cleanup_timeout_seconds"] == 2
+            raise RuntimeError("test-owned atomic spawn failure")
 
         def close(self) -> None:
             self.closed = True
 
-    class FakePopen:
-        pid = 123
-        stopped = False
-
-        def __init__(self, _argv: list[str], **_kwargs: Any) -> None:
-            children.append(self)
-
-        def poll(self) -> int | None:
-            return -15 if self.stopped else None
-
-        def terminate(self) -> None:
-            self.stopped = True
-
-        def wait(self, **_kwargs: Any) -> int:
-            return -15
-
     monkeypatch.setattr(probe.sys, "platform", "win32")
     monkeypatch.setattr(probe.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
     monkeypatch.setattr(probe, "WindowsJob", RejectingJob)
-    monkeypatch.setattr(probe.subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(
+        probe.subprocess,
+        "Popen",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("unsafe Popen")),
+    )
     monkeypatch.setattr(probe, "project_editor_python", lambda _root: Path(sys.executable))
     monkeypatch.setattr(probe, "project_editor_environment", lambda _process: {})
 
-    with pytest.raises(RuntimeError, match="assignment failure"):
+    with pytest.raises(RuntimeError, match="atomic spawn failure"):
         _run_case(
             project_tmp,
             output,
@@ -416,7 +394,7 @@ def test_probe_parent_directly_reaps_child_when_job_assignment_fails(
             SimpleNamespace(memory_used_mib=0),
         )
 
-    assert children[0].stopped and jobs[0].closed
+    assert jobs[0].closed
 
 
 @dataclass(frozen=True)

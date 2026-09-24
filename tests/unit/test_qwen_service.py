@@ -30,7 +30,11 @@ from image_correction.qwen_service import (
     managed_qwen_supervisor_pool,
     qwen_replica_configs,
 )
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import (
+    managed_segmentation_settings,
+    managed_vision_payload,
+    managed_vision_settings,
+)
 
 
 class FakeProcess:
@@ -86,6 +90,8 @@ def service_config(project_tmp: Path) -> QwenServerConfig:
         executable_path=executable,
         model_path=model,
         mmproj_path=mmproj,
+        thinking=False,
+        reasoning_budget_tokens=0,
         port=port,
         startup_timeout_seconds=1.0,
         shutdown_timeout_seconds=0.5,
@@ -107,6 +113,24 @@ def test_command_uses_only_local_artifacts_and_loopback(project_tmp: Path) -> No
     assert command[command.index("--host") + 1] == "127.0.0.1"
     assert command[command.index("--reasoning") + 1] == "off"
     assert command[command.index("--reasoning-budget") + 1] == "0"
+
+
+def test_managed_reasoning_controls_are_explicit_bounded_and_in_command(
+    project_tmp: Path,
+) -> None:
+    base = service_config(project_tmp)
+    selected = replace(base, thinking=True, reasoning_budget_tokens=256)
+    command = selected.validate(project_paths(base)).command()
+    assert command[command.index("--reasoning") + 1] == "on"
+    assert command[command.index("--reasoning-budget") + 1] == "256"
+    for invalid in (
+        replace(base, thinking=True, reasoning_budget_tokens=0),
+        replace(base, thinking=False, reasoning_budget_tokens=1),
+        replace(base, reasoning_budget_tokens=65_537),
+        replace(base, thinking=1),  # type: ignore[arg-type]
+    ):
+        with pytest.raises(ValueError):
+            invalid.validate(project_paths(base))
 
 
 def test_supervisor_starts_after_identified_readiness_and_stops(project_tmp: Path) -> None:
@@ -382,6 +406,7 @@ def test_managed_factory_selects_current_windows_runtime(
     settings = RuntimeSettings(
         profile="managed-factory",
         segmentation=managed_segmentation_settings(),
+        vision=managed_vision_settings(server_failure_cooldown_seconds=2.5),
     )
     resolved = resolve_runtime_settings(settings, root)
     for name in ("vision_runtime_executable", "vision_gguf", "vision_mmproj"):
@@ -396,6 +421,7 @@ def test_managed_factory_selects_current_windows_runtime(
     assert config.base_url == settings.vision.base_url
     assert config.image_min_tokens == 1024
     assert config.command()[-1] == "--mmproj-offload"
+    assert managed_qwen_supervisor_pool(resolved)._failure_cooldown_seconds == 2.5
 
 
 def test_managed_factory_honors_cpu_placement(
@@ -408,10 +434,12 @@ def test_managed_factory_honors_cpu_placement(
         {
             "profile": "managed-cpu-factory",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-            "vision": {
+            "vision": managed_vision_payload()
+            | {
                 "placement": "cpu",
                 "server_gpu_layers": 0,
                 "server_device": None,
+                "server_gpu_devices": (),
                 "mmproj_offload": False,
             },
         }
@@ -441,7 +469,8 @@ def test_managed_factory_builds_all_replicas_without_starting_them(
         {
             "profile": "managed-replicas",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-            "vision": {
+            "vision": managed_vision_payload()
+            | {
                 "server_gpu_devices": ("CUDA0", "CUDA1"),
                 "readiness_poll_interval_seconds": 0.25,
                 "readiness_probe_timeout_seconds": 3.5,
@@ -489,6 +518,7 @@ def test_managed_factory_rejects_external_and_cross_os_profiles(
         RuntimeSettings(
             profile="cross-os",
             segmentation=managed_segmentation_settings(),
+            vision=managed_vision_settings(),
         ),
         root,
     )
@@ -535,6 +565,7 @@ def test_managed_factory_rejects_unknown_os_and_missing_components(
         RuntimeSettings(
             profile="invalid-host",
             segmentation=managed_segmentation_settings(),
+            vision=managed_vision_settings(),
         ),
         root,
     )

@@ -21,10 +21,12 @@ from image_correction.audit_service import (
     QwenAuditService,
 )
 from image_correction.contracts import CorrectionRequest
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.paths import ProjectPaths
-from image_correction.qwen_client import LocalImageAttachment, QwenClient, QwenClientConfig
+from image_correction.qwen_client import LocalImageAttachment, QwenClient
 from image_correction.qwen_service import QwenServerConfig, QwenServerSupervisor
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
+from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"integration-image"
 
@@ -143,6 +145,7 @@ def service(
         renderer=VlmPromptRenderer(Path(__file__).resolve().parents[2]),
         client_context=client_context,
         service_context=service_context,
+        protocol="full_audit_plan_v06",
     )
 
 
@@ -169,6 +172,12 @@ def test_audit_service_validates_persists_and_stops(project_tmp: Path) -> None:
     assert len(result.raw_response_artifacts) == 1
     artifact = result.raw_response_artifacts[0]
     assert (root / artifact.relative_path).is_file()
+    assert result.qwen_live_receipt is not None
+    assert result.qwen_live_receipt.request_id == request.request_id
+    assert result.qwen_live_receipt.model_id == "qwen35-2b"
+    assert result.qwen_live_receipt.plan_sha256 == canonical_plan_sha256(result.plan)
+    assert result.qwen_live_receipt.response_sha256 == artifact.sha256
+    assert result.qwen_live_receipt.response_artifact_relative_path == artifact.relative_path
     assert events == ["start", "stop"]
     assert transport.closed
     assert "cinematic fox detail" in result.prompt.user_text
@@ -348,6 +357,8 @@ def test_concurrent_audits_overlap_share_lease_and_isolate_raw_artifacts(
             executable_path=executable,
             model_path=model,
             mmproj_path=mmproj,
+            thinking=False,
+            reasoning_budget_tokens=0,
             port=port,
             shutdown_timeout_seconds=0.5,
         ),
@@ -387,6 +398,7 @@ def test_concurrent_audits_overlap_share_lease_and_isolate_raw_artifacts(
         renderer=VlmPromptRenderer(Path(__file__).resolve().parents[2]),
         client_context=client_context,
         service_context=supervisor.lease,
+        protocol="full_audit_plan_v06",
     )
     first_request, first_source = request_and_source(root, "audit-one")
     second_request, second_source = request_and_source(root, "audit-two")

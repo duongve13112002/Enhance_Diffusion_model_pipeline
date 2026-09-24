@@ -62,6 +62,7 @@ from .resource_envelope import GIB_BYTES
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 from .sam3_process_ownership import (
     WindowsJob,
+    WindowsOwnedProcess,
     establish_linux_parent_death,
     linux_process_group_ids,
 )
@@ -217,11 +218,8 @@ class PrivateFluxHttpReport(_Evidence):
             for request_id, candidate in candidates.items()
         ):
             raise ValueError("HTTP raw artifact names do not match callers")
-        if (
-            len({item.source_sha256 for item in inputs.values()}) != 1
-            or len({item.mask_sha256 for item in inputs.values()}) != 2
-        ):
-            raise ValueError("HTTP caller source or independent masks differ")
+        if len({item.source_sha256 for item in inputs.values()}) != 1:
+            raise ValueError("HTTP caller source differs")
         if any(
             (item.width, item.height)
             != (inputs[item.request_id].width, inputs[item.request_id].height)
@@ -418,6 +416,7 @@ def validate_private_flux_http_report(
                 or provenance.capability_id != binding.capabilities.capability_id
                 or provenance.raw_candidate_sha256 != candidate.image_sha256
                 or provenance.raw_candidate_byte_count != candidate.byte_count
+                or provenance.reference_inputs != ()
             ):
                 raise ValueError("private HTTP raw provenance identity changed")
         return report
@@ -467,7 +466,11 @@ def run_private_flux_http_qualification(
     if output != configured_output:
         raise PrivateFluxHttpError("private HTTP output path changed")
     base_path = resolved.component_paths[f"editor_route:{route_id}:capability_evidence"]
-    base = validate_flux2_private_qualification_report(resolved, base_path)
+    route_settings = resolved.settings.model_copy(
+        update={"editor": resolved.settings.editor.model_copy(update={"local": local})}
+    )
+    validator_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
+    base = validate_flux2_private_qualification_report(validator_resolved, base_path)
     by_name = {case.name: case for case in base.cases}
     source = _read_input(
         base_path.parent / base.source_file,
@@ -526,7 +529,7 @@ def run_private_flux_http_qualification(
     output.mkdir(parents=True, exist_ok=False)
     samples = [baseline]
     rss_samples: list[int] = []
-    process: subprocess.Popen[bytes] | None = None
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
     job: WindowsJob | None = None
     assigned_to_job = False
     log = None
@@ -540,34 +543,46 @@ def run_private_flux_http_qualification(
         elif sys.platform != "linux":
             raise PrivateFluxHttpError("private HTTP process ownership is unsupported")
         log = (output / "private-http-server.log").open("xb")
-        process = subprocess.Popen(
-            [
-                str(project_editor_python(resolved.project_paths.root)),
-                "-m",
-                "image_correction.flux2_private_http",
-                "--serve-child",
-                "--parent-pid",
-                str(os.getpid()),
-                "--project-root",
-                str(resolved.project_paths.root),
-                "--config",
-                str(config_file),
-                "--service-id",
-                binding.managed_service_id,
-            ],
-            cwd=resolved.project_paths.root,
-            env=project_editor_environment(process_config),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=log,
-            shell=False,
-            close_fds=True,
-            creationflags=_creation_flags(),
-            start_new_session=sys.platform == "linux",
-        )
+        argv = [
+            str(project_editor_python(resolved.project_paths.root)),
+            "-m",
+            "image_correction.flux2_private_http",
+            "--serve-child",
+            "--parent-pid",
+            str(os.getpid()),
+            "--project-root",
+            str(resolved.project_paths.root),
+            "--config",
+            str(config_file),
+            "--service-id",
+            binding.managed_service_id,
+        ]
         if job is not None:
-            job.assign(process.pid)
+            process = job.spawn_project_python(
+                project_root=resolved.project_paths.root,
+                argv=argv,
+                cwd=resolved.project_paths.root,
+                env=project_editor_environment(process_config),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                creationflags=_creation_flags(),
+                cleanup_timeout_seconds=route.http_qualification.teardown_timeout_seconds,
+            )
             assigned_to_job = True
+        else:
+            process = subprocess.Popen(
+                argv,
+                cwd=resolved.project_paths.root,
+                env=project_editor_environment(process_config),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                shell=False,
+                close_fds=True,
+                creationflags=_creation_flags(),
+                start_new_session=True,
+            )
         start_deadline = time.monotonic() + route.http_qualification.startup_timeout_seconds
         while True:
             _sample_owned(process, job, local, samples, rss_samples)
@@ -793,12 +808,15 @@ def _gpu_sample(gpu_id: int) -> GpuSample:
     return GpuSample.model_validate(samples[0])
 
 
-def _owned_ids(process: subprocess.Popen[bytes], job: WindowsJob | None) -> tuple[int, ...]:
+def _owned_ids(
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    job: WindowsJob | None,
+) -> tuple[int, ...]:
     return job.process_ids() if job is not None else linux_process_group_ids(process.pid)
 
 
 def _sample_owned(
-    process: subprocess.Popen[bytes],
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
     job: WindowsJob | None,
     local: LocalEditorSettings,
     samples: list[GpuSample],
@@ -855,7 +873,7 @@ def _exercise_http_callers(
     local: LocalEditorSettings,
     requests: dict[str, EditRequest],
     output: Path,
-    process: subprocess.Popen[bytes],
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
     job: WindowsJob | None,
     samples: list[GpuSample],
     rss_samples: list[int],
@@ -1016,50 +1034,43 @@ def _require_wrong_capability_rejection(
         raise PrivateFluxHttpError("wrong capability rejection reason differs")
 
 
-def _stop_owned(process: subprocess.Popen[bytes], job: WindowsJob | None, timeout: float) -> None:
-    if job is not None:
+def _stop_owned(
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    job: WindowsJob | None,
+    timeout: float,
+) -> None:
+    if sys.platform == "win32":
+        if job is None or not isinstance(process, WindowsOwnedProcess):
+            raise PrivateFluxHttpError("private HTTP Windows child is not atomically Job-owned")
+        deadline = time.monotonic() + timeout
+        failure: BaseException | None = None
         try:
             job.terminate()
-        except Exception as error:
-            _stop_unassigned_windows_child(process, timeout)
-            raise PrivateFluxHttpError("private HTTP job cleanup failed") from error
-    elif sys.platform == "win32":
-        _stop_unassigned_windows_child(process, timeout)
+            try:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                job.terminate()
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+        except BaseException as error:
+            failure = error
+        finally:
+            try:
+                process.close()
+            except BaseException as error:
+                failure = failure or error
+        if failure is not None:
+            raise PrivateFluxHttpError("private HTTP Job cleanup failed") from failure
         return
-    else:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGTERM)
+    if job is not None:
+        raise PrivateFluxHttpError("private HTTP Linux child has a Windows Job")
+    with suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGTERM)
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        if job is not None:
-            try:
-                job.terminate()
-            except Exception as error:
-                _stop_unassigned_windows_child(process, timeout)
-                raise PrivateFluxHttpError("private HTTP job cleanup failed") from error
-        else:
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, signal.SIGKILL)
         process.wait(timeout=timeout)
-
-
-def _stop_unassigned_windows_child(process: subprocess.Popen[bytes], timeout: float) -> None:
-    """Reap the exact newly launched child when Job assignment did not complete."""
-
-    deadline = time.monotonic() + timeout
-    if process.poll() is not None:
-        process.wait(timeout=0)
-        return
-    with suppress(Exception):
-        process.terminate()
-    try:
-        process.wait(timeout=max(0.0, min(timeout / 2, deadline - time.monotonic())))
-        return
-    except (subprocess.TimeoutExpired, OSError):
-        pass
-    process.kill()
-    process.wait(timeout=max(0.0, deadline - time.monotonic()))
 
 
 def _owned_tree_gone(pid: int, job: WindowsJob | None) -> bool:
@@ -1178,7 +1189,7 @@ def main() -> int:
         return 2
     if sys.platform == "linux":
         establish_linux_parent_death(args.parent_pid)
-    elif os.getppid() != args.parent_pid:
+    elif sys.platform != "win32" or args.parent_pid < 1:
         return 2
     from .config import load_runtime_settings
     from .managed_service_server import serve_editor_service

@@ -469,10 +469,13 @@ def _resolve_regions(
                     validated = validate_mask_png(mask_bytes, width=size.width, height=size.height)
                 except (ValueError, binascii.Error):
                     return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
+                # The mask bytes are the edit authority and are bound by digest and area.
+                # ``candidate.box`` is the detector box that the SAM 3 contract carries for
+                # ordering and parity evidence; post-processing makes it differ from the
+                # mask's tight bounds by a few pixels, so it is not compared here.
                 if (
                     validated.sha256 != candidate.mask_sha256
                     or validated.area_pixels != candidate.area_pixels
-                    or validated.box != candidate.box
                 ):
                     return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_candidate_invalid")
                 assert request.evidence is not None

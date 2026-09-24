@@ -145,6 +145,19 @@ def test_empty_declared_tags_require_review() -> None:
     assert envelope.parsed_content == ()
 
 
+@pytest.mark.parametrize("raw", ["cat,,dog", ",cat", "cat,", "entity:cat; ;entity:dog"])
+def test_declared_tags_with_empty_delimited_segment_require_review(raw: str) -> None:
+    envelope = build_prompt_envelope(
+        prompt_id="tags-malformed",
+        role=PromptRole.ORIGINAL,
+        raw_content=raw,
+        declared_format=PromptFormat.TAGS,
+    )
+    assert envelope.parse_status is ParseStatus.NEEDS_REVIEW
+    assert envelope.parsed_content is None
+    assert {item.code for item in envelope.diagnostics} == {"tags_malformed"}
+
+
 def test_xml_is_parsed_without_network_capable_objects() -> None:
     envelope = build_prompt_envelope(
         prompt_id="xml-1",

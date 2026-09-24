@@ -26,7 +26,11 @@ from image_correction.qwen_smoke import (
     run_qwen_concurrency_smoke,
     run_qwen_image_dependence_smoke,
 )
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import (
+    managed_segmentation_settings,
+    managed_vision_payload,
+    managed_vision_settings,
+)
 
 
 def _png(width: int = 32, height: int = 24) -> bytes:
@@ -40,6 +44,7 @@ def _resolved(project_tmp: Path):
         RuntimeSettings(
             profile="smoke-test",
             segmentation=managed_segmentation_settings(),
+            vision=managed_vision_settings(),
         ),
         root,
     )
@@ -410,7 +415,8 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
         {
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-            "vision": {"startup_timeout_seconds": 31.0, "request_timeout_seconds": 2.0},
+            "vision": managed_vision_payload()
+            | {"startup_timeout_seconds": 31.0, "request_timeout_seconds": 2.0},
         }
     )
     resolved = resolve_runtime_settings(settings, root)

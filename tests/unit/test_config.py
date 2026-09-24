@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 import image_correction.config as config_module
 from image_correction.config import (
@@ -10,6 +11,7 @@ from image_correction.config import (
     SAM3_ARTIFACT_MANIFEST_SHA256,
     SDXL_INPAINT_ARTIFACT_MANIFEST_PATH,
     SDXL_INPAINT_ARTIFACT_MANIFEST_SHA256,
+    SDXL_INPAINT_MODEL_ID,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     SDXL_INPAINT_REPOSITORY,
     SDXL_INPAINT_REVISION,
@@ -18,14 +20,36 @@ from image_correction.config import (
     ModelSetupSettings,
     PathSettings,
     RuntimeSettings,
+    VisionSettings,
     load_runtime_settings,
     minimum_worker_frame_bytes,
     minimum_worker_response_bytes,
     resolve_runtime_settings,
 )
+from image_correction.local_editor import SDXL_MODEL_ID
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
-from tests.config_factories import managed_segmentation_settings
+from tests.config_factories import managed_segmentation_settings, managed_vision_payload
+
+
+def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None:
+    for profile in (
+        "configs/dev.yaml",
+        "configs/linux-h200.yaml",
+        "configs/external-qwen.example.yaml",
+        "configs/external-sam3.example.yaml",
+        "configs/external-editor.example.yaml",
+        "configs/flux2-klein-native-mask.example.yaml",
+        "configs/r1-c06-three-route-evaluation.example.yaml",
+        "configs/r1-private-flux-evaluation.example.yaml",
+        "configs/r1-white-mug-e2e.example.yaml",
+        "configs/r1-gemini-planner-e2e.example.yaml",
+    ):
+        payload = _profile_payload(profile)
+        assert "qwen_private_capture" not in payload["requirement_planner"]
+        payload["requirement_planner"]["qwen_private_capture"] = {"enabled": True}
+        with pytest.raises(ValueError, match="extra_forbidden"):
+            RuntimeSettings.model_validate(payload)
 
 
 def _profile_payload(path: str) -> dict[str, object]:
@@ -82,10 +106,22 @@ def test_editor_backend_selector_keeps_sdxl_explicit_and_flux_artifacts_disjoint
         RuntimeSettings.model_validate(payload)
 
 
+def test_sdxl_route_identity_matches_live_artifact_and_rejects_legacy_alias() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    assert SDXL_INPAINT_MODEL_ID == SDXL_MODEL_ID == "sdxl-inpaint-0.1"
+    services = payload["editor"]["services"]
+    assert isinstance(services, dict)
+    assert services["sdxl"]["model_id"] == SDXL_MODEL_ID
+    services["sdxl"]["model_id"] = "sdxl-inpaint-1.0"
+    with pytest.raises(ValueError, match="managed project editor route backend or model"):
+        RuntimeSettings.model_validate(payload)
+
+
 def test_qwen_multi_gpu_replica_and_sharded_topologies_validate_strictly() -> None:
     payload = RuntimeSettings(
         profile="qwen-topology",
         segmentation=managed_segmentation_settings(),
+        vision=config_module.VisionSettings.model_validate(managed_vision_payload()),
     ).model_dump(mode="python")
     vision = payload["vision"]
     vision.update(
@@ -122,7 +158,8 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
             {
                 "profile": "tensor-main-gpu",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-                "vision": {
+                "vision": managed_vision_payload()
+                | {
                     "server_strategy": "sharded",
                     "server_gpu_devices": ("CUDA0", "CUDA1"),
                     "server_split_mode": "tensor",
@@ -138,7 +175,8 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
                 {
                     "profile": "invalid-device-selector",
                     "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-                    "vision": {"server_gpu_devices": devices, "server_device": devices[0]},
+                    "vision": managed_vision_payload()
+                    | {"server_gpu_devices": devices, "server_device": devices[0]},
                 }
             )
     with pytest.raises(ValueError, match="execution GPU IDs"):
@@ -146,7 +184,7 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
             {
                 "profile": "device-mismatch",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-                "vision": {"server_gpu_devices": ("CUDA0", "CUDA1")},
+                "vision": managed_vision_payload() | {"server_gpu_devices": ("CUDA0", "CUDA1")},
             }
         )
     with pytest.raises(ValueError, match="collides"):
@@ -154,7 +192,8 @@ def test_qwen_topology_rejects_main_gpu_device_mismatch_and_port_collisions() ->
             {
                 "profile": "port-collision",
                 "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-                "vision": {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
+                "vision": managed_vision_payload()
+                | {"server_gpu_devices": tuple(f"CUDA{index}" for index in range(11))},
                 "execution": {
                     "gpu_ids": tuple(range(11)),
                     "gpu_count": 11,
@@ -506,8 +545,177 @@ def test_resolved_path_maps_are_immutable(project_root: Path) -> None:
     ],
 )
 def test_configuration_rejects_policy_type_coercion(payload: dict[str, object]) -> None:
+    vision_override = payload.get("vision")
+    if isinstance(vision_override, dict):
+        payload["vision"] = managed_vision_payload() | vision_override
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(payload)
+
+
+def test_qwen_inference_profiles_explicitly_select_effective_settings(
+    project_root: Path,
+) -> None:
+    managed_profiles = (
+        "configs/dev.yaml",
+        "configs/linux-h200.yaml",
+        "configs/r1-gemini-planner-e2e.example.yaml",
+        "configs/r1-white-mug-e2e.example.yaml",
+        "configs/r1-private-flux-evaluation.example.yaml",
+        "configs/r1-c06-three-route-evaluation.example.yaml",
+        "configs/external-editor.example.yaml",
+        "configs/external-sam3.example.yaml",
+        "configs/flux2-klein-native-mask.example.yaml",
+    )
+    required = {
+        "structured_output",
+        "thinking",
+        "reasoning_budget_tokens",
+        "max_output_tokens",
+        "sampling_temperature",
+        "sampling_top_p",
+        "sampling_top_k",
+        "sampling_min_p",
+        "sampling_presence_penalty",
+    }
+    for profile in managed_profiles:
+        raw = yaml.safe_load((project_root / profile).read_text(encoding="utf-8"))
+        vision = raw["vision"]
+        assert required.issubset(vision)
+        assert vision["structured_output"] == "json_schema"
+        assert vision["thinking"] is False
+        assert vision["reasoning_budget_tokens"] == 0
+        assert vision["max_output_tokens"] == 4_096
+        assert vision["sampling_temperature"] == 0.0
+        assert vision["sampling_top_p"] == 0.95
+        assert vision["sampling_top_k"] == 40
+        assert vision["sampling_min_p"] == 0.05
+        assert vision["sampling_presence_penalty"] == 0.0
+    external = yaml.safe_load(
+        (project_root / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
+    )["vision"]
+    assert required.issubset(external)
+    assert external["structured_output"] == "json_schema"
+    assert external["thinking"] is None
+    assert external["reasoning_budget_tokens"] is None
+    assert external["sampling_top_k"] is None
+    assert external["sampling_min_p"] is None
+
+
+def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
+    managed = _profile_payload("configs/dev.yaml")
+    vision = managed["vision"]
+    vision.update(
+        thinking=True,
+        reasoning_budget_tokens=512,
+        sampling_temperature=0.4,
+        sampling_top_p=0.7,
+        sampling_top_k=21,
+        sampling_min_p=0.1,
+        sampling_presence_penalty=0.3,
+    )
+    selected = RuntimeSettings.model_validate(managed).vision
+    assert selected.thinking is True
+    assert selected.reasoning_budget_tokens == 512
+    assert selected.sampling_top_k == 21
+    assert selected.sampling_min_p == 0.1
+    assert selected.structured_output == "json_schema"
+    json_object = _profile_payload("configs/dev.yaml")
+    json_object["vision"]["structured_output"] = "json_object"
+    assert RuntimeSettings.model_validate(json_object).vision.structured_output == "json_object"
+    disabled_top_k = _profile_payload("configs/dev.yaml")
+    disabled_top_k["vision"]["sampling_top_k"] = 0
+    assert RuntimeSettings.model_validate(disabled_top_k).vision.sampling_top_k == 0
+
+    for invalid in (
+        {"thinking": True, "reasoning_budget_tokens": 0},
+        {"thinking": True, "reasoning_budget_tokens": 4_096},
+        {"thinking": False, "reasoning_budget_tokens": 1},
+        {"reasoning_budget_tokens": True},
+        {"sampling_temperature": True},
+        {"sampling_temperature": 2.1},
+        {"sampling_top_p": 0.0},
+        {"sampling_top_k": -1},
+        {"sampling_top_k": None},
+        {"sampling_min_p": None},
+        {"sampling_min_p": float("nan")},
+        {"sampling_presence_penalty": 2.1},
+        {"max_output_tokens": 7_168},
+        {"structured_output": "capability_checked"},
+        {"structured_output": "raw_text"},
+        {"structured_output": None},
+    ):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["vision"].update(invalid)
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+
+    for invalid in (
+        {"thinking": False},
+        {"thinking": True},
+        {"reasoning_budget_tokens": 0},
+        {"sampling_top_k": 40},
+        {"sampling_min_p": 0.05},
+    ):
+        payload = _profile_payload("configs/external-qwen.example.yaml")
+        payload["vision"].update(invalid)
+        with pytest.raises(ValueError, match="unqualified"):
+            RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("omitted", ["sampling_top_p", "structured_output"])
+def test_loaded_qwen_profile_rejects_omitted_inference_setting(
+    project_tmp: Path, omitted: str
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["vision"][omitted]
+    profile_root = project_tmp / "explicit-vision-profile"
+    config_dir = profile_root / "configs"
+    config_dir.mkdir(parents=True)
+    (config_dir / "invalid.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="declare inference settings"):
+        load_runtime_settings("configs/invalid.yaml", profile_root)
+
+
+def test_enabled_qwen_planner_rejects_implicit_vision_profile(project_tmp: Path) -> None:
+    payload = _profile_payload("configs/external-editor.example.yaml")
+    assert payload["requirement_planner"]["qwen_provider"] == "configured_vision"
+    del payload["vision"]
+    profile_root = project_tmp / "implicit-vision-profile"
+    config_dir = profile_root / "configs"
+    config_dir.mkdir(parents=True)
+    (config_dir / "invalid.yaml").write_text(yaml.safe_dump(payload), encoding="utf-8")
+    with pytest.raises(ConfigurationError, match="requires an explicit vision profile"):
+        load_runtime_settings("configs/invalid.yaml", profile_root)
+
+
+def test_direct_settings_cannot_materialize_hidden_qwen_inference_defaults() -> None:
+    with pytest.raises(ValueError, match="declare every setting explicitly"):
+        VisionSettings()
+    for missing_field in (
+        "sampling_temperature",
+        "server_device",
+        "gguf_model_path",
+        "server_failure_cooldown_seconds",
+    ):
+        incomplete = managed_vision_payload()
+        del incomplete[missing_field]
+        with pytest.raises(ValueError, match="declare every setting explicitly"):
+            VisionSettings.model_validate(incomplete)
+    no_qwen = RuntimeSettings(
+        profile="no-qwen",
+        segmentation=managed_segmentation_settings(),
+    )
+    assert no_qwen.vision is None
+    with pytest.raises(ConfigurationError, match="not configured"):
+        no_qwen.require_vision()
+    for profile in (
+        "configs/dev.yaml",
+        "configs/r1-c06-three-route-evaluation.example.yaml",
+    ):
+        payload = _profile_payload(profile)
+        del payload["vision"]
+        with pytest.raises(ValueError, match="requires an explicit vision profile"):
+            RuntimeSettings.model_validate(payload)
 
 
 def test_linux_profile_uses_platform_specific_runtime_without_changing_contracts(
@@ -611,15 +819,15 @@ def test_external_qwen_profile_requires_https_and_opaque_service_key_path(
 
 
 def test_external_qwen_profile_rejects_insecure_or_unpinned_local_claims() -> None:
+    vision = _profile_payload("configs/external-qwen.example.yaml")["vision"]
+    assert isinstance(vision, dict)
     with pytest.raises(ValueError):
         RuntimeSettings.model_validate(
             {
                 "profile": "bad-external",
-                "vision": {
-                    "deployment_mode": "external",
+                "vision": vision
+                | {
                     "base_url": "http://qwen.internal.example:8080/v1",
-                    "allow_remote_endpoint": True,
-                    "service_api_key_file": ".secrets/qwen-service.api-key",
                 },
             }
         )
@@ -753,6 +961,55 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
         RuntimeSettings.model_validate(payload)
 
     payload = _profile_payload("configs/dev.yaml")
+    assert payload["requirement_planner"]["gemini_planner_logical_call_limit"] == 6
+    del payload["requirement_planner"]["gemini_planner_logical_call_limit"]
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+    for invalid in (0, 13, True, 4.0):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"]["gemini_planner_logical_call_limit"] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_planner_logical_call_limit"] = 4
+    configured = RuntimeSettings.model_validate(payload)
+    assert configured.requirement_planner is not None
+    assert configured.requirement_planner.gemini_planner_logical_call_limit == 4
+
+    payload = _profile_payload("configs/r1-gemini-planner-e2e.example.yaml")
+    configured = RuntimeSettings.model_validate(payload)
+    assert configured.requirement_planner is not None
+    assert configured.requirement_planner.gemini_planner_logical_call_limit == 12
+    assert configured.requirement_planner.gemini_fallback.response_format_mode == "prompt_only"
+    assert configured.policy.allow_global_edit is True
+
+    payload["policy"]["allow_global_edit"] = False
+    restricted = RuntimeSettings.model_validate(payload)
+    assert restricted.policy.allow_global_edit is False
+
+    payload = _profile_payload("configs/dev.yaml")
+    assert payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] == (
+        "provider_json_schema"
+    )
+    del payload["requirement_planner"]["gemini_fallback"]["response_format_mode"]
+    with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+    for invalid_mode in ("json", "", None, True):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] = invalid_mode
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] = "prompt_only"
+    override = RuntimeSettings.model_validate(payload)
+    assert override.requirement_planner is not None
+    assert override.requirement_planner.gemini_fallback.response_format_mode == "prompt_only"
+
+    payload = _profile_payload("configs/dev.yaml")
     payload["requirement_planner"]["request_timeout_seconds"] = 100.0
     payload["requirement_planner"]["cleanup_timeout_seconds"] = 100.0
     with pytest.raises(ValueError, match="cleanup timeout"):
@@ -773,6 +1030,25 @@ def test_requirement_planner_profiles_reject_implicit_operational_defaults() -> 
     del payload["requirement_planner"]["gemini_fallback"]["model"]
     with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
         RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    del payload["requirement_planner"]["gemini_fallback"]["sampling_temperature"]
+    with pytest.raises(ValueError, match="fallback profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+    for invalid_temperature in (True, -0.1, 2.1, "0.8"):
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"]["gemini_fallback"]["sampling_temperature"] = (
+            invalid_temperature
+        )
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"]["gemini_fallback"]["sampling_temperature"] = 0.8
+    configured = RuntimeSettings.model_validate(payload)
+    assert configured.requirement_planner is not None
+    assert configured.requirement_planner.gemini_fallback.sampling_temperature == 0.8
 
 
 def test_requirement_planner_cloud_fallback_requires_policy_and_shared_gemini_boundary() -> None:
@@ -875,7 +1151,9 @@ def test_vision_profile_rejects_invalid_runtime_invariants(
     vision: dict[str, object],
 ) -> None:
     with pytest.raises(ValueError):
-        RuntimeSettings.model_validate({"profile": "invalid-vision", "vision": vision})
+        RuntimeSettings.model_validate(
+            {"profile": "invalid-vision", "vision": managed_vision_payload() | vision}
+        )
 
 
 def test_cpu_vision_placement_is_authoritative() -> None:
@@ -883,10 +1161,12 @@ def test_cpu_vision_placement_is_authoritative() -> None:
         {
             "profile": "cpu-qwen",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
-            "vision": {
+            "vision": managed_vision_payload()
+            | {
                 "placement": "cpu",
                 "server_gpu_layers": 0,
                 "server_device": None,
+                "server_gpu_devices": (),
                 "mmproj_offload": False,
             },
         }
@@ -896,7 +1176,12 @@ def test_cpu_vision_placement_is_authoritative() -> None:
     assert settings.vision.mmproj_offload is False
 
     with pytest.raises(ValueError, match="cannot allocate GPU"):
-        RuntimeSettings.model_validate({"profile": "bad-cpu-qwen", "vision": {"placement": "cpu"}})
+        RuntimeSettings.model_validate(
+            {
+                "profile": "bad-cpu-qwen",
+                "vision": managed_vision_payload() | {"placement": "cpu"},
+            }
+        )
 
 
 def test_correction_profile_consumes_non_default_service_and_store_overrides(
@@ -1019,3 +1304,52 @@ def test_managed_service_runner_rejects_identity_evidence_and_bind_mismatch() ->
     service["capability_evidence_sha256"] = None
     with pytest.raises(ValueError, match="path and hash"):
         RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    "field", ["include_source_image", "max_atomic_excerpt_units", "audit_protocol"]
+)
+def test_language_neutral_planner_settings_are_explicit_and_validated(field: str) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    assert payload["requirement_planner"]["include_source_image"] is False
+    assert payload["requirement_planner"]["max_atomic_excerpt_units"] == 4
+    assert payload["requirement_planner"]["audit_protocol"] == "observation_first_v1"
+    del payload["requirement_planner"][field]
+    with pytest.raises(ValueError, match="planner profile must declare every setting explicitly"):
+        RuntimeSettings.model_validate(payload)
+
+    invalid_values: dict[str, tuple[object, ...]] = {
+        "include_source_image": ("false", 0, None),
+        "max_atomic_excerpt_units": (0, 65, True, 4.0),
+        "audit_protocol": ("free_form", "", None),
+    }
+    for invalid in invalid_values[field]:
+        payload = _profile_payload("configs/dev.yaml")
+        payload["requirement_planner"][field] = invalid
+        with pytest.raises(ValueError):
+            RuntimeSettings.model_validate(payload)
+
+    overrides: dict[str, object] = {
+        "include_source_image": True,
+        "max_atomic_excerpt_units": 7,
+        "audit_protocol": "full_audit_plan_v06",
+    }
+    payload = _profile_payload("configs/dev.yaml")
+    payload["requirement_planner"][field] = overrides[field]
+    configured = RuntimeSettings.model_validate(payload)
+    assert configured.requirement_planner is not None
+    assert getattr(configured.requirement_planner, field) == overrides[field]
+
+
+def test_every_tracked_planner_profile_declares_the_language_neutral_settings() -> None:
+    for path in sorted(Path("configs").glob("*.yaml")):
+        payload = _profile_payload(path.as_posix())
+        vision = payload.get("vision")
+        if vision:
+            assert vision["verification_protocol"] == "observation_first_v1", path
+        planner = payload.get("requirement_planner")
+        if not planner:
+            continue
+        assert planner["include_source_image"] is False, path
+        assert planner["max_atomic_excerpt_units"] == 4, path
+        assert planner["audit_protocol"] == "observation_first_v1", path

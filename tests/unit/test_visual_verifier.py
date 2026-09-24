@@ -145,7 +145,8 @@ def verifier(
 ) -> VisualVerifier:
     return VisualVerifier(
         ".",
-        settings or VisualVerifierSettings(verifier_model_id="qwen-model"),
+        settings
+        or VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
         transport,
     )
 
@@ -240,7 +241,9 @@ async def test_string_json_is_bounded_and_validated() -> None:
     report = await verifier(RecordingTransport(raw)).verify_live(request)
     assert report.payload.stage == "verify"
 
-    small = VisualVerifierSettings(verifier_model_id="qwen-model", max_response_bytes=8)
+    small = VisualVerifierSettings(
+        protocol="full_payload_v06", verifier_model_id="qwen-model", max_response_bytes=8
+    )
     with pytest.raises(VisualVerifierError) as error:
         await verifier(RecordingTransport(raw), settings=small).verify_live(request)
     assert error.value.code == "visual_verifier_output_invalid"
@@ -250,6 +253,7 @@ async def test_string_json_is_bounded_and_validated() -> None:
 async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
     request = verification_request()
     timeout_settings = VisualVerifierSettings(
+        protocol="full_payload_v06",
         verifier_model_id="qwen-model",
         timeout_seconds=0.01,
     )
@@ -270,7 +274,7 @@ async def test_timeout_is_redacted_and_cancellation_propagates() -> None:
     task = asyncio.create_task(
         VisualVerifier(
             ".",
-            VisualVerifierSettings(verifier_model_id="qwen-model"),
+            VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
             waiting,
         ).verify_live(request)
     )
@@ -285,6 +289,7 @@ async def test_image_hash_header_and_byte_budgets_fail_before_transport() -> Non
     request = verification_request()
     transport = RecordingTransport(valid_output())
     settings = VisualVerifierSettings(
+        protocol="full_payload_v06",
         verifier_model_id="qwen-model",
         max_image_bytes=len(request.source.data) - 1,
         max_total_image_bytes=1_000,

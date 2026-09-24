@@ -10,12 +10,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError, field_validator
+
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
-from image_correction.contracts import CorrectionRequest
+from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.immutables import deep_freeze
+from image_correction.observation_audit import (
+    ObservationAuditError,
+    assemble_audit_plan,
+    parse_edit_proposals,
+    parse_observations,
+    render_edit_prompt,
+    render_observation_prompt,
+    violated_indices,
+)
 from image_correction.orchestration import (
     ArtifactKind,
     ArtifactRecord,
@@ -50,6 +62,29 @@ class AuditExecutionError(RuntimeError):
         super().__init__("Qwen audit did not produce a validated plan.")
         self.code = code
         self.artifacts = tuple(artifacts)
+
+
+class QwenAuditExecutionReceipt(BaseModel):
+    """A validated Qwen response artifact bound to one completed audit plan."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    schema_version: Literal["qwen-audit-execution-v1"] = "qwen-audit-execution-v1"
+    request_id: RegistryId
+    source_sha256: Sha256Digest
+    original_prompt_sha256: Sha256Digest
+    plan_sha256: Sha256Digest
+    model_id: StrictStr = Field(min_length=1, max_length=256)
+    response_stage: Literal["audit_plan", "schema_repair"]
+    response_sha256: Sha256Digest
+    response_artifact_relative_path: str = Field(min_length=1, max_length=2_048)
+
+    @field_validator("model_id")
+    @classmethod
+    def validate_model_id(cls, value: str) -> str:
+        if any(character in value for character in "\r\n\x00"):
+            raise ValueError("Qwen response model identity contains a control character")
+        return value
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,10 +181,12 @@ class AuditExecution:
     prompt: RenderedVlmPrompt
     repaired: bool
     reconciliation: ObservationReconciliation | None = None
+    qwen_live_receipt: QwenAuditExecutionReceipt | None = None
 
 
 ClientContextFactory = Callable[[], AbstractContextManager[QwenClient]]
 ServiceContextFactory = Callable[[], AbstractContextManager[object]]
+AuditProtocol = Literal["observation_first_v1", "full_audit_plan_v06"]
 
 
 class QwenAuditService:
@@ -161,9 +198,13 @@ class QwenAuditService:
         paths: ProjectPaths,
         renderer: VlmPromptRenderer,
         client_context: ClientContextFactory,
+        protocol: AuditProtocol,
         service_context: ServiceContextFactory | None = None,
         artifact_registry: ArtifactRegistry | None = None,
     ) -> None:
+        if protocol not in {"observation_first_v1", "full_audit_plan_v06"}:
+            raise ValueError("Qwen audit protocol is unsupported")
+        self._protocol = protocol
         self._paths = paths
         self._renderer = renderer
         self._client_context = client_context
@@ -172,9 +213,15 @@ class QwenAuditService:
         self._active_lock = Lock()
         self._active_clients: dict[str, QwenClient] = {}
 
+    @property
+    def protocol(self) -> AuditProtocol:
+        return self._protocol
+
     def audit(self, invocation: AuditInvocation) -> AuditExecution:
         """Execute one bounded audit and stop its owned service on every path."""
 
+        if self._protocol == "observation_first_v1":
+            return self._audit_observation_first(invocation)
         context = invocation.validation_context()
         prompt = self._renderer.render_audit(
             original_prompt=invocation.request.original_prompt,
@@ -228,21 +275,140 @@ class QwenAuditService:
                 error.raw_responses,
             )
             raise AuditExecutionError(error.code, artifacts) from error
-        artifacts = self._persist_raw_responses_redacted(
-            invocation.request,
-            result.raw_responses,
+        return self._finish(
+            invocation,
+            plan=result.value,
+            prompt=prompt,
+            raw_responses=result.raw_responses,
+            repaired=result.repaired,
+        )
+
+    def _audit_observation_first(self, invocation: AuditInvocation) -> AuditExecution:
+        """Run the verdict call, then the edit call only if something is violated."""
+
+        ledger = invocation.trusted_requirement_ledger
+        if ledger is None or ledger.status is not LedgerStatus.COMPLETE:
+            raise AuditExecutionError("observation-audit-requires-ledger")
+        request = invocation.request
+        context = invocation.validation_context()
+        source = invocation.source_image.manifest
+        responses: list[OwnedRawResponse] = []
+        try:
+            with self._service_context(), self._client_context() as client:
+                with self._active_lock:
+                    if request.request_id in self._active_clients:
+                        raise AuditExecutionError("duplicate-active-audit")
+                    self._active_clients[request.request_id] = client
+                try:
+                    prompt, schema = render_observation_prompt(
+                        ledger=ledger,
+                        original_prompt=request.original_prompt,
+                        source=source,
+                    )
+                    observed = client.request_validated(
+                        prompt=prompt,
+                        images=(invocation.source_image,),
+                        owner_run_id=request.request_id,
+                        validator=lambda payload: parse_observations(ledger, payload),
+                        expected_schema=schema,
+                    )
+                    responses.extend(observed.raw_responses)
+                    verdicts = observed.value
+                    violated = violated_indices(verdicts)
+                    proposals = None
+                    if violated:
+                        prompt, schema = render_edit_prompt(
+                            ledger=ledger,
+                            verdicts=verdicts,
+                            violated_indices=violated,
+                            original_prompt=request.original_prompt,
+                            policy=request.policy,
+                            source=source,
+                        )
+                        planned = client.request_validated(
+                            prompt=prompt,
+                            images=(invocation.source_image,),
+                            owner_run_id=request.request_id,
+                            validator=lambda payload: parse_edit_proposals(
+                                ledger, payload, violated, request.policy
+                            ),
+                            expected_schema=schema,
+                        )
+                        responses.extend(planned.raw_responses)
+                        proposals = planned.value
+                finally:
+                    with self._active_lock:
+                        self._active_clients.pop(request.request_id, None)
+            plan = AuditPlan.validate_payload(
+                assemble_audit_plan(
+                    ledger=ledger,
+                    verdicts=verdicts,
+                    proposals=proposals,
+                ),
+                context=context,
+            )
+        except QwenClientError as error:
+            artifacts = self._persist_raw_responses_redacted(
+                request, (*responses, *error.raw_responses)
+            )
+            raise AuditExecutionError(error.code, artifacts) from error
+        except (ObservationAuditError, ValidationError) as error:
+            artifacts = self._persist_raw_responses_redacted(request, responses)
+            raise AuditExecutionError("observation-audit-plan-invalid", artifacts) from error
+        return self._finish(
+            invocation,
+            plan=plan,
+            prompt=prompt,
+            raw_responses=tuple(responses),
+            repaired=False,
+        )
+
+    def _finish(
+        self,
+        invocation: AuditInvocation,
+        *,
+        plan: AuditPlan,
+        prompt: RenderedVlmPrompt,
+        raw_responses: tuple[OwnedRawResponse, ...],
+        repaired: bool,
+    ) -> AuditExecution:
+        artifacts = self._persist_raw_responses_redacted(invocation.request, raw_responses)
+        if not artifacts or len(artifacts) != len(raw_responses):
+            raise AuditExecutionError("qwen-audit-response-artifact-missing")
+        final_response = raw_responses[-1]
+        final_artifact = artifacts[-1]
+        if (
+            final_response.owner_run_id != invocation.request.request_id
+            or final_response.sha256 != final_artifact.sha256
+            or final_artifact.owner_job_id != invocation.request.request_id
+            or final_artifact.run_directory != invocation.request.output_dir
+            or final_response.stage not in {"audit_plan", "schema_repair"}
+        ):
+            raise AuditExecutionError("qwen-audit-response-artifact-mismatch")
+        receipt = QwenAuditExecutionReceipt(
+            request_id=invocation.request.request_id,
+            source_sha256=invocation.request.source_sha256,
+            original_prompt_sha256=hashlib.sha256(
+                invocation.request.original_prompt.encode("utf-8")
+            ).hexdigest(),
+            plan_sha256=canonical_plan_sha256(plan),
+            model_id=final_response.model,
+            response_stage=cast(Literal["audit_plan", "schema_repair"], final_response.stage),
+            response_sha256=final_artifact.sha256,
+            response_artifact_relative_path=final_artifact.relative_path,
         )
         reconciliation = (
             None
             if invocation.trusted_requirement_ledger is None
-            else reconcile_audit_plan(invocation.trusted_requirement_ledger, result.value)
+            else reconcile_audit_plan(invocation.trusted_requirement_ledger, plan)
         )
         return AuditExecution(
-            plan=result.value,
+            plan=plan,
             raw_response_artifacts=artifacts,
             prompt=prompt,
-            repaired=result.repaired,
+            repaired=repaired,
             reconciliation=reconciliation,
+            qwen_live_receipt=receipt,
         )
 
     def cancel(self, request_id: str) -> None:
@@ -287,8 +453,13 @@ class QwenAuditService:
             target = response_directory / name
             self._write_private_file_once(target, response.content.encode("utf-8"))
             relative = target.relative_to(self._paths.root).as_posix()
+            # The registry is shared by all jobs and greedy decoding can reproduce an
+            # identical reply for another job, so the ID binds the owner as well.
+            owned_digest = hashlib.sha256(
+                request.request_id.encode("utf-8") + b"\x00" + digest.encode("ascii")
+            ).hexdigest()
             artifact = ArtifactRecord(
-                artifact_id=f"vlm-{digest[:24]}-{index}",
+                artifact_id=f"vlm-{owned_digest[:24]}-{index}",
                 owner_job_id=request.request_id,
                 kind=ArtifactKind.AUDIT_RECORD,
                 run_directory=request.output_dir,
@@ -348,5 +519,7 @@ def managed_qwen_audit_service(
         paths=resolved.project_paths,
         renderer=renderer or VlmPromptRenderer(resolved.project_paths.root),
         client_context=clients.lease,
+        # Sprint 2 audits have no trusted ledger, so only the full-plan protocol applies.
+        protocol="full_audit_plan_v06",
         artifact_registry=artifact_registry,
     )

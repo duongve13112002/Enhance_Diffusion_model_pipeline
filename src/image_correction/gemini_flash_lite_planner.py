@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
+import re
 from contextlib import suppress
 from typing import Any, Literal, Protocol, cast
 
@@ -40,6 +42,39 @@ from image_correction.secrets import SecretLoader
 GEMINI_FLASH_LITE_PLANNER_MODEL: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
 GEMINI_PLANNER_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = "google-genai-2.23.0"
 _ALLOWED_SOURCE_MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
+_LOGGER = logging.getLogger(__name__)
+_BAD_REQUEST_TYPE = "type.googleapis.com/google.rpc.BadRequest"
+_SCHEMA_FIELD_PATH = re.compile(
+    r"(?:generation_config|generationConfig)\."
+    r"(?:response_schema|responseSchema|response_json_schema|responseJsonSchema)"
+    r"(?:\.(?:properties\[[0-9]{1,2}\]|any_of\[[0-9]{1,2}\]|required\[[0-9]{1,2}\]|"
+    r"value|items|type|enum|minimum|maximum|pattern|min_length|max_length|"
+    r"max_items|min_items|additional_properties|property_ordering|nullable|default|"
+    r"contract_version|stage|requirements|coverage_complete|unresolved_reasons|"
+    r"kind|text|source_excerpt|source_start|source_end|source_locator|"
+    r"depends_on_indices|segment|excerpt|non_visual))*"
+)
+_UNKNOWN_FIELD_MESSAGE = re.compile(
+    r"Unknown name [\"'](?P<name>[A-Za-z_][A-Za-z0-9_]{0,63})[\"'] "
+    r"at [\"'](?P<path>[^\"']{1,192})[\"']"
+)
+_KNOWN_PROVIDER_FIELD_NAMES = frozenset(
+    {
+        "additional_properties",
+        "candidate_count",
+        "default",
+        "max_items",
+        "max_length",
+        "min_items",
+        "min_length",
+        "pattern",
+        "property_ordering",
+        "response_mime_type",
+        "response_schema",
+        "system_instruction",
+        "temperature",
+    }
+)
 
 
 class GeminiFlashLitePlannerSettings(BaseModel):
@@ -55,6 +90,8 @@ class GeminiFlashLitePlannerSettings(BaseModel):
         ge=1,
         le=MAX_PLANNER_RESPONSE_BYTES,
     )
+    sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
+    response_format_mode: Literal["provider_json_schema", "prompt_only"]
 
 
 class _AsyncModels(Protocol):
@@ -149,22 +186,34 @@ class GeminiFlashLitePlannerProvider:
                         role="user",
                         parts=[
                             types.Part.from_text(text=prompt.user_text),
-                            types.Part.from_bytes(
-                                data=invocation.source_image.data,
-                                mime_type=invocation.source_image.media_type,
+                            *(
+                                [
+                                    types.Part.from_bytes(
+                                        data=invocation.source_image.data,
+                                        mime_type=invocation.source_image.media_type,
+                                    )
+                                ]
+                                if prompt.include_source_image
+                                else []
                             ),
                         ],
                     ),
                     config=types.GenerateContentConfig(
                         system_instruction=prompt.system_text,
-                        response_mime_type="application/json",
-                        # The pinned SDK normalizes Pydantic literals, nullable fields and
-                        # local references into the provider's supported Schema dialect.
-                        # Passing model_json_schema() through response_json_schema leaves
-                        # JSON Schema keywords unconverted and the provider may reject it.
-                        response_schema=RequirementPlannerPayload,
-                        candidate_count=1,
-                        temperature=0.0,
+                        response_mime_type=(
+                            "application/json"
+                            if self._settings.response_format_mode == "provider_json_schema"
+                            else None
+                        ),
+                        # The Developer API accepts a documented JSON Schema
+                        # subset. Keep the complete Pydantic contract for local
+                        # validation after generation.
+                        response_json_schema=(
+                            _provider_response_json_schema()
+                            if self._settings.response_format_mode == "provider_json_schema"
+                            else None
+                        ),
+                        temperature=self._settings.sampling_temperature,
                         automatic_function_calling=types.AutomaticFunctionCallingConfig(
                             disable=True
                         ),
@@ -186,6 +235,12 @@ class GeminiFlashLitePlannerProvider:
             raise PlannerProviderError(PlannerAttemptOutcome.DEADLINE_EXCEEDED) from None
         except (genai_errors.APIError, nextgen_errors.APIError) as error:
             code = _api_error_status_code(error)
+            _LOGGER.warning(
+                "gemini_planner_http_failure http_status=%s schema_field=%s rejection_kind=%s",
+                code,
+                _safe_schema_field_violation(error) if code == 400 else "unavailable",
+                _safe_api_rejection_kind(error) if code == 400 else "unavailable",
+            )
             raise PlannerProviderError(
                 _api_error_outcome(error),
                 # Provider 5xx responses may occur after dispatch; absent an
@@ -193,10 +248,12 @@ class GeminiFlashLitePlannerProvider:
                 retry_safe=code == 429,
             ) from None
         except NetworkError:
+            _LOGGER.warning("gemini_planner_network_failure")
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
         except asyncio.CancelledError:
             raise
         except Exception:
+            _LOGGER.warning("gemini_planner_local_failure")
             raise PlannerProviderError(PlannerAttemptOutcome.PROVIDER_FAILURE) from None
         finally:
             if client is not None:
@@ -247,14 +304,92 @@ def _validate_request(
         raise TypeError("prompt must be RenderedPlannerPrompt")
     if attempt is not PlannerAttemptKind.FALLBACK:
         raise ValueError("Gemini Flash-Lite planner is permitted only for fallback")
-    if (
-        prompt.stage != "requirement_planning"
-        or not prompt.include_source_image
-        or not isinstance(prompt.response_schema, dict)
-    ):
+    if prompt.stage != "requirement_planning" or not isinstance(prompt.response_schema, dict):
         raise ValueError("Gemini Flash-Lite planner prompt binding is invalid")
     if invocation.source_image.media_type not in _ALLOWED_SOURCE_MEDIA_TYPES:
         raise ValueError("Gemini Flash-Lite planner source media type is unsupported")
+
+
+_CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS = frozenset(
+    {
+        "$defs",
+        "$ref",
+        "type",
+        "title",
+        "description",
+        "enum",
+        "items",
+        "maxItems",
+        "minimum",
+        "anyOf",
+        "properties",
+        "additionalProperties",
+        "required",
+    }
+)
+_LOCAL_ONLY_SCHEMA_KEYWORDS = frozenset({"default", "minLength", "maxLength", "pattern"})
+
+
+def _provider_response_json_schema() -> dict[str, Any]:
+    """Project the local contract into the documented JSON Schema subset."""
+
+    schema = RequirementPlannerPayload.model_json_schema()
+    definitions = schema.get("$defs", {})
+    if not isinstance(definitions, dict):
+        raise ValueError("Gemini planner schema definitions must be an object")
+    return _project_provider_json_schema(schema, definitions)
+
+
+def _project_provider_json_schema(
+    schema: object,
+    definitions: dict[str, Any],
+) -> dict[str, Any]:
+    if not isinstance(schema, dict):
+        raise ValueError("Gemini planner schema node must be an object")
+    if "$ref" in schema:
+        reference = schema["$ref"]
+        if set(schema) != {"$ref"}:
+            raise ValueError("Gemini planner schema reference has siblings")
+        if (
+            not isinstance(reference, str)
+            or not reference.startswith("#/$defs/")
+            or reference.removeprefix("#/$defs/") not in definitions
+        ):
+            raise ValueError("Gemini planner schema reference is invalid")
+        return {"$ref": reference}
+    projected: dict[str, Any] = {}
+    for keyword, value in schema.items():
+        if keyword == "const":
+            if not isinstance(value, str) or "enum" in schema:
+                raise ValueError("Gemini planner schema constant must be a string")
+            projected["enum"] = [value]
+        elif keyword in _LOCAL_ONLY_SCHEMA_KEYWORDS:
+            # These constraints remain enforced by RequirementPlannerPayload.
+            continue
+        elif keyword not in _CURRENT_PROVIDER_JSON_SCHEMA_KEYWORDS:
+            raise ValueError("Gemini planner schema contains an unsupported keyword")
+        elif keyword in {"properties", "$defs"}:
+            if not isinstance(value, dict):
+                raise ValueError("Gemini planner schema map must be an object")
+            projected[keyword] = {
+                name: _project_provider_json_schema(child, definitions)
+                for name, child in value.items()
+            }
+        elif keyword == "items":
+            projected[keyword] = _project_provider_json_schema(value, definitions)
+        elif keyword == "anyOf":
+            if not isinstance(value, list):
+                raise ValueError("Gemini planner schema alternatives must be an array")
+            projected[keyword] = [
+                _project_provider_json_schema(child, definitions) for child in value
+            ]
+        elif keyword == "additionalProperties":
+            if value is not False:
+                raise ValueError("Gemini planner schema must forbid additional properties")
+            projected[keyword] = False
+        else:
+            projected[keyword] = value
+    return projected
 
 
 def _http_options(timeout_seconds: float) -> types.HttpOptions:
@@ -314,6 +449,56 @@ def _api_error_status_code(error: object) -> int | None:
     if type(value) is int and 100 <= value <= 599:
         return value
     return None
+
+
+def _safe_schema_field_violation(error: object) -> str:
+    """Extract only a fixed-vocabulary schema path, never provider message text."""
+
+    payload = getattr(error, "details", None)
+    if payload is None:
+        payload = getattr(error, "body", None)
+    if not isinstance(payload, dict):
+        return "unavailable"
+    status = payload.get("error", payload)
+    if not isinstance(status, dict):
+        return "unavailable"
+    details = status.get("details")
+    if not isinstance(details, list):
+        return "unavailable"
+    for detail in details[:8]:
+        if not isinstance(detail, dict) or detail.get("@type") != _BAD_REQUEST_TYPE:
+            continue
+        violations = detail.get("fieldViolations")
+        if not isinstance(violations, list):
+            continue
+        for violation in violations[:8]:
+            if not isinstance(violation, dict):
+                continue
+            field = violation.get("field")
+            if (
+                isinstance(field, str)
+                and len(field) <= 192
+                and _SCHEMA_FIELD_PATH.fullmatch(field) is not None
+            ):
+                return field
+    return "unavailable"
+
+
+def _safe_api_rejection_kind(error: object) -> str:
+    """Classify a bounded protobuf field error without exposing server text."""
+
+    message = getattr(error, "message", None)
+    if not isinstance(message, str) or len(message) > 4_096:
+        return "unavailable"
+    match = _UNKNOWN_FIELD_MESSAGE.search(message)
+    if match is None:
+        return "unavailable"
+    if _SCHEMA_FIELD_PATH.fullmatch(match.group("path")) is None:
+        return "unknown_field_untrusted_path"
+    name = match.group("name")
+    if name in _KNOWN_PROVIDER_FIELD_NAMES:
+        return f"unknown_schema_field_{name}"
+    return "unknown_schema_field_unlisted"
 
 
 def _field(value: object, name: str) -> Any:

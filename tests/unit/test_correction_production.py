@@ -249,7 +249,7 @@ def test_capability_loader_uses_shared_exact_evidence_verifier(monkeypatch) -> N
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             editor=SimpleNamespace(
-                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-1.0")},
+                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1")},
                 local=local,
             )
         )
@@ -297,7 +297,7 @@ def test_capability_loader_rejects_oversized_exact_evidence(
         },
         settings=SimpleNamespace(
             editor=SimpleNamespace(
-                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-1.0")},
+                services={"sdxl": SimpleNamespace(model_id="sdxl-inpaint-0.1")},
                 local=local,
             )
         ),
@@ -572,13 +572,20 @@ def test_composition_registration_and_import_delegate_exact_bindings(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_planning_invocation_uses_durable_source_and_enhanced_prompt(project_tmp) -> None:
+@pytest.mark.parametrize("allow_cloud", [False, True])
+async def test_planning_invocation_uses_durable_source_and_enhanced_prompt(
+    project_tmp, allow_cloud: bool
+) -> None:
     from test_correction_runtime import composed_runtime, png_bytes, request
 
-    runtime = composed_runtime(project_tmp)
+    runtime = composed_runtime(project_tmp, allow_cloud=allow_cloud)
     source = png_bytes()
-    correction_request = request(source).model_copy(
-        update={"enhanced_prompt": "entity:cat, lighting:soft"}
+    base = request(source)
+    correction_request = base.model_copy(
+        update={
+            "enhanced_prompt": "entity:cat, lighting:soft",
+            "policy": base.policy.model_copy(update={"allow_cloud": allow_cloud}),
+        }
     )
     submission = runtime.submit(
         correction_request,
@@ -593,7 +600,10 @@ async def test_planning_invocation_uses_durable_source_and_enhanced_prompt(proje
     invocation = _planning_invocation(runtime, submission, source)
 
     assert invocation.request == correction_request
+    assert invocation.planning.allow_cloud is allow_cloud
+    assert invocation.planning.original_prompt.declared_format.value == "tags"
     assert invocation.planning.enhanced_prompt is not None
+    assert invocation.planning.enhanced_prompt.declared_format.value == "natural_language"
     assert invocation.planning.source_image.data == source
     assert invocation.audit.source_image.path == runtime.store.artifact_path(
         next(
@@ -603,6 +613,87 @@ async def test_planning_invocation_uses_durable_source_and_enhanced_prompt(proje
         )
     )
     await runtime.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allow_cloud", [False, True])
+async def test_planning_invocation_honors_verified_v06_format_and_rejects_mismatch(
+    project_tmp,
+    allow_cloud: bool,
+) -> None:
+    from test_correction_runtime import composed_runtime, png_bytes, request
+
+    from image_correction.contracts import CorrectionRequestV06
+    from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+
+    source = png_bytes()
+    original = "cat, dog"
+    base_request = request(source)
+    base = base_request.model_copy(
+        update={
+            "original_prompt": original,
+            "policy": base_request.policy.model_copy(update={"allow_cloud": allow_cloud}),
+        }
+    )
+    envelope = build_prompt_envelope(
+        prompt_id="declared-original",
+        role=PromptRole.ORIGINAL,
+        raw_content=original,
+        declared_format=PromptFormat.TAGS,
+    )
+    identity = {
+        "prompt_id": envelope.prompt_id,
+        "role": envelope.role.value,
+        "sha256": envelope.sha256,
+        "content_type": envelope.content_type,
+        "declared_format": envelope.declared_format.value,
+        "detected_format": envelope.detected_format.value,
+        "parse_status": envelope.parse_status.value,
+        "parser_name": envelope.parser_name,
+        "parser_revision": envelope.parser_revision,
+        "source_locator_count": len(envelope.source_locators),
+        "diagnostic_codes": [item.code for item in envelope.diagnostics],
+    }
+    payload = base.model_dump(mode="python")
+    payload.update(schema_version="0.6", prompt_evidence={"original": identity})
+    declared_request = CorrectionRequestV06.model_validate(payload)
+    runtime = composed_runtime(project_tmp, allow_cloud=allow_cloud)
+    submission = runtime.submit(
+        declared_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="production-v06-format",
+        evaluated_at=datetime.now(UTC),
+    )
+    invocation = _planning_invocation(runtime, submission, source)
+    assert invocation.request.schema_version == "0.5"
+    assert invocation.planning.allow_cloud is allow_cloud
+    assert invocation.planning.original_prompt.declared_format is PromptFormat.TAGS
+    assert invocation.planning.original_prompt.prompt_id == "declared-original"
+    await runtime.close()
+
+    mismatched_payload = base.model_dump(mode="python")
+    mismatched_payload.update(
+        request_id="runtime-job-mismatch",
+        schema_version="0.6",
+        prompt_evidence={"original": {**identity, "source_locator_count": 1}},
+    )
+    mismatched_request = CorrectionRequestV06.model_validate(mismatched_payload)
+    other_runtime = composed_runtime(project_tmp, allow_cloud=allow_cloud)
+    other_submission = other_runtime.submit(
+        mismatched_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="production-v06-format-mismatch",
+        evaluated_at=datetime.now(UTC),
+    )
+    with pytest.raises(CorrectionProductionError, match="prompt evidence failed verification"):
+        _planning_invocation(other_runtime, other_submission, source)
+    await other_runtime.close()
 
 
 def test_server_and_retention_helpers_forward_validated_configuration(monkeypatch) -> None:

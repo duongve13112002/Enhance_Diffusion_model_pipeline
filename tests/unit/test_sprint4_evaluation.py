@@ -22,6 +22,7 @@ from image_correction.audit_service import (
     AuditExecutionError,
     AuditInvocation,
 )
+from image_correction.config import ConfigurationError, load_runtime_settings
 from image_correction.evaluation_cases import (
     EXPECTED_CASE_IDS,
     AssetRecord,
@@ -38,10 +39,22 @@ from image_correction.sprint4_evaluation import (
     Sprint4EvaluationResult,
     Sprint4EvaluationRunner,
     _stage_evaluation_inputs,
+    managed_sprint4_evaluation_runner,
 )
 from image_correction.vlm_prompts import RenderedVlmPrompt
 
 CONFIG_SHA256 = "a" * 64
+
+
+def test_managed_evaluation_rejects_missing_vision_profile(project_root: Path) -> None:
+    resolved = load_runtime_settings(
+        project_root / "configs/external-embeddings.example.yaml",
+        project_root,
+    )
+    assert resolved.settings.vision is None
+
+    with pytest.raises(ConfigurationError, match="Qwen vision profile is not configured"):
+        managed_sprint4_evaluation_runner(resolved, run_id="missing-qwen-profile")
 
 
 @dataclass(frozen=True, slots=True)

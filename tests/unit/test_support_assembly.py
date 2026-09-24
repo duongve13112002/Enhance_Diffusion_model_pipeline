@@ -654,6 +654,47 @@ def test_substituted_source_identity_or_policy_invalidates_evidence(mutation: st
     assert executor.calls == 0
 
 
+class DetectorBoxSamExecutor(SamExecutor):
+    """Report SAM 3's post-processed detector box, which differs from the mask bounds."""
+
+    def __init__(self, masks: tuple[bytes, ...], *, mask_sha256: str | None = None) -> None:
+        super().__init__(masks)
+        self.mask_sha256 = mask_sha256
+
+    def response_for(self, work_item):  # type: ignore[no-untyped-def]
+        response = super().response_for(work_item)
+        result = response.results[0]
+        shifted = tuple(
+            candidate.model_copy(
+                update={
+                    "box": PixelBox(x0=0, y0=0, x1=8, y1=8),
+                    "mask_sha256": self.mask_sha256 or candidate.mask_sha256,
+                }
+            )
+            for candidate in result.candidates
+        )
+        return response.model_copy(
+            update={"results": (result.model_copy(update={"candidates": shifted}),)}
+        )
+
+
+def test_detector_box_may_differ_from_mask_bounds_but_mask_digest_may_not() -> None:
+    executor = DetectorBoxSamExecutor((_mask((1, 1, 5, 6)),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request(), executor), sam_executor=executor
+    )
+    assert work.support_status is SupportStatus.READY
+    assert work.edit_request is not None and work.edit_request.native_mask is not None
+    assert work.edit_request.native_mask.image.data == _mask((1, 1, 5, 6))
+
+    tampered = DetectorBoxSamExecutor((_mask((1, 1, 5, 6)),), mask_sha256="0" * 64)
+    rejected = assemble_correction_pipeline_input(
+        _approved(_request(), tampered), sam_executor=tampered
+    )
+    assert rejected.support_reason_code == "sam_candidate_invalid"
+    assert rejected.edit_request is None
+
+
 def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> None:
     executor = SamExecutor((_mask((1, 1, 5, 6)),))
     request = _approved(_request(), executor)

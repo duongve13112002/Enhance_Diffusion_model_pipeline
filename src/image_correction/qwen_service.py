@@ -33,6 +33,8 @@ class QwenServerConfig:
     executable_path: Path
     model_path: Path
     mmproj_path: Path
+    thinking: bool
+    reasoning_budget_tokens: int
     host: str = "127.0.0.1"
     port: int = 8080
     model_alias: str = "qwen35-2b"
@@ -80,6 +82,14 @@ class QwenServerConfig:
             raise ValueError("Qwen server resource setting is invalid")
         if self.image_min_tokens > self.image_max_tokens:
             raise ValueError("Qwen image token range is invalid")
+        if type(self.thinking) is not bool or type(self.reasoning_budget_tokens) is not int:
+            raise ValueError("Qwen reasoning controls have invalid types")
+        if not 0 <= self.reasoning_budget_tokens <= 65_536:
+            raise ValueError("Qwen reasoning budget is outside its bounded range")
+        if self.thinking and self.reasoning_budget_tokens == 0:
+            raise ValueError("thinking Qwen requires a positive reasoning budget")
+        if not self.thinking and self.reasoning_budget_tokens != 0:
+            raise ValueError("non-thinking Qwen requires a zero reasoning budget")
         if self.device is not None and (
             not self.device or len(self.device) > 512 or any(char.isspace() for char in self.device)
         ):
@@ -157,9 +167,9 @@ class QwenServerConfig:
             "--jinja",
             "--no-context-shift",
             "--reasoning",
-            "off",
+            "on" if self.thinking else "off",
             "--reasoning-budget",
-            "0",
+            str(self.reasoning_budget_tokens),
         ]
         if self.device is not None:
             command.extend(("--device", self.device))
@@ -612,6 +622,8 @@ def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
     if settings is None or components is None or not isinstance(paths, ProjectPaths):
         raise ValueError("resolved runtime settings are invalid")
     vision = settings.vision
+    if vision is None:
+        raise ValueError("Qwen vision profile is not configured")
     if vision.deployment_mode != "managed_local":
         raise ValueError("external Qwen endpoints are not managed local processes")
     current_os = platform.system().casefold()
@@ -642,6 +654,8 @@ def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
         or vision.shutdown_timeout_seconds is None
         or vision.readiness_poll_interval_seconds is None
         or vision.readiness_probe_timeout_seconds is None
+        or vision.thinking is None
+        or vision.reasoning_budget_tokens is None
     ):
         raise ValueError("managed Qwen server settings are incomplete")
     if expected_os == "windows" and executable.suffix.casefold() != ".exe":
@@ -660,6 +674,8 @@ def managed_qwen_server_configs(resolved: object) -> tuple[QwenServerConfig, ...
     if settings is None or components is None or not isinstance(paths, ProjectPaths):
         raise ValueError("resolved runtime settings are invalid")
     vision = settings.vision
+    if vision is None:
+        raise ValueError("Qwen vision profile is not configured")
     if vision.deployment_mode != "managed_local":
         raise ValueError("external Qwen endpoints are not managed local processes")
     base = _managed_qwen_base_config(resolved)
@@ -692,6 +708,8 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
     if settings is None or components is None or not isinstance(paths, ProjectPaths):
         raise ValueError("resolved runtime settings are invalid")
     vision = settings.vision
+    if vision is None:
+        raise ValueError("Qwen vision profile is not configured")
     current_os = platform.system().casefold()
     expected_os = (
         "windows" if current_os == "windows" else "linux" if current_os == "linux" else None
@@ -732,6 +750,8 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         executable_path=executable,
         model_path=model,
         mmproj_path=mmproj,
+        thinking=vision.thinking,
+        reasoning_budget_tokens=vision.reasoning_budget_tokens,
         host="127.0.0.1",
         port=parsed.port,
         model_alias=vision.model_alias,

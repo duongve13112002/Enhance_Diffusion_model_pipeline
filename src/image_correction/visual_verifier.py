@@ -25,6 +25,14 @@ from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Dige
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
 from image_correction.immutables import deep_freeze, deep_thaw
+from image_correction.observation_verify import (
+    OBSERVATION_VERIFY_REVISION,
+    VERIFY_SYSTEM_TEXT,
+    ObservationVerifyError,
+    assemble_verification_payload,
+    render_verification_user_text,
+    verification_schema,
+)
 from image_correction.paths import resolve_project_root
 from image_correction.qwen_client import parse_single_json_object
 from image_correction.verification_contracts import (
@@ -197,6 +205,8 @@ class VisualVerifierSettings(VerificationModel):
 
     verifier_provider_id: Literal["qwen"] = "qwen"
     verifier_model_id: RegistryId
+    # Live-call protocol: app-assembled observations, or the model-authored V06 payload.
+    protocol: Literal["observation_first_v1", "full_payload_v06"]
     timeout_seconds: StrictFloat = Field(default=90.0, gt=0.0, le=3_600.0)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_prompt_bytes: StrictInt = Field(default=294_912, ge=1, le=1_048_576)
@@ -317,7 +327,10 @@ class VisualVerifier:
     async def verify_live(self, request: VisualVerificationRequest) -> VerificationReport:
         """Run one bounded Qwen verify call with no fallback or automatic retry."""
 
-        call = self.build_call(request)
+        observation_first = self._settings.protocol == "observation_first_v1"
+        call = (
+            self.build_observation_call(request) if observation_first else self.build_call(request)
+        )
         try:
             raw = await asyncio.wait_for(
                 self._transport(call),
@@ -335,11 +348,16 @@ class VisualVerifier:
                 "visual_verifier_unavailable",
                 "Visual verification service is unavailable.",
             ) from error
-        payload = _validate_output(
-            raw,
-            context=request.validation_context(),
-            max_response_bytes=self._settings.max_response_bytes,
-        )
+        if observation_first:
+            payload = _validate_observation_output(
+                raw, request=request, max_response_bytes=self._settings.max_response_bytes
+            )
+        else:
+            payload = _validate_output(
+                raw,
+                context=request.validation_context(),
+                max_response_bytes=self._settings.max_response_bytes,
+            )
         return VerificationReport(
             payload=payload,
             provenance=VerificationProvenance(
@@ -348,7 +366,9 @@ class VisualVerifier:
                 planner_provider_id=request.planner_provider_id,
                 planner_model_id=request.planner_model_id,
                 evidence_source=VerificationEvidenceSource.LIVE_SERVICE,
-                prompt_revision=_PROMPT_REVISION,
+                prompt_revision=(
+                    OBSERVATION_VERIFY_REVISION if observation_first else _PROMPT_REVISION
+                ),
                 prompt_sha256=call.prompt_sha256,
                 source_sha256=request.source.descriptor.sha256,
                 candidate_sha256=request.candidate.descriptor.sha256,
@@ -356,11 +376,9 @@ class VisualVerifier:
             ),
         )
 
-    def build_call(self, request: VisualVerificationRequest) -> VisualVerifierCall:
-        """Build the immutable prompt, image manifest, schema, and hash bindings."""
-
-        if not isinstance(request, VisualVerificationRequest):
-            raise TypeError("request must be a VisualVerificationRequest")
+    def _checked_attachments(
+        self, request: VisualVerificationRequest
+    ) -> tuple[VisualImageAttachment, ...]:
         images = _attachments(request)
         if len(images) > self._settings.max_images:
             raise VisualVerifierError(
@@ -380,6 +398,61 @@ class VisualVerifier:
                 "visual_image_budget_exceeded",
                 "Visual verification images exceed the total byte budget.",
             )
+        return images
+
+    def build_observation_call(self, request: VisualVerificationRequest) -> VisualVerifierCall:
+        """Build the observation-first call: fixed item texts, enumerated answers."""
+
+        if not isinstance(request, VisualVerificationRequest):
+            raise TypeError("request must be a VisualVerificationRequest")
+        images = self._checked_attachments(request)
+        manifest = [_manifest_value(item) for item in images]
+        manifest_json = _canonical_json(manifest)
+        requirements = tuple((item.text, item.applicable) for item in request.requirements)
+        preservation = tuple(item.text for item in request.preservation_goals)
+        try:
+            response_schema = verification_schema(requirements, preservation)
+            user_text = render_verification_user_text(
+                original_prompt=request.original_prompt,
+                requirements=requirements,
+                preservation_goals=preservation,
+                change_scope=deep_thaw(request.region_scope_summary),
+                image_manifest=manifest,
+                schema=response_schema,
+            )
+        except (ObservationVerifyError, TypeError, ValueError) as error:
+            raise VisualVerifierError(
+                "visual_json_invalid",
+                "Visual verification data is not finite canonical JSON.",
+            ) from error
+        system_text = VERIFY_SYSTEM_TEXT
+        prompt_bytes = len(system_text.encode("utf-8")) + len(user_text.encode("utf-8"))
+        if prompt_bytes > self._settings.max_prompt_bytes:
+            raise VisualVerifierError(
+                "visual_prompt_too_large",
+                "Visual verification prompt exceeds its byte budget.",
+            )
+        prompt_sha256 = hashlib.sha256(
+            system_text.encode("utf-8") + b"\x00" + user_text.encode("utf-8")
+        ).hexdigest()
+        return VisualVerifierCall(
+            request_id=request.request_id,
+            evidence_source="qwen_live",
+            model_id=self._settings.verifier_model_id,
+            system_text=system_text,
+            user_text=user_text,
+            prompt_sha256=prompt_sha256,
+            image_manifest_sha256=hashlib.sha256(manifest_json.encode("utf-8")).hexdigest(),
+            images=images,
+            response_schema=deep_freeze(response_schema),
+        )
+
+    def build_call(self, request: VisualVerificationRequest) -> VisualVerifierCall:
+        """Build the immutable prompt, image manifest, schema, and hash bindings."""
+
+        if not isinstance(request, VisualVerificationRequest):
+            raise TypeError("request must be a VisualVerificationRequest")
+        images = self._checked_attachments(request)
 
         manifest = [_manifest_value(item) for item in images]
         manifest_json = _canonical_json(manifest)
@@ -496,6 +569,35 @@ def _validate_output(
         else:
             raise TypeError("response must be a JSON object")
         return VerificationPayload.validate_payload(value, context=context)
+    except Exception as error:
+        raise VisualVerifierError(
+            "visual_verifier_output_invalid",
+            "Visual verification output failed strict validation.",
+        ) from error
+
+
+def _validate_observation_output(
+    raw: object,
+    *,
+    request: VisualVerificationRequest,
+    max_response_bytes: int,
+) -> VerificationPayload:
+    try:
+        if not isinstance(raw, str):
+            raise TypeError("observation response must be raw JSON text")
+        value = parse_single_json_object(raw, max_response_bytes)
+        assembled = assemble_verification_payload(
+            value,
+            requirements=tuple(
+                (item.requirement_id, item.text, item.mandatory, item.applicable)
+                for item in request.requirements
+            ),
+            preservation_goals=tuple(
+                (item.preservation_id, item.text, item.mandatory)
+                for item in request.preservation_goals
+            ),
+        )
+        return VerificationPayload.validate_payload(assembled, context=request.validation_context())
     except Exception as error:
         raise VisualVerifierError(
             "visual_verifier_output_invalid",

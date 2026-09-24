@@ -83,6 +83,7 @@ SAM3_MODEL_SNAPSHOT_PATH = "./models/sam3/facebook-sam3-3c879f39826c281e95690f02
 SAM3_ARTIFACT_MANIFEST_SHA256 = "44bf04805d21af7f7517150c84711a6b69b7618880493c325b8c594850a2f06c"
 SDXL_INPAINT_REPOSITORY = "diffusers/stable-diffusion-xl-1.0-inpainting-0.1"
 SDXL_INPAINT_REVISION = "115134f363124c53c7d878647567d04daf26e41e"
+SDXL_INPAINT_MODEL_ID = "sdxl-inpaint-0.1"  # Approved artifact identity, not a deployment default.
 SDXL_INPAINT_ARTIFACT_MANIFEST_PATH = (
     "./configs/artifacts/sdxl-inpaint-115134f363124c53c7d878647567d04daf26e41e.json"
 )
@@ -214,6 +215,8 @@ class VisionSettings(FrozenConfigModel):
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
     model_alias: str = "qwen35-2b"
+    # Candidate verification protocol: app-assembled observations or the V06 payload.
+    verification_protocol: Literal["observation_first_v1", "full_payload_v06"]
     required_weight_format: Literal["gguf"] = "gguf"
     required_quantization_bits: Literal[2] = 2
     quantization_variant: str | None = "UD-Q2_K_XL"
@@ -239,10 +242,16 @@ class VisionSettings(FrozenConfigModel):
         "./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe"
     )
     placement: Literal["cpu", "cuda"] | None = "cuda"
-    thinking: Literal[False] = False
-    structured_output: Literal["capability_checked"] = "capability_checked"
+    thinking: StrictBool | None
+    reasoning_budget_tokens: StrictInt | None = Field(ge=0, le=65_536)
+    structured_output: Literal["json_schema", "json_object"]
     context_size: StrictInt | None = Field(default=16_384, ge=1_024, le=262_144)
-    max_output_tokens: StrictInt = Field(default=4_096, ge=1, le=65_536)
+    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+    sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
+    sampling_top_p: StrictFloat = Field(gt=0.0, le=1.0)
+    sampling_top_k: StrictInt | None = Field(ge=0, le=65_536)
+    sampling_min_p: StrictFloat | None = Field(ge=0.0, le=1.0)
+    sampling_presence_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
@@ -262,15 +271,22 @@ class VisionSettings(FrozenConfigModel):
     server_split_mode: Literal["none", "layer", "row", "tensor"] | None = None
     server_tensor_split: tuple[StrictFloat, ...] | None = None
     server_main_gpu: StrictInt | None = Field(default=None, ge=0, le=255)
-    server_failure_cooldown_seconds: StrictFloat | None = Field(default=1.0, gt=0, le=60)
+    server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, le=60)
     mmproj_offload: StrictBool | None = True
 
-    @field_validator("required_quantization_bits", "thinking", mode="before")
+    @model_validator(mode="before")
     @classmethod
-    def require_exact_invariants(cls, value: object, info: ValidationInfo) -> object:
-        field_name = info.field_name
-        expected: object = 2 if field_name == "required_quantization_bits" else False
-        if type(value) is not type(expected) or value != expected:
+    def require_explicit_profile(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        if set(cls.model_fields).difference(value):
+            raise ValueError("vision profile must declare every setting explicitly")
+        return value
+
+    @field_validator("required_quantization_bits", mode="before")
+    @classmethod
+    def require_exact_invariants(cls, value: object) -> object:
+        if type(value) is not int or value != 2:
             raise ValueError("vision safety invariant has the wrong exact type or value")
         return value
 
@@ -289,6 +305,23 @@ class VisionSettings(FrozenConfigModel):
             self.base_url,
             allow_remote_endpoint=self.allow_remote_endpoint,
         )
+        if self.deployment_mode == "managed_local":
+            if self.thinking is None or self.reasoning_budget_tokens is None:
+                raise ValueError("managed Qwen requires an explicit reasoning mode and budget")
+            if self.sampling_top_k is None or self.sampling_min_p is None:
+                raise ValueError("managed Qwen requires explicit top-k and min-p values")
+            if self.thinking:
+                if not 0 < self.reasoning_budget_tokens < self.max_output_tokens:
+                    raise ValueError("thinking requires a bounded positive reasoning budget")
+            elif self.reasoning_budget_tokens != 0:
+                raise ValueError("non-thinking Qwen requires a zero reasoning budget")
+        elif (
+            self.thinking is not None
+            or self.reasoning_budget_tokens is not None
+            or self.sampling_top_k is not None
+            or self.sampling_min_p is not None
+        ):
+            raise ValueError("external Qwen reasoning and sampler extensions are unqualified")
         if self.deployment_mode == "external":
             if not self.allow_remote_endpoint:
                 raise ValueError("external vision deployment requires remote endpoint approval")
@@ -323,6 +356,15 @@ class VisionSettings(FrozenConfigModel):
             value is not None for value in artifact_values
         ):
             raise ValueError("external vision deployment cannot claim local artifacts")
+        if (
+            self.deployment_mode == "managed_local"
+            and self.context_size is not None
+            and self.server_parallel_slots is not None
+            and self.image_max_tokens is not None
+            and self.max_output_tokens + self.image_max_tokens
+            >= self.context_size // self.server_parallel_slots
+        ):
+            raise ValueError("Qwen output and image budgets must fit below per-slot context")
         local_server_values = (
             self.placement,
             self.context_size,
@@ -1512,6 +1554,8 @@ class GeminiPlannerFallbackSettings(FrozenConfigModel):
     enabled: StrictBool = False
     model: Literal["gemini-3.1-flash-lite"] = "gemini-3.1-flash-lite"
     transport_retries: Literal[0] = 0
+    sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
+    response_format_mode: Literal["provider_json_schema", "prompt_only"]
 
     @model_validator(mode="before")
     @classmethod
@@ -1543,8 +1587,15 @@ class RequirementPlannerSettings(FrozenConfigModel):
     request_timeout_seconds: StrictFloat = Field(default=180.0, gt=0, le=600)
     cleanup_timeout_seconds: StrictFloat = Field(default=25.0, gt=0, le=120)
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=1_048_576)
+    # Whether requirement extraction also sends SOURCE; extraction reads the prompt only.
+    include_source_image: StrictBool
+    # Longest excerpt, in script-neutral units, that counts toward segment coverage.
+    max_atomic_excerpt_units: StrictInt = Field(ge=1, le=64)
+    # Qwen audit protocol used after a complete ledger.
+    audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"
     gemini_ledger_busy_timeout_ms: StrictInt = Field(default=5_000, ge=1, le=60_000)
+    gemini_planner_logical_call_limit: StrictInt = Field(ge=1, le=12)
     gemini_fallback: GeminiPlannerFallbackSettings
 
     @model_validator(mode="before")
@@ -2285,7 +2336,7 @@ class RuntimeSettings(FrozenConfigModel):
     profile: str = Field(min_length=1, max_length=128)
     paths: PathSettings = PathSettings()
     model_setup: ModelSetupSettings = ModelSetupSettings()
-    vision: VisionSettings = VisionSettings()
+    vision: VisionSettings | None = None
     segmentation: SegmentationSettings
     editor: EditorSettings = EditorSettings()
     requirement_planner: RequirementPlannerSettings | None = None
@@ -2294,6 +2345,19 @@ class RuntimeSettings(FrozenConfigModel):
     policy: PolicySettings = PolicySettings()
     execution: ExecutionSettings = ExecutionSettings()
     correction: CorrectionSettings | None = None
+
+    def require_vision(self) -> VisionSettings:
+        """Return an explicitly configured Qwen profile or fail before service use."""
+
+        if self.vision is None:
+            raise ConfigurationError("Qwen vision profile is not configured")
+        return self.vision
+
+    @model_validator(mode="after")
+    def require_configured_qwen_profile(self) -> RuntimeSettings:
+        if self.requirement_planner is not None and self.vision is None:
+            raise ValueError("configured Qwen planner requires an explicit vision profile")
+        return self
 
     @model_validator(mode="after")
     def validate_correction_composition(self) -> RuntimeSettings:
@@ -2359,7 +2423,7 @@ class RuntimeSettings(FrozenConfigModel):
                     raise ValueError("external project editor route identity differs from binding")
             elif (
                 route.backend != local.backend
-                or (route.backend == "sdxl_inpainting" and route.model_id != "sdxl-inpaint-1.0")
+                or (route.backend == "sdxl_inpainting" and route.model_id != SDXL_INPAINT_MODEL_ID)
                 or (
                     route.backend == "flux2_klein_native_mask"
                     and route.model_id != local.model_package_id
@@ -2383,7 +2447,7 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("automatic review cannot use non-production editor routes")
         occupied_ports: set[int] = set()
         for base_url in (
-            self.vision.base_url,
+            self.vision.base_url if self.vision is not None else None,
             self.segmentation.base_url,
             self.editor.local.base_url if self.editor.local is not None else None,
             *(local.base_url for local in self.editor.local_services.values()),
@@ -2414,7 +2478,7 @@ class RuntimeSettings(FrozenConfigModel):
         ):
             raise ValueError("Gemini planner fallback requires the shared Gemini credential")
         vision = self.vision
-        if vision.deployment_mode != "managed_local":
+        if vision is None or vision.deployment_mode != "managed_local":
             return self
         if planner is not None:
             assert vision.shutdown_timeout_seconds is not None
@@ -2571,12 +2635,15 @@ def resolve_runtime_settings(
             ),
         )
     optional_model_paths = {
-        "vision_artifact_manifest": settings.vision.artifact_manifest_path,
-        "vision_gguf": settings.vision.gguf_model_path,
-        "vision_mmproj": settings.vision.mmproj_path,
         "segmentation_snapshot": settings.segmentation.model_snapshot_path,
         "embedding_model": settings.retrieval.embedding_model_path,
     }
+    if settings.vision is not None:
+        optional_model_paths.update(
+            vision_artifact_manifest=settings.vision.artifact_manifest_path,
+            vision_gguf=settings.vision.gguf_model_path,
+            vision_mmproj=settings.vision.mmproj_path,
+        )
     if settings.editor.local is not None:
         optional_model_paths.update(
             editor_snapshot=settings.editor.local.model_snapshot_path,
@@ -2589,12 +2656,12 @@ def resolve_runtime_settings(
                 configured,
                 approved_directories={"models"},
             )
-    if settings.vision.runtime_executable_path is not None:
+    if settings.vision is not None and settings.vision.runtime_executable_path is not None:
         components["vision_runtime_executable"] = project_paths.resolve(
             settings.vision.runtime_executable_path,
             approved_directories={"build", "models"},
         )
-    if settings.vision.runtime_artifact_manifest_path is not None:
+    if settings.vision is not None and settings.vision.runtime_artifact_manifest_path is not None:
         components["vision_runtime_manifest"] = project_paths.resolve(
             settings.vision.runtime_artifact_manifest_path,
             approved_directories={"configs", "models"},
@@ -2719,7 +2786,7 @@ def resolve_runtime_settings(
                     approved_directories={"runs"},
                 )
             )
-    if settings.vision.service_api_key_file is not None:
+    if settings.vision is not None and settings.vision.service_api_key_file is not None:
         credentials["qwen_service"] = _resolve_direct_secret(
             project_paths,
             settings.vision.service_api_key_file,
@@ -2785,6 +2852,31 @@ def load_runtime_settings(
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):
         raise ConfigurationError("configuration root must be a mapping")
+    vision_profile = raw.get("vision")
+    planner_profile = raw.get("requirement_planner")
+    if (
+        isinstance(planner_profile, dict)
+        and planner_profile.get("enabled") is True
+        and planner_profile.get("qwen_provider") == "configured_vision"
+        and not isinstance(vision_profile, dict)
+    ):
+        raise ConfigurationError(
+            "enabled configured-vision planner requires an explicit vision profile"
+        )
+    if isinstance(vision_profile, dict):
+        required_inference_fields = {
+            "structured_output",
+            "thinking",
+            "reasoning_budget_tokens",
+            "sampling_temperature",
+            "sampling_top_p",
+            "sampling_top_k",
+            "sampling_min_p",
+            "sampling_presence_penalty",
+            "max_output_tokens",
+        }
+        if required_inference_fields.difference(vision_profile):
+            raise ConfigurationError("vision profile must declare inference settings explicitly")
     try:
         settings = RuntimeSettings.model_validate(raw)
         return resolve_runtime_settings(settings, project_paths.root)

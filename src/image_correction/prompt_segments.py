@@ -1,0 +1,431 @@
+"""Language-neutral segmentation of an authoritative prompt into source-bound units.
+
+The application, not the planner model, owns every character offset. Segments come
+from the prompt's own syntax (tags, JSON scalar leaves, XML text/attribute values)
+or, for prose, from sentence punctuation. No vocabulary or language-specific
+morphology is used, so any language or script is segmented the same way.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from itertools import pairwise
+
+from image_correction.audit_plan import RequirementKind
+from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, TagToken
+
+# Structural key names that explicitly declare a requirement kind in tags, JSON and XML.
+# They are part of the accepted structured-prompt protocol, not a semantic lexicon.
+DECLARED_KIND_KEYS: Mapping[str, RequirementKind] = {
+    "entity": RequirementKind.ENTITY,
+    "object": RequirementKind.ENTITY,
+    "subject": RequirementKind.ENTITY,
+    "attribute": RequirementKind.ATTRIBUTE,
+    "detail": RequirementKind.ATTRIBUTE,
+    "count": RequirementKind.COUNT,
+    "identity": RequirementKind.IDENTITY,
+    "relation": RequirementKind.RELATION,
+    "event": RequirementKind.EVENT,
+    "action": RequirementKind.EVENT,
+    "global": RequirementKind.GLOBAL,
+    "scene": RequirementKind.GLOBAL,
+    "context": RequirementKind.GLOBAL,
+    "negative": RequirementKind.NEGATIVE,
+    "negation": RequirementKind.NEGATIVE,
+    "forbidden": RequirementKind.NEGATIVE,
+}
+
+# Sentence terminators followed by whitespace, or full-width/CJK terminators and newlines.
+_PROSE_BOUNDARY = re.compile(r"(?<=[.!?;])\s+|[\u3002\uff01\uff1f\uff1b\r\n]+")
+_JSON_SCALAR = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null")
+_XML_TOKEN = re.compile(
+    r"<!--.*?-->"
+    r"|<!\[CDATA\[(?P<cdata>.*?)\]\]>"
+    r"|<\?.*?\?>"
+    r"|<!DOCTYPE[^>]*>"
+    r"|</\s*(?P<close>[^\s>]+)\s*>"
+    r"|<\s*(?P<open>[^\s/>!?]+)(?P<attrs>(?:\s+[^\s=/>]+\s*=\s*(?:\"[^\"]*\"|'[^']*'))*)\s*"
+    r"(?P<selfclose>/?)>",
+    re.DOTALL,
+)
+_XML_ATTRIBUTE = re.compile(r"([^\s=/>]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)')")
+_ALNUM_RUN = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+class PromptSegmentationError(ValueError):
+    """The prompt could not be segmented with exact source offsets."""
+
+
+@dataclass(frozen=True, slots=True)
+class PromptSegment:
+    """One source-bound unit whose text is exactly ``raw[start:end]``."""
+
+    index: int
+    locator: str
+    start: int
+    end: int
+    text: str
+    declared_kind: RequirementKind | None
+    context: str | None = None
+
+
+def segment_prompt(envelope: PromptEnvelope) -> tuple[PromptSegment, ...]:
+    """Split the authoritative raw prompt into ordered, non-overlapping segments."""
+
+    raw = envelope.raw_content
+    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]]
+    parsed = envelope.parse_status is ParseStatus.PARSED
+    if parsed and envelope.declared_format is PromptFormat.TAGS:
+        pieces = _tag_pieces(raw, envelope.parsed_content)
+    elif parsed and envelope.declared_format is PromptFormat.JSON:
+        pieces = _json_pieces(raw)
+    elif parsed and envelope.declared_format is PromptFormat.XML:
+        try:
+            pieces = _xml_pieces(raw)
+        except PromptSegmentationError:
+            pieces = _prose_pieces(raw)
+    else:
+        pieces = _prose_pieces(raw)
+    segments: list[PromptSegment] = []
+    for locator, start, end, kind, context in pieces:
+        start, end = _trim(raw, start, end)
+        if end <= start or not any(character.isalnum() for character in raw[start:end]):
+            continue
+        segments.append(
+            PromptSegment(
+                index=len(segments),
+                locator=locator,
+                start=start,
+                end=end,
+                text=raw[start:end],
+                declared_kind=kind,
+                context=context,
+            )
+        )
+    for earlier, later in pairwise(segments):
+        if later.start < earlier.end:
+            raise PromptSegmentationError("prompt segments overlap")
+    return tuple(segments)
+
+
+def _trim(raw: str, start: int, end: int) -> tuple[int, int]:
+    while start < end and raw[start].isspace():
+        start += 1
+    while end > start and raw[end - 1].isspace():
+        end -= 1
+    return start, end
+
+
+def _tag_pieces(
+    raw: str,
+    parsed: object,
+) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+    if not isinstance(parsed, (tuple, list)):
+        return _prose_pieces(raw)
+    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+    for position, token in enumerate(parsed, start=1):
+        if not isinstance(token, TagToken) or raw[token.start : token.end] != token.value:
+            raise PromptSegmentationError("tag token does not match its source span")
+        locator = f"tag[{position}]"
+        separator = ":" if ":" in token.value else "=" if "=" in token.value else None
+        if separator is not None:
+            declared, value = token.value.split(separator, 1)
+            kind = DECLARED_KIND_KEYS.get(declared.strip().casefold())
+            if kind is not None and value.strip():
+                value_start = token.start + len(declared) + len(separator)
+                pieces.append((locator, value_start, token.end, kind, None))
+                continue
+        pieces.append((locator, token.start, token.end, None, None))
+    return pieces
+
+
+def _prose_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+    start = 0
+    for boundary in _PROSE_BOUNDARY.finditer(raw):
+        pieces.append((f"sentence[{len(pieces) + 1}]", start, boundary.start(), None, None))
+        start = boundary.end()
+    pieces.append((f"sentence[{len(pieces) + 1}]", start, len(raw), None, None))
+    return pieces
+
+
+@dataclass(slots=True)
+class _JsonLeaf:
+    pointer: str
+    start: int
+    end: int
+    key: str | None
+    value: object
+
+
+_JSON_DECODER = json.JSONDecoder()
+
+
+def _json_string(raw: str, index: int) -> tuple[str, int]:
+    """Decode the JSON string starting at ``raw[index] == '"'`` and return its end."""
+
+    value, end = _JSON_DECODER.raw_decode(raw, index)
+    if not isinstance(value, str):
+        raise PromptSegmentationError("JSON string token is invalid")
+    return value, end
+
+
+def _json_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+    leaves: list[_JsonLeaf] = []
+    declared: dict[int, RequirementKind] = {}
+    dropped: set[int] = set()
+
+    def skip(index: int) -> int:
+        while index < len(raw) and raw[index] in " \t\r\n":
+            index += 1
+        return index
+
+    def child_pointer(pointer: str, token: str) -> str:
+        escaped = token.replace("~", "~0").replace("/", "~1")
+        return f"/{escaped}" if pointer == "/" else f"{pointer}/{escaped}"
+
+    def value(index: int, pointer: str, key: str | None, depth: int) -> int:
+        if depth > 256:
+            raise PromptSegmentationError("JSON nesting exceeds the segmentation bound")
+        index = skip(index)
+        if index >= len(raw):
+            raise PromptSegmentationError("JSON ended unexpectedly")
+        character = raw[index]
+        if character == "{":
+            members: dict[str, int] = {}
+            index = skip(index + 1)
+            if raw[index] == "}":
+                return index + 1
+            while True:
+                if raw[index] != '"':
+                    raise PromptSegmentationError("JSON object key is invalid")
+                name, index = _json_string(raw, index)
+                index = skip(index)
+                if raw[index] != ":":
+                    raise PromptSegmentationError("JSON object separator is invalid")
+                first_leaf = len(leaves)
+                index = value(index + 1, child_pointer(pointer, name), name, depth + 1)
+                if len(leaves) == first_leaf + 1:
+                    members[name] = first_leaf
+                index = skip(index)
+                if raw[index] == ",":
+                    index = skip(index + 1)
+                    continue
+                if raw[index] == "}":
+                    break
+                raise PromptSegmentationError("JSON object delimiter is invalid")
+            _bind_declared_object(members, leaves, declared, dropped)
+            return index + 1
+        if character == "[":
+            index = skip(index + 1)
+            if raw[index] == "]":
+                return index + 1
+            position = 0
+            while True:
+                index = value(index, child_pointer(pointer, str(position)), key, depth + 1)
+                position += 1
+                index = skip(index)
+                if raw[index] == ",":
+                    index = skip(index + 1)
+                    continue
+                if raw[index] == "]":
+                    return index + 1
+                raise PromptSegmentationError("JSON array delimiter is invalid")
+        if character == '"':
+            decoded, end = _json_string(raw, index)
+            leaves.append(_JsonLeaf(pointer, index + 1, end - 1, key, decoded))
+            return end
+        match = _JSON_SCALAR.match(raw, index)
+        if match is None:
+            raise PromptSegmentationError("JSON scalar is invalid")
+        if match.group(0) != "null":
+            leaves.append(_JsonLeaf(pointer, match.start(), match.end(), key, match.group(0)))
+        return match.end()
+
+    try:
+        end = value(0, "/", None, 0)
+    except (IndexError, ValueError) as error:
+        raise PromptSegmentationError("JSON prompt cannot be segmented") from error
+    if skip(end) != len(raw):
+        raise PromptSegmentationError("JSON prompt has trailing content")
+    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+    for position, leaf in enumerate(leaves):
+        if position in dropped:
+            continue
+        kind = declared.get(position)
+        if kind is None and leaf.key is not None:
+            kind = DECLARED_KIND_KEYS.get(leaf.key.casefold())
+        pieces.append((leaf.pointer, leaf.start, leaf.end, kind, leaf.key))
+    return pieces
+
+
+def _bind_declared_object(
+    members: Mapping[str, int],
+    leaves: Sequence[_JsonLeaf],
+    declared: dict[int, RequirementKind],
+    dropped: set[int],
+) -> None:
+    """Treat ``{"kind": ..., "text": ...}`` as one explicitly typed requirement."""
+
+    if "kind" not in members or "text" not in members:
+        return
+    kind_leaf = leaves[members["kind"]]
+    if not isinstance(kind_leaf.value, str):
+        return
+    try:
+        kind = RequirementKind(kind_leaf.value)
+    except ValueError:
+        return
+    declared[members["text"]] = kind
+    dropped.add(members["kind"])
+
+
+def _xml_pieces(raw: str) -> list[tuple[str, int, int, RequirementKind | None, str | None]]:
+    pieces: list[tuple[str, int, int, RequirementKind | None, str | None]] = []
+    stack: list[tuple[str, str, RequirementKind | None, dict[str, int]]] = []
+    root_seen = False
+    text_counts: dict[str, int] = {}
+
+    def add_text(start: int, end: int) -> None:
+        if not stack:
+            if raw[start:end].strip():
+                raise PromptSegmentationError("XML text outside the root element")
+            return
+        _tag, xpath, kind, _children = stack[-1]
+        text_counts[xpath] = text_counts.get(xpath, 0) + 1
+        pieces.append((f"{xpath}/text()[{text_counts[xpath]}]", start, end, kind, _tag))
+
+    position = 0
+    for token in _XML_TOKEN.finditer(raw):
+        add_text(position, token.start())
+        position = token.end()
+        if token.group("cdata") is not None:
+            add_text(token.start("cdata"), token.end("cdata"))
+        elif token.group("close") is not None:
+            if not stack or stack[-1][0] != token.group("close"):
+                raise PromptSegmentationError("XML closing tag does not match")
+            stack.pop()
+        elif token.group("open") is not None:
+            tag = token.group("open")
+            if stack:
+                siblings = stack[-1][3]
+                siblings[tag] = siblings.get(tag, 0) + 1
+                xpath = f"{stack[-1][1]}/{tag}[{siblings[tag]}]"
+            else:
+                if root_seen:
+                    raise PromptSegmentationError("XML has more than one root element")
+                root_seen = True
+                xpath = f"/{tag}[1]"
+            attributes_start = token.start("attrs")
+            kind: RequirementKind | None = None
+            for attribute in _XML_ATTRIBUTE.finditer(token.group("attrs")):
+                name = attribute.group(1)
+                group = 2 if attribute.group(2) is not None else 3
+                if name == "kind":
+                    try:
+                        kind = RequirementKind(attribute.group(group))
+                    except ValueError:
+                        kind = None
+                    continue
+                pieces.append(
+                    (
+                        f"{xpath}/@{name}",
+                        attributes_start + attribute.start(group),
+                        attributes_start + attribute.end(group),
+                        None,
+                        f"{tag}@{name}",
+                    )
+                )
+            if kind is None:
+                kind = DECLARED_KIND_KEYS.get(tag.casefold())
+            if not token.group("selfclose"):
+                stack.append((tag, xpath, kind, {}))
+    add_text(position, len(raw))
+    if stack or not root_seen:
+        raise PromptSegmentationError("XML elements are not balanced")
+    return pieces
+
+
+def locate_excerpt(
+    raw: str,
+    segment: PromptSegment,
+    excerpt: str,
+) -> tuple[int, int] | None:
+    """Locate a model excerpt inside one segment and return exact raw offsets.
+
+    Exact text is preferred, then a case-insensitive match, then a match that
+    ignores only non-alphanumeric separators (for example ``_`` versus a space).
+    The returned span always refers to the authoritative raw prompt.
+    """
+
+    text = raw[segment.start : segment.end]
+    found = text.find(excerpt)
+    if found >= 0:
+        return segment.start + found, segment.start + found + len(excerpt)
+    runs = _ALNUM_RUN.findall(excerpt)
+    if not runs:
+        return None
+    pattern = re.compile(r"[\W_]*".join(re.escape(run) for run in runs), re.IGNORECASE)
+    match = pattern.search(text)
+    if match is None:
+        return None
+    return segment.start + match.start(), segment.start + match.end()
+
+
+def excerpt_units(text: str) -> int:
+    """Count script-neutral word units in an excerpt.
+
+    Each run of letters/digits outside wide scripts counts as one unit, as a
+    space- or underscore-separated word. Scripts written without spaces (East
+    Asian wide characters) count one unit per two characters.
+    """
+
+    units = 0
+    for run in _ALNUM_RUN.findall(text):
+        wide = sum(1 for character in run if unicodedata.east_asian_width(character) in "WF")
+        units += (wide + 1) // 2 + (1 if wide < len(run) else 0)
+    return units
+
+
+def uncovered_alnum_spans(
+    raw: str,
+    segment: PromptSegment,
+    spans: Sequence[tuple[int, int]],
+) -> tuple[tuple[int, int], ...]:
+    """Return alphanumeric runs in a segment that no span fully covers, in source order."""
+
+    covered = [False] * (segment.end - segment.start)
+    for start, end in spans:
+        for position in range(max(start, segment.start), min(end, segment.end)):
+            covered[position - segment.start] = True
+    return tuple(
+        (run.start(), run.end())
+        for run in _ALNUM_RUN.finditer(raw, segment.start, segment.end)
+        if not all(covered[run.start() - segment.start : run.end() - segment.start])
+    )
+
+
+def uncovered_alnum_runs(
+    raw: str,
+    segment: PromptSegment,
+    spans: Sequence[tuple[int, int]],
+) -> tuple[str, ...]:
+    """Return the text of alphanumeric runs in a segment that no span fully covers."""
+
+    return tuple(raw[start:end] for start, end in uncovered_alnum_spans(raw, segment, spans))
+
+
+__all__ = [
+    "DECLARED_KIND_KEYS",
+    "PromptSegment",
+    "PromptSegmentationError",
+    "excerpt_units",
+    "locate_excerpt",
+    "segment_prompt",
+    "uncovered_alnum_runs",
+    "uncovered_alnum_spans",
+]

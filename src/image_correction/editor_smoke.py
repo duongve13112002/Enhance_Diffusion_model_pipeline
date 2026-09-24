@@ -63,7 +63,7 @@ from .local_editor import (
 from .paths import ProjectPathError, ProjectPaths, resolve_project_path
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import ResourceInventoryProbe
-from .sam3_process_ownership import WindowsJob, establish_linux_parent_death
+from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess, establish_linux_parent_death
 
 
 def _verify_configured_snapshot(paths: ProjectPaths, local: object) -> Path:
@@ -341,7 +341,7 @@ class SubprocessQualificationRunner:
     def __init__(self, plan: SdxlQualificationPlan, process_config: EditorProcessConfig) -> None:
         self.plan = plan
         self.process_config = process_config
-        self._process: subprocess.Popen[bytes] | None = None
+        self._process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
         self._job: WindowsJob | None = None
         self._log: Any | None = None
         self._closed = False
@@ -366,29 +366,40 @@ class SubprocessQualificationRunner:
                 self._job = WindowsJob()
             elif sys.platform != "linux":
                 raise EditorLiveSmokeError("qualification ownership supports Windows and Linux")
-            self._process = subprocess.Popen(
-                [
-                    str(project_editor_python(self.plan.project_root)),
-                    "-m",
-                    "image_correction.editor_smoke",
-                    "--qualification-child",
-                    "--parent-pid",
-                    str(os.getpid()),
-                    "--launch",
-                    str(launch_path),
-                ],
-                cwd=self.plan.project_root,
-                env=project_editor_environment(self.process_config),
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=self._log,
-                shell=False,
-                close_fds=True,
-                creationflags=_creation_flags(),
-                start_new_session=sys.platform == "linux",
-            )
+            argv = [
+                str(project_editor_python(self.plan.project_root)),
+                "-m",
+                "image_correction.editor_smoke",
+                "--qualification-child",
+                "--parent-pid",
+                str(os.getpid()),
+                "--launch",
+                str(launch_path),
+            ]
             if self._job is not None:
-                self._job.assign(self._process.pid)
+                self._process = self._job.spawn_project_python(
+                    project_root=self.plan.project_root,
+                    argv=argv,
+                    cwd=self.plan.project_root,
+                    env=project_editor_environment(self.process_config),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._log,
+                    creationflags=_creation_flags(),
+                    cleanup_timeout_seconds=self.process_config.kill_seconds,
+                )
+            else:
+                self._process = subprocess.Popen(
+                    argv,
+                    cwd=self.plan.project_root,
+                    env=project_editor_environment(self.process_config),
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=self._log,
+                    shell=False,
+                    close_fds=True,
+                    start_new_session=True,
+                )
             child_pid = self._process.pid
             deadline = time.monotonic() + self.plan.timeout_seconds
             while self._process.poll() is None:
@@ -435,10 +446,20 @@ class SubprocessQualificationRunner:
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
         process = self._process
+        failure: BaseException | None = None
+
+        def record(error: BaseException, operation: str) -> None:
+            nonlocal failure
+            if failure is None:
+                failure = error
+            else:
+                failure.add_note(f"Qualification {operation} also failed")
+
         try:
-            if process is not None and process.poll() is None:
+            if isinstance(process, WindowsOwnedProcess):
+                process.close()
+            elif process is not None and process.poll() is None:
                 if self._job is not None:
                     self._job.terminate()
                 elif sys.platform == "linux":
@@ -457,14 +478,26 @@ class SubprocessQualificationRunner:
                     process.wait(timeout=self.process_config.kill_seconds)
             if process is not None:
                 process.wait(timeout=self.process_config.kill_seconds)
-        finally:
-            if self._job is not None:
+        except BaseException as error:
+            record(error, "process cleanup")
+        if self._job is not None:
+            try:
                 self._job.close()
+            except BaseException as error:
+                record(error, "Job cleanup")
+            else:
                 self._job = None
-            if self._log is not None:
+        if self._log is not None:
+            try:
                 self._log.close()
+            except BaseException as error:
+                record(error, "log cleanup")
+            else:
                 self._log = None
-            self._process = None
+        if failure is not None:
+            raise failure.with_traceback(failure.__traceback__)
+        self._process = None
+        self._closed = True
 
 
 RunnerFactory = Callable[[SdxlQualificationPlan, EditorProcessConfig], QualificationRunner]

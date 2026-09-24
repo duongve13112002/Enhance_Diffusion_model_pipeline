@@ -32,7 +32,11 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.immutables import deep_thaw
 from image_correction.reference_pipeline import BoundReferenceContext
-from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
+from image_correction.support_assembly import (
+    CandidateApproval,
+    SupportAssemblyRequest,
+    policy_sha256,
+)
 from image_correction.visual_composition import ReviewedVisualContext
 
 _BYTES_MARKER = "$correction_bytes_v1"
@@ -576,6 +580,11 @@ def _decode_authorization(payload: bytes) -> ReviewedExecutionAuthorization:
 def _encode_bytes(value: Any) -> Any:
     if isinstance(value, bytes):
         return {_BYTES_MARKER: base64.b64encode(value).decode("ascii")}
+    if isinstance(value, CandidateApproval):
+        return {
+            "candidate_id": value.candidate_id,
+            "sam_response_sha256": value.sam_response_sha256,
+        }
     if isinstance(value, Mapping):
         if _BYTES_MARKER in value:
             raise ReviewedAuthorizationError("authorization contains a reserved key")

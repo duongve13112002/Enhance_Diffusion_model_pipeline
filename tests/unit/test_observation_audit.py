@@ -1,0 +1,475 @@
+"""Observation-first audit: grammar schemas, parsing, plan assembly and service flow."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import deque
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
+    ObservationType,
+    Recommendation,
+    RequirementStatus,
+)
+from image_correction.audit_service import (
+    AuditExecutionError,
+    AuditInvocation,
+    QwenAuditService,
+)
+from image_correction.contracts import CorrectionPolicy
+from image_correction.observation_audit import (
+    OBSERVATION_AUDIT_REVISION,
+    EditProposal,
+    ObservationAuditError,
+    ObservationVerdict,
+    assemble_audit_plan,
+    edit_schema,
+    observation_schema,
+    parse_edit_proposals,
+    parse_observations,
+    preservation_goals,
+)
+from image_correction.paths import ProjectPaths
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.qwen_client import QwenClient
+from image_correction.requirement_ledger import (
+    ExtractionMethod,
+    RequirementLedger,
+    RequirementPlannerPayload,
+    ledger_from_planner_payload,
+)
+from image_correction.requirement_reconciliation import (
+    ReconciliationOutcome,
+    reconcile_audit_plan,
+)
+from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.integration.test_qwen_audit_service import request_and_source, response
+
+PROMPT = "a red fox, no hat, twilight"
+
+
+def ledger(raw: str = PROMPT) -> RequirementLedger:
+    original = build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=raw,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "2",
+            "stage": "requirement_planning",
+            "requirements": [
+                {"segment": 0, "kind": "entity", "excerpt": "fox"},
+                {"segment": 0, "kind": "attribute", "excerpt": "red fox"},
+                {"segment": 0, "kind": "negative", "excerpt": "no hat"},
+                {"segment": 0, "kind": "global", "excerpt": "twilight"},
+            ],
+        }
+    )
+    result = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="qwen-primary",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+    )
+    assert [item.text for item in result.requirements] == ["red fox", "fox", "no hat", "twilight"]
+    return result
+
+
+def policy(**changes: Any) -> CorrectionPolicy:
+    return CorrectionPolicy.model_validate({"allow_global_edit": True, **changes})
+
+
+def observations(*answers: str) -> dict[str, Any]:
+    trusted = ledger()
+    labels = [
+        f"must NOT appear: {item.text}" if item.kind.value == "negative" else item.text
+        for item in trusted.requirements
+    ]
+    return {
+        f"r{index}": {"requirement": label, "evidence": f"Evidence {index}.", "answer": answer}
+        for index, (label, answer) in enumerate(zip(labels, answers, strict=True))
+    }
+
+
+def validate(plan: dict[str, Any], trusted: RequirementLedger, **policy_changes: Any) -> AuditPlan:
+    return AuditPlan.validate_payload(
+        plan,
+        context=AuditPlanValidationContext(original_prompt=PROMPT, policy=policy(**policy_changes)),
+    )
+
+
+def test_observation_schema_restates_each_requirement_and_enumerates_legal_answers() -> None:
+    schema = observation_schema(ledger())
+
+    assert schema["required"] == ["r0", "r1", "r2", "r3"]
+    first = schema["properties"]["r0"]
+    assert first["required"] == ["requirement", "evidence", "answer"]
+    assert first["properties"]["requirement"]["const"] == "red fox"
+    assert "no - shown but different" in first["properties"]["answer"]["enum"]
+    negative = schema["properties"]["r2"]["properties"]
+    assert negative["requirement"]["const"] == "must NOT appear: no hat"
+    assert negative["answer"]["enum"][0] == "yes - it is absent"
+    assert "yes - clearly shown" not in negative["answer"]["enum"]
+    # Inferred-relation answers are offered for actions and relations only.
+    assert "no - not happening" not in first["properties"]["answer"]["enum"]
+    assert "yes - implied by the scene" not in first["properties"]["answer"]["enum"]
+    evidence = first["properties"]["evidence"]["pattern"]
+    assert re.fullmatch(evidence, "The fox is orange, not red [left].")
+    assert re.fullmatch(evidence, "Con cáo màu cam.")
+    for rejected in ('ends "early', "back\\slash", "two\nlines", "x" * 401, ""):
+        assert not re.fullmatch(evidence, rejected)
+
+
+def test_action_kinds_keep_the_inferred_relation_answers() -> None:
+    original = build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content="a fox jumping",
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    payload = RequirementPlannerPayload.model_validate(
+        {
+            "contract_version": "2",
+            "stage": "requirement_planning",
+            "requirements": [
+                {"segment": 0, "kind": "entity", "excerpt": "fox"},
+                {"segment": 0, "kind": "event", "excerpt": "fox jumping"},
+            ],
+        }
+    )
+    trusted = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="qwen-primary",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+    )
+    kinds = {item.text: index for index, item in enumerate(trusted.requirements)}
+    schema = observation_schema(trusted)["properties"]
+    event_answers = schema[f"r{kinds['fox jumping']}"]["properties"]["answer"]["enum"]
+    entity_answers = schema[f"r{kinds['fox']}"]["properties"]["answer"]["enum"]
+    for answer in ("no - not happening", "yes - implied by the scene"):
+        assert answer in event_answers
+        assert answer not in entity_answers
+
+
+def test_parsing_maps_plain_answers_to_contract_pairs_and_rejects_drift() -> None:
+    trusted = ledger()
+    verdicts = parse_observations(
+        trusted,
+        observations(
+            "yes - clearly shown",
+            "yes - clearly shown",
+            "yes - it is absent",
+            "no - shown but different",
+        ),
+    )
+    assert [(item.status, item.observation_type) for item in verdicts] == [
+        (RequirementStatus.SATISFIED, ObservationType.VISIBLE),
+        (RequirementStatus.SATISFIED, ObservationType.VISIBLE),
+        (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED),
+        (RequirementStatus.VIOLATED, ObservationType.VISIBLE),
+    ]
+    wrong_answer = observations(
+        "yes - clearly shown", "yes - clearly shown", "yes - clearly shown", "no - missing"
+    )
+    with pytest.raises(ObservationAuditError, match="not allowed"):
+        parse_observations(trusted, wrong_answer)
+    drifted = observations(
+        "yes - clearly shown", "yes - clearly shown", "yes - it is absent", "no - missing"
+    )
+    drifted["r3"]["requirement"] = "daylight"
+    with pytest.raises(ObservationAuditError, match="restate"):
+        parse_observations(trusted, drifted)
+    with pytest.raises(ObservationAuditError, match="keys"):
+        parse_observations(trusted, {"r0": drifted["r0"]})
+
+
+def _verdicts(*pairs: tuple[RequirementStatus, ObservationType]) -> tuple[ObservationVerdict, ...]:
+    return tuple(ObservationVerdict(status, observation, "Seen.") for status, observation in pairs)
+
+
+SAT = (RequirementStatus.SATISFIED, ObservationType.VISIBLE)
+ABSENT = (RequirementStatus.SATISFIED, ObservationType.NOT_OBSERVED)
+WRONG = (RequirementStatus.VIOLATED, ObservationType.VISIBLE)
+HIDDEN = (RequirementStatus.UNVERIFIABLE, ObservationType.OCCLUDED)
+
+
+def test_all_satisfied_assembles_a_valid_no_op() -> None:
+    trusted = ledger()
+    plan = validate(
+        assemble_audit_plan(ledger=trusted, verdicts=_verdicts(SAT, SAT, ABSENT, SAT)), trusted
+    )
+
+    assert plan.recommendation is Recommendation.UNCHANGED
+    assert not plan.edits and not plan.regions
+    assert OBSERVATION_AUDIT_REVISION in plan.coverage_notes
+    assert [item.id for item in plan.requirements] == [item.id for item in trusted.requirements]
+    assert reconcile_audit_plan(trusted, plan).outcome is ReconciliationOutcome.NO_OP
+
+
+def test_unverifiable_evidence_assembles_a_review_plan() -> None:
+    trusted = ledger()
+    plan = validate(
+        assemble_audit_plan(ledger=trusted, verdicts=_verdicts(SAT, HIDDEN, ABSENT, SAT)), trusted
+    )
+
+    assert plan.recommendation is Recommendation.REVIEW
+    assert reconcile_audit_plan(trusted, plan).outcome is ReconciliationOutcome.NEEDS_REVIEW
+
+
+def test_whole_image_and_existing_object_proposals_become_bound_edits() -> None:
+    trusted = ledger()
+    verdicts = _verdicts(WRONG, SAT, ABSENT, WRONG)
+    proposals = {
+        0: EditProposal("existing_object", "fox", None, "Make the fox red."),
+        3: EditProposal("whole_image", "scene", None, "Change the lighting to twilight."),
+    }
+    proposals[0] = EditProposal(
+        "existing_object", "fox", parse_operation("attribute"), "Make the fox red."
+    )
+    plan = validate(
+        assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals), trusted
+    )
+
+    assert plan.recommendation is Recommendation.EDIT
+    assert {region.kind.value for region in plan.regions} == {"global", "existing"}
+    existing = next(region for region in plan.regions if region.kind.value == "existing")
+    assert existing.sam_text == "fox" and existing.selection.value == "all"
+    assert all(edit.preserve_content == ("fox",) for edit in plan.edits)
+    reconciliation = reconcile_audit_plan(trusted, plan)
+    assert reconciliation.outcome is ReconciliationOutcome.EDIT
+    assert reconciliation.edit_authorized
+
+
+def parse_operation(value: str) -> Any:
+    from image_correction.audit_plan import EditOperationKind
+
+    return EditOperationKind(value)
+
+
+@pytest.mark.parametrize("scope", ["add_missing_object", "needs_human"])
+def test_unsupported_scopes_become_explicit_review(scope: str) -> None:
+    trusted = ledger()
+    verdicts = _verdicts(SAT, SAT, ABSENT, WRONG)
+    proposals = {3: EditProposal(scope, "scene", None, "Do something.")}  # type: ignore[arg-type]
+    plan = validate(
+        assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals), trusted
+    )
+
+    assert plan.recommendation is Recommendation.REVIEW
+    assert plan.open_questions and not plan.edits
+
+
+def test_already_ok_second_look_records_satisfied_and_no_edit() -> None:
+    trusted = ledger()
+    verdicts = _verdicts(SAT, SAT, ABSENT, WRONG)
+    proposals = {3: EditProposal("already_ok", "scene", None, "No change needed.")}
+    plan = validate(
+        assemble_audit_plan(ledger=trusted, verdicts=verdicts, proposals=proposals), trusted
+    )
+
+    assert plan.recommendation is Recommendation.UNCHANGED
+    assert plan.requirements[3].status is RequirementStatus.SATISFIED
+    assert plan.requirements[3].evidence.startswith("Re-checked")
+
+
+def test_edit_schema_and_parser_follow_global_edit_policy() -> None:
+    trusted = ledger()
+    allowed = edit_schema(trusted, (3,), policy())
+    denied = edit_schema(trusted, (3,), policy(allow_global_edit=False))
+    assert "whole_image" in allowed["properties"]["r3"]["properties"]["scope"]["enum"]
+    assert "whole_image" not in denied["properties"]["r3"]["properties"]["scope"]["enum"]
+    assert allowed["properties"]["r3"]["properties"]["requirement"]["const"] == "twilight"
+    reply = {
+        "r3": {
+            "requirement": "twilight",
+            "instruction": "Change the lighting to twilight.",
+            "scope": "whole_image",
+            "target": "scene",
+            "operation": "none",
+        }
+    }
+    assert parse_edit_proposals(trusted, reply, (3,), policy())[3].operation.value == "global"
+    with pytest.raises(ObservationAuditError, match="policy"):
+        parse_edit_proposals(trusted, reply, (3,), policy(allow_global_edit=False))
+    reply["r3"]["scope"] = "existing_object"
+    with pytest.raises(ObservationAuditError, match="operation"):
+        parse_edit_proposals(trusted, reply, (3,), policy())
+    with pytest.raises(ObservationAuditError):
+        edit_schema(trusted, (), policy())
+
+
+def test_preservation_goals_use_satisfied_positive_requirements_or_a_fixed_fallback() -> None:
+    trusted = ledger()
+    assert preservation_goals(trusted, _verdicts(WRONG, SAT, ABSENT, WRONG)) == ("fox",)
+    assert preservation_goals(trusted, _verdicts(WRONG, WRONG, WRONG, WRONG)) == (
+        "all image content that the change instruction does not name",
+    )
+
+
+class ScriptedTransport:
+    def __init__(self, contents: list[str]) -> None:
+        self.contents = deque(contents)
+        self.calls: list[dict[str, Any]] = []
+
+    def create_completion(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(kwargs)
+        return response(self.contents.popleft())
+
+    def close(self) -> None:
+        return None
+
+
+def _service(root: Path, transport: ScriptedTransport, protocol: str) -> QwenAuditService:
+    @contextmanager
+    def client_context() -> Iterator[QwenClient]:
+        with QwenClient(
+            project_root=root,
+            config=QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1", expected_model="qwen35-2b"
+            ),
+            transport=transport,
+        ) as client:
+            yield client
+
+    return QwenAuditService(
+        paths=ProjectPaths(root),
+        renderer=VlmPromptRenderer(Path(__file__).resolve().parents[2]),
+        client_context=client_context,
+        protocol=protocol,  # type: ignore[arg-type]
+    )
+
+
+def _invocation(
+    root: Path, trusted: RequirementLedger | None, name: str = "observation-audit"
+) -> AuditInvocation:
+    request, source = request_and_source(root, name)
+    request = request.model_copy(
+        update={"original_prompt": PROMPT, "policy": policy(max_extra_vlm_calls=0)}
+    )
+    return AuditInvocation(request=request, source_image=source, trusted_requirement_ledger=trusted)
+
+
+def test_service_runs_verdict_then_edit_call_and_binds_receipt(project_tmp: Path) -> None:
+    trusted = ledger()
+    edit_reply = {
+        "r3": {
+            "requirement": "twilight",
+            "instruction": "Change the lighting to twilight.",
+            "scope": "whole_image",
+            "target": "scene",
+            "operation": "none",
+        }
+    }
+    transport = ScriptedTransport(
+        [
+            json.dumps(
+                observations(
+                    "yes - clearly shown",
+                    "yes - clearly shown",
+                    "yes - it is absent",
+                    "no - shown but different",
+                )
+            ),
+            json.dumps(edit_reply),
+        ]
+    )
+    execution = _service(project_tmp, transport, "observation_first_v1").audit(
+        _invocation(project_tmp, trusted)
+    )
+
+    assert len(transport.calls) == 2
+    assert transport.calls[0]["response_schema"] == observation_schema(trusted)
+    assert transport.calls[1]["response_schema"]["required"] == ["r3"]
+    assert execution.plan.recommendation is Recommendation.EDIT
+    assert execution.reconciliation is not None and execution.reconciliation.edit_authorized
+    assert len(execution.raw_response_artifacts) == 2
+    assert execution.qwen_live_receipt is not None
+    assert (
+        execution.qwen_live_receipt.response_sha256 == execution.raw_response_artifacts[-1].sha256
+    )
+
+
+def test_service_skips_the_edit_call_when_everything_is_satisfied(project_tmp: Path) -> None:
+    transport = ScriptedTransport(
+        [
+            json.dumps(
+                observations(
+                    "yes - clearly shown",
+                    "yes - clearly shown",
+                    "yes - it is absent",
+                    "yes - clearly shown",
+                )
+            )
+        ]
+    )
+    execution = _service(project_tmp, transport, "observation_first_v1").audit(
+        _invocation(project_tmp, ledger())
+    )
+
+    assert len(transport.calls) == 1
+    assert execution.plan.recommendation is Recommendation.UNCHANGED
+
+
+def test_identical_replies_for_two_jobs_are_both_retained(project_tmp: Path) -> None:
+    # Greedy decoding reproduces the same reply for the same prompt and image; the
+    # shared artifact registry must still accept it for a second job.
+    reply = json.dumps(
+        observations(
+            "yes - clearly shown",
+            "yes - clearly shown",
+            "yes - it is absent",
+            "yes - clearly shown",
+        )
+    )
+    service = _service(project_tmp, ScriptedTransport([reply, reply]), "observation_first_v1")
+
+    first = service.audit(_invocation(project_tmp, ledger(), "observation-audit-a"))
+    second = service.audit(_invocation(project_tmp, ledger(), "observation-audit-b"))
+
+    assert first.raw_response_artifacts[0].sha256 == second.raw_response_artifacts[0].sha256
+    assert (
+        first.raw_response_artifacts[0].artifact_id != second.raw_response_artifacts[0].artifact_id
+    )
+
+
+def test_service_retains_raw_reply_when_verdict_is_invalid(project_tmp: Path) -> None:
+    bad = observations("yes - clearly shown", "yes - clearly shown", "yes - it is absent", "x")
+    transport = ScriptedTransport([json.dumps(bad)])
+    with pytest.raises(AuditExecutionError) as error:
+        _service(project_tmp, transport, "observation_first_v1").audit(
+            _invocation(project_tmp, ledger())
+        )
+    assert error.value.code == "response_validation_failed"
+    assert len(error.value.artifacts) == 1
+
+
+def test_observation_protocol_requires_a_trusted_ledger_and_known_protocol(
+    project_tmp: Path,
+) -> None:
+    transport = ScriptedTransport([])
+    with pytest.raises(AuditExecutionError) as error:
+        _service(project_tmp, transport, "observation_first_v1").audit(
+            _invocation(project_tmp, None)
+        )
+    assert error.value.code == "observation-audit-requires-ledger"
+    assert transport.calls == []
+    with pytest.raises(ValueError, match="protocol"):
+        _service(project_tmp, transport, "free_form")

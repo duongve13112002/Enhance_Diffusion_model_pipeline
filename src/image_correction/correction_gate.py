@@ -9,6 +9,7 @@ behind a second, exact-hash check after a human-reviewed replay is imported.
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Protocol
@@ -16,7 +17,13 @@ from typing import Annotated, Protocol
 from pydantic import BaseModel, ConfigDict, Field, SkipValidation, model_validator
 
 from image_correction.audit_plan import AuditPlan
-from image_correction.audit_service import AuditExecution, AuditExecutionError, AuditInvocation
+from image_correction.audit_service import (
+    AuditExecution,
+    AuditExecutionError,
+    AuditInvocation,
+    QwenAuditExecutionReceipt,
+    QwenAuditService,
+)
 from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Digest
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
@@ -34,6 +41,10 @@ from image_correction.requirement_reconciliation import (
 )
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.support_assembly import SupportAssemblyRequest, policy_sha256
+
+# Same character set and bound as RegistryId, so a detail code can never invalidate
+# the outcome it explains.
+_REASON_DETAIL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 
 class GateModel(BaseModel):
@@ -66,6 +77,7 @@ class CorrectionReviewBundle(GateModel):
     audit_plan_sha256: Sha256Digest
     audit_plan: SkipValidation[AuditPlan]
     reconciliation: SkipValidation[ObservationReconciliation]
+    qwen_live_receipt: QwenAuditExecutionReceipt | None = None
 
     @model_validator(mode="after")
     def require_complete_edit_authority(self) -> CorrectionReviewBundle:
@@ -176,10 +188,14 @@ class RequirementAuditCoordinator:
         bound_audit = replace(invocation.audit, trusted_requirement_ledger=ledger)
         try:
             execution = await run_non_abandonable_thread(self._auditor.audit, bound_audit)
-        except AuditExecutionError:
+        except AuditExecutionError as error:
+            # The code is a fixed redacted identifier, never model text; retaining it is
+            # the only way to tell a transport failure from an invalid reply afterwards.
+            detail = f"audit_error:{error.code}"
             return _blocked(
                 invocation.request.request_id,
                 "audit_execution_failed",
+                *((detail,) if _REASON_DETAIL.fullmatch(detail) else ()),
                 ledger=ledger,
             )
         except Exception:
@@ -258,6 +274,9 @@ class RequirementAuditCoordinator:
             audit_plan_sha256=plan_sha256,
             audit_plan=execution.plan,
             reconciliation=reconciliation,
+            qwen_live_receipt=(
+                execution.qwen_live_receipt if type(self._auditor) is QwenAuditService else None
+            ),
         )
         return PreEditorOutcome(
             status=PreEditorStatus.AWAITING_REVIEW,
@@ -302,6 +321,8 @@ def _validate_planning_identity(
 ) -> None:
     if planning.request_id != request.request_id:
         raise ValueError("planning invocation belongs to another correction request")
+    if planning.allow_cloud != request.policy.allow_cloud:
+        raise ValueError("planning cloud consent does not match correction request")
     if planning.original_prompt.raw_content != request.original_prompt:
         raise ValueError("planning original prompt does not match correction request")
     if (
@@ -405,6 +426,14 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         raise ValueError("review bundle reconciliation does not match ledger and audit plan")
     if recomputed.outcome is not ReconciliationOutcome.EDIT or not recomputed.edit_authorized:
         raise ValueError("review bundle is only valid for an authorized edit reconciliation")
+    receipt = bundle.qwen_live_receipt
+    if receipt is not None and (
+        receipt.request_id != bundle.request_id
+        or receipt.source_sha256 != bundle.source_sha256
+        or receipt.original_prompt_sha256 != bundle.original_prompt_sha256
+        or receipt.plan_sha256 != bundle.audit_plan_sha256
+    ):
+        raise ValueError("Qwen audit receipt does not match the frozen review bundle")
 
 
 def _blocked(

@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .config import FLUX2_KLEIN_REVISION, ResolvedRuntimeSettings
+from .config import FLUX2_KLEIN_REVISION, ResolvedRuntimeSettings, resolve_runtime_settings
 from .editor_contracts import (
     CancellationSupport,
     CanvasMode,
@@ -102,6 +102,10 @@ def load_private_flux_evaluation_binding(
     ):
         raise PrivateFluxEvaluationError("private FLUX route policy or qualified topology differs")
     try:
+        route_settings = resolved.settings.model_copy(
+            update={"editor": editor.model_copy(update={"local": local})}
+        )
+        validator_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
         base_path, base_bytes = _verified_evidence(
             resolved,
             service,
@@ -114,9 +118,9 @@ def load_private_flux_evaluation_binding(
             "concurrency_evidence",
             component_key=f"editor_route:{route_id}:concurrency_evidence",
         )
-        base = validate_flux2_private_qualification_report(resolved, base_path)
+        base = validate_flux2_private_qualification_report(validator_resolved, base_path)
         concurrent = validate_flux2_private_service_concurrency_report(
-            resolved, base_path, concurrency_path
+            validator_resolved, base_path, concurrency_path
         )
         if (
             Flux2PrivateQualificationReport.model_validate_json(base_bytes) != base

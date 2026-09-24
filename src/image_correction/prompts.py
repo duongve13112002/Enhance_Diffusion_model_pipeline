@@ -29,6 +29,7 @@ from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.immutables import deep_freeze, deep_thaw
 
 PARSER_REVISION = "prompt-envelope-v1"
+TAG_PARSER_REVISION = "prompt-envelope-tags-v2"
 
 
 class PromptRole(StrEnum):
@@ -158,6 +159,8 @@ class PromptParseLimits(BaseModel):
 
 
 _TAG_PATTERN = re.compile(r"[^,;\r\n]+")
+TAG_DELIMITER_PATTERN = re.compile(r"\r\n|[,;\r\n]")
+ATOMIC_TAG_PATTERN = re.compile(r"[^\W_]+(?:_[^\W_]+)*", re.UNICODE)
 
 
 def build_prompt_envelope(
@@ -229,6 +232,9 @@ def build_prompt_envelope(
         declared_format=declared_format,
         detected_format=detected_format,
         parse_status=status,
+        parser_revision=(
+            TAG_PARSER_REVISION if declared_format is PromptFormat.TAGS else PARSER_REVISION
+        ),
         source_locators=tuple(locators),
         diagnostics=tuple(diagnostics),
         parsed_content=parsed_content,
@@ -259,7 +265,11 @@ def _parse_json(
             ),
         )
     try:
-        value = json.loads(raw_content, parse_constant=_reject_json_constant)
+        value = json.loads(
+            raw_content,
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_unique_json_object,
+        )
         if _contains_non_finite_number(value):
             raise ValueError("non-finite JSON number")
     except (json.JSONDecodeError, RecursionError, ValueError):
@@ -287,6 +297,15 @@ def _parse_json(
 
 def _reject_json_constant(value: str) -> None:
     raise ValueError(f"non-standard JSON constant: {value}")
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
 
 
 def _contains_non_finite_number(value: Any) -> bool:
@@ -433,6 +452,18 @@ def _parse_tags(
     raw_content: str,
     limits: PromptParseLimits,
 ) -> tuple[list[TagToken] | None, list[SourceLocator], PromptDiagnostic | None]:
+    segments = TAG_DELIMITER_PATTERN.split(raw_content)
+    if any(segment.strip() for segment in segments) and any(
+        not segment.strip() for segment in segments
+    ):
+        return (
+            None,
+            [],
+            PromptDiagnostic(
+                code="tags_malformed",
+                message="Declared tags contain an empty delimited segment.",
+            ),
+        )
     tokens: list[TagToken] = []
     locators: list[SourceLocator] = []
     for match in _TAG_PATTERN.finditer(raw_content):

@@ -547,6 +547,8 @@ def _replay_verifier(resolved: object) -> VisualVerifier:
     try:
         verifier_settings = VisualVerifierSettings(
             verifier_model_id=vision.model_alias,
+            # Reviewed replays are bound to the V06 prompt hash by contract.
+            protocol="full_payload_v06",
             timeout_seconds=vision.request_timeout_seconds,
             max_response_bytes=vision.max_response_bytes,
             max_image_bytes=vision.max_image_bytes,

@@ -403,7 +403,7 @@ def visual_pipeline_verifier_from_settings(
 ) -> PipelineVisualVerifier:
     """Compose managed or external Qwen without opening a second planning boundary."""
 
-    vision = resolved.settings.vision
+    vision = resolved.settings.require_vision()
     owned_clients: ManagedQwenClientPool | None = None
     if vision.deployment_mode == "managed_local":
         clients = managed_clients
@@ -428,6 +428,7 @@ def visual_pipeline_verifier_from_settings(
         resolved.project_paths.root,
         VisualVerifierSettings(
             verifier_model_id=vision.model_alias,
+            protocol=vision.verification_protocol,
             timeout_seconds=vision.request_timeout_seconds,
             max_response_bytes=vision.max_response_bytes,
             max_image_bytes=vision.max_image_bytes,

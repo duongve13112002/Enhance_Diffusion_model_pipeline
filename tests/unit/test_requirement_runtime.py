@@ -18,7 +18,11 @@ from image_correction.config import (
     load_runtime_settings,
     resolve_runtime_settings,
 )
-from image_correction.gemini_call_ledger import GeminiCallRole
+from image_correction.gemini_call_ledger import (
+    GeminiBudgetExhaustedError,
+    GeminiCallLedgerError,
+    GeminiCallRole,
+)
 from image_correction.qwen_client import AsyncQwenClient, QwenClient, QwenClientError
 from image_correction.requirement_runtime import (
     gemini_call_ledger_from_runtime,
@@ -85,6 +89,7 @@ def _resolved(
     fallback: bool = False,
     planner_response_bytes: int | None = None,
     gemini_image_calls: int | None = None,
+    gemini_planner_calls: int | None = None,
 ) -> ResolvedRuntimeSettings:
     repository_root = Path(__file__).resolve().parents[2]
     payload = load_runtime_settings("configs/dev.yaml", repository_root).settings.model_dump(
@@ -95,6 +100,8 @@ def _resolved(
         payload["requirement_planner"]["max_response_bytes"] = planner_response_bytes
     if gemini_image_calls is not None:
         payload["editor"]["gemini"]["max_calls_per_run"] = gemini_image_calls
+    if gemini_planner_calls is not None:
+        payload["requirement_planner"]["gemini_planner_logical_call_limit"] = gemini_planner_calls
     if fallback:
         payload["policy"]["allow_cloud"] = True
     payload["requirement_planner"]["gemini_call_ledger_path"] = (
@@ -138,7 +145,79 @@ def test_lower_gemini_image_call_limit_reaches_shared_ledger(project_tmp: Path) 
     ledger = gemini_call_ledger_from_runtime(_resolved(project_tmp, gemini_image_calls=4))
 
     assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 4
-    assert ledger.limit_for(GeminiCallRole.PLANNER) == 3
+    assert ledger.limit_for(GeminiCallRole.PLANNER) == 6
+
+
+@pytest.mark.asyncio
+async def test_disabled_fallback_starts_with_seven_prior_calls_without_new_planner_budget(
+    project_tmp: Path,
+) -> None:
+    extended = gemini_call_ledger_from_runtime(
+        _resolved(project_tmp, fallback=True, gemini_planner_calls=9)
+    )
+    for index in range(7):
+        await extended.reserve(GeminiCallRole.PLANNER, f"prior-planner-{index}")
+    for index in range(4):
+        await extended.reserve(GeminiCallRole.IMAGE_EDIT, f"prior-image-{index}")
+
+    inactive_settings = _resolved(project_tmp, fallback=False, gemini_planner_calls=6)
+    runtime = requirement_audit_runtime_from_settings(
+        inactive_settings,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+    try:
+        assert runtime.gemini_call_ledger.limit_for(GeminiCallRole.PLANNER) == 6
+        assert await runtime.gemini_call_ledger.used(GeminiCallRole.PLANNER) == 7
+        with pytest.raises(GeminiBudgetExhaustedError):
+            await runtime.gemini_call_ledger.reserve(GeminiCallRole.PLANNER, "unauthorized-8")
+        assert (
+            await runtime.gemini_call_ledger.reserve(GeminiCallRole.IMAGE_EDIT, "fifth-image")
+        ).sequence_number == 5
+    finally:
+        runtime.close()
+
+    with pytest.raises(GeminiCallLedgerError, match="planner durable usage"):
+        requirement_audit_runtime_from_settings(
+            _resolved(project_tmp, fallback=True, gemini_planner_calls=6),
+            qwen_client_context=_unused_qwen_context,
+            qwen_planner_client_context=_unused_async_qwen_context,
+        )
+
+
+@pytest.mark.asyncio
+async def test_r1_eleven_call_profile_preserves_nine_history_and_independent_image_limit(
+    project_tmp: Path,
+) -> None:
+    previous = gemini_call_ledger_from_runtime(
+        _resolved(project_tmp, fallback=True, gemini_planner_calls=11)
+    )
+    for index in range(1, 10):
+        await previous.reserve(GeminiCallRole.PLANNER, f"r1-existing-{index}")
+    for index in range(1, 5):
+        await previous.reserve(GeminiCallRole.IMAGE_EDIT, f"r1-image-{index}")
+
+    active = gemini_call_ledger_from_runtime(
+        _resolved(project_tmp, fallback=True, gemini_planner_calls=11)
+    )
+    assert await active.used(GeminiCallRole.PLANNER) == 9
+    assert (await active.reserve(GeminiCallRole.PLANNER, "r1-new-10")).sequence_number == 10
+    assert (await active.reserve(GeminiCallRole.PLANNER, "r1-new-11")).sequence_number == 11
+    with pytest.raises(GeminiBudgetExhaustedError):
+        await active.reserve(GeminiCallRole.PLANNER, "r1-denied-12")
+    assert await active.used(GeminiCallRole.IMAGE_EDIT) == 4
+    assert (await active.reserve(GeminiCallRole.IMAGE_EDIT, "r1-image-5")).sequence_number == 5
+    with pytest.raises(GeminiBudgetExhaustedError):
+        await active.reserve(GeminiCallRole.IMAGE_EDIT, "r1-image-6")
+
+
+def test_non_default_gemini_planner_call_limit_reaches_shared_ledger(
+    project_tmp: Path,
+) -> None:
+    ledger = gemini_call_ledger_from_runtime(_resolved(project_tmp, gemini_planner_calls=4))
+
+    assert ledger.limit_for(GeminiCallRole.PLANNER) == 4
+    assert ledger.limit_for(GeminiCallRole.IMAGE_EDIT) == 5
 
 
 @pytest.mark.asyncio
@@ -213,6 +292,29 @@ def test_fallback_construction_does_not_read_the_shared_gemini_credential(
 
     assert loader.calls == 0
     runtime.close()
+
+
+@pytest.mark.parametrize("response_format_mode", ["provider_json_schema", "prompt_only"])
+def test_validated_gemini_response_format_mode_reaches_runtime_provider(
+    project_tmp: Path,
+    response_format_mode: str,
+) -> None:
+    resolved = _resolved(project_tmp, fallback=True)
+    payload = resolved.settings.model_dump(mode="python")
+    payload["requirement_planner"]["gemini_fallback"]["response_format_mode"] = response_format_mode
+    validated = replace(resolved, settings=RuntimeSettings.model_validate(payload))
+    runtime = requirement_audit_runtime_from_settings(
+        validated,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+        secret_loader=cast(SecretLoader, _NoReadSecretLoader()),
+    )
+    try:
+        fallback = runtime.planner._fallback
+        assert fallback is not None
+        assert fallback._provider._settings.response_format_mode == response_format_mode
+    finally:
+        runtime.close()
 
 
 def test_external_qwen_runtime_accepts_a_non_starting_injected_context(project_tmp: Path) -> None:
@@ -414,3 +516,44 @@ async def test_external_async_qwen_context_closes_within_absolute_deadline(
 
     assert caught.value.code == "deadline_exceeded"
     assert closed.is_set()
+
+
+def test_non_default_language_neutral_planner_settings_reach_runtime(project_tmp: Path) -> None:
+    resolved = _resolved(project_tmp)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None
+    changed = planner.model_copy(
+        update={
+            "include_source_image": True,
+            "max_atomic_excerpt_units": 9,
+            "audit_protocol": "full_audit_plan_v06",
+        }
+    )
+    resolved = replace(
+        resolved,
+        settings=resolved.settings.model_copy(update={"requirement_planner": changed}),
+    )
+
+    runtime = requirement_audit_runtime_from_settings(
+        resolved,
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+
+    assert runtime.planner._include_source_image is True
+    assert runtime.planner._max_atomic_excerpt_units == 9
+    assert runtime.auditor.protocol == "full_audit_plan_v06"
+    runtime.close()
+
+
+def test_default_profile_runtime_uses_observation_first_audit(project_tmp: Path) -> None:
+    runtime = requirement_audit_runtime_from_settings(
+        _resolved(project_tmp),
+        qwen_client_context=_unused_qwen_context,
+        qwen_planner_client_context=_unused_async_qwen_context,
+    )
+
+    assert runtime.auditor.protocol == "observation_first_v1"
+    assert runtime.planner._include_source_image is False
+    assert runtime.planner._max_atomic_excerpt_units == 4
+    runtime.close()

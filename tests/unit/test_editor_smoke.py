@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -41,6 +42,82 @@ def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
         HostMemory(32 * gib, 24 * gib),
         (DeviceMemory(0, 8 * gib, 8 * gib),),
     )
+
+
+def test_qualification_windows_spawn_failure_has_no_unowned_fallback(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[bool] = []
+
+    class FailedJob:
+        def spawn_project_python(self, **kwargs: object) -> None:
+            assert kwargs["cleanup_timeout_seconds"] == 0.7
+            assert kwargs["stdin"] == smoke_module.subprocess.DEVNULL
+            assert kwargs["stdout"] == smoke_module.subprocess.DEVNULL
+            raise OSError("test-owned qualification launch failure")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(smoke_module.sys, "platform", "win32")
+    monkeypatch.setattr(smoke_module, "WindowsJob", FailedJob)
+    monkeypatch.setattr(smoke_module, "_creation_flags", lambda: 0)
+    monkeypatch.setattr(smoke_module, "_launch_payload", lambda _plan: {})
+    monkeypatch.setattr(smoke_module, "_gpu_board_samples", lambda _backend: ())
+    executable = project_root / ".venv/Scripts/python.exe"
+    monkeypatch.setattr(smoke_module, "project_editor_python", lambda _root: executable)
+    monkeypatch.setattr(smoke_module, "project_editor_environment", lambda _config: {})
+    monkeypatch.setattr(
+        smoke_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("unowned qualification Popen fallback"),
+    )
+    plan = SimpleNamespace(
+        output_directory=project_tmp, project_root=project_root, timeout_seconds=1.0
+    )
+    process_config = SimpleNamespace(backend=None, shutdown_seconds=0.2, kill_seconds=0.7)
+    runner = smoke_module.SubprocessQualificationRunner(plan, process_config)
+    with pytest.raises(OSError, match="qualification launch failure"):
+        runner.run()
+    assert closed == [True] and runner.teardown_complete
+
+
+def test_qualification_close_failure_still_attempts_job_and_log_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class FaultOwnedProcess:
+        def close(self) -> None:
+            events.append("process")
+            if events.count("process") == 1:
+                raise OSError("test-owned process close failure")
+
+        def wait(self, timeout: float) -> int:
+            assert timeout == 0.7
+            return 1
+
+    class FaultJob:
+        def close(self) -> None:
+            events.append("job")
+
+    monkeypatch.setattr(smoke_module, "WindowsOwnedProcess", FaultOwnedProcess)
+    runner = smoke_module.SubprocessQualificationRunner(
+        SimpleNamespace(), SimpleNamespace(kill_seconds=0.7, shutdown_seconds=0.2)
+    )
+    owned = FaultOwnedProcess()
+    log = io.BytesIO()
+    runner._process = owned
+    runner._job = FaultJob()
+    runner._log = log
+    with pytest.raises(OSError, match="process close failure"):
+        runner.close()
+    assert events == ["process", "job"]
+    assert log.closed and runner._log is None and runner._job is None
+    assert runner._process is owned and not runner.teardown_complete
+    runner.close()
+    assert events == ["process", "job", "process"]
+    assert runner.teardown_complete
 
 
 def _png(path: Path, *, size: tuple[int, int] = (64, 80), color: tuple[int, int, int]) -> None:

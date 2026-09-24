@@ -182,7 +182,8 @@ class IncompletePlanner(RequirementPlannerService):
                 role=PromptRole.ORIGINAL,
                 raw_content="A cat with uncertain details",
                 declared_format=PromptFormat.NATURAL_LANGUAGE,
-            )
+            ),
+            max_atomic_excerpt_units=4,
         )
         ledger = RequirementLedger.model_validate(
             {
@@ -213,7 +214,8 @@ class MismatchedLedgerPlanner(RequirementPlannerService):
                 role=PromptRole.ORIGINAL,
                 raw_content="entity:dog",
                 declared_format=PromptFormat.TAGS,
-            )
+            ),
+            max_atomic_excerpt_units=4,
         )
         return RequirementPlanningResult(
             ledger=ledger,
@@ -275,6 +277,7 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
     )
     planning = RequirementPlanningInvocation(
         request_id=request.request_id,
+        allow_cloud=request.policy.allow_cloud,
         original_prompt=original,
         source_image=PlannerImage(
             image_id=request.source_image_id,
@@ -294,7 +297,9 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
 
 def _coordinator(auditor: ScriptedAuditor) -> RequirementAuditCoordinator:
     return RequirementAuditCoordinator(
-        planner=RequirementPlannerService(qwen=UnusedQwenProvider()),
+        planner=RequirementPlannerService(
+            include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+        ),
         auditor=auditor,
     )
 
@@ -318,11 +323,16 @@ async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) 
     outcome = await _coordinator(failed_auditor).run(invocation)
 
     assert outcome.status is PreEditorStatus.NEEDS_REVIEW
-    assert outcome.reason_codes == ("audit_execution_failed",)
+    assert outcome.reason_codes == (
+        "audit_execution_failed",
+        "audit_error:response_validation_failed",
+    )
     assert outcome.review_bundle is None
 
     incomplete = RequirementAuditCoordinator(
-        planner=IncompletePlanner(qwen=UnusedQwenProvider()),
+        planner=IncompletePlanner(
+            qwen=UnusedQwenProvider(), include_source_image=False, max_atomic_excerpt_units=4
+        ),
         auditor=ScriptedAuditor(mode="edit"),
     )
     incomplete_outcome = await incomplete.run(invocation)
@@ -356,7 +366,9 @@ async def test_missing_reconciliation_fails_closed_before_review_handoff(tmp_pat
 async def test_mismatched_complete_ledger_is_rejected_before_audit(tmp_path: Path) -> None:
     auditor = ScriptedAuditor(mode="edit")
     coordinator = RequirementAuditCoordinator(
-        planner=MismatchedLedgerPlanner(qwen=UnusedQwenProvider()),
+        planner=MismatchedLedgerPlanner(
+            qwen=UnusedQwenProvider(), include_source_image=False, max_atomic_excerpt_units=4
+        ),
         auditor=auditor,
     )
 
@@ -460,7 +472,8 @@ async def test_forged_bundle_ledger_reconciliation_or_policy_cannot_reach_compos
             role=PromptRole.ORIGINAL,
             raw_content="entity:dog",
             declared_format=PromptFormat.TAGS,
-        )
+        ),
+        max_atomic_excerpt_units=4,
     )
     with pytest.raises(ValueError, match="ledger hash"):
         gate.compose(
@@ -535,11 +548,15 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
 
     invocation = _gate_invocation(tmp_path)
     planner_failure = RequirementAuditCoordinator(
-        planner=FailingPlanner(qwen=UnusedQwenProvider()),
+        planner=FailingPlanner(
+            qwen=UnusedQwenProvider(), include_source_image=False, max_atomic_excerpt_units=4
+        ),
         auditor=ScriptedAuditor(),
     )
     audit_failure = RequirementAuditCoordinator(
-        planner=RequirementPlannerService(qwen=UnusedQwenProvider()),
+        planner=RequirementPlannerService(
+            include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+        ),
         auditor=FailingAuditor(),
     )
 
@@ -659,7 +676,9 @@ def test_gate_type_guards_reject_non_contract_objects() -> None:
         )
     with pytest.raises(TypeError, match="auditor"):
         RequirementAuditCoordinator(
-            planner=RequirementPlannerService(qwen=UnusedQwenProvider()),
+            planner=RequirementPlannerService(
+                include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+            ),
             auditor=cast(ScriptedAuditor, object()),
         )
     with pytest.raises(TypeError, match="composer"):
@@ -695,7 +714,9 @@ def test_gate_invocation_rejects_invalid_types_and_audit_ownership(tmp_path: Pat
             audit=replace(invocation.audit, request=other_request),
         )
 
-    ledger = build_structured_requirement_ledger(invocation.planning.original_prompt)
+    ledger = build_structured_requirement_ledger(
+        invocation.planning.original_prompt, max_atomic_excerpt_units=4
+    )
     with pytest.raises(ValueError, match="owns the audit requirement ledger"):
         CorrectionGateInvocation(
             request=invocation.request,
@@ -760,6 +781,13 @@ def test_gate_planning_identity_rejects_prompt_provenance_and_image_changes(
                 planning=planning,
                 audit=invocation.audit,
             )
+
+    with pytest.raises(ValueError, match="cloud consent"):
+        CorrectionGateInvocation(
+            request=invocation.request,
+            planning=invocation.planning.model_copy(update={"allow_cloud": True}),
+            audit=invocation.audit,
+        )
 
     request_with_enhanced = invocation.request.model_copy(
         update={"enhanced_prompt": enhanced.raw_content}

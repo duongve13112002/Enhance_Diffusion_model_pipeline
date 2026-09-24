@@ -32,6 +32,8 @@ Cache keys include canonical pixels/preprocessing, original prompt, selections, 
 
 Keep model/download caches project-local by default. In multi-worker execution, use atomic writes and ownership checks so independent workers cannot promote conflicting artifacts. Do not include API keys or unnecessary image base64 in public logs.
 
+Qwen planner schema failures are classified in memory. Ordinary planning evidence contains only response hashes and fixed parser/Pydantic categories with allowlisted field locations. The rejected raw-capture implementation, configuration and replay path were removed before live use; no private planner response artifact is produced. See [N021](note/N021-qwen-planner-private-failure-capture.md).
+
 ## Project-level tracking
 
 Research evidence is indexed under [docs/note](note/README.md). Cross-cutting decisions and deviations go into [implementation-notes.md](../implementation-notes.md). Implementation progress belongs in [tasks/STATUS.md](../tasks/STATUS.md); actual test evidence uses [the report template](../tests/TEST_REPORT_TEMPLATE.md). Do not confuse these project documents with an individual inference run's manifest.

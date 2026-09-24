@@ -21,7 +21,11 @@ from image_correction.qwen_client import (
 )
 from image_correction.qwen_requirement_provider import QwenRequirementPlannerProvider
 from image_correction.qwen_service import QwenServiceError
-from image_correction.requirement_ledger import PlannerAttemptKind, PlannerAttemptOutcome
+from image_correction.requirement_ledger import (
+    PlannerAttemptKind,
+    PlannerAttemptOutcome,
+    PlannerQwenFailureCode,
+)
 from image_correction.requirement_planner import (
     PlannerDeploymentMode,
     PlannerImage,
@@ -32,6 +36,7 @@ from image_correction.requirement_planner import (
     RenderedPlannerPrompt,
     RequirementPlannerService,
     RequirementPlanningInvocation,
+    render_requirement_planner_prompt,
 )
 
 _IMAGE = b"\x89PNG\r\n\x1a\nqwen-requirement-provider-image"
@@ -41,6 +46,7 @@ _CONTENT = '{"stage":"requirement_planning"}'
 def _invocation() -> RequirementPlanningInvocation:
     return RequirementPlanningInvocation(
         request_id="provider-request",
+        allow_cloud=False,
         original_prompt=build_prompt_envelope(
             prompt_id="original-prompt",
             role=PromptRole.ORIGINAL,
@@ -161,6 +167,28 @@ async def test_qwen_provider_forwards_exact_source_and_attempt_identity() -> Non
 
 
 @pytest.mark.asyncio
+async def test_qwen_provider_forwards_same_projected_schema_as_prompt() -> None:
+    client = _Client()
+    invocation = _invocation()
+    prompt = render_requirement_planner_prompt(
+        invocation,
+        attempt=PlannerAttemptKind.NORMAL,
+        previous_content=None,
+        include_source_image=True,
+        max_atomic_excerpt_units=4,
+    )
+
+    await _provider(client).complete(
+        invocation=invocation,
+        prompt=prompt,
+        attempt=PlannerAttemptKind.NORMAL,
+    )
+
+    assert client.calls[0]["response_schema"] == prompt.response_schema
+    assert client.calls[0]["response_schema"]["properties"]["contract_version"]["const"] == "2"
+
+
+@pytest.mark.asyncio
 async def test_qwen_provider_reserves_cleanup_from_absolute_deadline() -> None:
     client = _Client()
 
@@ -187,19 +215,13 @@ async def test_qwen_provider_reserves_cleanup_from_absolute_deadline() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stage", "include_source"),
-    [("schema_repair", True), ("requirement_planning", False)],
-)
-async def test_qwen_provider_rejects_prompt_without_exact_source_stage(
-    stage: str, include_source: bool
-) -> None:
+async def test_qwen_provider_rejects_a_prompt_for_another_stage() -> None:
     client = _Client()
 
-    with pytest.raises(ValueError, match="requires the SOURCE image"):
+    with pytest.raises(ValueError, match="stage is invalid"):
         await _provider(client).complete(
             invocation=_invocation(),
-            prompt=_prompt(stage=stage, include_source=include_source),
+            prompt=_prompt(stage="schema_repair", include_source=True),
             attempt=PlannerAttemptKind.NORMAL,
         )
 
@@ -207,17 +229,67 @@ async def test_qwen_provider_rejects_prompt_without_exact_source_stage(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("include_source", [True, False])
+async def test_qwen_provider_sends_source_only_when_the_prompt_includes_it(
+    include_source: bool,
+) -> None:
+    client = _Client()
+
+    await _provider(client).complete(
+        invocation=_invocation(),
+        prompt=_prompt(stage="requirement_planning", include_source=include_source),
+        attempt=PlannerAttemptKind.NORMAL,
+    )
+
+    assert len(client.calls[0]["images"]) == int(include_source)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("code", "expected"),
+    ("code", "expected", "expected_code"),
     [
-        ("deadline_exceeded", PlannerAttemptOutcome.DEADLINE_EXCEEDED),
-        ("truncated_response", PlannerAttemptOutcome.RESPONSE_FAILURE),
-        ("service_unavailable", PlannerAttemptOutcome.RESPONSE_FAILURE),
-        ("transport_failure", PlannerAttemptOutcome.PROVIDER_FAILURE),
+        ("deadline_exceeded", PlannerAttemptOutcome.DEADLINE_EXCEEDED, None),
+        (
+            "invalid_completion",
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerQwenFailureCode.INVALID_COMPLETION,
+        ),
+        (
+            "truncated_response",
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerQwenFailureCode.TRUNCATED_RESPONSE,
+        ),
+        (
+            "unsupported_finish_state",
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerQwenFailureCode.UNSUPPORTED_FINISH_STATE,
+        ),
+        (
+            "response_too_large",
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerQwenFailureCode.RESPONSE_TOO_LARGE,
+        ),
+        (
+            "model_mismatch",
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerQwenFailureCode.MODEL_MISMATCH,
+        ),
+        (
+            "service_unavailable",
+            PlannerAttemptOutcome.RESPONSE_FAILURE,
+            PlannerQwenFailureCode.SERVICE_UNAVAILABLE,
+        ),
+        (
+            "transport_failure PRIVATE_SENTINEL",
+            PlannerAttemptOutcome.PROVIDER_FAILURE,
+            PlannerQwenFailureCode.OTHER_QWEN_FAILURE,
+        ),
     ],
 )
 async def test_qwen_provider_maps_redacted_failures_and_retains_last_digest(
-    code: str, expected: PlannerAttemptOutcome
+    code: str,
+    expected: PlannerAttemptOutcome,
+    expected_code: PlannerQwenFailureCode | None,
 ) -> None:
     raw = cast(object, type("Raw", (), {"sha256": "b" * 64})())
     client = _Client(QwenClientError(code, "redacted fixture failure", raw_responses=(raw,)))
@@ -230,6 +302,7 @@ async def test_qwen_provider_maps_redacted_failures_and_retains_last_digest(
         )
 
     assert caught.value.outcome is expected
+    assert caught.value.qwen_failure_code is expected_code
     assert caught.value.response_sha256 == "b" * 64
     assert isinstance(caught.value.__cause__, QwenClientError)
 
@@ -247,6 +320,58 @@ async def test_qwen_provider_failure_without_raw_response_has_no_digest() -> Non
 
     assert caught.value.outcome is PlannerAttemptOutcome.PROVIDER_FAILURE
     assert caught.value.response_sha256 is None
+    assert caught.value.qwen_failure_code is PlannerQwenFailureCode.OTHER_QWEN_FAILURE
+
+
+@pytest.mark.asyncio
+async def test_parallel_qwen_failure_codes_are_fixed_private_and_request_isolated(
+    project_tmp,
+) -> None:
+    class RoutingClient(_Client):
+        async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
+            code = (
+                "truncated_response"
+                if kwargs["owner_run_id"] == "first-request"
+                else "unknown PRIVATE_CODE_SENTINEL"
+            )
+            raise QwenClientError(code, "PRIVATE_ERROR_BODY_SENTINEL")
+
+    @asynccontextmanager
+    async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
+        yield cast(AsyncQwenClient, RoutingClient())
+
+    provider = QwenRequirementPlannerProvider(
+        descriptor=_descriptor(),
+        client_context=context,
+        request_timeout_seconds=1.0,
+    )
+    service = RequirementPlannerService(
+        include_source_image=False, max_atomic_excerpt_units=4, qwen=provider, max_concurrency=2
+    )
+    before = tuple(project_tmp.iterdir())
+
+    first, second = await asyncio.gather(
+        service.plan(_invocation().model_copy(update={"request_id": "first-request"})),
+        service.plan(_invocation().model_copy(update={"request_id": "second-request"})),
+    )
+
+    assert [item.qwen_failure_code for item in first.ledger.planner_attempts] == [
+        PlannerQwenFailureCode.TRUNCATED_RESPONSE,
+        PlannerQwenFailureCode.TRUNCATED_RESPONSE,
+    ]
+    assert [item.qwen_failure_code for item in second.ledger.planner_attempts] == [
+        PlannerQwenFailureCode.OTHER_QWEN_FAILURE,
+    ]
+    assert all(
+        item.response_sha256 is None
+        for result in (first, second)
+        for item in result.ledger.planner_attempts
+    )
+    for result in (first, second):
+        assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
+        assert "PRIVATE_CODE_SENTINEL" not in result.model_dump_json()
+        assert "PRIVATE_ERROR_BODY_SENTINEL" not in result.model_dump_json()
+    assert tuple(project_tmp.iterdir()) == before
 
 
 @pytest.mark.asyncio
@@ -342,6 +467,8 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
         request_timeout_seconds=1.0,
     )
     service = RequirementPlannerService(
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
         qwen=provider,
         timeout_seconds=0.05,
         cleanup_timeout_seconds=0.01,
@@ -354,6 +481,7 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
     assert [item.outcome for item in result.ledger.planner_attempts] == [
         PlannerAttemptOutcome.PROVIDER_FAILURE
     ]
+    assert result.ledger.planner_attempts[0].qwen_failure_code is None
     assert "simulated readiness detail" not in str(result)
 
 
@@ -379,6 +507,8 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         request_timeout_seconds=1.0,
     )
     service = RequirementPlannerService(
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
         qwen=provider,
         timeout_seconds=0.01,
         cleanup_timeout_seconds=0.002,
@@ -464,6 +594,8 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
         cleanup_reserve_seconds=0.25,
     )
     service = RequirementPlannerService(
+        include_source_image=False,
+        max_atomic_excerpt_units=4,
         qwen=provider,
         timeout_seconds=0.6,
         cleanup_timeout_seconds=0.25,

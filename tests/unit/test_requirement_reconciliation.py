@@ -19,7 +19,7 @@ def ledger():  # type: ignore[no-untyped-def]
         raw_content="entity:cat, negative:no hat",
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(prompt)
+    return build_structured_requirement_ledger(prompt, max_atomic_excerpt_units=4)
 
 
 def payload(

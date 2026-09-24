@@ -3,12 +3,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import json
 import time
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from threading import Event
 from typing import Any, cast
 
+import httpx
 import openai
 import pytest
 from pydantic import BaseModel, ConfigDict
@@ -23,7 +25,6 @@ from image_correction.qwen_client import (
     ManagedQwenClientPool,
     ProjectSecretCredentialProvider,
     QwenClient,
-    QwenClientConfig,
     QwenClientError,
     async_managed_qwen_client_pool_from_settings,
     async_qwen_client_from_settings,
@@ -33,8 +34,12 @@ from image_correction.qwen_client import (
     validate_base_url,
     validate_loopback_base_url,
 )
+from image_correction.qwen_client import (
+    QwenClientConfig as RuntimeQwenClientConfig,
+)
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
+from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"test-image"
 
@@ -170,8 +175,18 @@ def test_client_factories_cover_managed_and_external_profiles_without_eager_secr
     config = qwen_client_config_from_settings(managed)
     assert config.base_url == "http://127.0.0.1:8080/v1"
     assert config.max_output_tokens == managed.settings.vision.max_output_tokens
+    assert config.structured_output == "json_schema"
+    assert config.sampling_temperature == 0.0
+    assert config.sampling_top_p == 0.95
+    assert config.sampling_top_k == 40
+    assert config.sampling_min_p == 0.05
+    assert config.sampling_presence_penalty == 0.0
 
     external = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
+    external_config = qwen_client_config_from_settings(external)
+    assert external_config.structured_output == "json_schema"
+    assert external_config.sampling_top_k is None
+    assert external_config.sampling_min_p is None
     client = qwen_client_from_settings(external)
     client.close()
 
@@ -248,6 +263,11 @@ def test_official_transport_sends_json_schema_and_closes(
         QwenClientConfig(
             base_url="http://127.0.0.1:8080/v1",
             expected_model="qwen-local",
+            sampling_temperature=0.35,
+            sampling_top_p=0.72,
+            sampling_top_k=23,
+            sampling_min_p=0.11,
+            sampling_presence_penalty=0.4,
         ),
         None,
     )
@@ -258,18 +278,105 @@ def test_official_transport_sends_json_schema_and_closes(
         max_output_tokens=10,
         response_schema={"type": "object"},
     )
-    transport.create_completion(
-        messages=(),
-        model="qwen-local",
-        timeout_seconds=5,
-        max_output_tokens=10,
-        response_schema=None,
-    )
+    with pytest.raises(QwenClientError, match="requires a response schema"):
+        transport.create_completion(
+            messages=(),
+            model="qwen-local",
+            timeout_seconds=5,
+            max_output_tokens=10,
+            response_schema=None,
+        )
     transport.close()
 
     assert response["model"] == "qwen-local"
     assert calls[0]["response_format"]["type"] == "json_schema"
-    assert calls[1]["response_format"] == {"type": "json_object"}
+    assert len(calls) == 1
+    assert all(call["temperature"] == 0.35 for call in calls)
+    assert all(call["top_p"] == 0.72 for call in calls)
+    assert all(call["presence_penalty"] == 0.4 for call in calls)
+    assert all(call["extra_body"] == {"top_k": 23, "min_p": 0.11} for call in calls)
+    assert all(call["max_tokens"] == 10 for call in calls)
+
+
+@pytest.mark.parametrize("mode", ["json_schema", "json_object"])
+def test_installed_sync_sdk_serializes_selected_response_format_without_network(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(
+            200,
+            json={
+                "id": "synthetic-response",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "qwen-local",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": '{"ok":true}'},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        openai,
+        "DefaultHttpxClient",
+        lambda **_kwargs: httpx.Client(transport=httpx.MockTransport(handle), trust_env=False),
+    )
+    transport = client_module._OfficialOpenAITransport(
+        QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            structured_output=mode,
+        ),
+        None,
+    )
+    image_url = "data:image/png;base64," + base64.b64encode(PNG).decode("ascii")
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "synthetic"},
+                {"type": "image_url", "image_url": {"url": image_url}},
+                {"type": "text", "text": "return JSON"},
+            ],
+        }
+    ]
+    if mode == "json_schema":
+        with pytest.raises(QwenClientError, match="requires a response schema"):
+            transport.create_completion(
+                messages=messages,
+                model="qwen-local",
+                timeout_seconds=5.0,
+                max_output_tokens=10,
+                response_schema=None,
+            )
+        assert seen == []
+    response = transport.create_completion(
+        messages=messages,
+        model="qwen-local",
+        timeout_seconds=5.0,
+        max_output_tokens=10,
+        response_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
+    )
+    transport.close()
+
+    assert response.choices[0].message.content == '{"ok":true}'
+    assert seen[0]["messages"] == messages
+    assert seen[0]["max_tokens"] == 10
+    assert seen[0]["response_format"]["type"] == mode
+    if mode == "json_schema":
+        assert seen[0]["response_format"]["json_schema"]["schema"]["properties"] == {
+            "ok": {"type": "boolean"}
+        }
+    else:
+        assert seen[0]["response_format"] == {"type": "json_object"}
 
 
 @pytest.mark.asyncio
@@ -317,6 +424,9 @@ async def test_official_async_transport_uses_lazy_credential_and_closes(
             base_url="https://qwen.internal.example:8443/v1",
             expected_model="qwen-local",
             allow_remote_endpoint=True,
+            sampling_temperature=0.25,
+            sampling_top_p=0.82,
+            sampling_presence_penalty=-0.3,
         ),
         credential,
     )
@@ -336,6 +446,177 @@ async def test_official_async_transport_uses_lazy_credential_and_closes(
     assert calls[0]["timeout"] == 0.25
     assert instances[0].arguments["max_retries"] == 0
     assert instances[0].closed
+    assert calls[0]["temperature"] == 0.25
+    assert calls[0]["top_p"] == 0.82
+    assert calls[0]["presence_penalty"] == -0.3
+    assert calls[0]["extra_body"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["json_schema", "json_object"])
+async def test_installed_async_sdk_serializes_selected_response_format_without_network(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        assert request.url.path == "/v1/chat/completions"
+        return httpx.Response(
+            200,
+            json={
+                "id": "synthetic-response",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "qwen-local",
+                "choices": [
+                    {
+                        "index": 0,
+                        "message": {"role": "assistant", "content": '{"ok":true}'},
+                        "finish_reason": "stop",
+                    }
+                ],
+            },
+        )
+
+    monkeypatch.setattr(
+        openai,
+        "DefaultAsyncHttpxClient",
+        lambda **_kwargs: httpx.AsyncClient(transport=httpx.MockTransport(handle), trust_env=False),
+    )
+    transport = client_module._OfficialAsyncOpenAITransport(
+        QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            structured_output=mode,
+        ),
+        None,
+    )
+    if mode == "json_schema":
+        with pytest.raises(QwenClientError, match="requires a response schema"):
+            await transport.create_completion(
+                messages=[{"role": "user", "content": "synthetic"}],
+                model="qwen-local",
+                timeout_seconds=5.0,
+                max_output_tokens=10,
+                response_schema=None,
+            )
+        assert seen == []
+    response = await transport.create_completion(
+        messages=[{"role": "user", "content": "synthetic"}],
+        model="qwen-local",
+        timeout_seconds=5.0,
+        max_output_tokens=10,
+        response_schema={"type": "object", "properties": {"ok": {"type": "boolean"}}},
+    )
+    await transport.close()
+
+    assert response.choices[0].message.content == '{"ok":true}'
+    assert seen[0]["response_format"]["type"] == mode
+    if mode == "json_schema":
+        assert seen[0]["response_format"]["json_schema"]["schema"]["properties"] == {
+            "ok": {"type": "boolean"}
+        }
+    else:
+        assert seen[0]["response_format"] == {"type": "json_object"}
+
+
+@pytest.mark.asyncio
+async def test_official_async_managed_transport_forwards_sampler_extensions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    calls: list[dict[str, Any]] = []
+
+    class Completions:
+        async def create(self, **kwargs: Any) -> dict[str, Any]:
+            calls.append(kwargs)
+            return _response('{"ok":true}', model="qwen-local")
+
+    class FakeAsyncOpenAI:
+        def __init__(self, **_kwargs: Any) -> None:
+            self.chat = SimpleNamespace(completions=Completions())
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", FakeAsyncOpenAI)
+    monkeypatch.setattr(openai, "DefaultAsyncHttpxClient", lambda **_kwargs: SimpleNamespace())
+    transport = client_module._OfficialAsyncOpenAITransport(
+        QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            sampling_temperature=0.6,
+            sampling_top_p=0.7,
+            sampling_top_k=13,
+            sampling_min_p=0.2,
+            sampling_presence_penalty=0.5,
+        ),
+        None,
+    )
+
+    await transport.create_completion(
+        messages=(),
+        model="qwen-local",
+        timeout_seconds=1.0,
+        max_output_tokens=17,
+        response_schema={"type": "object"},
+    )
+    await transport.close()
+
+    assert calls[0]["temperature"] == 0.6
+    assert calls[0]["top_p"] == 0.7
+    assert calls[0]["presence_penalty"] == 0.5
+    assert calls[0]["extra_body"] == {"top_k": 13, "min_p": 0.2}
+    assert calls[0]["max_tokens"] == 17
+
+
+def test_direct_qwen_client_config_requires_explicit_sampling() -> None:
+    with pytest.raises(TypeError):
+        RuntimeQwenClientConfig(  # type: ignore[call-arg]
+            base_url="http://127.0.0.1:8080/v1", expected_model="qwen-local"
+        )
+    with pytest.raises(TypeError):
+        RuntimeQwenClientConfig(  # type: ignore[call-arg]
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            sampling_temperature=0.0,
+            sampling_top_p=0.95,
+            sampling_top_k=40,
+            sampling_min_p=0.05,
+            sampling_presence_penalty=0.0,
+        )
+    for override in (
+        {"structured_output": "capability_checked"},
+        {"structured_output": None},
+        {"structured_output": []},
+        {"sampling_temperature": True},
+        {"sampling_top_p": 0.0},
+        {"sampling_top_k": -1},
+        {"sampling_min_p": float("nan")},
+        {"sampling_presence_penalty": 3.0},
+    ):
+        with pytest.raises(ValueError):
+            QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1",
+                expected_model="qwen-local",
+                **override,
+            )
+    disabled_top_k = QwenClientConfig(
+        base_url="http://127.0.0.1:8080/v1",
+        expected_model="qwen-local",
+        sampling_top_k=0,
+    )
+    assert disabled_top_k.sampler_extensions() == {"top_k": 0, "min_p": 0.05}
+    with pytest.raises(ValueError, match="external Qwen sampler"):
+        QwenClientConfig(
+            base_url="https://qwen.internal.example:8443/v1",
+            expected_model="qwen-local",
+            allow_remote_endpoint=True,
+            sampling_top_k=40,
+            sampling_min_p=0.05,
+        )
 
 
 def test_project_secret_credential_provider_has_redacted_representation(project_tmp) -> None:
@@ -562,6 +843,15 @@ def test_spends_at_most_one_shared_call_on_structural_repair(project_root, proje
     assert len(result.raw_responses) == 2
     assert len(transport.calls) == 2
     assert transport.calls[1]["messages"][1]["content"][0]["type"] == "text"
+    repair_schema = transport.calls[1]["response_schema"]
+    assert repair_schema["properties"]["repair_status"]["enum"] == [
+        "repaired",
+        "unrepairable",
+    ]
+    assert repair_schema["properties"]["repaired"]["anyOf"] == [
+        {"type": "object", "additionalProperties": True},
+        {"type": "null"},
+    ]
 
 
 def test_repair_diagnostics_do_not_reflect_attacker_field_names(
@@ -636,12 +926,19 @@ def test_owner_run_id_and_response_metadata_are_strictly_bounded(
     assert captured.value.code == "invalid_completion"
 
 
-def test_does_not_repair_semantic_validation_or_truncation(project_root, project_tmp) -> None:
+@pytest.mark.parametrize("mode", ["json_schema", "json_object"])
+def test_does_not_repair_semantic_validation_or_truncation(
+    project_root, project_tmp, mode: str
+) -> None:
     client_root, attachment = _project_and_image(project_tmp)
     transport = FakeTransport([_response('{"ok":true}')])
     client = QwenClient(
         project_root=client_root,
-        config=QwenClientConfig(base_url="http://127.0.0.1:8080/v1", expected_model="qwen-local"),
+        config=QwenClientConfig(
+            base_url="http://127.0.0.1:8080/v1",
+            expected_model="qwen-local",
+            structured_output=mode,
+        ),
         transport=transport,
     )
 

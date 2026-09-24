@@ -24,7 +24,6 @@ from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_gate import RequirementAuditCoordinator
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
-    GEMINI_PLANNER_CALL_LIMIT,
     GeminiCallLedger,
 )
 from image_correction.gemini_flash_lite_planner import (
@@ -131,7 +130,8 @@ def gemini_call_ledger_from_runtime(resolved: ResolvedRuntimeSettings) -> Gemini
         resolved.project_paths.root,
         planner.gemini_call_ledger_path,
         image_edit_limit=image_edit_limit,
-        planner_limit=GEMINI_PLANNER_CALL_LIMIT,
+        planner_limit=planner.gemini_planner_logical_call_limit,
+        allow_inactive_planner_history=not planner.gemini_fallback.enabled,
         busy_timeout_ms=planner.gemini_ledger_busy_timeout_ms,
     )
 
@@ -162,6 +162,7 @@ def requirement_audit_runtime_from_settings(
         raise ValueError("requirement planning is not configured")
     if not planner_settings.enabled:
         raise ValueError("requirement planning is disabled")
+    vision = settings.require_vision()
 
     managed_clients: ManagedQwenClientPool | None = None
     async_managed_clients: AsyncManagedQwenClientPool | None = None
@@ -169,7 +170,7 @@ def requirement_audit_runtime_from_settings(
     planner_client_context: AsyncClientContextFactory
     if qwen_client_context is not None:
         client_context = qwen_client_context
-    elif settings.vision.deployment_mode == "managed_local":
+    elif vision.deployment_mode == "managed_local":
         managed_clients = managed_qwen_client_pool_from_settings(
             resolved,
             pool=managed_pool,
@@ -182,7 +183,7 @@ def requirement_audit_runtime_from_settings(
     if qwen_planner_client_context is not None:
         planner_client_context = qwen_planner_client_context
         cleanup_reserve_seconds = planner_settings.cleanup_timeout_seconds
-    elif settings.vision.deployment_mode == "managed_local":
+    elif vision.deployment_mode == "managed_local":
         if managed_clients is None:
             managed_clients = managed_qwen_client_pool_from_settings(
                 resolved,
@@ -208,7 +209,7 @@ def requirement_audit_runtime_from_settings(
     qwen = QwenRequirementPlannerProvider(
         descriptor=_qwen_descriptor(resolved),
         client_context=planner_client_context,
-        request_timeout_seconds=settings.vision.request_timeout_seconds,
+        request_timeout_seconds=vision.request_timeout_seconds,
         cleanup_reserve_seconds=cleanup_reserve_seconds,
     )
     ledger = gemini_call_ledger_from_runtime(resolved)
@@ -224,6 +225,8 @@ def requirement_audit_runtime_from_settings(
                     secret_path=_secret_path(gemini_settings.api_key_file),
                     timeout_seconds=planner_settings.request_timeout_seconds,
                     max_response_bytes=planner_settings.max_response_bytes,
+                    sampling_temperature=planner_settings.gemini_fallback.sampling_temperature,
+                    response_format_mode=planner_settings.gemini_fallback.response_format_mode,
                 ),
                 secret_loader or SecretLoader(resolved.project_paths),
                 _gemini_descriptor(planner_settings.gemini_fallback.model),
@@ -245,11 +248,14 @@ def requirement_audit_runtime_from_settings(
         timeout_seconds=planner_settings.request_timeout_seconds,
         cleanup_timeout_seconds=planner_settings.cleanup_timeout_seconds,
         max_response_bytes=planner_settings.max_response_bytes,
+        include_source_image=planner_settings.include_source_image,
+        max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
     )
     auditor = QwenAuditService(
         paths=resolved.project_paths,
         renderer=VlmPromptRenderer(resolved.project_paths.root),
         client_context=client_context,
+        protocol=planner_settings.audit_protocol,
     )
     return RequirementAuditRuntime(
         coordinator=RequirementAuditCoordinator(planner=planner, auditor=auditor),
@@ -262,7 +268,7 @@ def requirement_audit_runtime_from_settings(
 
 
 def _qwen_descriptor(resolved: ResolvedRuntimeSettings) -> PlannerProviderDescriptor:
-    vision = resolved.settings.vision
+    vision = resolved.settings.require_vision()
     if vision.deployment_mode == "managed_local":
         return PlannerProviderDescriptor(
             provider_id="qwen-requirement-planner",

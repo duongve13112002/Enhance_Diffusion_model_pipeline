@@ -22,6 +22,7 @@ vision:
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
+  verification_protocol: observation_first_v1
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
@@ -44,9 +45,15 @@ vision:
   runtime_executable_path: ./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe
   placement: cuda
   thinking: false
-  structured_output: capability_checked
+  reasoning_budget_tokens: 0
+  structured_output: json_schema
   context_size: 16384
   max_output_tokens: 4096
+  sampling_temperature: 0.0
+  sampling_top_p: 0.95
+  sampling_top_k: 40
+  sampling_min_p: 0.05
+  sampling_presence_penalty: 0.0
   max_response_bytes: 1048576
   max_image_bytes: 16777216
   max_total_image_bytes: 67108864
@@ -66,6 +73,7 @@ vision:
   server_split_mode: null
   server_tensor_split: null
   server_main_gpu: null
+  server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
 segmentation:
   backend: transformers_sam3
@@ -330,15 +338,15 @@ editor:
         access_log_enabled: true
         proxy_headers_enabled: false
         server_header_enabled: false
-        capability_evidence_path: ./runs/sprint5-flux-private-v13/flux2-private-qualification.json
-        capability_evidence_sha256: a08803a3b637c4f41739fbb1b23641e44b2cb924b3aa80e78fb4c91d17cce2c4
-        concurrency_evidence_path: ./runs/sprint5-flux-service-concurrency-v2/flux2-private-service-concurrency.json
-        concurrency_evidence_sha256: c9428c5cc8b658b478e76e3cdac115b83f92e64b1ff098bb73718a45ef332fe9
+        capability_evidence_path: ./runs/r1-flux-refresh-base-v1/flux2-private-qualification.json
+        capability_evidence_sha256: a32550e6d932bf3c808d9fe1f235f5580d17366863fc5ee2aeb4ef145cbe4b1d
+        concurrency_evidence_path: ./runs/r1-flux-refresh-service-v2/flux2-private-service-concurrency.json
+        concurrency_evidence_sha256: 639440ee315eaacd9ad6828041726dd0f901aaadfa56021d9616c3f3c0b821d8
   services:
     sdxl:
       protocol: project_editor_v1
       backend: sdxl_inpainting
-      model_id: sdxl-inpaint-1.0
+      model_id: sdxl-inpaint-0.1
       base_url: http://127.0.0.1:8100/v1
       allow_remote_endpoint: false
       service_api_key_file: null
@@ -359,10 +367,10 @@ editor:
       private_evaluation_enabled: true
       private_reference_evaluation_enabled: true
       private_license_ambiguity_acknowledged: true
-      private_http_evidence_path: null
-      private_http_evidence_sha256: null
+      private_http_evidence_path: ./runs/r1-flux-refresh-http-v4/flux2-private-http-qualification.json
+      private_http_evidence_sha256: dd0792a73b5281f971beef443ae2236eaf2d2705280795b042d51aca113cb8c7
       http_qualification:
-        output_directory: ./runs/r1-private-flux-http-qualification
+        output_directory: ./runs/r1-flux-refresh-http-v4
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -375,12 +383,18 @@ requirement_planner:
   request_timeout_seconds: 180.0
   cleanup_timeout_seconds: 25.0
   max_response_bytes: 1048576
+  include_source_image: false
+  max_atomic_excerpt_units: 4
+  audit_protocol: observation_first_v1
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000
+  gemini_planner_logical_call_limit: 6
   gemini_fallback:
     enabled: false
     model: gemini-3.1-flash-lite
     transport_retries: 0
+    sampling_temperature: null
+    response_format_mode: provider_json_schema
 knowledge:
   enabled: true
   store:

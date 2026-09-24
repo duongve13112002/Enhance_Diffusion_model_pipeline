@@ -50,7 +50,6 @@ from image_correction.immutables import deep_thaw
 from image_correction.qwen_client import (
     ManagedQwenClientPool,
     QwenClient,
-    QwenClientConfig,
     QwenClientError,
 )
 from image_correction.references import ReferenceRole
@@ -79,6 +78,7 @@ from image_correction.visual_verifier import (
     VisualVerifierError,
     VisualVerifierSettings,
 )
+from tests.config_factories import TestQwenClientConfig as QwenClientConfig
 
 
 def _png(color: str) -> bytes:
@@ -203,6 +203,26 @@ class CapturingCompletionTransport:
         self.closed = True
 
 
+class ObservationCompletionTransport(CapturingCompletionTransport):
+    """Answer an observation-first schema with the first allowed (positive) answer."""
+
+    def create_completion(self, **kwargs: Any) -> object:
+        schema = kwargs["response_schema"]
+        assert schema is not None and "checks" not in schema["properties"]
+        reply: dict[str, Any] = {}
+        for key, item in schema["properties"].items():
+            properties = item["properties"]
+            value = {
+                "evidence": "The candidate matches.",
+                "answer": properties["answer"]["enum"][0],
+            }
+            if "requirement" in properties:
+                value = {"requirement": properties["requirement"]["const"], **value}
+            reply[key] = value
+        self.content = json.dumps(reply)
+        return super().create_completion(**kwargs)
+
+
 def _client_context(
     project_root: Path,
     transport: CapturingCompletionTransport,
@@ -239,7 +259,7 @@ async def test_transport_maps_exact_openai_shape_schema_order_and_raw_evidence(
     )
     verifier = VisualVerifier(
         project_root,
-        VisualVerifierSettings(verifier_model_id="qwen-model"),
+        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
         transport,
     )
 
@@ -492,7 +512,7 @@ async def test_sync_adapter_runs_in_worker_and_rejects_nested_event_loop(
         context=context,
         verifier=VisualVerifier(
             project_root,
-            VisualVerifierSettings(verifier_model_id="qwen-model"),
+            VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
             transport,
         ),
         transport=transport,
@@ -582,7 +602,9 @@ async def test_managed_concurrent_calls_use_separate_dynamic_replica_leases(
     )
     verifier = VisualVerifier(
         project_root,
-        VisualVerifierSettings(verifier_model_id=resolved.settings.vision.model_alias),
+        VisualVerifierSettings(
+            protocol="full_payload_v06", verifier_model_id=resolved.settings.vision.model_alias
+        ),
         transport,
     )
     calls = [verifier.build_call(_visual_request(request_id=f"verify-{index}")) for index in (1, 2)]
@@ -605,7 +627,7 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
 ) -> None:
     resolved = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
     context, request, result, technical = _editor_inputs()
-    completion = CapturingCompletionTransport()
+    completion = ObservationCompletionTransport()
     opened: list[str] = []
 
     def open_external(actual: object) -> Any:
@@ -623,6 +645,9 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
 
     report = adapter(request, result, technical)
 
+    # Tracked profiles select the observation-first protocol; the app builds the report.
+    assert resolved.settings.vision.verification_protocol == "observation_first_v1"
+    assert report.provenance.prompt_revision == "OBSERVATION_VERIFY_V01"
     assert report.payload.recommendation == "accept"
     assert opened == ["https://qwen.internal.example:8443/v1"]
     adapter.close()
@@ -634,7 +659,7 @@ async def test_transport_maps_timeout_without_retry_and_retains_failure_raw(
 ) -> None:
     call = VisualVerifier(
         project_root,
-        VisualVerifierSettings(verifier_model_id="qwen-model"),
+        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
         lambda _: asyncio.sleep(0),
     ).build_call(_visual_request())
     raw_content = json.dumps(_valid_output())
@@ -693,7 +718,7 @@ async def test_transport_maps_timeout_without_retry_and_retains_failure_raw(
     )
     verifier = VisualVerifier(
         project_root,
-        VisualVerifierSettings(verifier_model_id="qwen-model"),
+        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
         timed,
     )
     with pytest.raises(VisualVerifierError) as timeout_error:
@@ -729,7 +754,7 @@ async def test_cancelled_transport_releases_lease_after_inflight_call_drains(
     )
     call = VisualVerifier(
         project_root,
-        VisualVerifierSettings(verifier_model_id="qwen-model"),
+        VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
         transport,
     ).build_call(_visual_request())
     task = asyncio.create_task(transport(call))

@@ -21,7 +21,12 @@ from .concurrency import ServiceDeadlineError
 from .paths import resolve_project_path, resolve_project_root
 from .sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
 from .sam3_contracts import SamResponse, SamWorkItem
-from .sam3_process_ownership import ProcessOwnershipError, WindowsJob, linux_process_group_ids
+from .sam3_process_ownership import (
+    ProcessOwnershipError,
+    WindowsJob,
+    WindowsOwnedProcess,
+    linux_process_group_ids,
+)
 from .sam3_worker_protocol import (
     MAX_BATCH_ITEMS,
     WorkerProtocolError,
@@ -94,11 +99,10 @@ def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
     """Build an allowlisted, offline environment with no inherited credentials."""
 
     root = config.project_root
-    environment = {
-        name: os.environ[name]
-        for name in ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL")
-        if name in os.environ
-    }
+    environment: dict[str, str] = {}
+    for name in ("SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC", "LANG", "LC_ALL"):
+        if name in os.environ and name.casefold() not in {key.casefold() for key in environment}:
+            environment[name] = os.environ[name]
     cache_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_CACHE_ROOT", ".cache/sam3")
     temp_root = _managed_runtime_root(root, "IMAGE_CORRECTION_MANAGED_TEMP_ROOT", ".tmp/sam3")
     directories = {
@@ -194,7 +198,7 @@ class Sam3ProcessAdapter:
         self.config = config
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
-        self._process: subprocess.Popen[bytes] | None = None
+        self._process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
         self._job: WindowsJob | None = None
         self._log: BinaryIO | None = None
         self._io_thread: threading.Thread | None = None
@@ -284,7 +288,7 @@ class Sam3ProcessAdapter:
             raise RuntimeError("worker response budget was not normalized")
         return self.config.max_response_bytes
 
-    def _start(self) -> subprocess.Popen[bytes]:
+    def _start(self) -> subprocess.Popen[bytes] | WindowsOwnedProcess:
         with self._state_lock:
             if self._closed or not self._healthy or self._process is not None:
                 raise Sam3AdapterError("cleanup_failed", "SAM 3 worker ownership is unhealthy.")
@@ -306,23 +310,32 @@ class Sam3ProcessAdapter:
                 if sys.platform == "win32":
                     self._job = WindowsJob()
                 self._log = log_path.open("xb")
-                self._process = subprocess.Popen(
-                    self._command(self._generation),
-                    cwd=self.config.project_root,
-                    env=environment,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=self._log,
-                    shell=False,
-                    bufsize=0,
-                    close_fds=True,
-                    creationflags=_worker_creation_flags(),
-                    start_new_session=sys.platform == "linux",
-                )
                 if self._job is not None:
-                    self._job.assign(self._process.pid)
+                    self._process = self._job.spawn_project_python(
+                        project_root=self.config.project_root,
+                        argv=self._command(self._generation),
+                        cwd=self.config.project_root,
+                        env=environment,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=self._log,
+                        creationflags=_worker_creation_flags(),
+                        cleanup_timeout_seconds=self.config.kill_seconds,
+                    )
                     self._ownership = "windows_job_kill_on_close"
                 else:
+                    self._process = subprocess.Popen(
+                        self._command(self._generation),
+                        cwd=self.config.project_root,
+                        env=environment,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=self._log,
+                        shell=False,
+                        bufsize=0,
+                        close_fds=True,
+                        start_new_session=True,
+                    )
                     self._ownership = "linux_session_parent_death"
                 return self._process
             except BaseException:
@@ -489,6 +502,8 @@ class Sam3ProcessAdapter:
                     if sys.platform == "linux":
                         with suppress(ProcessLookupError):
                             os.killpg(process.pid, signal.SIGKILL)
+                if isinstance(process, WindowsOwnedProcess):
+                    process.close()
                 if self._job is not None:
                     self._job.close()
                     self._job = None
@@ -497,7 +512,7 @@ class Sam3ProcessAdapter:
                     if self._io_thread.is_alive():
                         raise RuntimeError("SAM 3 IPC worker did not exit")
                     self._io_thread = None
-                if process is not None:
+                if process is not None and not isinstance(process, WindowsOwnedProcess):
                     for pipe in (process.stdin, process.stdout):
                         if pipe is not None:
                             pipe.close()

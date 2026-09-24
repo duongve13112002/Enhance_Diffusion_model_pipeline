@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -24,10 +25,12 @@ from image_correction.candidate_coordinator import (
     candidate_settings_from_runtime,
 )
 from image_correction.config import (
+    SDXL_INPAINT_MODEL_ID,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
     resolve_runtime_settings,
 )
+from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
     ReviewedCorrectionComposer,
@@ -37,7 +40,7 @@ from image_correction.correction_composition import (
     technical_profiles_from_runtime,
 )
 from image_correction.correction_gate import CorrectionGateInvocation
-from image_correction.correction_jobs import CorrectionAuthorizationRecord
+from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionAuthorizationRecord
 from image_correction.correction_jobs_api import (
     PlanReviewAuthorization,
     RequestAuthorizer,
@@ -47,6 +50,7 @@ from image_correction.correction_pipeline import CorrectionPipelineResult
 from image_correction.correction_runtime import (
     CorrectionSubmission,
     DurableCorrectionRuntime,
+    _planning_request,
     correction_settings_from_runtime,
     correction_store_from_runtime,
 )
@@ -73,7 +77,8 @@ from image_correction.private_flux_evaluation import (
     PrivateFluxEvaluationError,
     load_private_flux_evaluation_binding,
 )
-from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
+from image_correction.production_prompt_formats import build_verified_prompt_envelope
+from image_correction.prompts import PromptRole
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -508,26 +513,47 @@ def _planning_invocation(
     source: bytes,
 ) -> CorrectionGateInvocation:
     request = submission.planning_request
-    original = build_prompt_envelope(
-        prompt_id=f"{request.request_id}-original",
-        role=PromptRole.ORIGINAL,
-        raw_content=request.original_prompt,
-        declared_format=PromptFormat.OPAQUE,
-    )
-    enhanced = (
-        None
-        if request.enhanced_prompt is None
-        else build_prompt_envelope(
-            prompt_id=f"{request.request_id}-enhanced",
-            role=PromptRole.ENHANCED,
-            raw_content=request.enhanced_prompt,
-            declared_format=PromptFormat.OPAQUE,
+    artifacts = runtime.store.artifacts_for_job(request.request_id)
+    request_records = [item for item in artifacts if item.kind is CorrectionArtifactKind.REQUEST]
+    if len(request_records) != 1:
+        raise CorrectionProductionError("durable correction request artifact is ambiguous")
+    try:
+        raw_request = json.loads(runtime.store.read_artifact(request_records[0].artifact_id))
+        if not isinstance(raw_request, dict):
+            raise ValueError("durable correction request must be an object")
+        stored_request = (
+            CorrectionRequestV06.model_validate(raw_request)
+            if raw_request.get("schema_version") == "0.6"
+            else CorrectionRequest.model_validate(raw_request)
         )
+        if _planning_request(stored_request) != request:
+            raise ValueError("durable correction request differs from planning submission")
+    except (TypeError, ValueError) as error:
+        raise CorrectionProductionError("durable correction request is invalid") from error
+    prompt_evidence = (
+        stored_request.prompt_evidence if isinstance(stored_request, CorrectionRequestV06) else None
     )
+    try:
+        original = build_verified_prompt_envelope(
+            request_id=request.request_id,
+            role=PromptRole.ORIGINAL,
+            raw_content=request.original_prompt,
+            evidence=None if prompt_evidence is None else prompt_evidence.original,
+        )
+        enhanced = (
+            None
+            if request.enhanced_prompt is None
+            else build_verified_prompt_envelope(
+                request_id=request.request_id,
+                role=PromptRole.ENHANCED,
+                raw_content=request.enhanced_prompt,
+                evidence=None if prompt_evidence is None else prompt_evidence.enhanced,
+            )
+        )
+    except ValueError as error:
+        raise CorrectionProductionError("durable prompt evidence failed verification") from error
     source_record = next(
-        item
-        for item in runtime.store.artifacts_for_job(request.request_id)
-        if item.kind.value == "source_image"
+        item for item in artifacts if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
     )
     manifest = ImageManifestEntry(
         label="SOURCE",
@@ -538,6 +564,7 @@ def _planning_invocation(
     )
     planning = RequirementPlanningInvocation(
         request_id=request.request_id,
+        allow_cloud=request.policy.allow_cloud,
         original_prompt=original,
         enhanced_prompt=enhanced,
         source_image=PlannerImage(
@@ -645,7 +672,7 @@ def _load_route_capabilities(
         capabilities = _load_external_route_capabilities(resolved, service_id)
         expected_model_id = selected.model_id
     elif backend != "flux2_klein_native_mask":
-        if local.service is None or selected.model_id != "sdxl-inpaint-1.0":
+        if local.service is None or selected.model_id != SDXL_INPAINT_MODEL_ID:
             raise CorrectionProductionError("SDXL route capability evidence is unavailable")
         try:
             capabilities = _load_editor_capabilities(route_resolved, local, local.service)

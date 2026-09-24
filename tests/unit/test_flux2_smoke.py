@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -704,6 +705,56 @@ def test_subprocess_runner_aggregates_synthetic_children_and_closes(
     assert runner.teardown_complete is True
     with pytest.raises(smoke.Flux2PrivateEvaluationError, match="cannot be reused"):
         runner.run()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows atomic Job launcher only")
+def test_private_runner_failed_atomic_spawn_closes_job_and_log(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = project_tmp / "root"
+    output = root / "runs" / "failed-spawn"
+    output.mkdir(parents=True)
+    plan = smoke.Flux2PrivateQualificationPlan(
+        project_root=root,
+        output_directory=output,
+        source_path=output / "source.png",
+        source_sha256="0" * 64,
+        masks={},
+        prompt="change",
+        backend=_backend(project_tmp),
+        timeout_seconds=1.0,
+    )
+    events: list[str] = []
+
+    class Job:
+        def spawn_project_python(self, **kwargs: object) -> None:
+            assert kwargs["cleanup_timeout_seconds"] == pytest.approx(0.7)
+            events.append("atomic_spawn_failed")
+            raise RuntimeError("test-owned launch failure")
+
+        def close(self) -> None:
+            events.append("job_closed")
+
+    monkeypatch.setattr(smoke, "WindowsJob", Job)
+    monkeypatch.setattr(smoke, "_launch_payload", lambda *_a: {"schema_version": "0.1"})
+    monkeypatch.setattr(
+        smoke, "project_editor_python", lambda *_a: root / ".venv/Scripts/python.exe"
+    )
+    monkeypatch.setattr(smoke, "project_editor_environment", lambda *_a: {"TEMP": str(root)})
+    monkeypatch.setattr(
+        smoke.subprocess,
+        "Popen",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("unsafe Popen")),
+    )
+    runner = smoke.SubprocessFlux2QualificationRunner(
+        plan,
+        SimpleNamespace(shutdown_seconds=0.3, kill_seconds=0.4),  # type: ignore[arg-type]
+    )
+    with pytest.raises(RuntimeError, match="test-owned launch failure"):
+        runner._run_generation(("empty",), _sample())
+    runner.close()
+    assert events == ["atomic_spawn_failed", "job_closed"]
+    assert runner.teardown_complete
 
 
 def test_private_backend_and_process_settings_are_complete_and_project_bound(

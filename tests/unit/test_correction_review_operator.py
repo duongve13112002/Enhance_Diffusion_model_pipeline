@@ -1,0 +1,508 @@
+"""CPU-only review registration against a real durable planning test fixture."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from argparse import Namespace
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import cast
+
+import pytest
+from fastapi import FastAPI
+from test_correction_gate import ScriptedAuditor
+from test_correction_runtime import (
+    composed_runtime,
+    gate_invocation,
+    png_bytes,
+    request,
+    runtime_settings,
+)
+from test_support_assembly import _capabilities, _reference_binding
+
+import image_correction.cli as cli_module
+import image_correction.correction_review_operator as operator_module
+from image_correction.audit_service import QwenAuditService
+from image_correction.config import RuntimeSettings, load_runtime_settings, resolve_runtime_settings
+from image_correction.correction_gate import CorrectionGateInvocation, CorrectionReviewBundle
+from image_correction.correction_jobs import (
+    CorrectionArtifactKind,
+    CorrectionJobConflictError,
+    CorrectionJobState,
+)
+from image_correction.correction_production import CorrectionProductionComposition
+from image_correction.correction_review_operator import (
+    HumanPlanReview,
+    OperatorReviewError,
+    parse_operator_review_decision,
+    register_human_reviewed_plan,
+)
+from image_correction.paths import ProjectPaths
+from image_correction.qwen_client import LocalImageAttachment, QwenClient
+from image_correction.references import BindingDecision
+from image_correction.requirement_ledger import build_structured_requirement_ledger
+from image_correction.reviewed_authorizations import (
+    ReviewedAuthorizationError,
+    ReviewedExecutionRegistry,
+    decode_reviewed_execution_authorization,
+    encode_reviewed_execution_authorization,
+    runtime_config_sha256,
+)
+from image_correction.sam3_contracts import SamProvenance
+from image_correction.support_assembly import (
+    CandidateApproval,
+    SupportAssemblyEvidence,
+    policy_sha256,
+)
+from image_correction.vlm_prompts import VlmPromptRenderer
+from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+
+
+def _resolved(project_root: Path):
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["correction"]["service"]["support_timeout_seconds"] = 179.0
+    payload["correction"]["service"]["max_image_pixels"] = 1_024
+    payload["correction"]["service"]["development_actor_id"] = "actor-1"
+    payload["vision"]["model_alias"] = "qwen-operator-test"
+    return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+
+
+def _test_qwen_auditor(
+    project_root: Path,
+    invocation: CorrectionGateInvocation,
+) -> QwenAuditService:
+    ledger = build_structured_requirement_ledger(
+        invocation.planning.original_prompt, max_atomic_excerpt_units=4
+    )
+    reviewed_fixture = ScriptedAuditor().audit(
+        replace(invocation.audit, trusted_requirement_ledger=ledger)
+    )
+    encoded_plan = reviewed_fixture.plan.model_dump_json()
+
+    class FakeTransport:
+        def create_completion(self, **_kwargs: object) -> dict[str, object]:
+            return {
+                "id": "test-qwen-completion",
+                "model": "qwen-operator-test",
+                "choices": [{"finish_reason": "stop", "message": {"content": encoded_plan}}],
+            }
+
+        def close(self) -> None:
+            pass
+
+    def client_context() -> QwenClient:
+        return QwenClient(
+            project_root=project_root,
+            config=QwenClientConfig(
+                base_url="http://127.0.0.1:8080/v1",
+                expected_model="qwen-operator-test",
+            ),
+            transport=FakeTransport(),
+        )
+
+    return QwenAuditService(
+        paths=ProjectPaths(project_root),
+        renderer=VlmPromptRenderer(project_root),
+        client_context=client_context,
+        protocol="full_audit_plan_v06",
+    )
+
+
+@pytest.mark.asyncio
+async def test_operator_review_registers_only_current_exact_evidence(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = _resolved(project_root)
+    config_hash = runtime_config_sha256(resolved)
+    source = png_bytes()
+    initial_request = request(source)
+    correction_request = initial_request.model_copy(
+        update={
+            "policy": initial_request.policy.model_copy(update={"preservation_mode": "semantic"}),
+            "output_dir": f"runs/operator-tests/{project_tmp.name}",
+        }
+    )
+    invocation = gate_invocation(project_tmp, correction_request, source)
+    run_source = project_root / correction_request.output_dir / "source.png"
+    run_source.parent.mkdir(parents=True, exist_ok=True)
+    run_source.write_bytes(source)
+    invocation = replace(
+        invocation,
+        audit=replace(
+            invocation.audit,
+            source_image=LocalImageAttachment(
+                invocation.audit.source_image.manifest,
+                run_source,
+            ),
+        ),
+    )
+    auditor = _test_qwen_auditor(project_root, invocation)
+    runtime = composed_runtime(project_tmp, auditor=cast(ScriptedAuditor, auditor))
+    runtime._settings = replace(runtime_settings(), config_sha256=config_hash)
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="operator-submit",
+        evaluated_at=datetime.now(UTC),
+    )
+    planned, outcome = await runtime.execute_planning(
+        submission,
+        invocation,
+    )
+    assert planned.state is CorrectionJobState.AWAITING_PLAN_REVIEW
+    assert outcome is not None and isinstance(outcome.review_bundle, CorrectionReviewBundle)
+    assert outcome.review_bundle.qwen_live_receipt is not None
+    review = next(
+        item
+        for item in runtime.store.artifacts_for_job(planned.job_id)
+        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    )
+    capability = _capabilities()
+    monkeypatch.setattr(operator_module, "_load_route_capabilities", lambda *_: capability)
+    registry = ReviewedExecutionRegistry(runtime.store, config_sha256=config_hash)
+    composition = CorrectionProductionComposition(
+        app=cast(FastAPI, object()),
+        runtime=runtime,
+        registry=registry,
+        resolved=resolved,
+        route_capability_ids={"sdxl": capability.capability_id},
+    )
+    evidence = SupportAssemblyEvidence(
+        evidence_id="operator-support-1",
+        plan_sha256=outcome.review_bundle.audit_plan_sha256,
+        source_image_id=correction_request.source_image_id,
+        source_sha256=correction_request.source_sha256,
+        config_sha256=config_hash,
+        policy_sha256=policy_sha256(correction_request.policy),
+        reviewed_by="reviewer-1",
+        reviewed=True,
+        frozen=True,
+        accepted_candidates={
+            "region-1": CandidateApproval(
+                candidate_id="sam-candidate-1", sam_response_sha256="a" * 64
+            )
+        },
+        protected_evidence_complete=True,
+    )
+    sam_identity = SamProvenance(
+        model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+        transformers_version="5.17.0",
+        device="cuda",
+        dtype="bfloat16",
+    )
+    decision = HumanPlanReview(
+        job_id=planned.job_id,
+        actor_id="actor-1",
+        reviewer_id="reviewer-1",
+        expected_job_etag=planned.etag,
+        expected_bundle_sha256=review.sha256,
+        approved_plan_sha256=outcome.review_bundle.audit_plan_sha256,
+        authorization_id="reviewed-operator-1",
+        idempotency_key="register-operator-1",
+        service_id="sdxl",
+        capability_id=capability.capability_id,
+        reviewed_at=datetime.now(UTC),
+        support_evidence=evidence,
+        expected_sam_provenance=sam_identity,
+        editor_seed=1729,
+    )
+    try:
+        assert register_human_reviewed_plan(
+            composition, decision, evaluated_at=datetime.now(UTC)
+        ) == ("reviewed-operator-1", True)
+        assert register_human_reviewed_plan(
+            composition, decision, evaluated_at=datetime.now(UTC)
+        ) == ("reviewed-operator-1", False)
+        stored = registry.resolve(decision.authorization_id, actor_id=decision.actor_id)
+        assert stored is not None
+        assert stored.support_request.editor_seed == 1729
+        assert stored.support_request.sam_timeout_seconds == 179.0
+        assert stored.support_request.max_image_pixels == 1_024
+        assert stored.support_request.source_bytes == source
+        assert stored.support_request.evidence is not None
+        assert isinstance(
+            stored.support_request.evidence.accepted_candidates["region-1"],
+            CandidateApproval,
+        )
+        encoded = encode_reviewed_execution_authorization(stored)
+        assert decode_reviewed_execution_authorization(encoded) == stored
+        tampered = json.loads(encoded)
+        candidates = tampered["support_request"]["evidence"]["accepted_candidates"]
+        candidates["region-1"]["sam_response_sha256"] = "invalid"
+        with pytest.raises(ReviewedAuthorizationError):
+            decode_reviewed_execution_authorization(json.dumps(tampered).encode())
+
+        altered = [
+            replace(decision, expected_job_etag="a" * 64),
+            replace(decision, expected_bundle_sha256="b" * 64),
+            replace(decision, reviewed_at=review.created_at - timedelta(seconds=1)),
+            replace(decision, approved_plan_sha256="b" * 64),
+            replace(decision, actor_id="outsider"),
+            replace(decision, service_id="other"),
+            replace(decision, capability_id="other-capability"),
+            replace(decision, expected_sam_provenance=None),
+            replace(decision, support_evidence=replace(evidence, accepted_candidates={})),
+            replace(
+                decision,
+                support_evidence=replace(evidence, config_sha256="b" * 64),
+            ),
+            replace(decision, support_evidence=replace(evidence, reviewed_by="outsider")),
+            replace(
+                decision,
+                support_evidence=replace(evidence, protected_evidence_complete=False),
+            ),
+        ]
+        for changed in altered:
+            with pytest.raises(OperatorReviewError):
+                register_human_reviewed_plan(composition, changed, evaluated_at=datetime.now(UTC))
+        with pytest.raises(CorrectionJobConflictError, match="idempotency key"):
+            register_human_reviewed_plan(
+                composition,
+                replace(decision, editor_seed=1730),
+                evaluated_at=datetime.now(UTC),
+            )
+        decision_file_payload = {
+            "schema_version": "correction-operator-review-v1",
+            "reviewed_plan_confirmed": True,
+            "support_scope_confirmed": True,
+            "rights_confirmed": True,
+            "job_id": decision.job_id,
+            "actor_id": decision.actor_id,
+            "reviewer_id": decision.reviewer_id,
+            "expected_job_etag": decision.expected_job_etag,
+            "expected_bundle_sha256": decision.expected_bundle_sha256,
+            "approved_plan_sha256": decision.approved_plan_sha256,
+            "authorization_id": decision.authorization_id,
+            "idempotency_key": decision.idempotency_key,
+            "service_id": decision.service_id,
+            "capability_id": decision.capability_id,
+            "reviewed_at": decision.reviewed_at.isoformat(),
+            "support_evidence": {
+                "evidence_id": evidence.evidence_id,
+                "plan_sha256": evidence.plan_sha256,
+                "source_image_id": evidence.source_image_id,
+                "source_sha256": evidence.source_sha256,
+                "config_sha256": evidence.config_sha256,
+                "policy_sha256": evidence.policy_sha256,
+                "reviewed_by": evidence.reviewed_by,
+                "reviewed": True,
+                "frozen": True,
+                "accepted_candidates": {
+                    "region-1": {
+                        "candidate_id": "sam-candidate-1",
+                        "sam_response_sha256": "a" * 64,
+                    }
+                },
+                "approved_placement_region_ids": [],
+                "approved_global_region_ids": [],
+                "protected_masks": [],
+                "protected_evidence_complete": True,
+            },
+            "expected_sam_provenance": sam_identity.model_dump(mode="json"),
+            "editor_seed": 1729,
+        }
+        decision_bytes = json.dumps(decision_file_payload).encode()
+        assert (
+            parse_operator_review_decision(decision_bytes, max_bytes=len(decision_bytes))
+            == decision
+        )
+        with pytest.raises(OperatorReviewError):
+            parse_operator_review_decision(decision_bytes, max_bytes=len(decision_bytes) - 1)
+        with pytest.raises(OperatorReviewError):
+            parse_operator_review_decision(
+                json.dumps({**decision_file_payload, "rights_confirmed": False}).encode(),
+                max_bytes=10_000,
+            )
+        with pytest.raises(OperatorReviewError):
+            parse_operator_review_decision(
+                json.dumps(
+                    {
+                        **decision_file_payload,
+                        "support_evidence": {
+                            **decision_file_payload["support_evidence"],
+                            "protected_masks": ["runs/fake-mask.png"],
+                        },
+                    }
+                ).encode(),
+                max_bytes=10_000,
+            )
+
+        operator_dir = project_root / "runs" / "operator-tests"
+        operator_dir.mkdir(parents=True, exist_ok=True)
+        decision_path = operator_dir / f"{project_tmp.name}-review.json"
+        decision_path.write_bytes(decision_bytes)
+        monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_: resolved)
+        monkeypatch.setattr(
+            cli_module, "correction_production_from_settings", lambda *_: composition
+        )
+        try:
+            args = Namespace(
+                project_root=project_root,
+                config=Path("configs/dev.yaml"),
+                review_decision=decision_path,
+                confirm_reviewed_plan=True,
+            )
+            assert await asyncio.to_thread(cli_module._correction_review_register, args) == 0
+            assert runtime._closed is True
+            assert (
+                await asyncio.to_thread(
+                    cli_module._correction_review_register,
+                    Namespace(**{**vars(args), "confirm_reviewed_plan": False}),
+                )
+                == 2
+            )
+            correction = resolved.settings.correction
+            assert correction is not None
+            oversized = decision_bytes + b" " * correction.service.max_metadata_bytes
+            decision_path.write_bytes(oversized)
+            assert await asyncio.to_thread(cli_module._correction_review_register, args) == 2
+            decision_path.write_bytes(decision_bytes)
+            outside_decision = project_tmp / "outside-decision.json"
+            outside_decision.write_bytes(decision_bytes)
+            assert (
+                await asyncio.to_thread(
+                    cli_module._correction_review_register,
+                    Namespace(**{**vars(args), "review_decision": outside_decision}),
+                )
+                == 2
+            )
+        finally:
+            decision_path.unlink()
+        receipt = outcome.review_bundle.qwen_live_receipt
+        assert receipt is not None
+        response_path = project_root / receipt.response_artifact_relative_path
+        response_bytes = response_path.read_bytes()
+        response_path.write_bytes(response_bytes + b"tampered")
+        try:
+            with pytest.raises(OperatorReviewError, match="artifact hash or size"):
+                register_human_reviewed_plan(composition, decision, evaluated_at=datetime.now(UTC))
+        finally:
+            response_path.write_bytes(response_bytes)
+        original_loader = runtime.load_request_assets
+
+        def altered_rights(*args: object, **kwargs: object):
+            loaded = original_loader(*args, **kwargs)  # type: ignore[arg-type]
+            return replace(
+                loaded,
+                references=replace(
+                    loaded.references,
+                    destination_bindings=(_reference_binding(BindingDecision.ACCEPTED),),
+                ),
+            )
+
+        monkeypatch.setattr(runtime, "load_request_assets", altered_rights)
+        with pytest.raises(OperatorReviewError, match="reference provenance"):
+            register_human_reviewed_plan(composition, decision, evaluated_at=datetime.now(UTC))
+        monkeypatch.setattr(runtime, "load_request_assets", original_loader)
+
+        runtime.store.transition(
+            planned.job_id,
+            CorrectionJobState.CANDIDATE_QUEUED,
+            expected_etag=planned.etag,
+        )
+        with pytest.raises(OperatorReviewError, match="state and ETag"):
+            register_human_reviewed_plan(composition, decision, evaluated_at=datetime.now(UTC))
+        assert (
+            len(
+                [
+                    item
+                    for item in runtime.store.artifacts_for_job(planned.job_id)
+                    if item.kind is CorrectionArtifactKind.REVIEWED_AUTHORIZATION
+                ]
+            )
+            == 1
+        )
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_scripted_auditor_cannot_register_qwen_live_authorization(
+    project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = _resolved(project_root)
+    config_hash = runtime_config_sha256(resolved)
+    runtime = composed_runtime(project_tmp)
+    runtime._settings = replace(runtime_settings(), config_sha256=config_hash)
+    source = png_bytes()
+    base_request = request(source)
+    correction_request = base_request.model_copy(
+        update={"policy": base_request.policy.model_copy(update={"preservation_mode": "semantic"})}
+    )
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="scripted-submit",
+        evaluated_at=datetime.now(UTC),
+    )
+    planned, outcome = await runtime.execute_planning(
+        submission,
+        gate_invocation(project_tmp, correction_request, source),
+    )
+    assert outcome is not None and outcome.review_bundle is not None
+    assert outcome.review_bundle.qwen_live_receipt is None
+    review = next(
+        item
+        for item in runtime.store.artifacts_for_job(planned.job_id)
+        if item.kind is CorrectionArtifactKind.PLAN_REVIEW_BUNDLE
+    )
+    capability = _capabilities()
+    monkeypatch.setattr(operator_module, "_load_route_capabilities", lambda *_: capability)
+    registry = ReviewedExecutionRegistry(runtime.store, config_sha256=config_hash)
+    composition = CorrectionProductionComposition(
+        app=cast(FastAPI, object()),
+        runtime=runtime,
+        registry=registry,
+        resolved=resolved,
+        route_capability_ids={"sdxl": capability.capability_id},
+    )
+    evidence = SupportAssemblyEvidence(
+        evidence_id="scripted-support",
+        plan_sha256=outcome.review_bundle.audit_plan_sha256,
+        source_image_id=correction_request.source_image_id,
+        source_sha256=correction_request.source_sha256,
+        config_sha256=config_hash,
+        policy_sha256=policy_sha256(correction_request.policy),
+        reviewed_by="reviewer-1",
+        reviewed=True,
+        frozen=True,
+        accepted_candidates={"region-1": CandidateApproval("test-candidate", "a" * 64)},
+        protected_evidence_complete=True,
+    )
+    decision = HumanPlanReview(
+        job_id=planned.job_id,
+        actor_id="actor-1",
+        reviewer_id="reviewer-1",
+        expected_job_etag=planned.etag,
+        expected_bundle_sha256=review.sha256,
+        approved_plan_sha256=outcome.review_bundle.audit_plan_sha256,
+        authorization_id="scripted-authorization",
+        idempotency_key="scripted-register",
+        service_id="sdxl",
+        capability_id=capability.capability_id,
+        reviewed_at=datetime.now(UTC),
+        support_evidence=evidence,
+        expected_sam_provenance=SamProvenance(
+            model_revision="3c879f39826c281e95690f02c7821c4de09afae7",
+            transformers_version="5.17.0",
+            device="cuda",
+            dtype="bfloat16",
+        ),
+        editor_seed=1729,
+    )
+    try:
+        with pytest.raises(OperatorReviewError, match="live Qwen audit receipt"):
+            register_human_reviewed_plan(composition, decision, evaluated_at=datetime.now(UTC))
+        assert runtime.store.get_authorization(decision.authorization_id) is None
+    finally:
+        await runtime.close()

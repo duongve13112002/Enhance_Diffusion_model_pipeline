@@ -185,12 +185,22 @@ class EditorManagedService:
         self.capabilities = capabilities
         if capabilities.max_reference_images > config.reference_hard_limit:
             raise ValueError("editor reference capability exceeds configured experiment limit")
+        qualification_base = (
+            _concurrency_qualification
+            and capabilities.capability_id.startswith("flux2-private-capacity-one-")
+            and capabilities.max_reference_images == 0
+        )
         if config.reference_evaluation_enabled and (
             capabilities.backend_id != FLUX2_BACKEND_ID
             or capabilities.provider_id != "weellm_diffusers_private_evaluation"
-            or not capabilities.capability_id.startswith("flux2-private-reference-experiment-")
-            or capabilities.max_reference_images != config.reference_hard_limit
             or config.reference_hard_limit > 3
+            or not (
+                qualification_base
+                or (
+                    capabilities.capability_id.startswith("flux2-private-reference-experiment-")
+                    and capabilities.max_reference_images == config.reference_hard_limit
+                )
+            )
         ):
             raise ValueError("editor reference experiment requires exact private FLUX capability")
         self.resource_envelope = resource_envelope

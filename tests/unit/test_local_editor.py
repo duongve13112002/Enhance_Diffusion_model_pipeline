@@ -50,6 +50,7 @@ from image_correction.local_editor import (
     SdxlDiffusersBackend,
     SdxlRawInferenceItem,
     _request_seed,
+    sdxl_native_prompt,
 )
 
 
@@ -351,7 +352,10 @@ def test_sdxl_uses_exact_loader_options_and_one_real_list_batch(project_tmp: Pat
     ]
     assert len(pipeline.calls) == 1
     call = pipeline.calls[0]
-    assert len(call["prompt"]) == 2  # type: ignore[arg-type]
+    assert call["prompt"] == [
+        "Add the approved detail. Regenerate only the approved detail.",
+        "Add the approved detail. Regenerate only the approved detail.",
+    ]
     assert len(call["image"]) == 2  # type: ignore[arg-type]
     assert len(call["mask_image"]) == 2  # type: ignore[arg-type]
     assert call["height"] == 6 and call["width"] == 8
@@ -515,3 +519,59 @@ def test_sdxl_preserves_binary_mask_polarity_and_rejects_alpha_or_gray_values(
     with pytest.raises(LocalEditorError) as captured:
         backend._decode_inputs(make_request(mask_bytes=gray))
     assert captured.value.code == "invalid_mask"
+
+
+def test_sdxl_native_prompt_names_targets_and_changes_but_not_preserved_content() -> None:
+    request = make_request()
+    protect = request.requirements[0].model_copy(
+        update={
+            "requirement_id": "protected",
+            "text": "white ceramic mug",
+            "disposition": RequirementDisposition.PROTECT,
+        }
+    )
+    request = request.model_copy(update={"requirements": (*request.requirements, protect)})
+
+    prompt = sdxl_native_prompt(request)
+
+    assert prompt == "Add the approved detail. Regenerate only the approved detail."
+    assert "white ceramic mug" not in prompt
+    assert "Preserve" not in prompt
+    assert sdxl_native_prompt(request) == prompt
+
+
+def test_sdxl_rejects_a_prompt_the_text_encoder_would_truncate(project_tmp: Path) -> None:
+    calls: list[object] = []
+
+    class Tokenizer:
+        model_max_length = 5
+
+        def __call__(self, text: str, *, truncation: bool) -> dict[str, list[int]]:
+            assert truncation is False
+            return {"input_ids": list(range(len(text.split()) + 2))}
+
+    class Pipeline:
+        vae = SimpleNamespace(enable_tiling=lambda: None, enable_slicing=lambda: None)
+        tokenizer = Tokenizer()
+
+        def enable_model_cpu_offload(self, **_kwargs: object) -> None:
+            return None
+
+        def __call__(self, **kwargs: object) -> object:
+            calls.append(kwargs)
+            raise AssertionError("inference must not run with a truncated prompt")
+
+    torch = SimpleNamespace(
+        float16="fp16",
+        Generator=lambda **_kwargs: SimpleNamespace(manual_seed=lambda _seed: object()),
+        cuda=SimpleNamespace(OutOfMemoryError=MemoryError, empty_cache=lambda: None),
+    )
+    backend = SdxlDiffusersBackend(
+        backend_config(project_tmp),
+        pipeline_loader=lambda *_args, **_kwargs: Pipeline(),
+        torch_loader=lambda: torch,  # type: ignore[arg-type,return-value]
+    )
+    with pytest.raises(LocalEditorError) as captured:
+        backend.edit_batch((EditorWorkItem(make_request()),))
+    assert captured.value.code == "prompt_too_long"
+    assert calls == []

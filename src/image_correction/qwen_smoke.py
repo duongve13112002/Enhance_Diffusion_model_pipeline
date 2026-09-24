@@ -165,7 +165,7 @@ def run_qwen_concurrency_smoke(
 ) -> QwenConcurrencySmokeResult:
     """Run two leased image-bearing calls and require overlapping request lifetimes."""
 
-    if resolved.settings.vision.deployment_mode != "managed_local":
+    if resolved.settings.require_vision().deployment_mode != "managed_local":
         raise QwenLiveSmokeError("concurrency smoke requires a managed local Qwen profile")
     output = resolve_project_path(
         resolved.project_paths.root,
@@ -182,7 +182,9 @@ def run_qwen_concurrency_smoke(
     parallel_slots = min(item.parallel_slots for item in pool.supervisors)
     if parallel_slots < 2:
         raise QwenLiveSmokeError("concurrency smoke requires at least two Qwen parallel slots")
-    startup_wait, request_wait, join_wait = _concurrency_timeout_bounds(resolved.settings.vision)
+    startup_wait, request_wait, join_wait = _concurrency_timeout_bounds(
+        resolved.settings.require_vision()
+    )
     lease_barrier = threading.Barrier(3)
     request_gate = threading.Event()
     results: list[_ConcurrentCallResult | None] = [None, None]
@@ -365,7 +367,7 @@ def run_qwen_image_dependence_smoke(
 ) -> QwenLiveSmokeResult:
     """Run real inference on two distinct images and always release the server."""
 
-    if resolved.settings.vision.deployment_mode != "managed_local":
+    if resolved.settings.require_vision().deployment_mode != "managed_local":
         raise QwenLiveSmokeError("live smoke requires a managed local Qwen profile")
     output = resolve_project_path(
         resolved.project_paths.root,
@@ -457,14 +459,15 @@ def run_qwen_image_dependence_smoke(
     passed = (
         result_tuple[0].subject == "fox" and result_tuple[1].subject == "car" and service_stopped
     )
+    vision = resolved.settings.require_vision()
     evidence = {
         "evidence_type": "gpu_live",
         "test": "qwen_image_dependence",
         "passed": passed,
         "profile": resolved.settings.profile,
-        "runtime_revision": resolved.settings.vision.runtime_revision,
-        "model_revision": resolved.settings.vision.artifact_revision,
-        "device": resolved.settings.vision.server_device,
+        "runtime_revision": vision.runtime_revision,
+        "model_revision": vision.artifact_revision,
+        "device": vision.server_device,
         "service_pid": service_pid,
         "service_stopped": service_stopped,
         "startup_seconds": startup_seconds,
@@ -498,7 +501,7 @@ def run_qwen_audit_smoke(
 ) -> QwenAuditSmokeResult:
     """Run one full validated audit against a known matching generated image."""
 
-    if resolved.settings.vision.deployment_mode != "managed_local":
+    if resolved.settings.require_vision().deployment_mode != "managed_local":
         raise QwenLiveSmokeError("audit smoke requires a managed local Qwen profile")
     output = resolve_project_path(
         resolved.project_paths.root,
@@ -550,6 +553,8 @@ def run_qwen_audit_smoke(
                 paths=resolved.project_paths,
                 renderer=VlmPromptRenderer(resolved.project_paths.root),
                 client_context=lambda: nullcontext(session.client),
+                # The Sprint 2 smoke audits without a trusted ledger.
+                protocol="full_audit_plan_v06",
             )
             samples.append(_resource_sample(session.supervisor.owned_pid, execution.gpu_ids))
             result = audit.audit(AuditInvocation(request=request, source_image=source))

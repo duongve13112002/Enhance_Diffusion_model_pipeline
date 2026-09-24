@@ -25,6 +25,7 @@ from image_correction.sam3_process import (
     project_python,
     project_worker_environment,
 )
+from image_correction.sam3_process_ownership import WindowsOwnedProcess
 from image_correction.sam3_service import Sam3ManagedService, Sam3ServiceConfig
 from image_correction.sam3_worker_protocol import (
     WorkerProtocolError,
@@ -38,6 +39,13 @@ from image_correction.sam3_worker_protocol import (
 )
 
 CI_CHILD_DEADLINE_SECONDS = 8.0
+
+_OWNED_DESCENDANT_PROGRAM = (
+    "import os, subprocess, sys; "
+    "child=subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)'], "
+    "stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); "
+    "print(os.getpid(), child.pid, flush=True); child.wait()"
+)
 
 
 def item(index: int = 1, timeout: float = 2.0) -> SamWorkItem:
@@ -76,7 +84,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
             )
         )
         self.mode = mode
-        self.children: list[subprocess.Popen[bytes]] = []
+        self.children: list[subprocess.Popen[bytes] | WindowsOwnedProcess] = []
 
     def _command(self, generation: int) -> list[str]:
         return [
@@ -94,7 +102,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
             str(os.getpid()),
         ]
 
-    def _start(self) -> subprocess.Popen[bytes]:
+    def _start(self) -> subprocess.Popen[bytes] | WindowsOwnedProcess:
         process = super()._start()
         self.children.append(process)
         return process
@@ -110,6 +118,58 @@ def assert_reaped(adapter: FixtureAdapter) -> None:
     assert all(process.poll() is not None for process in adapter.children)
     assert all(process.stdin is not None and process.stdin.closed for process in adapter.children)
     assert all(process.stdout is not None and process.stdout.closed for process in adapter.children)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")
+def test_windows_sam_callsite_owns_venv_interpreter_and_descendant(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FixtureAdapter(project_root)
+    executable = project_python(project_root)
+    monkeypatch.setattr(
+        adapter, "_command", lambda _generation: [str(executable), "-c", _OWNED_DESCENDANT_PROGRAM]
+    )
+    job = None
+    try:
+        process = adapter._start()
+        job = adapter._job
+        assert isinstance(process, WindowsOwnedProcess) and job is not None
+        assert process.stdout is not None
+        interpreter_pid, descendant_pid = map(int, process.stdout.readline().split())
+        assert {process.pid, interpreter_pid, descendant_pid} <= set(job.process_ids())
+    finally:
+        adapter._stop("closed", graceful=False)
+    assert job is not None and job.process_ids() == ()
+    assert_reaped(adapter)
+
+
+def test_sam_windows_spawn_failure_never_falls_back_to_popen(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    closed: list[bool] = []
+
+    class FailedJob:
+        def spawn_project_python(self, **kwargs: object) -> None:
+            assert kwargs["cleanup_timeout_seconds"] == 0.73
+            raise OSError("test-owned atomic launch failure")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(process_module.sys, "platform", "win32")
+    monkeypatch.setattr(process_module, "WindowsJob", FailedJob)
+    monkeypatch.setattr(process_module, "_worker_creation_flags", lambda: 0)
+    monkeypatch.setattr(
+        process_module.subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("unowned Popen fallback"),
+    )
+    adapter = FixtureAdapter(project_root)
+    adapter.config = replace(adapter.config, kill_seconds=0.73)
+    with pytest.raises(OSError, match="atomic launch failure"):
+        adapter._start()
+    assert closed == [True]
+    assert adapter._process is None and adapter._job is None
 
 
 def test_transient_child_releases_allocation_and_next_batch_starts_clean_generation(
@@ -414,17 +474,20 @@ def test_startup_failure_closes_owned_handles_and_clean_retry_works(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     adapter = FixtureAdapter(project_root)
-    original = process_module.subprocess.Popen
+    windows = sys.platform == "win32"
+    owner = process_module.WindowsJob if windows else process_module.subprocess
+    method_name = "spawn_project_python" if windows else "Popen"
+    original = getattr(owner, method_name)
 
     def fail(*args: object, **kwargs: object) -> None:
         raise OSError("test-owned launch failure")
 
-    monkeypatch.setattr(process_module.subprocess, "Popen", fail)
+    monkeypatch.setattr(owner, method_name, fail)
     with pytest.raises(OSError):
         adapter.process_batch((item(),))
     assert adapter._job is None and adapter._log is None and adapter._process is None
     assert adapter.snapshot().cleanup_verified
-    monkeypatch.setattr(process_module.subprocess, "Popen", original)
+    monkeypatch.setattr(owner, method_name, original)
     adapter.process_batch((item(),))
     assert_reaped(adapter)
 

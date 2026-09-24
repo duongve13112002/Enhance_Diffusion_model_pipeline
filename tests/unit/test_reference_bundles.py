@@ -59,7 +59,7 @@ def ledger(raw_content: str = "identity:blue insignia, attribute:gold border"):
         raw_content=raw_content,
         declared_format=PromptFormat.TAGS,
     )
-    return build_structured_requirement_ledger(prompt)
+    return build_structured_requirement_ledger(prompt, max_atomic_excerpt_units=4)
 
 
 def retrieved(

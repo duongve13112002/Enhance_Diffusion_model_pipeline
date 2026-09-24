@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import threading
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -189,6 +190,65 @@ def test_two_independent_callers_enter_actual_managed_service_batch() -> None:
     assert len(observations) == 1
     assert set(observations[0].request_ids) == set(results)
     assert backend.unloaded == 2
+
+
+def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() -> None:
+    capabilities = _qualification_capabilities(_base(), "a" * 64)  # type: ignore[arg-type]
+    backend = _Backend()
+    observations: list[object] = []
+    config = EditorServiceConfig(
+        max_image_bytes=10_000,
+        max_image_pixels=4_096,
+        max_request_body_bytes=20_000,
+        max_output_bytes=10_000,
+        max_queue_size=4,
+        max_batch_size=2,
+        max_concurrent_requests=2,
+        batch_window_seconds=0.02,
+        request_deadline_seconds=1.0,
+        worker_count=1,
+        shutdown_timeout_seconds=1.0,
+        reference_evaluation_enabled=True,
+        reference_hard_limit=2,
+        reference_soft_limit=1,
+        reference_overflow_mode="warning",
+        max_total_reference_pixels=8_192,
+    )
+
+    def registry_factory(_slot: int) -> EditorBackendRegistry:
+        registry = EditorBackendRegistry()
+        registry.register(backend)
+        return registry
+
+    with pytest.raises(ValueError, match="exact private FLUX capability"):
+        EditorManagedService(config, capabilities, registry_factory)
+    with pytest.raises(ValueError, match="exact private FLUX capability"):
+        EditorManagedService.for_concurrency_qualification(
+            replace(config, reference_hard_limit=4),
+            capabilities,
+            registry_factory,
+            batch_observer=observations.append,
+        )
+
+    service = EditorManagedService.for_concurrency_qualification(
+        config, capabilities, registry_factory, batch_observer=observations.append
+    )
+    source = _png((1, 2, 3))
+    mask = _png((255, 255, 255))
+    requests = tuple(
+        _request(request_id, source, mask, ImageSize(width=64, height=64), capabilities)
+        for request_id in ("flux-reference-profile-a", "flux-reference-profile-b")
+    )
+    try:
+        callers, results = _run_callers(service, requests, join_timeout_seconds=1.0)
+        assert len(callers) == 2 and len(results) == 2
+        assert len(observations) == 1
+        assert set(observations[0].request_ids) == set(results)
+        with pytest.raises(ValueError, match="qualification-only"):
+            service_module.create_editor_app(service)
+    finally:
+        service.close()
+    assert not service.model_resident
 
 
 def test_caller_failure_is_propagated_without_an_unhandled_thread() -> None:
