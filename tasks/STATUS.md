@@ -1,5 +1,11 @@
 # Implementation Status
 
+## 2026-09-24 editor-backend research and SAM timeout diagnosis
+
+- Research only, awaiting approval: [N027](../docs/note/N027-configurable-editor-backends-flux-default.md) finds that route switching by config already exists; FLUX.2 Klein 4B (Apache-2.0) is blocked only by private-evaluation gates now resolved by the user's WeeLLM MIT decision; Qwen-Image-2.1 needs Diffusers main, newer WeeLLM, 14.6 GB of weights and a license decision (Qwen Research License); updating WeeLLM requires pinning Diffusers and re-qualifying every local route.
+- [N028](../docs/note/N028-sam3-cold-start-deadline.md): the first-request SAM 504 spent about 100 s in worker library import before a 2.5 s weight load; not a model-loading defect. Deadline unchanged.
+- CI: `a5ce5f5` and `b1a02b4` fix platform-specific test/type issues found by Linux/Windows CI after `6f97616`.
+
 ## 2026-09-24 language-neutral planner and observation-first audit/verify: first live post-review E2E
 
 - **Completed (user-delegated Claude PM/implementer; agent review under user delegation, not human review):** root causes of the C06 planner failures were verified live and fixed: English keyword coverage gate, model-computed offsets, `kind`-before-`excerpt` grammar order and SOURCE-biased extraction. New application-owned segmentation, planner wire v3/`REQUIREMENT_LEDGER_V09`, observation-first audit `OBSERVATION_AUDIT_V01` and verification `OBSERVATION_VERIFY_V01`, owner-bound audit artifact IDs, SAM detector-box handling, redacted failure-detail reason codes and SDXL native prompt projection with a tokenizer limit check. Details: [N026](../docs/note/N026-language-neutral-planner-observation-audit.md), [task handoff](R1_LANGUAGE_NEUTRAL_PLANNER_AUDIT_TASK.md).

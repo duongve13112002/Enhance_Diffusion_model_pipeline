@@ -1,5 +1,17 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-09-24 PROPOSED (awaiting user approval): configurable editor backends, FLUX.2 Klein default
+
+Research: [N027](../docs/note/N027-configurable-editor-backends-flux-default.md). Not started; no runtime code, dependency or profile change yet.
+
+1. Pin WeeLLM `9ba38ac8f578` plus an exact Diffusers main commit with Qwen-Image-2.1; install into `.venv` with project-local caches; update `requirements-editor.txt`/`requirements-flux-private-eval.txt`; replace the SDXL `diffusers == 0.40.0` gate with the pinned identity; re-qualify SDXL, FLUX and SAM.
+2. Promote FLUX.2 Klein 4B to a normal managed route under the user's MIT decision (remove only the license-ambiguity gate); qualify native mask, ordered references, service concurrency and HTTP; list it first in `ordered_service_ids` of the development profiles.
+3. Add a `qwen_image_2_1` WeeLLM backend behind `project_editor_v1` with VRAM/RAM budgets and a capability-bound reference limit; needs about 14.6 GB of downloads and a user decision on the Qwen Research License.
+4. Keep vLLM-Omni/SGLang on the existing `openai_images_edit` external route with per-endpoint qualification.
+5. SAM: user decision on a separate worker startup deadline or warm-up ([N028](../docs/note/N028-sam3-cold-start-deadline.md)).
+
+Configuration impact (planned): `editor.local.backend` gains `qwen_image_2_1`; WeeLLM budgets become per-backend settings for FLUX and Qwen; route `production_eligible`/`evaluation_only` for FLUX change by profile; `correction…ordered_service_ids` defaults to FLUX first; optional `segmentation` startup-deadline field. Every changed value needs a non-default override test.
+
 ## 2026-09-24 language-neutral planner and observation-first audit/verification (implemented)
 
 Plan and scope as delivered: [task brief, configuration impact and audit](R1_LANGUAGE_NEUTRAL_PLANNER_AUDIT_TASK.md), research [N026](../docs/note/N026-language-neutral-planner-observation-audit.md).

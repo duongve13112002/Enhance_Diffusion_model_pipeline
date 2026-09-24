@@ -116,7 +116,8 @@ class BarrierInteractions(FakeInteractions):
         if self.active >= 2:
             self._both_entered.set()
         try:
-            await asyncio.wait_for(self._both_entered.wait(), timeout=1.0)
+            # Liveness bound only; peak_active still proves the overlap on slow runners.
+            await asyncio.wait_for(self._both_entered.wait(), timeout=10.0)
             await asyncio.sleep(0.04)
             return self.response
         finally:
