@@ -771,7 +771,15 @@ def test_failed_resume_kills_suspended_child_without_running_payload(
     assert created_pid is not None
     assert job._handle is None
     assert not marker.exists()
-    assert not original.OpenProcess(0x1000, False, created_pid)
+    # A killed process object can outlive termination while other handles (for
+    # example an antivirus scanner) are open, so require that it exited rather
+    # than that its PID is already unreachable. SYNCHRONIZE | QUERY_LIMITED_INFORMATION.
+    remaining = original.OpenProcess(0x00100000 | 0x1000, False, created_pid)
+    if remaining:
+        try:
+            assert original.WaitForSingleObject(remaining, 5000) == 0
+        finally:
+            original.CloseHandle(remaining)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="requires native Windows Job Objects")

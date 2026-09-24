@@ -335,7 +335,8 @@ async def test_independent_requests_overlap_on_each_configured_device_and_unload
     first = asyncio.create_task(service.embed(("first",)))
     second = asyncio.create_task(service.embed(("second",)))
 
-    await asyncio.wait_for(both_started.wait(), timeout=0.25)
+    # Liveness bound only; overlap is proven because both start before release.
+    await asyncio.wait_for(both_started.wait(), timeout=5.0)
     assert set(started_devices) == {"cpu:0", "cpu:1"}
     assert not first.done()
     assert not second.done()

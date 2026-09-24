@@ -167,6 +167,7 @@ def test_editor_windows_spawn_failure_never_falls_back_to_popen(
 
     # The patched platform would otherwise look for a Windows venv layout on Linux.
     monkeypatch.setattr(process_module, "project_editor_python", lambda _root: Path(sys.executable))
+    monkeypatch.setattr(process_module, "project_editor_environment", lambda _config: {})
     monkeypatch.setattr(process_module.sys, "platform", "win32")
     monkeypatch.setattr(process_module, "WindowsJob", FailedJob)
     monkeypatch.setattr(process_module, "_creation_flags", lambda: 0)
