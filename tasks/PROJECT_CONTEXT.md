@@ -1,5 +1,22 @@
 # Project Context Snapshot
 
+## 2026-09-25 START HERE: approved R2 plan (authoritative over older "Next" text below)
+
+- **State:** `PLANNING` complete; implementation not started. It begins only on the user's explicit command.
+- **Plan:** [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), work packages WP0-WP10, order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → WP10 → WP9 → WP8.
+  - Pin WeeLLM and Diffusers, then re-qualify.
+  - Make FLUX.2 Klein the default editor.
+  - Add a Qwen-Image-2.1 WeeLLM backend.
+  - Add the SAM worker startup deadline (option A).
+  - Write the backend switching recipe and add server-runtime examples.
+  - Add provider-aware VLM settings for llama.cpp, vLLM and SGLang.
+  - Run the Gemini diagnostic of the VLM weakness.
+  - Run the three-editor full-flow comparison with an HTML gallery.
+- **Research to read first:** [N026](../docs/note/N026-language-neutral-planner-observation-audit.md), [N027](../docs/note/N027-configurable-editor-backends-flux-default.md), [N028](../docs/note/N028-sam3-cold-start-deadline.md), [N029](../docs/note/N029-vlm-multilingual-weakness-and-runtime-settings.md).
+- **User decisions:** listed in the R2 task brief. They include: WeeLLM is accepted as MIT; the Qwen Research License is acceptable for research; switching is config plus restart; SAM option A; three local editors only for WP8, starting from fixture images; a Gemini diagnostic approved in principle with the call cap confirmed before running.
+- **Latest code:** `9c95c71` (CI green). Later commits change documentation only.
+
+
 ## 2026-09-24 language-neutral redesign and first live post-review E2E (authoritative over all earlier planner/wire text)
 
 - **Objective/state:** One genuinely reviewed, accepted C06 edit. Sprint 5/6 remain `TESTING`. The planner, audit, review registration, SAM 3, SDXL, technical and visual verification now run end to end through the durable service, but no candidate has been accepted: both live SDXL candidates were correctly rejected.

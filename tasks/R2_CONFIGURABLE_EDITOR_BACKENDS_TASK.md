@@ -15,6 +15,10 @@
   4. Switching is config plus restart, not per-request model selection.
   5. SAM option A: a separate worker startup deadline in addition to the inference deadline.
   6. WeeLLM should be updated to a current revision for its new GGUF formats.
+  7. After implementation, run the full flow (WP8) on C01-C14 and the N026 prompts with SDXL, FLUX.2 Klein and Qwen-Image-2.1. Start from the existing fixture images and original prompts. Gemini stays off for this comparison. The agent must view every output image. Deliver a private HTML comparison page per case and model.
+  8. Run a Gemini diagnostic (WP9) to test whether the Vietnamese/JSON/Chinese weakness is a Qwen limit. It is approved in principle; confirm the exact paid-call cap right before running.
+  9. Support every relevant VLM setting (WP10) for llama.cpp, vLLM and SGLang OpenAI-compatible deployments.
+  10. Record plans only; implementation starts on the user's explicit command.
 - **What was already done:** see N027/N028. Route selection (`editor.services`, `correction.candidate…ordered_service_ids`, `editor-serve --service-id`) already exists; SDXL is qualified; FLUX.2 Klein 4B (Apache-2.0) is downloaded and runs through WeeLLM behind private-evaluation gates; Qwen-Image-2.1 has 18 verified official metadata files only.
 - **Scope and affected files (expected):** `requirements-editor.txt`, `requirements-flux-private-eval.txt`, `docs/dependencies-and-environments.md`, `config.py`, `local_editor.py`, `flux2_editor.py`, `flux2_private_http.py`, `flux2_artifacts.py`, `editor_service.py`, `editor_worker.py`, `managed_service_server.py`, `correction_production.py`, new `qwen21_editor.py`, `qwen21_artifacts.py`, `qwen21_component_mapping.py`, `sam3_process.py`, `sam3_worker.py`, `sam3_service.py`, `sam3_client.py`, `support_assembly.py`, every profile with `editor`/`segmentation`, docs (`docs/editors.md`, `configs/README.md`, README, N027/N028), tests.
 - **Expected output:** pinned dependencies; re-qualified SDXL/FLUX/SAM evidence; FLUX route production-selectable and first in development profiles; working Qwen-Image-2.1 WeeLLM backend with live evidence on the 8 GB profile; SAM startup deadline; one backend capability table and switching recipe; tests; notes; pushed commits with green CI.
@@ -160,7 +164,7 @@ To be filled per changed value when implementation lands (see the Configuration 
 
 ## Handoff
 
-- **Current status:** plan approved by the user on 2026-09-24; implementation not started.
-- **What was already done:** research (N027, N028); decisions recorded above; CI green on Python for commit `9c95c71`.
-- **What the next agent must do:** start at WP0 and follow the order above; update this file's completion report, configuration audit and `tasks/STATUS.md` after every work package.
-- **What must not be repeated:** unpinned installs, stale evidence reuse, silent model/VAE substitution, SAM root-cause claims that N028 already excluded (disk speed, bytecode compilation).
+- **Current status:** plan approved by the user on 2026-09-24 and extended the same day with WP8-WP10; implementation not started; waiting for the user's explicit start command.
+- **What was already done:** research in N027 (editor backends), N028 (SAM cold start) and N029 (VLM multilingual weakness and settings coverage); decisions 1-10 recorded above; CI green on Linux and Windows for commit `9c95c71`. The Windows Node curator keyboard-navigation test is a known 5,000 ms flake that passed on rerun.
+- **What the next agent must do:** read this file, `tasks/PROJECT_CONTEXT.md` and N026-N029. Then start at WP0 and follow the order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → WP10 → WP9 → WP8. After every work package, update this file's completion report and configuration audit, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `implementation-notes.md`. Stop every service and GPU allocation you start. Confirm the paid Gemini call cap with the user before WP9. Research exact runtime parameter names before WP10 code.
+- **What must not be repeated:** unpinned installs, stale evidence reuse, silent model/VAE substitution, SAM root-cause claims that N028 already excluded (disk speed, bytecode compilation); blaming the prompt parser for the vi/JSON failures (N029: they are semantic audit errors); wiring Gemini as a hidden audit/verifier fallback; guessing vLLM/SGLang parameter names.

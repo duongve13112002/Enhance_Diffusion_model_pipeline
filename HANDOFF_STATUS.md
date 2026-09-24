@@ -4,6 +4,10 @@ Documentation release: 0.15 English. Foundation package: 0.1.0. Application wire
 
 Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and Sprint 4 Dual Editors and Executable Correction are delivered. Sprint 5 Planner and Editor Recovery remains `TESTING`: C06 produced no candidate that passed both deterministic and human review. Sprint 6 Production Knowledge and Retrieval is also `TESTING`: the platform components are implemented, while the curator-reviewed pilot corpus, retrieval benchmark and live embedding certification remain open. Linux/H200 and physical multi-GPU validation remain Sprint 7 evidence gates.
 
+## 2026-09-25 next work
+
+The approved next milestone is [tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md](tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP10. It covers configurable editor backends with FLUX.2 Klein as default, Qwen-Image-2.1, the SAM startup deadline, provider-aware VLM settings, a Gemini VLM diagnostic and a three-editor full-flow comparison. Start from [tasks/PROJECT_CONTEXT.md](tasks/PROJECT_CONTEXT.md). Implementation waits for the user's explicit command.
+
 ## Sprint 6 implemented scope
 
 - Ten immutable `knowledge-v1` record kinds, version chains, typed graph relationships, applicability, provenance, rights/transfer policy, secure JSONL/asset-bundle import and a project-local SQLite WAL store with append-only audit evidence.

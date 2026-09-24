@@ -1,5 +1,21 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-24: R2 plan extended with VLM work (WP8-WP10)
+
+The user added three requirements:
+- WP8, a full-flow comparison of SDXL, FLUX.2 Klein and Qwen-Image-2.1 on C01-C14 plus the N026 prompts. It starts from fixture images, keeps Gemini off, and produces agent-viewed outputs and an HTML gallery.
+- WP9, a Gemini diagnostic of the Vietnamese/JSON/Chinese weakness.
+- WP10, complete VLM settings for llama.cpp, vLLM and SGLang.
+
+Inspection recorded in [N029](docs/note/N029-vlm-multilingual-weakness-and-runtime-settings.md) found the following:
+- The failures are semantic audit/planner errors, not parsing.
+- Gemini is wired only into the planner.
+- Thinking is a server-wide llama.cpp launch flag.
+- `top_k`/`min_p` are rejected for external runtimes.
+- Seed, penalties, stop sequences and per-stage settings do not exist.
+
+No code changed.
+
 ## 2026-09-24: R2 editor-backend plan approved
 
 User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. The approved work packages (dependency pinning, FLUX.2 Klein default route, Qwen-Image-2.1 WeeLLM backend, SAM startup deadline, switching recipe, server route) are in [tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md](tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), with research in [N027](docs/note/N027-configurable-editor-backends-flux-default.md) and [N028](docs/note/N028-sam3-cold-start-deadline.md). Risk: WeeLLM needs unreleased Diffusers main, which invalidates every current local-route evidence file; the plan pins exact commits and re-qualifies instead of trusting old evidence. Nothing is implemented yet.
