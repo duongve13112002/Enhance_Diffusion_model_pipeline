@@ -156,6 +156,8 @@ class WindowsJob:
     _failed_process_handle: int | None
     _failed_cleanup_timeout_seconds: float | None
     _failed_thread_handle: int | None
+    _spawn_lock: threading.RLock
+    _spawn_reserved: bool
 
     def __init__(self) -> None:
         if sys.platform != "win32":
@@ -789,6 +791,8 @@ def _spawn_windows_project_python(
     creationflags: int,
     cleanup_timeout_seconds: float,
 ) -> WindowsOwnedProcess:
+    if sys.platform != "win32":
+        raise ProcessOwnershipError("Windows atomic job launch is unavailable")
     import msvcrt
     from ctypes import wintypes
 

@@ -2,4 +2,6 @@
 # Install only after the platform-specific Torch profile has been selected.
 accelerate==1.15.0
 diffusers==0.40.0
+# GGUF header reading for the Qwen-Image package verifier (qwen21_artifacts.py).
+gguf==0.19.0
 google-genai==2.23.0
