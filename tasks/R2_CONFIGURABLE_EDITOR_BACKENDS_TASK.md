@@ -34,7 +34,7 @@
 
 ## Work packages
 
-Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7. Stop and report after any failed gate instead of loosening it.
+Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7 → WP8. Stop and report after any failed gate instead of loosening it.
 
 ### WP0 Baseline and safety net
 
