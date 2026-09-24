@@ -34,10 +34,12 @@ from .editor_contracts import (
     RequirementDisposition,
 )
 from .paths import resolve_project_path, resolve_project_root
+from .runtime_pins import verify_pinned_diffusers
 
 SDXL_BACKEND_ID = "sdxl_inpaint"
 SDXL_MODEL_ID = "sdxl-inpaint-0.1"
-SDXL_RUNTIME_REVISION = "diffusers-0.40.0"
+# Artifact-bound runtime label; equals runtime_pins.DIFFUSERS_RUNTIME_LABEL.
+SDXL_RUNTIME_REVISION = "diffusers-0.41.0.dev0-e0118ade2f60"
 
 
 class LocalEditorError(RuntimeError):
@@ -395,8 +397,7 @@ class SdxlDiffusersBackend:
             loader = self.pipeline_loader
             if loader is None:
                 diffusers = importlib.import_module("diffusers")
-                if getattr(diffusers, "__version__", None) != "0.40.0":
-                    raise RuntimeError("unapproved Diffusers version")
+                verify_pinned_diffusers(diffusers)
                 loader = diffusers.AutoPipelineForInpainting.from_pretrained
             pipeline = loader(
                 self.config.snapshot_path,

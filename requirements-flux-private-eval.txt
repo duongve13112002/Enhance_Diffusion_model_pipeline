@@ -1,5 +1,14 @@
 # Private Sprint 5 qualification only. WeeLLM's repository metadata says MIT,
 # but the pinned revision has no license text; do not use this profile for a
 # release build or redistribute its source until that ambiguity is resolved.
+#
+# R2 WP1 (N031): WeeLLM main at df785ea5ed87 (committed 2026-09-24T14:27:38Z)
+# declares an unpinned "diffusers @ git+...diffusers" dependency, which pip
+# cannot reconcile with the exact commit in requirements-editor.txt. Install the
+# editor profile first, then this file with --no-deps --no-build-isolation; the
+# two binary pins below are WeeLLM's remaining runtime requirements so that
+# `pip check` stays clean. A same-version VCS change needs --force-reinstall.
 -r requirements-editor.txt
-weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@0a60b4d1335d4d79f11bc56d6c17d36be068dc5a
+av==18.1.0
+torchao==0.18.0
+weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@df785ea5ed87b6bc3ef070e528ce1442157b9e35

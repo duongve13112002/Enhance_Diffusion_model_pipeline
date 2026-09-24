@@ -25,6 +25,7 @@ from image_correction.config import (
 )
 from image_correction.editor_client import _request_metadata
 from image_correction.editor_service import EditorServiceConfig, create_editor_app
+from image_correction.flux2_editor import FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
 from image_correction.flux2_service_concurrency_smoke import Flux2PrivateServiceReport
 from image_correction.flux2_smoke import Flux2PrivateQualificationReport
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem
@@ -51,7 +52,7 @@ def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str
         provider_id="weellm_diffusers_private_evaluation",
         model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         mask_convention="white pixels identify editable source pixels",
         source_sha256="1" * 64,
         source_width=64,

@@ -1,6 +1,8 @@
 # Exact runtime wheel set installed and verified in the shared Windows Python 3.12
 # environment on 2026-09-12. Install with the documented PyTorch CUDA 13.0 index;
 # this is evidence for Windows x86_64, not a Linux/H200 live claim.
+# R2 WP1 (2026-09-25, N031) moved the shared environment to huggingface_hub 1.32.0;
+# SAM 3 live evidence for that change is pending the R2 WP2 re-run.
 
 annotated-doc==0.0.5
 annotated-types==0.8.0
@@ -18,7 +20,7 @@ httpcore==1.0.9
 httpcore2==2.12.0
 httpx==0.28.1
 httpx2==2.12.0
-huggingface_hub==1.31.0
+huggingface_hub==1.32.0
 idna==3.19
 Jinja2==3.1.6
 jiter==0.16.0

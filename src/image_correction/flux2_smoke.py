@@ -51,6 +51,7 @@ from .flux2_editor import (
     FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
+    Flux2PrivateEvaluationRuntimeRevision,
     Flux2RawInferenceItem,
 )
 from .local_editor import LocalEditorError
@@ -66,6 +67,7 @@ from .resource_envelope import (
     ResourceInventoryProbe,
     evaluate_resource_envelope,
 )
+from .runtime_pins import RuntimePinError, verify_pinned_diffusers
 from .sam3_process_ownership import (
     WindowsJob,
     WindowsOwnedProcess,
@@ -92,9 +94,9 @@ class _Model(BaseModel):
 
 class Flux2RuntimeIdentity(_Model):
     provider_id: Literal["weellm_diffusers_private_evaluation"]
-    runtime_revision: Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"]
+    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
     weellm_version: Literal["0.1.0"]
-    diffusers_version: Literal["0.40.0"]
+    diffusers_version: Literal["0.41.0.dev0"]
     torch_version: str = Field(min_length=1, max_length=128)
     torch_cuda_version: str = Field(min_length=1, max_length=64)
     gpu_id: StrictInt = Field(ge=0)
@@ -187,7 +189,7 @@ class Flux2PrivateQualificationReport(_Model):
     provider_id: Literal["weellm_diffusers_private_evaluation"]
     model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
     model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"]
+    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
     artifact_manifest_sha256s: tuple[
         Literal["7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d"],
         Literal["3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f"],
@@ -642,7 +644,7 @@ def run_flux2_private_qualification(
                 Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"], FLUX2_KLEIN_REVISION
             ),
             runtime_revision=cast(
-                Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"],
+                Flux2PrivateEvaluationRuntimeRevision,
                 FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
             ),
             artifact_manifest_sha256s=cast(
@@ -1111,6 +1113,10 @@ def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
 
     weellm = importlib.import_module("weellm")
     diffusers = importlib.import_module("diffusers")
+    try:
+        verify_pinned_diffusers(diffusers)
+    except RuntimePinError as error:
+        raise Flux2PrivateEvaluationError("Diffusers runtime is not the pinned identity") from error
     torch = importlib.import_module("torch")
     cuda = getattr(torch, "cuda", None)
     if cuda is None or not cuda.is_available():
@@ -1119,11 +1125,11 @@ def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
     return Flux2RuntimeIdentity(
         provider_id="weellm_diffusers_private_evaluation",
         runtime_revision=cast(
-            Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"],
+            Flux2PrivateEvaluationRuntimeRevision,
             FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         ),
         weellm_version=cast(Literal["0.1.0"], str(getattr(weellm, "__version__", ""))),
-        diffusers_version=cast(Literal["0.40.0"], str(getattr(diffusers, "__version__", ""))),
+        diffusers_version=cast(Literal["0.41.0.dev0"], str(getattr(diffusers, "__version__", ""))),
         torch_version=str(getattr(torch, "__version__", "")),
         torch_cuda_version=str(getattr(getattr(torch, "version", None), "cuda", "")),
         gpu_id=sample.index,

@@ -1,7 +1,12 @@
 # Sprint 4 editor runtime and exact API-validation profile.
-# Install only after the platform-specific Torch profile has been selected.
+# Install only after the platform-specific Torch profile and requirements-dev.txt.
 accelerate==1.15.0
-diffusers==0.40.0
+# R2 WP1 (N031): no Diffusers release exports the Qwen-Image-2.1 classes or
+# Flux2KleinInpaintPipeline, so Diffusers is pinned to one exact main commit
+# (0.41.0.dev0, committed 2026-09-24T03:03:09Z). runtime_pins.py rejects every
+# other build. Install with --no-build-isolation so the pinned setuptools from
+# requirements-dev.txt builds it; never replace this with an unpinned branch.
+diffusers @ git+https://github.com/huggingface/diffusers.git@e0118ade2f60234c41bacf40330a7e2f61108849
 # GGUF header reading for the Qwen-Image package verifier (qwen21_artifacts.py).
 gguf==0.19.0
 google-genai==2.23.0

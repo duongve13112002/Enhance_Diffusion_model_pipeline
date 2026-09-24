@@ -6,14 +6,16 @@ import json
 import time
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
+from typing import get_args
 
 import pytest
 from PIL import Image
 from test_local_editor import capabilities as sdxl_capabilities
 from test_local_editor import make_request, png
 
-from image_correction.config import FLUX2_KLEIN_REVISION
+import image_correction.flux2_editor as flux2_editor_module
+from image_correction.config import FLUX2_KLEIN_REVISION, WEELLM_REVISION
 from image_correction.editor_contracts import (
     CapabilityEvidenceBinding,
     ConcurrencyEvidence,
@@ -28,10 +30,12 @@ from image_correction.flux2_editor import (
     FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
+    Flux2PrivateEvaluationRuntimeRevision,
     Flux2RawInferenceItem,
     _finite_denoise_callback,
     _install_finite_guards,
     _load_flux2_klein_gguf_aliases,
+    _load_pinned_weellm_pipeline,
     _remove_finite_hooks,
     _require_finite,
     _shutdown_streamer,
@@ -40,6 +44,14 @@ from image_correction.flux2_editor import (
     _verify_weellm_provenance,
 )
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
+from image_correction.runtime_pins import (
+    DIFFUSERS_COMMIT,
+    DIFFUSERS_RUNTIME_LABEL,
+    DIFFUSERS_SOURCE_URL,
+    DIFFUSERS_VERSION,
+    RuntimePinError,
+    verify_vcs_distribution,
+)
 
 
 def test_installed_diffusers_source_exposes_exact_native_inpaint_api() -> None:
@@ -47,7 +59,12 @@ def test_installed_diffusers_source_exposes_exact_native_inpaint_api() -> None:
         distribution = importlib.metadata.distribution("diffusers")
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("optional Diffusers editor runtime is not installed")
-    assert distribution.version == "0.40.0"
+    verify_vcs_distribution(
+        distribution,
+        version=DIFFUSERS_VERSION,
+        source_url=DIFFUSERS_SOURCE_URL,
+        commit=DIFFUSERS_COMMIT,
+    )
     source_path = Path(
         distribution.locate_file("diffusers/pipelines/flux2/pipeline_flux2_klein_inpaint.py")
     )
@@ -87,18 +104,30 @@ def test_non_default_flux_prompt_limit_rejects_before_model_load(project_tmp: Pa
 
 
 class FakeDistribution:
-    def __init__(self, *, license_present: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        license_present: bool = True,
+        commit: str = WEELLM_REVISION,
+        url: str = "https://github.com/Jit-Roy/WeeLLM.git",
+    ) -> None:
         self.files = ["weellm-0.1.0.dist-info/LICENSE"] if license_present else []
+        self.commit = commit
+        self.url = url
+        self.root = Path("fake-site-packages")
+
+    def locate_file(self, relative: str) -> Path:
+        return self.root / relative
 
     def read_text(self, name: str) -> str | None:
         assert name == "direct_url.json"
         return json.dumps(
             {
-                "url": "https://github.com/Jit-Roy/WeeLLM.git",
+                "url": self.url,
                 "vcs_info": {
                     "vcs": "git",
-                    "commit_id": "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
-                    "requested_revision": "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
+                    "commit_id": self.commit,
+                    "requested_revision": self.commit,
                 },
             }
         )
@@ -114,6 +143,165 @@ def test_weellm_provenance_requires_exact_commit_and_license_text() -> None:
         FakeDistribution(license_present=False),
         allow_missing_license_for_private_evaluation=True,
     )
+
+
+def test_weellm_provenance_rejects_the_superseded_pre_r2_commit() -> None:
+    assert WEELLM_REVISION == "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
+    with pytest.raises(LocalEditorError, match="not approved") as caught:
+        _verify_weellm_provenance(  # type: ignore[arg-type]
+            FakeDistribution(commit="0a60b4d1335d4d79f11bc56d6c17d36be068dc5a")
+        )
+    assert caught.value.code == "unsupported_runtime"
+
+
+def test_flux_runtime_labels_bind_the_pinned_weellm_and_diffusers_commits() -> None:
+    expected = f"weellm-0.1.0-{WEELLM_REVISION[:12]}-{DIFFUSERS_RUNTIME_LABEL}"
+    assert expected == FLUX2_RUNTIME_REVISION
+    assert f"{expected}-private-evaluation" == FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
+    assert get_args(Flux2PrivateEvaluationRuntimeRevision) == (
+        FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    )
+
+
+class _PinnedLoaderFixture:
+    """Offline fakes for the pinned-runtime gates in ``_load_pinned_weellm_pipeline``."""
+
+    def __init__(self, *, weellm_version: str = "0.1.0", weellm_commit: str = WEELLM_REVISION):
+        self.weellm = ModuleType("weellm")
+        self.weellm.__version__ = weellm_version  # type: ignore[attr-defined]
+        self.diffusers = ModuleType("diffusers")
+        self.torch = ModuleType("torch")
+        self.distribution = FakeDistribution(commit=weellm_commit)
+        self.weellm.__file__ = str(self.distribution.locate_file("weellm/__init__.py"))
+        self.diffusers_checks: list[ModuleType] = []
+
+    def install(self, monkeypatch: pytest.MonkeyPatch, *, diffusers_ok: bool) -> None:
+        modules = {"weellm": self.weellm, "diffusers": self.diffusers, "torch": self.torch}
+
+        def verify(module: ModuleType) -> None:
+            self.diffusers_checks.append(module)
+            if not diffusers_ok:
+                raise RuntimePinError("Installed runtime source commit is not approved.")
+
+        fake_importlib = SimpleNamespace(
+            import_module=lambda name: modules[name],
+            metadata=SimpleNamespace(
+                distribution=lambda name: self.distribution,
+                PackageNotFoundError=importlib.metadata.PackageNotFoundError,
+            ),
+        )
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE"):
+            monkeypatch.setenv(name, "1")
+        monkeypatch.setattr(flux2_editor_module, "importlib", fake_importlib)
+        monkeypatch.setattr(flux2_editor_module, "verify_pinned_diffusers", verify)
+
+
+def test_flux_loader_rejects_diffusers_that_is_not_the_pinned_commit(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _PinnedLoaderFixture()
+    fixture.install(monkeypatch, diffusers_ok=False)
+
+    with pytest.raises(LocalEditorError, match="not pinned") as caught:
+        _load_pinned_weellm_pipeline(backend_config(project_tmp))
+
+    assert caught.value.code == "unsupported_runtime"
+    assert fixture.diffusers_checks == [fixture.diffusers]
+
+
+@pytest.mark.parametrize(
+    ("weellm_version", "weellm_commit", "diffusers_checked", "message"),
+    [
+        ("0.2.0", WEELLM_REVISION, False, "not pinned"),
+        ("0.1.0", "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a", True, "not approved"),
+    ],
+)
+def test_flux_loader_rejects_unpinned_weellm_before_model_construction(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    weellm_version: str,
+    weellm_commit: str,
+    diffusers_checked: bool,
+    message: str,
+) -> None:
+    fixture = _PinnedLoaderFixture(weellm_version=weellm_version, weellm_commit=weellm_commit)
+    fixture.install(monkeypatch, diffusers_ok=True)
+
+    with pytest.raises(LocalEditorError, match=message) as caught:
+        _load_pinned_weellm_pipeline(backend_config(project_tmp))
+
+    assert caught.value.code == "unsupported_runtime"
+    assert bool(fixture.diffusers_checks) is diffusers_checked
+
+
+def test_flux_loader_reaches_class_checks_only_after_all_pins_pass(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _PinnedLoaderFixture()
+    fixture.install(monkeypatch, diffusers_ok=True)
+
+    with pytest.raises(LocalEditorError, match="inpaint class is unavailable"):
+        _load_pinned_weellm_pipeline(backend_config(project_tmp))
+
+    assert fixture.diffusers_checks == [fixture.diffusers]
+
+
+def test_flux_loader_rejects_weellm_imported_from_outside_its_distribution(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = _PinnedLoaderFixture()
+    fixture.weellm.__file__ = str(Path("elsewhere") / "weellm" / "__init__.py")
+    fixture.install(monkeypatch, diffusers_ok=True)
+
+    with pytest.raises(LocalEditorError, match="verified distribution") as caught:
+        _load_pinned_weellm_pipeline(backend_config(project_tmp))
+
+    assert caught.value.code == "unsupported_runtime"
+
+
+@pytest.mark.parametrize(
+    "url",
+    (
+        "https://evil.example/github.com/jit-roy/weellm",
+        "https://github.com/Jit-Roy/WeeLLM-x.git",
+        "https://github.com/fork/WeeLLM.git",
+        "ssh://git@github.com/Jit-Roy/WeeLLM.git",
+    ),
+)
+def test_weellm_provenance_requires_the_exact_source_url(url: str) -> None:
+    with pytest.raises(LocalEditorError, match="not approved") as caught:
+        _verify_weellm_provenance(FakeDistribution(url=url))  # type: ignore[arg-type]
+    assert caught.value.code == "unsupported_runtime"
+
+
+def test_flux2_gguf_alias_bridge_fails_closed_when_weellm_emits_target_names() -> None:
+    """WeeLLM df785ea5 already emits ``time_guidance_embed``; the bridge must refuse (N031)."""
+
+    target_names = (
+        "time_guidance_embed.timestep_embedder.linear_1.weight",
+        "time_guidance_embed.timestep_embedder.linear_2.weight",
+    )
+    calls: list[str] = []
+    seeker = SimpleNamespace(
+        weight_map=dict.fromkeys((*target_names, "proj_out.weight"), "fixture.gguf"),
+        get_tensors=lambda *_args, **_kwargs: calls.append("get_tensors") or {},
+    )
+    streamer = SimpleNamespace(
+        seeker=seeker,
+        apply_state_dict=lambda _values: calls.append("apply_state_dict"),
+    )
+    transformer = SimpleNamespace(
+        _weellm_streamer=streamer,
+        state_dict=lambda: {name: object() for name in (*target_names, "proj_out.weight")},
+    )
+
+    with pytest.raises(LocalEditorError, match="exactly cover") as caught:
+        _load_flux2_klein_gguf_aliases(
+            SimpleNamespace(transformer=transformer), SimpleNamespace(), "cuda:0", "bfloat16"
+        )
+
+    assert caught.value.code == "unsupported_runtime"
+    assert calls == []
 
 
 def test_flux2_gguf_timestep_aliases_restore_exact_model_coverage() -> None:

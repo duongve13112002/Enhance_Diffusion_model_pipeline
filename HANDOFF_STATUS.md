@@ -34,7 +34,7 @@ The checked-in development profile enables the durable store/review/audit workfl
 
 ## Current evidence
 
-- Shared project Python 3.12.10 `.venv`; `pip check` passes. Editor runtime uses Torch 2.14.0+cu130, Transformers 5.17.0, Google GenAI 2.23.0, Diffusers 0.40.0 and Accelerate 1.15.0.
+- Shared project Python 3.12.10 `.venv`; `pip check` passes. Editor runtime uses Torch 2.14.0+cu130, Transformers 5.17.0, Google GenAI 2.23.0, Diffusers `0.41.0.dev0` at exact commit `e0118ade2f60` (R2 WP1, 2026-09-25; previously 0.40.0), huggingface-hub 1.32.0 and Accelerate 1.15.0; private FLUX uses WeeLLM `df785ea5ed87`. SDXL/SAM/FLUX live evidence from the earlier stack is stale until R2 WP2/WP3 ([N031](docs/note/N031-r2-editor-runtime-pins.md)).
 - The current Sprint 5 local suite and static/type/package results are recorded in [the Sprint 5 test report](tests/SPRINT5_TEST_REPORT.md). The branch-aware threshold remains 85% with no source omission.
 - Independent Sprint 5 review confirms the planner/configuration, semantic-ledger, deadline, managed-resource and external-protocol repairs. Systematic S5-15 review expanded beyond authored fixtures and found no remaining P0-P2 runtime defect. The current CPU release command passes 1,530 tests with four expected Windows skips at 85.09% branch-aware coverage; repository-wide static/type/package checks pass.
 - Exact 18-file SDXL snapshot revision `115134f363124c53c7d878647567d04daf26e41e` totals 6,941,218,469 bytes under the project root.

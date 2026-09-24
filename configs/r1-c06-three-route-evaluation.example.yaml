@@ -274,7 +274,7 @@ editor:
       text_encoder_artifact_revision: 22c9fc8a8c7700b76a1789366280a6a5a1ad1120
       text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
-      weellm_revision: 0a60b4d1335d4d79f11bc56d6c17d36be068dc5a
+      weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
       local_files_only: true
       offline_only_startup: true
       mask_white_means_edit: true

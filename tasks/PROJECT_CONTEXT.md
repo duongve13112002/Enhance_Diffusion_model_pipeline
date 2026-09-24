@@ -7,7 +7,11 @@
   - WP0 baseline (commit `91f4471`).
   - WP7/WP10 runtime research in N030 with a PM addendum (commit `cdaae56`).
   - WP3 and WP4 briefs written.
-- **Running:** WP1 dependency migration (Opus 5.5 general-purpose agent, brief `tasks/R2_WP1_DEPENDENCY_MIGRATION_TASK.md`).
+- **WP1 done** (runtime pins, N031; QA approved with fixes, applied by the PM).
+  - SDXL, SAM and FLUX evidence is stale until WP2 and WP3.
+  - The FLUX `time_in` bridge fails closed on WeeLLM `df785ea5`. WP3 must re-derive the key map, and the WP3 brief is updated.
+  - `QwenImage21Pipeline` has no `mask_image`, and the WP4 brief is updated.
+- **Next:** WP2 (re-qualify SDXL and SAM live on the new stack).
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

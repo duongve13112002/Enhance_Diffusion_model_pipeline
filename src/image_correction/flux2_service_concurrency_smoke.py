@@ -46,7 +46,11 @@ from .editor_service import (
     editor_service_config_from_settings,
     editor_service_for_concurrency_qualification_from_settings,
 )
-from .flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
+from .flux2_editor import (
+    FLUX2_BACKEND_ID,
+    FLUX2_MODEL_ID,
+    Flux2PrivateEvaluationRuntimeRevision,
+)
 from .flux2_smoke import (
     Flux2PrivateEvaluationError,
     Flux2PrivateQualificationReport,
@@ -94,7 +98,7 @@ class Flux2PrivateServiceReport(_Model):
     provider_id: Literal["weellm_diffusers_private_evaluation"]
     model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
     model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"]
+    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

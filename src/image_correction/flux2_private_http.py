@@ -42,6 +42,7 @@ from .editor_process import (
 )
 from .editor_service import editor_service_config_from_settings
 from .flux2_artifacts import verify_flux2_artifact_bundle
+from .flux2_editor import Flux2PrivateEvaluationRuntimeRevision
 from .flux2_smoke import (
     GpuSample,
     _backend_config,
@@ -154,7 +155,7 @@ class PrivateFluxHttpReport(_Evidence):
     provider_id: Literal["weellm_diffusers_private_evaluation"]
     model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
     model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Literal["weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"]
+    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     service_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

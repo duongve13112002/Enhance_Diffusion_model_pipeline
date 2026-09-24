@@ -12,7 +12,10 @@ from PIL import Image
 
 import image_correction.flux2_smoke as smoke
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
-from image_correction.flux2_editor import Flux2BackendConfig
+from image_correction.flux2_editor import (
+    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    Flux2BackendConfig,
+)
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
 
@@ -70,9 +73,9 @@ def _png(width: int, height: int) -> bytes:
 def _runtime() -> smoke.Flux2RuntimeIdentity:
     return smoke.Flux2RuntimeIdentity(
         provider_id="weellm_diffusers_private_evaluation",
-        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         weellm_version="0.1.0",
-        diffusers_version="0.40.0",
+        diffusers_version="0.41.0.dev0",
         torch_version="test",
         torch_cuda_version="test",
         gpu_id=0,
@@ -304,7 +307,7 @@ def test_private_report_never_claims_production_or_pixel_exact() -> None:
         provider_id="weellm_diffusers_private_evaluation",
         model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         artifact_manifest_sha256s=(
             "7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d",
             "3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f",

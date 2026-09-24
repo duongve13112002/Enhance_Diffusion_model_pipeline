@@ -26,7 +26,11 @@ from image_correction.editor_contracts import (
 )
 from image_correction.editor_service import EditorManagedService, EditorServiceConfig
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
-from image_correction.flux2_editor import FLUX2_BACKEND_ID, Flux2BackendConfig
+from image_correction.flux2_editor import (
+    FLUX2_BACKEND_ID,
+    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    Flux2BackendConfig,
+)
 from image_correction.flux2_service_concurrency_smoke import (
     Flux2PrivateServiceReport,
     Flux2ServiceConcurrencyError,
@@ -42,7 +46,7 @@ from image_correction.resource_envelope import DeviceMemory, HostMemory, Resourc
 def _base() -> object:
     return SimpleNamespace(
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         mask_convention="white pixels identify editable source pixels",
         implementation_sha256="b" * 64,
         config_sha256="c" * 64,
@@ -296,7 +300,7 @@ def test_private_report_rejects_sequential_callers() -> None:
         "provider_id": "weellm_diffusers_private_evaluation",
         "model_id": "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        "runtime_revision": "weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        "runtime_revision": FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         "base_report_sha256": "a" * 64,
         "base_implementation_sha256": "b" * 64,
         "base_config_sha256": "c" * 64,

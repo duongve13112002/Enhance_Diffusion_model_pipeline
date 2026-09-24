@@ -141,7 +141,7 @@ def _resolved(project_tmp: Path) -> tuple[object, Path]:
 
 def _runtime() -> SdxlRuntimeIdentity:
     return SdxlRuntimeIdentity(
-        diffusers_version="0.40.0",
+        diffusers_version="0.41.0.dev0",
         torch_version="2.9.1+cu128",
         torch_cuda_version="12.8",
         device="cuda",

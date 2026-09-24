@@ -4,6 +4,24 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 ## Process and tooling
 
+### Plain `pip install` does not move a same-version Git pin
+
+- **Symptom:** after `pip install "weellm @ git+…@df785ea5"`, `direct_url.json` still named the old commit `0a60b4d` (R2 WP1, 2026-09-25).
+- **Root cause:** pip treats an installed distribution of the same version as satisfying a Git requirement.
+- **Prevention:** install a new Git commit with `--force-reinstall --no-deps`, then read `direct_url.json` back. The runtime gate `runtime_pins.py` enforces the commit at load time.
+
+### A warm pip cache hides CI build problems
+
+- **Symptom:** the first local CI replica installed a cached Diffusers wheel and never built from Git (R2 WP1).
+- **Root cause:** pip caches wheels built from commit-pinned Git URLs.
+- **Prevention:** replicate CI with `--no-cache-dir`, in a copied project root that has its own `<root>/.venv`. Several CLI and SAM tests require that interpreter prefix, and a venv anywhere else gives false failures.
+
+### Re-check planned constraints after an upstream pin moves
+
+- **Symptom:** the WP3 brief said to keep the FLUX `time_in` bridge, but WeeLLM `df785ea5` removed the alias that the bridge relies on (R2 WP1).
+- **Root cause:** constraints written against one upstream pin were assigned after the pin changed.
+- **Prevention:** after a dependency update, re-read every dependent brief's constraints against the new source before dispatching it.
+
 ### Check the default branch as well as release tags before reporting a capability as absent
 
 - **Symptom:** the WP7/WP10 research (2026-09-25) reported that no runtime supports Qwen-Image-2.1. SGLang `main` had added `QwenImage21Pipeline` on 2026-09-20, in unreleased commit `f9c2791460b3`.

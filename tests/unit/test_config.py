@@ -294,6 +294,43 @@ def test_flux_package_identity_cannot_be_relabelled_by_configuration(
         RuntimeSettings.model_validate(payload)
 
 
+@pytest.mark.parametrize(
+    ("profile", "service_id"),
+    [
+        ("configs/flux2-klein-native-mask.example.yaml", None),
+        ("configs/r1-c06-three-route-evaluation.example.yaml", "flux2-klein"),
+        ("configs/r1-private-flux-evaluation.example.yaml", "flux2-klein"),
+    ],
+)
+@pytest.mark.parametrize(
+    "revision",
+    [
+        # Superseded pre-R2 pin, an abbreviated SHA, a branch name and an absent value.
+        "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
+        "df785ea5ed87",
+        "main",
+        None,
+    ],
+)
+def test_flux_profiles_bind_only_the_approved_weellm_commit(
+    profile: str, service_id: str | None, revision: str | None
+) -> None:
+    payload = _profile_payload(profile)
+    editor = payload["editor"]
+    local = (
+        editor["local"]  # type: ignore[index]
+        if service_id is None
+        else editor["local_services"][service_id]  # type: ignore[index]
+    )
+    assert local["backend"] == "flux2_klein_native_mask"
+    assert local["weellm_revision"] == config_module.WEELLM_REVISION
+    assert config_module.WEELLM_REVISION == "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
+    local["weellm_revision"] = revision  # type: ignore[index]
+
+    with pytest.raises(ValueError, match="approved GGUF artifact bundle"):
+        RuntimeSettings.model_validate(payload)
+
+
 def test_flux_dtype_defaults_to_bfloat16_and_rejects_float16() -> None:
     defaults = RuntimeSettings(
         profile="no-editor-selected",

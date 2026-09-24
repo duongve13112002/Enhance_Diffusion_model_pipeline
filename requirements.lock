@@ -1,5 +1,7 @@
 # Generated from the tested Sprint 2 project environment on 2026-09-11.
 # Regenerate from requirements-dev.txt; do not maintain this independently.
+# R2 WP1 (2026-09-25, N031) changed only huggingface_hub to 1.32.0 because the
+# pinned Diffusers commit requires it; other entries were not re-resolved.
 
 annotated-doc==0.0.5
 annotated-types==0.8.0
@@ -20,7 +22,7 @@ httpcore==1.0.9
 httpcore2==2.12.0
 httpx==0.28.1
 httpx2==2.12.0
-huggingface_hub==1.31.0
+huggingface_hub==1.32.0
 idna==3.19
 iniconfig==2.3.0
 jiter==0.16.0

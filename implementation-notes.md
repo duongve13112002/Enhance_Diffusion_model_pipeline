@@ -777,6 +777,27 @@ The exact Diffusers 0.40.0 latent preparation treats a reference count equal to 
 
 Independent QA caught the property-rights conflation, editor role gap and missing durable manifest before acceptance. The owner fixed role filtering to match the frozen editor projection and retained empty property-copy scope. PM's first integrated full suite exposed one resolved-settings validation-order failure; PM fixed it without relaxing the test. The final Windows project `.venv` suite passed 2,295 tests/16 expected skips at exact 85.078467% branch-aware coverage; full Ruff/format, Flake8, strict mypy (108 source files), compileall, pip check, synchronized rules and diff check passed. The accepted *pre-reference* R1 baseline is `cbed79a`, Actions `35833645485`, all four jobs green. The feature diff has not yet run cross-platform CI or any live model/GPU/cloud test. See [the task and row-by-row audit](tasks/R1_FLUX_MULTIREFERENCE_IMPLEMENTATION_TASK.md), [reference limits](docs/note/N018-editor-reference-limits-and-evidence.md) and [the test report](tests/R1_TEST_REPORT.md).
 
+## 2026-09-25: R2 WP1 editor dependency migration (WeeLLM + Diffusers)
+
+**Question and decision:** R2 needs Diffusers classes for Qwen-Image-2.1 and `Flux2KleinInpaintPipeline`, plus a current WeeLLM. PyPI's latest Diffusers is still 0.40.0, so the shared `.venv` now uses:
+- Diffusers `0.41.0.dev0` at exact commit `e0118ade2f60` (Git);
+- WeeLLM at `df785ea5ed87`;
+- huggingface-hub 1.32.0, which also moves the foundation `requirements.txt` pin;
+- torchao 0.18.0 and av 18.1.0, for WeeLLM.
+
+Torch 2.14.0+cu130 and Transformers 5.17.0 are unchanged. peft is deliberately not installed: it is absent from WeeLLM's package metadata and imports.
+
+**Implementation:** `runtime_pins.py` binds the installed Diffusers distribution. It checks the version, the PEP 610 `direct_url.json` Git URL and commit, and the imported module file. The SDXL loader, the FLUX loader and both smoke identity captures call it before any model construction. The SDXL and FLUX runtime labels and the report `Literal` schemas now name both commits, so reports produced on the old stack are stale by construction. `config.WEELLM_REVISION` and the three FLUX profiles name `df785ea5`. The FLUX tensor contract ID is unchanged because `transformer_flux2.py` is byte-identical to v0.40.0.
+
+**Risks and findings for later packages:**
+- WeeLLM `df785ea5` maps BFL `time_in` directly to `time_guidance_embed`, so the existing FLUX alias bridge fails closed (`unsupported_runtime`) until WP3 re-qualifies it.
+- The SDXL inpaint and FLUX Klein inpaint sources changed device placement for offloaded modules, so WP2 and WP3 must regenerate live evidence.
+- Installing torchao makes every Diffusers pipeline import load torchao and extend `torch.load` safe globals.
+- WeeLLM's unpinned `diffusers @ git+` dependency forces a `--no-deps` install.
+- `qwen21_artifacts.QWEN21_WEELLM_REVISION` (WP4, unused) is stale.
+
+**Evidence:** evidence is in [N031](docs/note/N031-r2-editor-runtime-pins.md), `runs/r2-wp1/` (ignored) and [the task](tasks/R2_WP1_DEPENDENCY_MIGRATION_TASK.md). No model load, GPU inference or Linux run happened. This is agent work under user delegation, not human review.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

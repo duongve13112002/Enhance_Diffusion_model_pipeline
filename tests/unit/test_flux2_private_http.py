@@ -26,6 +26,7 @@ from image_correction.config import (
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from image_correction.flux2_editor import FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
 from image_correction.flux2_private_http import (
     PrivateFluxHttpError,
     PrivateFluxHttpReport,
@@ -59,7 +60,7 @@ def _report_payload() -> dict[str, object]:
         "provider_id": "weellm_diffusers_private_evaluation",
         "model_id": "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        "runtime_revision": "weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        "runtime_revision": FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         "base_report_sha256": "1" * 64,
         "service_report_sha256": "2" * 64,
         "implementation_sha256": "3" * 64,
@@ -377,7 +378,7 @@ def test_cpu_or_foreign_http_evidence_cannot_open_correction_gate(
         provider_id="weellm_diffusers_private_evaluation",
         model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
     )
     binding = SimpleNamespace(
         route_id="flux2-klein",
@@ -500,7 +501,7 @@ def test_equal_approved_masks_still_require_each_frozen_caller_binding(
             provider_id="weellm_diffusers_private_evaluation",
             model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
             model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-            runtime_revision="weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation",
+            runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
         ),
         base_report_sha256=local.service.capability_evidence_sha256,
         service_report_sha256=local.service.concurrency_evidence_sha256,

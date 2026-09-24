@@ -34,6 +34,7 @@ QWEN21_OFFICIAL_REPOSITORY = "Qwen/Qwen-Image-2.1"
 QWEN21_OFFICIAL_REVISION = "b3179ad355be050328e483a9dfdd9e60cd62adfa"
 QWEN21_COMPONENT_REPOSITORY = "abenzerps/Qwen-Image-2.1-Uncensored-GGUF"
 QWEN21_COMPONENT_REVISION = "9413f0d899d055df39504a93561ca4671d11e3b6"
+# Superseded and unused since R2 WP1 (N031); WP4 re-derives it from config.WEELLM_REVISION.
 QWEN21_WEELLM_REVISION = "d833211e8f307282db2147dc2c9a92bf4363bf5b"
 
 # Immutable approved artifact identities, verified against the pinned Hub

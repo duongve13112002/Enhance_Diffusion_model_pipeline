@@ -527,6 +527,7 @@ def test_r1_artifacts_must_use_the_configured_output_root(project_root: Path) ->
     output_name = f"r1-managed-output-{uuid4().hex}"
     configured_output = project_root / "runs" / output_name
     configured_output.mkdir()
+    _CREATED_RUN_DIRS.append(configured_output)
     resolved = type(
         "Resolved",
         (),

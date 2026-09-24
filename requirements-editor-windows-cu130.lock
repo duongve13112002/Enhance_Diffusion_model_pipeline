@@ -1,7 +1,12 @@
-# Exact editor-capable runtime wheel set installed and verified in the shared
-# Windows Python 3.12 environment on 2026-09-12. Install Torch from the
-# documented CUDA 13.0 index before requirements-editor.txt. This file records
-# Windows x86_64 evidence only; it is not a Linux/H200 compatibility claim.
+# Exact editor-capable runtime set installed and verified in the project Windows
+# Python 3.12 environment. Originally recorded on 2026-09-12; updated by R2 WP1 on
+# 2026-09-25 (N031): Diffusers is the exact Git commit below, huggingface_hub is
+# 1.32.0 and the previously missing gguf pin is recorded. Install Torch from the
+# documented CUDA 13.0 index, then requirements-dev.txt, then requirements-editor.txt
+# with --no-build-isolation. The same environment also carries the private FLUX
+# profile (requirements-flux-private-eval.txt: av, torchao, WeeLLM), which is not
+# part of this lock. This file records Windows x86_64 evidence only; it is not a
+# Linux/H200 compatibility claim.
 
 accelerate==1.15.0
 annotated-doc==0.0.5
@@ -15,11 +20,12 @@ click==8.5.0
 colorama==0.4.6
 cryptography==50.0.1
 defusedxml==0.7.1
-diffusers==0.40.0
+diffusers @ git+https://github.com/huggingface/diffusers.git@e0118ade2f60234c41bacf40330a7e2f61108849
 distro==1.9.0
 fastapi==0.141.1
 filelock==3.32.6
 fsspec==2026.7.0
+gguf==0.19.0
 google-auth==2.58.0
 google-genai==2.23.0
 h11==0.16.0
@@ -28,7 +34,7 @@ httpcore==1.0.9
 httpcore2==2.12.0
 httpx==0.28.1
 httpx2==2.12.0
-huggingface_hub==1.31.0
+huggingface_hub==1.32.0
 idna==3.19
 importlib_metadata==9.0.1
 Jinja2==3.1.6

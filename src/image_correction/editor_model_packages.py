@@ -600,7 +600,9 @@ def flux2_klein_gguf_descriptor(
         implementation_status=ImplementationStatus.IMPLEMENTED,
         adapter=AdapterBinding(
             adapter_id="flux2_klein_native_mask",
-            runtime_revision=("weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"),
+            runtime_revision=(
+                "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60-private-evaluation"
+            ),
             qualification=QualificationStatus.PRIVATE_EVALUATION_ONLY,
         ),
     )

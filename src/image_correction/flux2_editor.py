@@ -16,7 +16,7 @@ from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, Literal
 
 from PIL import Image
 
@@ -47,16 +47,27 @@ from .local_editor import (
 )
 from .paths import resolve_project_path, resolve_project_root
 from .references import EDITOR_INPUT_ROLES
+from .runtime_pins import (
+    RuntimePinError,
+    module_is_from_distribution,
+    normalized_source_url,
+    verify_pinned_diffusers,
+)
 
 FLUX2_BACKEND_ID = "flux2_klein_native_mask"
 FLUX2_MODEL_ID = "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"
-FLUX2_RUNTIME_REVISION = "weellm-0.1.0-0a60b4d-diffusers-0.40.0"
+# Artifact-bound runtime labels: WeeLLM 0.1.0 at config.WEELLM_REVISION[:12] plus
+# runtime_pins.DIFFUSERS_RUNTIME_LABEL. The full commits are enforced at load time.
+FLUX2_RUNTIME_REVISION = "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60"
 FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION = (
-    "weellm-0.1.0-0a60b4d-diffusers-0.40.0-private-evaluation"
+    "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60-private-evaluation"
 )
+# Report-schema type for the private label; it must name the same exact string.
+Flux2PrivateEvaluationRuntimeRevision = Literal[
+    "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60-private-evaluation"
+]
 _EXPECTED_WEELLM_VERSION = "0.1.0"
-_EXPECTED_DIFFUSERS_VERSION = "0.40.0"
-_EXPECTED_WEELLM_URL = "github.com/jit-roy/weellm"
+_EXPECTED_WEELLM_URL = "https://github.com/Jit-Roy/WeeLLM"
 _FLUX2_KLEIN_GGUF_ALIASES = {
     "time_text_embed.timestep_embedder.linear_1.weight": (
         "time_guidance_embed.timestep_embedder.linear_1.weight"
@@ -697,15 +708,22 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
         torch = importlib.import_module("torch")
     except (ImportError, importlib.metadata.PackageNotFoundError) as error:
         raise LocalEditorError("setup_required", "Pinned WeeLLM is not installed.") from error
-    if (
-        getattr(weellm, "__version__", None) != _EXPECTED_WEELLM_VERSION
-        or getattr(diffusers, "__version__", None) != _EXPECTED_DIFFUSERS_VERSION
-    ):
+    if getattr(weellm, "__version__", None) != _EXPECTED_WEELLM_VERSION:
         raise LocalEditorError("unsupported_runtime", "FLUX runtime versions are not pinned.")
+    try:
+        verify_pinned_diffusers(diffusers)
+    except RuntimePinError as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX runtime versions are not pinned."
+        ) from error
     _verify_weellm_provenance(
         distribution,
         allow_missing_license_for_private_evaluation=config.private_evaluation_only,
     )
+    if not module_is_from_distribution(weellm, distribution, "weellm/__init__.py"):
+        raise LocalEditorError(
+            "unsupported_runtime", "Imported WeeLLM is not the verified distribution."
+        )
     pipeline_class = getattr(diffusers, "Flux2KleinInpaintPipeline", None)
     if pipeline_class is None:
         raise LocalEditorError("unsupported_runtime", "Native FLUX inpaint class is unavailable.")
@@ -755,12 +773,16 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
 def _load_flux2_klein_gguf_aliases(
     pipeline: Any, torch: ModuleType, device: str, dtype: Any
 ) -> None:
-    """Bridge the pinned WeeLLM FLUX.1 timestep name to Diffusers FLUX.2.
+    """Bridge the WeeLLM FLUX.1 timestep name to Diffusers FLUX.2.
 
-    Commit ``0a60b4d`` maps the original BFL ``time_in`` tensors to
-    ``time_text_embed``. Diffusers 0.40 names the same FLUX.2 module
+    WeeLLM commit ``0a60b4d`` mapped the original BFL ``time_in`` tensors to
+    ``time_text_embed``, while Diffusers names the same FLUX.2 module
     ``time_guidance_embed``. Without this exact bridge those parameters stay
     on ``meta`` and inference can emit arbitrary or non-finite transformer data.
+    The currently pinned WeeLLM ``df785ea5ed87`` selects ``Flux2KeyMap`` for the
+    local Klein GGUF and emits ``time_guidance_embed`` directly (source and
+    header-only inspection), so this exact check fails closed until the adapter
+    is re-qualified on that revision (N031, R2 WP3).
     """
 
     transformer = getattr(pipeline, "transformer", None)
@@ -817,13 +839,14 @@ def _verify_weellm_provenance(
     try:
         data = json.loads(distribution.read_text("direct_url.json") or "")
         vcs = data["vcs_info"]
-        url = str(data["url"]).casefold().removesuffix(".git")
+        url = str(data["url"])
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
         raise LocalEditorError(
             "unsupported_runtime", "WeeLLM provenance is unavailable."
         ) from error
     if (
-        _EXPECTED_WEELLM_URL not in url
+        not isinstance(vcs, dict)
+        or normalized_source_url(url) != normalized_source_url(_EXPECTED_WEELLM_URL)
         or vcs.get("vcs") != "git"
         or vcs.get("commit_id") != WEELLM_REVISION
         or vcs.get("requested_revision") not in {None, WEELLM_REVISION}

@@ -44,7 +44,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --only-binary=:all: -r requirements-dev.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $python -m pip install --only-binary=:all: -r requirements-editor.txt
+          # Diffusers is an exact Git commit (R2 WP1, N031). --only-binary applies only to
+          # index candidates; --no-build-isolation builds it with the pinned setuptools.
+          & $python -m pip install --only-binary=:all: --no-build-isolation -r requirements-editor.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m pip install --no-build-isolation -e .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

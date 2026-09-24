@@ -63,6 +63,7 @@ from .local_editor import (
 from .paths import ProjectPathError, ProjectPaths, resolve_project_path
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .resource_envelope import ResourceInventoryProbe
+from .runtime_pins import RuntimePinError, verify_pinned_diffusers
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess, establish_linux_parent_death
 
 
@@ -132,7 +133,7 @@ class GpuBoardSample(GpuRuntimeIdentity):
 
 
 class SdxlRuntimeIdentity(_SmokeModel):
-    diffusers_version: Literal["0.40.0"]
+    diffusers_version: Literal["0.41.0.dev0"]
     torch_version: str = Field(min_length=1, max_length=128)
     torch_cuda_version: str | None = Field(default=None, max_length=64)
     device: Literal["cpu", "cuda"]
@@ -246,7 +247,7 @@ class SdxlQualificationReport(_SmokeModel):
     model_id: Literal["sdxl-inpaint-0.1"]
     model_repository: Literal["diffusers/stable-diffusion-xl-1.0-inpainting-0.1"]
     model_revision: Literal["115134f363124c53c7d878647567d04daf26e41e"]
-    runtime_revision: Literal["diffusers-0.40.0"]
+    runtime_revision: Literal["diffusers-0.41.0.dev0-e0118ade2f60"]
     artifact_manifest_sha256: Literal[
         "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
     ]
@@ -1095,6 +1096,10 @@ def _child_failure_payload(
 
 def _runtime_identity(config: SdxlBackendConfig) -> SdxlRuntimeIdentity:
     diffusers = importlib.import_module("diffusers")
+    try:
+        verify_pinned_diffusers(diffusers)
+    except RuntimePinError as error:
+        raise EditorLiveSmokeError("Diffusers runtime is not the pinned identity") from error
     torch = importlib.import_module("torch")
     gpu_ids = (config.gpu_id,) if config.device == "cuda" and config.gpu_id is not None else ()
     cuda = getattr(torch, "cuda", None)
@@ -1194,7 +1199,7 @@ def _build_report(
         model_id="sdxl-inpaint-0.1",
         model_repository="diffusers/stable-diffusion-xl-1.0-inpainting-0.1",
         model_revision="115134f363124c53c7d878647567d04daf26e41e",
-        runtime_revision="diffusers-0.40.0",
+        runtime_revision="diffusers-0.41.0.dev0-e0118ade2f60",
         artifact_manifest_sha256=(
             "ff6647acde1ccaaefda017302f50591adf75345d947e6f65470c3148af13508b"
         ),

@@ -1,6 +1,13 @@
 # Implementation Status
 
 
+## 2026-09-25 R2 WP1 done: editor runtime pins
+
+- Diffusers is now the Git commit `e0118ade2f60` (`0.41.0.dev0`), WeeLLM `df785ea5ed87`, huggingface-hub 1.32.0, plus torchao 0.18.0 and av 18.1.0. `runtime_pins.py` fails closed on any other build ([N031](../docs/note/N031-r2-editor-runtime-pins.md)).
+- Independent QA (Opus 5.5 agent) approved with fixes; the PM applied them. Windows full suite: 2,722 passed, 17 skipped, coverage at least 85%; all static gates pass. The Ubuntu CI job is observed after the push.
+- **Consequence:** the SDXL, SAM and FLUX live evidence is stale. SDXL and FLUX local routes must not be used until WP2/WP3 re-qualify them. The FLUX `time_in` bridge fails closed on the new WeeLLM, and WP3 must re-derive the key map.
+- `not_run`: all GPU, live and model-load tests for WP1.
+
 ## 2026-09-25 R2 in progress: WP0 done, WP1 running, runtime research done, WP12 added
 
 - WP0 baseline done (see the R2 completion report). WP1 dependency migration is running (Opus 5.5 agent).

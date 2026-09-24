@@ -194,7 +194,7 @@ class SdxlServiceConcurrencyReport(_EvidenceModel):
     provider_id: Literal["diffusers"]
     model_id: Literal["sdxl-inpaint-0.1"]
     model_revision: Literal["115134f363124c53c7d878647567d04daf26e41e"]
-    runtime_revision: Literal["diffusers-0.40.0"]
+    runtime_revision: Literal["diffusers-0.41.0.dev0-e0118ade2f60"]
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     service_implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")

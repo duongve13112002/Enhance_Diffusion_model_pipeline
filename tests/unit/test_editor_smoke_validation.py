@@ -28,7 +28,7 @@ from image_correction.editor_smoke import (
 
 def runtime_payload(**updates: object) -> dict[str, object]:
     values: dict[str, object] = {
-        "diffusers_version": "0.40.0",
+        "diffusers_version": "0.41.0.dev0",
         "torch_version": "2.14.0+cu130",
         "torch_cuda_version": "13.0",
         "device": "cuda",
@@ -76,6 +76,12 @@ def test_runtime_identity_rejects_invented_device_evidence(
         )
     )
     assert cpu.device == "cpu"
+
+
+@pytest.mark.parametrize("version", ["0.40.0", "0.41.0", "0.41.0.dev1", ""])
+def test_runtime_identity_rejects_a_diffusers_version_other_than_the_pin(version: str) -> None:
+    with pytest.raises(ValidationError, match="diffusers_version"):
+        SdxlRuntimeIdentity.model_validate(runtime_payload(diffusers_version=version))
 
 
 @pytest.mark.parametrize(
