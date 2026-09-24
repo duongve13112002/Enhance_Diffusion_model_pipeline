@@ -1,5 +1,30 @@
 # Implementation Notes and Decision Log
 
+
+## 2026-09-25: independent services across clusters (WP12) and runtime research follow-up
+
+The user added a requirement during R2. On the server, services run on different clusters and call each other, so each service must run on its own and handle many concurrent requests. The PM inspected the code before asking questions:
+
+- **Already in place:** VLM, SAM 3 and the editors have `managed_local`/`external` modes with remote endpoint approval and service keys. The correction service has its own API with `max_concurrent_jobs`. SAM 3 and the editors have bounded micro-batching.
+- **Gaps:**
+  - `managed_service_server.py` does not check a key on inbound requests.
+  - There is no TLS path (`proxy_headers_enabled` is fixed to `False`).
+  - Every service loads the whole configuration.
+  - Nothing coordinates GPU use between independent services.
+
+The user chose the following (R2 decisions 20-23):
+
+- HTTPS plus a key on every non-loopback hop, with TLS in the service or at a declared proxy.
+- GPU sharing set by configuration: `dedicated` or a host-local `host_lease`.
+- Per-service serve commands and profiles, Dockerfiles and a compose example, and a loopback multi-process cluster smoke.
+- "Diffusion" means the editor services.
+
+The PM placed WP12 before WP9 and WP8, because qualification evidence binds service code paths. A short rule was added to CLAUDE.md/AGENTS.md section 8 so later agents keep services independent.
+
+Docker is not installed here, and image layers would live outside the project root. Local image builds are therefore `not_run`, and the compose file is checked statically.
+
+Runtime research (N030) follow-up: the research agent reported that no runtime supports Qwen-Image-2.1. The PM also checked each project's default branch and found `QwenImage21Pipeline` in unreleased SGLang `main` (commit `f9c2791460b3`, 2026-09-20). That pipeline edits with ordered condition images; its mask field is still a no-op. vLLM-Omni has no Qwen-Image-2.1 pipeline. This is recorded in the N030 addendum, the WP7 plan and a new lessons-learned entry.
+
 ## 2026-09-25: R2 amendments and Claude Code delegation tooling
 
 User decisions: (1) no real vLLM/vLLM-Omni/SGLang endpoint exists, so their behavior is covered by test-only mock servers that emulate the documented protocol of pinned versions; evidence is `mock_contract`, live stays `not_run`, and no profile may resolve to a mock. The mocks stay inside `tests/` because CLAUDE.md forbids success-shaped fakes outside explicitly labelled tests; a runnable mock server outside tests was offered and declined. (2) The worker startup deadline covers SAM 3 and every managed editor worker, each with its own configuration value. (3) PX-01 `deterministic_composite` becomes R2 WP11 before WP8, because SDXL, FLUX.2 Klein and Qwen-Image-2.1 all decode through a VAE, which changes outside-mask pixels (tags-mug: about 99% changed); without a transparent composite, WP8 would mostly measure VAE loss. The Diffusers v0.40 inpainting guide documents the same effect and offers `VaeImageProcessor.apply_overlay()` at the cost of less natural transitions. (4) Passing work packages are pushed to `origin/main`.

@@ -1,6 +1,27 @@
 # Project Context Snapshot
 
-## 2026-09-25 START HERE: approved R2 plan (authoritative over older "Next" text below)
+## 2026-09-25 START HERE: R2 implementation in progress (authoritative over the plan snapshot below)
+
+- **State:** `IMPLEMENTING`. The user started all of R2 on 2026-09-25 and does not monitor progress.
+- **Done:**
+  - WP0 baseline (commit `91f4471`).
+  - WP7/WP10 runtime research in N030 with a PM addendum (commit `cdaae56`).
+  - WP3 and WP4 briefs written.
+- **Running:** WP1 dependency migration (Opus 5.5 general-purpose agent, brief `tasks/R2_WP1_DEPENDENCY_MIGRATION_TASK.md`).
+- **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
+- **New user requirement (decisions 20-23):**
+  - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.
+  - Every non-loopback hop uses HTTPS and a key that the receiving service checks, with TLS in the service or at a declared proxy.
+  - GPU sharing is `dedicated` or a host-local `host_lease`.
+  - Each service handles concurrent multi-request load and has measured evidence.
+  - Dockerfiles and a compose example ship; the local image build is `not_run`.
+  - This is WP12. CLAUDE.md section 8 now states the rule.
+- **Key facts for later packages:**
+  - Qwen-Image-2.1 external serving exists only on unreleased SGLang `main` (≥ `f9c2791460b3`): ordered references, no mask.
+  - The FLUX.2 Klein external route needs vLLM-Omni `v0.30.0rc1` (at most four images).
+  - Read `tasks/LESSONS_LEARNED.md` before each task.
+
+## 2026-09-25 Approved R2 plan snapshot (authoritative over older "Next" text below)
 
 - **State:** `PLANNING` complete; implementation not started. It begins only on the user's explicit command.
 - **Plan:** [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), work packages WP0-WP11, order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP9 → WP8.

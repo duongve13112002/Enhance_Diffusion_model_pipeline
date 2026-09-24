@@ -1,5 +1,13 @@
 # Implementation Status
 
+
+## 2026-09-25 R2 in progress: WP0 done, WP1 running, runtime research done, WP12 added
+
+- WP0 baseline done (see the R2 completion report). WP1 dependency migration is running (Opus 5.5 agent).
+- WP7/WP10 runtime research is done: [N030](../docs/note/N030-openai-compatible-runtime-protocols.md) with a PM addendum. SGLang `main` since `f9c2791460b3` (unreleased) supports Qwen-Image-2.1 with ordered condition images and no mask. vLLM-Omni does not support it. Committed in `cdaae56`.
+- User requirement added as WP12 (R2 decisions 20-23): every service must be deployable on its own across clusters, with HTTPS plus inbound key checks, configurable GPU sharing (`dedicated`/`host_lease`), measured concurrent multi-request handling, Dockerfiles and a compose example. New order: … → (WP10, WP11) → WP12 → WP9 → WP8.
+- Open finding (to fix in WP12): SAM/editor managed service servers do not authenticate inbound requests on a remote bind.
+
 ## 2026-09-25 R2 plan amended; delegation tooling added (implementation not started)
 
 - User decisions on 2026-09-25: no vLLM/vLLM-Omni/SGLang endpoint exists, so WP7/WP10 add test-only mock servers that emulate the researched protocol of pinned versions (`mock_contract`; live `not_run`); worker startup deadlines cover SAM 3 and every managed editor worker, each configurable; PX-01 `deterministic_composite` joins R2 as WP11 before WP8; passing work packages are pushed to `origin/main`.

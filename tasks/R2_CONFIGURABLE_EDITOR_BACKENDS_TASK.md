@@ -6,8 +6,8 @@
 - **Responsible role:** PM plus implementer (Claude by user delegation, or any later agent following this file). Candidate/plan reviews by an agent are recorded as agent review under user delegation, never as human review.
 - **Task difficulty and assigned model:** Hard overall (dependency migration, three GPU backends, lifecycle protocol change). Routing, effort and skills per work package are in the [delegation plan](#delegation-plan-claude-code) under the CLAUDE.md section 13 host policy: on Claude Code, Sonnet 5 for easy/medium work, Opus 5.5 for hard work, Fable 5.1 only after a recorded Opus blocker.
 - **Reasoning effort and reason:** Set per work package in the delegation plan. WP1 and WP4 use `xhigh` because pinning an unreleased Diffusers commit or loading a new 14.6 GB model family can silently break qualified routes.
-- **Objective:** FLUX.2 Klein becomes the default local editing/reference backend. The same `project_editor_v1` editor service loads SDXL, FLUX.2 Klein or Qwen-Image-2.1 as chosen in configuration (change config, restart); Gemini and server runtimes (vLLM-Omni/SGLang) stay selectable routes. SAM 3 and every managed editor worker get a separate, configurable worker startup deadline. A transparent `deterministic_composite` preservation strategy (WP11, the queued PX-01 task) lands before the three-editor comparison.
-- **Current status:** `PLANNING` complete; research in [N027](../docs/note/N027-configurable-editor-backends-flux-default.md) and [N028](../docs/note/N028-sam3-cold-start-deadline.md). Plan amended on 2026-09-25 with decisions 11-15. No runtime change has started.
+- **Objective:** FLUX.2 Klein becomes the default local editing/reference backend. The same `project_editor_v1` editor service loads SDXL, FLUX.2 Klein or Qwen-Image-2.1 as chosen in configuration (change config, restart); Gemini and server runtimes (vLLM-Omni/SGLang) stay selectable routes. SAM 3 and every managed editor worker get a separate, configurable worker startup deadline. A transparent `deterministic_composite` preservation strategy (WP11, the queued PX-01 task) lands before the three-editor comparison. Every service becomes independently deployable on separate hosts with inbound authentication, HTTPS, configurable GPU sharing and measured concurrent multi-request handling (WP12).
+- **Current status:** `PLANNING` complete; research in [N027](../docs/note/N027-configurable-editor-backends-flux-default.md) and [N028](../docs/note/N028-sam3-cold-start-deadline.md). Plan amended on 2026-09-25 with decisions 11-23 (WP12 added by decisions 20-23). No runtime change has started.
 - **User decisions (2026-09-24, confirmed in chat):**
   1. The plan below is approved.
   2. WeeLLM is accepted as MIT (its `pyproject.toml` declares MIT; the repository has no LICENSE text file). Dev uses WeeLLM because of limited VRAM; the server will use vLLM or SGLang behind an OpenAI-compatible images API.
@@ -29,6 +29,20 @@
   17. The PM session that started R2 did not load `.claude/agents/`; the user chose to continue in it. Delegation therefore uses the general-purpose agent with the per-call `model` (`sonnet`, `opus`, `fable`) from the delegation plan. Per-task effort cannot be set in this session (agents inherit the session effort) and skills are loaded by instructing the agent to read `.claude/skills/<name>/SKILL.md` first. Each assignment records this constraint; a later session that loads the definitions uses them as written.
   18. WP9 cap: at most 15 logical paid calls to `gemini-3.1-flash-lite` (five cases × three stages), one physical attempt each, no retry, accounted in a separate diagnostic budget role.
   19. WP8: when Qwen's normal call plus one repair still fails, the PM (Claude Opus 5.5) may simulate the stronger planner for that case, as the earlier Luna simulation did. The Qwen failure evidence is preserved, the simulated plan is labelled replay/simulation evidence and reviewed, and it is never a runtime service. Cases with supplied references send the case's fixture references as explicit references; retrieval is `not_run` because no curator-approved corpus or active index exists; a backend without reference support reports `unsupported`.
+  20. Every project service must be deployable on its own, on a separate host or cluster: the correction (post-processing) service, the VLM, SAM 3, each editor service (SDXL, FLUX.2 Klein, Qwen-Image-2.1) and the knowledge/embedding services. A service reaches the others only through their versioned network protocols. It uses no shared filesystem, and it needs neither another service's process nor another service's configuration section to start. Every service handles many concurrent requests (bounded admission plus overlap, micro-batching or parallel workers, CLAUDE.md section 8) and reports its effective capacity. Here "diffusion" means the editor services. The upstream generation pipeline stays a separate project that calls the correction service API.
+  21. Every non-loopback call uses HTTPS and an opaque project-local service key, and the receiving service checks the key. Configuration chooses where TLS terminates: in the service itself (certificate and private key under `.secrets/`) or at a declared reverse proxy or ingress (trusted proxy addresses listed explicitly). mTLS is out of scope.
+  22. Configuration chooses how services share GPUs:
+      - `dedicated`: each service owns its configured GPU IDs, and a profile that assigns one GPU to two services fails validation.
+      - `host_lease`: services on the same host take a host-local GPU lease before loading a model and release it on unload or process exit. This mode is for shared-GPU hosts such as the 8 GB development machine.
+
+      Services never coordinate over the network for GPU access.
+  23. Deliverables:
+      - a serve command and a configuration profile for each service;
+      - an example cluster profile;
+      - a Dockerfile for each service and an example docker-compose file;
+      - a multi-process loopback cluster smoke on this machine with measured concurrency.
+
+      A real multi-host run stays `not_run` until the user supplies hosts. Docker is not installed on this machine, and its image layers would sit in Docker's data root outside the project root. Local image builds are therefore `not_run`: the files are checked statically, and the user builds them on the server.
 - **What was already done:** see N027/N028. Route selection (`editor.services`, `correction.candidate…ordered_service_ids`, `editor-serve --service-id`) already exists; SDXL is qualified; FLUX.2 Klein 4B (Apache-2.0) is downloaded and runs through WeeLLM behind private-evaluation gates; Qwen-Image-2.1 has 18 verified official metadata files only.
 - **Scope and affected files (expected):** `requirements-editor.txt`, `requirements-flux-private-eval.txt`, `docs/dependencies-and-environments.md`, `config.py`, `local_editor.py`, `flux2_editor.py`, `flux2_private_http.py`, `flux2_artifacts.py`, `editor_service.py`, `editor_worker.py`, `managed_service_server.py`, `correction_production.py`, new `qwen21_editor.py`, `qwen21_artifacts.py`, `qwen21_component_mapping.py`, `sam3_process.py`, `sam3_worker.py`, `sam3_service.py`, `sam3_client.py`, `support_assembly.py`, `editor_process.py`, `editor_client.py`, for WP11 `editor_contracts.py`, `technical_verifier.py`, `correction_pipeline.py` and candidate artifact handling, for WP10 `qwen_client.py`, `qwen_service.py`, every profile with `editor`/`segmentation`/`vision`, docs (`docs/editors.md`, `configs/README.md`, README, N027/N028), tests including test-only vLLM/SGLang mock servers, and the delegation tooling in `.claude/agents/` and `.claude/skills/`.
 - **Expected output:** pinned dependencies; re-qualified SDXL/FLUX/SAM evidence; FLUX route production-selectable and first in development profiles; working Qwen-Image-2.1 WeeLLM backend with live evidence on the 8 GB profile; SAM startup deadline; one backend capability table and switching recipe; tests; notes; pushed commits with green CI.
@@ -48,10 +62,19 @@
 - WP11: the PX-01 inventory (strategy selection per route, binary support-mask threshold and validation, canonical RGBA8/EXIF/alpha handling, lossless final output, raw/final artifact paths and sizes, comparator behavior, strategy-specific evidence binding).
 - WP7/WP10 mocks add no runtime setting; they are test doubles. The external runtime identity and pinned version (`vision.runtime`, external editor provider/runtime/model identity) are runtime settings and need validation, profile entries and failure tests.
 - Dependency identities: exact WeeLLM commit, exact Diffusers commit, `huggingface_hub>=1.32` pin, new `torchao`, `av`, `peft` pins.
+- WP12, per service:
+  - a standalone profile that holds only that service's section plus common paths and logging;
+  - the inbound service-key file, required on a non-loopback bind;
+  - the TLS mode (`service`, `proxy`, or none on loopback), with the certificate and key paths or the trusted proxy addresses;
+  - the GPU sharing mode (`dedicated` or `host_lease`), the lease directory and the lease acquisition timeout;
+  - explicit concurrency, queue and deadline limits in every profile;
+  - the remote identity bindings (endpoint, protocol version, model identity, key file) that the correction service uses for each downstream service.
+
+  Docker and compose files carry no runtime default. Models, caches and secrets are mounted from project-local paths and never baked into an image.
 
 ## Work packages
 
-Order: WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP9 → WP8. WP10 comes before WP9 because the diagnostic needs per-request thinking; WP11 comes before WP8 so local edits are compared after a transparent composite; WP8 runs last with the best qualified VLM configuration. The members of each parenthesized pair both touch `config.py` and profiles, so they run concurrently only when the PM assigns disjoint file ownership (or separate worktrees merged by the PM); otherwise they run in sequence. Stop and report after any failed gate instead of loosening it.
+Order: WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. WP12 comes before WP9 and WP8 because it changes service code paths that qualification evidence binds; running the comparisons first would leave them measured on superseded service boundaries. WP10 comes before WP9 because the diagnostic needs per-request thinking; WP11 comes before WP8 so local edits are compared after a transparent composite; WP8 runs last with the best qualified VLM configuration. The members of each parenthesized pair both touch `config.py` and profiles, so they run concurrently only when the PM assigns disjoint file ownership (or separate worktrees merged by the PM); otherwise they run in sequence. Stop and report after any failed gate instead of loosening it.
 
 ### Delegation plan (Claude Code)
 
@@ -70,6 +93,8 @@ Agent definitions live in `.claude/agents/`; each fixes model, effort and preloa
 | WP10 runtime parameter research | Medium | `sonnet-researcher-medium` (Sonnet 5, medium) | handoff-report | Documentation and pinned-source reading |
 | WP10 runtime adapter implementation | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Cross-runtime contract with fail-closed validation |
 | WP11 deterministic composite | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Exact-pixel provenance is safety-critical |
+| WP12 independent services: config, auth, TLS, GPU lease, concurrency | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Inbound authentication, TLS and cross-process GPU leasing are security- and lifecycle-critical |
+| WP12 Dockerfiles, compose and cluster smoke harness | Medium | `sonnet-implementer-medium` (Sonnet 5, medium) | config-audit, gpu-live-run, handoff-report | Follows the WP12 contracts; static validation only |
 | WP9 Gemini diagnostic | Medium | PM runs paid calls; `sonnet-implementer-medium` prepares the harness | config-audit, gpu-live-run, handoff-report | Paid-call cap must stay under PM control |
 | WP8 three-editor comparison | Medium | PM views every image; `sonnet-implementer-medium` builds the gallery | config-audit, gpu-live-run, handoff-report | Visual judgement stays with the PM |
 | Independent QA, hard packages | — | `opus-qa-high` (Opus 5.5, high) | config-audit, handoff-report, code-review, security-review | Reviewer must differ from implementer |
@@ -202,6 +227,64 @@ Why: SDXL, FLUX.2 Klein and Qwen-Image-2.1 edit in a VAE latent space, so decodi
 4. Never claim that the editor itself preserved the outside pixels; `native_only` stays unsupported unless a backend passes its own exact evidence.
 5. Acceptance: CPU adversarial comparator tests; real-raster runs on at least tags-mug and one umbrella case with each local editor available at that point; the PM views raw and final images for seams and naturalness; all services stopped.
 
+### WP12 Independently deployable services with concurrent multi-request handling (user decisions 20-23, 2026-09-25)
+
+Why: on the server the user runs services on different clusters that call each other. Today VLM, SAM 3 and the editors already have `managed_local` and `external` modes, the correction service has its own API with `max_concurrent_jobs`, and SAM 3 and the editors have bounded micro-batching. The PM found these gaps on 2026-09-25:
+
+- `managed_service_server.py` does not check a service key on inbound requests, although the clients send one.
+- There is no TLS path, and `proxy_headers_enabled` is fixed to `False`.
+- Every service loads the whole configuration.
+- No concurrency evidence exists across separate processes or hosts.
+- Independent services sharing one GPU have no way to stop two of them loading models at once.
+
+Steps:
+
+1. **Audit first.** Record for every service:
+   - its serve entry point;
+   - the configuration sections it needs at startup;
+   - inbound authentication and TLS;
+   - how images cross the wire (bytes only);
+   - its service-info, readiness and capacity reporting;
+   - its concurrency model and existing evidence.
+
+   Save the gaps as a note under `docs/note/` before editing code.
+2. **Standalone profiles.** Each service starts from a profile with only its own section plus common paths and logging. The correction service knows each downstream service only by endpoint, protocol version, model identity and key file, and it verifies that identity before use. Keep `managed_local` as the single-host development mode.
+3. **Inbound authentication.** A non-loopback bind requires a key file, a constant-time comparison and a 401 response without detail. Never log the key. Loopback without a key stays allowed. Test a missing key, a wrong key and a correct key.
+4. **TLS.** Add `service` mode (certificate and key paths under `.secrets/`, validated) and `proxy` mode (explicit trusted proxy addresses; proxy headers are honored only from them). Remote client URLs must be HTTPS. Loopback stays plain HTTP.
+5. **GPU sharing.**
+   - `dedicated`: validation rejects a profile that assigns the same GPU ID to two services on one host.
+   - `host_lease`: an OS-level lock in a project-local lease directory, a bounded and configurable acquisition timeout, release on unload, crash or process exit, and the lease state in service-info. Under compose, the lease directory is a shared volume.
+6. **Concurrency.** Each service shows non-sequential execution under many requests:
+   - SAM 3 and editor micro-batching;
+   - llama.cpp parallel slots or a documented capacity limit;
+   - correction jobs that overlap across stages.
+
+   Each also shows bounded admission with backpressure (a documented status for a full queue) and deadlines. CPU tests use explicit test doubles. Live overlap is measured separately.
+7. **Docker.**
+   - One Dockerfile per service with pinned base images and pinned dependency profiles.
+   - An example `docker-compose` file.
+   - Models are mounted read-only from project-local `models/`. Caches, temp and outputs go to mounted project-local directories. Secrets are mounted from `.secrets/` and never copied into an image.
+   - A test parses the compose file and checks these rules.
+   - Image build is `not_run` locally (decision 23).
+8. **Cluster smoke.**
+   - Run each service as its own process from its own profile on separate loopback ports.
+   - Exercise the remote security path: HTTPS with a certificate the test generates under `.tmp/`, and dummy test-owned keys.
+   - Use `host_lease` on the 8 GB GPU.
+   - Send concurrent correction jobs, then record per-service overlap, queueing, latency, peak VRAM and the final GPU baseline.
+   - Stop every process.
+   - A real multi-host run is `not_run`.
+9. **Documentation.** Write a deployment guide (topology, profiles, keys, TLS modes, GPU sharing, compose, scaling). Update `docs/architecture.md`, `docs/gpu-execution.md`, `configs/README.md` and README.
+
+Acceptance:
+
+- Every service starts from its standalone profile.
+- Authentication and TLS failure tests pass.
+- `dedicated` overlap is rejected, and the `host_lease` contention and crash-release tests pass.
+- The cluster smoke evidence shows real overlap and a clean shutdown.
+- Compose validation passes.
+- The full Windows suite with `--cov-fail-under=85` and the static gates pass, and Linux and Windows CI are green.
+- Independent QA includes a security review.
+
 ## Completion report
 
 - **Work completed:** WP0 (PM, 2026-09-25).
@@ -222,5 +305,5 @@ To be filled per changed value when implementation lands (see the Configuration 
 
 - **Current status:** plan approved by the user on 2026-09-24, extended the same day with WP8-WP10 and amended on 2026-09-25 with decisions 11-15 (test-only runtime mocks, editor startup deadlines, WP11 composite before WP8, Claude delegation policy, push to `main`); implementation not started; waiting for the user's explicit start command.
 - **What was already done:** research in N027 (editor backends), N028 (SAM cold start) and N029 (VLM multilingual weakness and settings coverage); decisions 1-10 recorded above; CI green on Linux and Windows for commit `9c95c71`. The Windows Node curator keyboard-navigation test is a known 5,000 ms flake that passed on rerun.
-- **What the next agent must do:** read this file, `tasks/PROJECT_CONTEXT.md` and N026-N029. Then start at WP0 and follow the order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP9 → WP8, dispatching each package with the agent definition in the delegation plan. After every work package, obtain the independent review, update this file's completion report and configuration audit, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `implementation-notes.md`, then commit, push to `origin/main` and observe CI. Stop every service and GPU allocation you start. Confirm the paid Gemini call cap with the user before WP9. Research exact runtime parameter names and the pinned vLLM-Omni/SGLang versions before writing the WP7/WP10 mocks or adapter code.
+- **What the next agent must do:** read this file, `tasks/PROJECT_CONTEXT.md` and N026-N029. Then start at WP0 and follow the order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8, dispatching each package with the agent definition in the delegation plan. After every work package, obtain the independent review, update this file's completion report and configuration audit, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `implementation-notes.md`, then commit, push to `origin/main` and observe CI. Stop every service and GPU allocation you start. Confirm the paid Gemini call cap with the user before WP9. Research exact runtime parameter names and the pinned vLLM-Omni/SGLang versions before writing the WP7/WP10 mocks or adapter code.
 - **What must not be repeated:** unpinned installs, stale evidence reuse, silent model/VAE substitution, SAM root-cause claims that N028 already excluded (disk speed, bytecode compilation); blaming the prompt parser for the vi/JSON failures (N029: they are semantic audit errors); wiring Gemini as a hidden audit/verifier fallback; guessing vLLM/SGLang parameter names.
