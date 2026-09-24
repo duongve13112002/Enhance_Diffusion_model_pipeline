@@ -4,10 +4,10 @@
 
 - **Task name:** PX-01 explicit `native_only` and `deterministic_composite` strategies
 - **Responsible role:** Developer/AI Engineer with independent visual QA
-- **Task difficulty and assigned model:** Hard; GPT-6 Sol (`gpt-6-sol`) after R1 baseline closure
+- **Task difficulty and assigned model:** Hard; on Claude Code, Claude Opus 5.5 through `.claude/agents/opus-implementer-high.md` (the earlier GPT-6 Sol assignment applies only to a Codex host).
 - **Reasoning effort and reason:** Planned `high` because exact-pixel contracts, mask geometry, provenance and leakage are safety-critical; PM confirms or revises at dispatch.
 - **Objective:** Make the user-selected `pixel_exact` policy operational without hiding generative leakage or overstating native backend preservation.
-- **Current status:** `PLANNING`, queued behind R1 `TESTING` closure. The existing runtime returns unsupported/review for unqualified strict edits.
+- **Current status:** `PLANNING`. On 2026-09-25 the user scheduled this task as R2 WP11, after WP4 and before the WP8 three-editor comparison ([R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md)). The existing runtime returns unsupported/review for unqualified strict edits.
 - **What was already done:** The combined plan defines two explicit strategies, canonical EXIF-corrected RGBA8 source, lossless PNG final output, zero outside-mask decoded-pixel mismatch, raw/final provenance and real-raster visual review. Synchronized agent rules now state the narrow, visible deterministic-composite exception.
 - **Scope and affected files:** After R1 delivery, inspect `editor_contracts.py`, support/mask assembly, editor response/candidate handling, technical verification, correction gate/coordinator, configuration/profiles, API artifacts and tests. Keep raw backend output immutable and separate. Do not alter unrelated Qwen package code in this task.
 - **Expected output:** Strategy-aware request/capability/provenance contracts; source/mask/raw/final hash evidence; strict decoded-pixel comparator; explicit unsupported paths; CPU adversarial and real-image qualification matrix; visual review of seams and naturalness.
@@ -36,5 +36,5 @@ This task will change runtime behavior and requires a precise pre-edit amendment
 
 - **Current status:** `pixel_exact` strategy work is approved and queued; runtime support is not yet certified.
 - **What was already done:** The two-strategy behavior and transparent-composite exception are documented; R1 remains the prerequisite.
-- **What the next agent must do:** Wait for PM acceptance of R1, complete the precise Configuration impact amendment, implement isolated strategy work and run the full real-raster gate.
+- **What the next agent must do:** Start when the PM dispatches R2 WP11 (after WP4). Complete the precise Configuration impact amendment, implement isolated strategy work and run the full real-raster gate with every local editor available at that point.
 - **What must not be repeated:** Do not silently composite, hide raw outputs, conflate semantic preservation with exact pixels or weaken the zero-mismatch gate.

@@ -6,7 +6,7 @@ Sprint 1 Foundation, Sprint 2 Qwen Vision Audit, Sprint 3 SAM 3 Segmentation and
 
 ## 2026-09-25 next work
 
-The approved next milestone is [tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md](tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP10. It covers configurable editor backends with FLUX.2 Klein as default, Qwen-Image-2.1, the SAM startup deadline, provider-aware VLM settings, a Gemini VLM diagnostic and a three-editor full-flow comparison. Start from [tasks/PROJECT_CONTEXT.md](tasks/PROJECT_CONTEXT.md). Implementation waits for the user's explicit command.
+The approved next milestone is [tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md](tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP11. It covers configurable editor backends with FLUX.2 Klein as default, Qwen-Image-2.1, configurable SAM and editor worker startup deadlines, provider-aware VLM settings with test-only vLLM/SGLang mocks, the transparent `deterministic_composite` strategy (WP11), a Gemini VLM diagnostic and a three-editor full-flow comparison. Delegation on Claude Code follows the host policy in CLAUDE.md section 13 and the agent definitions in `.claude/agents/`. Start from [tasks/PROJECT_CONTEXT.md](tasks/PROJECT_CONTEXT.md). Implementation waits for the user's explicit command. The "Current state and handoff" section near the end of this file predates R2 and is historical.
 
 ## Sprint 6 implemented scope
 

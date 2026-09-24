@@ -4,10 +4,10 @@
 
 - **Task name:** R2-CONFIGURABLE-EDITOR-BACKENDS.
 - **Responsible role:** PM plus implementer (Claude by user delegation, or any later agent following this file). Candidate/plan reviews by an agent are recorded as agent review under user delegation, never as human review.
-- **Task difficulty and assigned model:** Hard (dependency migration, three GPU backends, lifecycle protocol change). If the GPT-6 model policy applies to a later agent, use Sol with high effort for WP1-WP4 and Luna with medium effort for WP5-WP7.
-- **Reasoning effort and reason:** High for WP1-WP4, because pinning an unreleased Diffusers commit and changing a worker protocol can silently break qualified routes.
-- **Objective:** FLUX.2 Klein becomes the default local editing/reference backend. The same `project_editor_v1` editor service loads SDXL, FLUX.2 Klein or Qwen-Image-2.1 as chosen in configuration (change config, restart); Gemini and server runtimes (vLLM-Omni/SGLang) stay selectable routes. SAM 3 gets a separate worker startup deadline.
-- **Current status:** `PLANNING` complete; research in [N027](../docs/note/N027-configurable-editor-backends-flux-default.md) and [N028](../docs/note/N028-sam3-cold-start-deadline.md). No runtime change has started.
+- **Task difficulty and assigned model:** Hard overall (dependency migration, three GPU backends, lifecycle protocol change). Routing, effort and skills per work package are in the [delegation plan](#delegation-plan-claude-code) under the CLAUDE.md section 13 host policy: on Claude Code, Sonnet 5 for easy/medium work, Opus 5.5 for hard work, Fable 5.1 only after a recorded Opus blocker.
+- **Reasoning effort and reason:** Set per work package in the delegation plan. WP1 and WP4 use `xhigh` because pinning an unreleased Diffusers commit or loading a new 14.6 GB model family can silently break qualified routes.
+- **Objective:** FLUX.2 Klein becomes the default local editing/reference backend. The same `project_editor_v1` editor service loads SDXL, FLUX.2 Klein or Qwen-Image-2.1 as chosen in configuration (change config, restart); Gemini and server runtimes (vLLM-Omni/SGLang) stay selectable routes. SAM 3 and every managed editor worker get a separate, configurable worker startup deadline. A transparent `deterministic_composite` preservation strategy (WP11, the queued PX-01 task) lands before the three-editor comparison.
+- **Current status:** `PLANNING` complete; research in [N027](../docs/note/N027-configurable-editor-backends-flux-default.md) and [N028](../docs/note/N028-sam3-cold-start-deadline.md). Plan amended on 2026-09-25 with decisions 11-15. No runtime change has started.
 - **User decisions (2026-09-24, confirmed in chat):**
   1. The plan below is approved.
   2. WeeLLM is accepted as MIT (its `pyproject.toml` declares MIT; the repository has no LICENSE text file). Dev uses WeeLLM because of limited VRAM; the server will use vLLM or SGLang behind an OpenAI-compatible images API.
@@ -19,8 +19,14 @@
   8. Run a Gemini diagnostic (WP9) to test whether the Vietnamese/JSON/Chinese weakness is a Qwen limit. It is approved in principle; confirm the exact paid-call cap right before running.
   9. Support every relevant VLM setting (WP10) for llama.cpp, vLLM and SGLang OpenAI-compatible deployments.
   10. Record plans only; implementation starts on the user's explicit command.
+- **User decisions (2026-09-25, confirmed in chat):**
+  11. No vLLM, vLLM-Omni or SGLang endpoint exists yet. Their behavior is covered by test-only mock servers under `tests/` that emulate the documented wire protocol of a pinned runtime version (the latest stable release at research time unless the user names one). Evidence is labelled `mock_contract`; live qualification stays `not_run`; no profile may point at a mock, and no runnable mock server ships outside the tests.
+  12. The worker startup deadline applies to SAM 3 and to every managed editor worker (SDXL, FLUX.2 Klein, Qwen-Image-2.1), each with its own validated configuration value.
+  13. PX-01 `deterministic_composite` ([PIXEL_EXACT_TASK](PIXEL_EXACT_TASK.md)) joins R2 as WP11, after WP4 and before WP8, so the three-editor comparison measures edit quality rather than VAE round-trip loss outside the mask.
+  14. Delegation follows the host policy in CLAUDE.md section 13: on Claude Code, Sonnet 5 for easy/medium, Opus 5.5 for hard, Fable 5.1 only after a recorded Opus blocker. Effort and preloaded skills are fixed per checked-in `.claude/agents/*.md` definition. CLAUDE.md and AGENTS.md stay byte-identical.
+  15. Each work package that passes its gates is committed and pushed directly to `origin/main` of `duongve13112002/Enhance_Diffusion_model_pipeline`, then CI is observed.
 - **What was already done:** see N027/N028. Route selection (`editor.services`, `correction.candidate…ordered_service_ids`, `editor-serve --service-id`) already exists; SDXL is qualified; FLUX.2 Klein 4B (Apache-2.0) is downloaded and runs through WeeLLM behind private-evaluation gates; Qwen-Image-2.1 has 18 verified official metadata files only.
-- **Scope and affected files (expected):** `requirements-editor.txt`, `requirements-flux-private-eval.txt`, `docs/dependencies-and-environments.md`, `config.py`, `local_editor.py`, `flux2_editor.py`, `flux2_private_http.py`, `flux2_artifacts.py`, `editor_service.py`, `editor_worker.py`, `managed_service_server.py`, `correction_production.py`, new `qwen21_editor.py`, `qwen21_artifacts.py`, `qwen21_component_mapping.py`, `sam3_process.py`, `sam3_worker.py`, `sam3_service.py`, `sam3_client.py`, `support_assembly.py`, every profile with `editor`/`segmentation`, docs (`docs/editors.md`, `configs/README.md`, README, N027/N028), tests.
+- **Scope and affected files (expected):** `requirements-editor.txt`, `requirements-flux-private-eval.txt`, `docs/dependencies-and-environments.md`, `config.py`, `local_editor.py`, `flux2_editor.py`, `flux2_private_http.py`, `flux2_artifacts.py`, `editor_service.py`, `editor_worker.py`, `managed_service_server.py`, `correction_production.py`, new `qwen21_editor.py`, `qwen21_artifacts.py`, `qwen21_component_mapping.py`, `sam3_process.py`, `sam3_worker.py`, `sam3_service.py`, `sam3_client.py`, `support_assembly.py`, `editor_process.py`, `editor_client.py`, for WP11 `editor_contracts.py`, `technical_verifier.py`, `correction_pipeline.py` and candidate artifact handling, for WP10 `qwen_client.py`, `qwen_service.py`, every profile with `editor`/`segmentation`/`vision`, docs (`docs/editors.md`, `configs/README.md`, README, N027/N028), tests including test-only vLLM/SGLang mock servers, and the delegation tooling in `.claude/agents/` and `.claude/skills/`.
 - **Expected output:** pinned dependencies; re-qualified SDXL/FLUX/SAM evidence; FLUX route production-selectable and first in development profiles; working Qwen-Image-2.1 WeeLLM backend with live evidence on the 8 GB profile; SAM startup deadline; one backend capability table and switching recipe; tests; notes; pushed commits with green CI.
 - **Acceptance criteria:** full Windows suite plus static gates green; Linux and Windows CI green; each local backend has current capability and service-concurrency evidence on this machine; a durable-service E2E run for C06 and the tags-mug case with FLUX.2 Klein produces candidates that go through technical and observation verification; switching `ordered_service_ids` and `editor.local.backend` between SDXL, FLUX and Qwen-Image and restarting works without code edits; every started service and GPU allocation is stopped.
 - **Constraints and security cautions:** project `.venv` only, all caches/temp/wheels/downloads under the project root; no `.secrets/` access except through project code; `allow_cloud=false` unless the user enables Gemini; pin exact commits and hashes; never silently substitute a model, quantization or VAE; do not change OS security settings.
@@ -34,11 +40,39 @@
 - FLUX route flags: `production_eligible`, `evaluation_only`, `private_evaluation_enabled`, `private_license_ambiguity_acknowledged` become profile decisions; the license-ambiguity gate is removed from code for WeeLLM under the recorded user decision.
 - `correction.candidate…ordered_service_ids`: development profiles list the FLUX route first.
 - New `segmentation.worker_startup_timeout_seconds` (strict float, bounded) next to the existing `request_deadline_seconds`; SAM client and support-assembly timeouts derive from both.
+- New per-route editor worker startup deadline for every managed editor route (SDXL, FLUX.2 Klein, Qwen-Image-2.1); the exact field path is chosen at implementation and recorded in the audit. Editor client, HTTP and candidate timeouts must cover startup plus inference, validated at startup.
+- WP11: the PX-01 inventory (strategy selection per route, binary support-mask threshold and validation, canonical RGBA8/EXIF/alpha handling, lossless final output, raw/final artifact paths and sizes, comparator behavior, strategy-specific evidence binding).
+- WP7/WP10 mocks add no runtime setting; they are test doubles. The external runtime identity and pinned version (`vision.runtime`, external editor provider/runtime/model identity) are runtime settings and need validation, profile entries and failure tests.
 - Dependency identities: exact WeeLLM commit, exact Diffusers commit, `huggingface_hub>=1.32` pin, new `torchao`, `av`, `peft` pins.
 
 ## Work packages
 
-Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7 → WP10 → WP9 → WP8. WP10 comes before WP9 because the diagnostic needs per-request thinking; WP8 runs last with the best qualified VLM configuration. Stop and report after any failed gate instead of loosening it.
+Order: WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP9 → WP8. WP10 comes before WP9 because the diagnostic needs per-request thinking; WP11 comes before WP8 so local edits are compared after a transparent composite; WP8 runs last with the best qualified VLM configuration. The members of each parenthesized pair both touch `config.py` and profiles, so they run concurrently only when the PM assigns disjoint file ownership (or separate worktrees merged by the PM); otherwise they run in sequence. Stop and report after any failed gate instead of loosening it.
+
+### Delegation plan (Claude Code)
+
+Agent definitions live in `.claude/agents/`; each fixes model, effort and preloaded skills. The PM performs small, low-risk work directly. Every hard work package gets an independent review by a different agent before commit.
+
+| Work package | Difficulty | Agent definition (model, effort) | Preloaded skills | Effort reason |
+|---|---|---|---|---|
+| WP0 baseline | Easy | PM directly | — | Mechanical recording and suite run |
+| WP1 dependency migration | Hard | `opus-implementer-xhigh` (Opus 5.5, xhigh) | config-audit, gpu-live-run, handoff-report | Unreleased Diffusers pin can silently break SDXL/FLUX/CI install |
+| WP2 SDXL/SAM re-qualification | Medium | `sonnet-implementer-medium` (Sonnet 5, medium) | config-audit, gpu-live-run, handoff-report | Existing documented live procedure |
+| WP3 FLUX default route | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Gate removal must keep evidence binding intact |
+| WP5 SAM/editor startup deadlines | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Worker IPC and Windows Job/Linux process-group lifecycle |
+| WP4 Qwen-Image-2.1 backend | Hard | `opus-implementer-xhigh` (Opus 5.5, xhigh) | config-audit, gpu-live-run, handoff-report | New model family, key/shape closure, 8 GB budget |
+| WP6 capability table and switching recipe | Easy | `sonnet-implementer-low` (Sonnet 5, low) | config-audit, handoff-report | Documentation plus one profile-loading test |
+| WP7 external profiles and images-edit mocks | Medium | `sonnet-implementer-high` (Sonnet 5, high) | config-audit, handoff-report | Mock fidelity depends on careful reading of runtime docs |
+| WP10 runtime parameter research | Medium | `sonnet-researcher-medium` (Sonnet 5, medium) | handoff-report | Documentation and pinned-source reading |
+| WP10 runtime adapter implementation | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Cross-runtime contract with fail-closed validation |
+| WP11 deterministic composite | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Exact-pixel provenance is safety-critical |
+| WP9 Gemini diagnostic | Medium | PM runs paid calls; `sonnet-implementer-medium` prepares the harness | config-audit, gpu-live-run, handoff-report | Paid-call cap must stay under PM control |
+| WP8 three-editor comparison | Medium | PM views every image; `sonnet-implementer-medium` builds the gallery | config-audit, gpu-live-run, handoff-report | Visual judgement stays with the PM |
+| Independent QA, hard packages | — | `opus-qa-high` (Opus 5.5, high) | config-audit, handoff-report, code-review, security-review | Reviewer must differ from implementer |
+| Independent QA, easy/medium packages | — | `sonnet-qa-medium` (Sonnet 5, medium) | config-audit, handoff-report, code-review | Reviewer must differ from implementer |
+| Escalation | — | `fable-escalation-high` (Fable 5.1, high) | config-audit, gpu-live-run, handoff-report | Only after an Opus attempt with a recorded blocker |
+
+The PM may raise or lower an effort at dispatch when evidence justifies it, by adding a new definition and recording the reason in this file.
 
 ### WP0 Baseline and safety net
 
@@ -80,14 +114,14 @@ Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7
 5. Live-qualify on the 8 GB profile: capability, service concurrency, HTTP. Record time per image (WeeLLM benchmarks suggest minutes) and peak VRAM/RAM.
 6. Acceptance: the service runs Qwen-Image-2.1 end to end on this machine within budgets, or the task reports a precise capability limit with evidence instead of a success-shaped stub.
 
-### WP5 SAM worker startup deadline (option A)
+### WP5 SAM and editor worker startup deadlines (option A)
 
 1. Add a `ready` frame to the SAM worker protocol, emitted after model load and device placement.
 2. `sam3_process.py`: bound spawn-to-ready by `worker_startup_timeout_seconds` and ready-to-result by the existing request deadline; report `startup_timed_out` separately from `deadline_exceeded`.
 3. Service and clients: the HTTP deadline, `Sam3ExternalClient` timeout and support-assembly `sam_timeout_seconds` must cover startup plus inference; validate that the configured values are consistent.
 4. Config: `segmentation.worker_startup_timeout_seconds` in every profile (development value chosen to cover the observed 100 s cold import, for example 180 s), with validation, non-default override and failure tests.
-5. Consider the same split for editor workers (same cold-import pattern); implement only if the user agrees or a live failure shows it.
-6. Acceptance: CPU tests for both timeout paths; a live SAM run records separate startup and inference durations.
+5. Apply the same split to every managed editor worker (user decision 12, 2026-09-25): a `ready` frame after import, model load and placement; a per-route startup deadline in configuration for SDXL, FLUX.2 Klein and Qwen-Image-2.1 (their load times differ); `startup_timed_out` distinct from the inference deadline; editor client, HTTP and candidate timeouts that cover startup plus inference. For WeeLLM routes, define "ready" at the point where the adapter has loaded what it needs before the first denoising step and document that choice. Development values come from the WP2-WP4 measurements, not guesses.
+6. Acceptance: CPU tests for both timeout paths on SAM and on the editor worker; non-default override and inconsistent-timeout failure tests; live SAM and editor runs record separate startup and inference durations.
 
 ### WP6 Switching recipe and capability table
 
@@ -99,6 +133,7 @@ Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7
 
 1. Keep the existing `openai_images_edit` external route; add example profiles for FLUX.2 Klein and Qwen-Image-2.1 endpoints with exact provider/runtime/model identity.
 2. Qualification needs a real endpoint; mark live results `not_run` until the user supplies one.
+3. Test-only mock servers (user decision 11): research the documented `/v1/images/edits` behavior of the pinned vLLM-Omni and SGLang Diffusion versions first, record it in a note, then add loopback mock servers under `tests/` that emulate it: multipart source and ordered reference uploads, accepted and rejected fields, per-runtime reference limits, response schema, error statuses (400, 413, 422, 429, 5xx), timeouts, truncated or oversized bodies. Contract tests run the real `openai_images_edit` adapter against each mock and assert the exact request it sends and its handling of every error. Label the evidence `mock_contract`; never let a profile resolve to a mock.
 
 ### WP8 Full-flow comparison of SDXL, FLUX.2 Klein and Qwen-Image-2.1 (user requirement, 2026-09-24)
 
@@ -107,11 +142,12 @@ The user asked that, once WP0-WP7 are done, the complete flow is run on many cas
 1. Cases: every defined evaluation case with the project's own images. At planning time these are the 14 cases C01-C14 in `configs/evaluation/sprint4-cases.yaml` (7 source images and 2 references in `outputs/sprint4/fixtures/`) plus the constructed multilingual/format prompts from N026 (Vietnamese, JSON, XML, tags). Confirmed by the user on 2026-09-24.
 2. Flow per case: the full durable-service path, meaning knowledge/embedding reference retrieval where the case uses references, Qwen planner, agent plan review under user delegation, observation audit, SAM 3 support, editor, technical and observation verification, and agent candidate review. The upstream prompt-enhancement and generation service is not part of this repository; the user chose to start from the existing fixture images and original prompts, passing a case's enhanced prompt only as the optional non-authoritative input. The report must state that upstream enhancement and generation were not exercised.
 3. Fair comparison: plan and review each case once, then run the same approved plan, support masks and seed policy on each editor by switching the configured route (`ordered_service_ids` with one editor at a time) and restarting `editor-serve`. A backend that cannot satisfy a strict requirement, such as references on SDXL, is reported as `unsupported`, not as a failure and not by silently dropping the reference.
-4. Self-validation: the agent views every source, mask and candidate image, writes a short visual judgement per requirement and preservation goal, and compares it with the automatic verifier verdict. These judgements are agent review under user delegation, not human review.
-5. Scope: the three local editors only; Gemini stays off (`allow_cloud=false`), confirmed by the user.
-6. Output for the user: a private HTML comparison page (published as an artifact; one row per case with source, mask and the SDXL, FLUX.2 Klein and Qwen-Image-2.1 results) built from a per-case, per-model gallery (source, mask, raw candidate, final candidate, verifier verdict, agent judgement, time, peak VRAM/RAM) in an ignored project folder `runs/r2-editor-comparison/<run-id>/`, plus a summary table ranking the three editors by accepted cases, preservation failures, unsupported cases and cost.
-7. Only one heavy model is resident at a time on the 8 GB machine; every service is stopped and the GPU returned to baseline after each editor pass.
-8. Acceptance: every case has a recorded outcome for every editor (`accepted`, `rejected`, `review`, `unsupported` or a precise failure code); the gallery and summary exist; no outcome is claimed without its image having been viewed.
+4. Preservation: local-mask candidates are reported both raw and after the WP11 `deterministic_composite`, applied identically to all three editors; full-mask (global) edits are reported raw only.
+5. Self-validation: the agent views every source, mask and candidate image, writes a short visual judgement per requirement and preservation goal, and compares it with the automatic verifier verdict. These judgements are agent review under user delegation, not human review.
+6. Scope: the three local editors only; Gemini stays off (`allow_cloud=false`), confirmed by the user.
+7. Output for the user: a private HTML comparison page (published as an artifact; one row per case with source, mask and the SDXL, FLUX.2 Klein and Qwen-Image-2.1 results) built from a per-case, per-model gallery (source, mask, raw candidate, final candidate, verifier verdict, agent judgement, time, peak VRAM/RAM) in an ignored project folder `runs/r2-editor-comparison/<run-id>/`, plus a summary table ranking the three editors by accepted cases, preservation failures, unsupported cases and cost.
+8. Only one heavy model is resident at a time on the 8 GB machine; every service is stopped and the GPU returned to baseline after each editor pass.
+9. Acceptance: every case has a recorded outcome for every editor (`accepted`, `rejected`, `review`, `unsupported` or a precise failure code); the gallery and summary exist; no outcome is claimed without its image having been viewed.
 
 ### WP9 Gemini diagnostic: is the vi/JSON/zh weakness a Qwen model limit? (user requirement, 2026-09-24)
 
@@ -146,10 +182,20 @@ Plan:
 3. Add the settings: per-request `thinking` and `thinking_budget_tokens` (with a separate server-launch default for managed llama.cpp), seed, `repetition_penalty`, `frequency_penalty`, stop sequences, and the existing temperature, top-p, top-k, min-p and presence penalty. Every field gets a strict type, bounds, a place in every profile and a non-default override test.
 4. Per-stage overrides: optional `requirement_planner.vision_overrides`, `audit_vision_overrides` and `verification_vision_overrides` limited to sampling, thinking and output-token fields, merged over `vision` and validated against the runtime adapter.
 5. Reasoning output: persist separated reasoning text only as ignored evaluation evidence if the user approves, never inside contracts; count reasoning tokens against `max_output_tokens` according to the runtime's documented behavior.
-6. Qualification: CPU contract tests with recorded request payloads per runtime; live qualification of managed llama.cpp on this machine; vLLM and SGLang marked `not_run` until the user supplies endpoints, then qualified per endpoint and version.
+6. Qualification: CPU contract tests with recorded request payloads per runtime; test-only vLLM and SGLang chat-completions mock servers (user decision 11) that emulate the researched behavior of the pinned versions, including unsupported-field rejection, reasoning separation and structured-output errors, labelled `mock_contract`; live qualification of managed llama.cpp on this machine; vLLM and SGLang live results marked `not_run` until the user supplies endpoints, then qualified per endpoint and version.
 7. Example profiles: `configs/vlm-llamacpp.example.yaml`, `configs/vlm-vllm.example.yaml`, `configs/vlm-sglang.example.yaml`.
 
 Configuration impact (WP9-WP10): new `vision.runtime` and version identity; per-request thinking and budget fields; seed, repetition and frequency penalties and stop fields; per-stage override blocks; a per-stage diagnostic provider selection with paid-call cap; `top_k`/`min_p` allowed on external runtimes once qualified. Each needs validation, profile entries and override or failure tests.
+
+### WP11 Transparent `deterministic_composite` preservation (PX-01, user decision 13, 2026-09-25)
+
+Why: SDXL, FLUX.2 Klein and Qwen-Image-2.1 edit in a VAE latent space, so decoding changes pixels outside the mask even when the model did not edit there (tags-mug: about 99% of outside-mask pixels changed, rejected as `outside_support_changes`). The Diffusers v0.40 inpainting guide states that inpaint-specific checkpoints are more likely to change the unmasked area and offers `VaeImageProcessor.apply_overlay()` to keep it, at the cost of less natural transitions. Without a transparent composite, WP8 would mostly measure VAE loss instead of editing ability.
+
+1. Follow [PIXEL_EXACT_TASK](PIXEL_EXACT_TASK.md) and complete its precise Configuration impact before editing. The strategy is explicit per route; there is no implicit fallback.
+2. Keep the raw editor candidate immutable. The final image takes candidate pixels only inside the reviewed binary support mask and source pixels elsewhere; bind source, mask, raw and final hashes; verify zero decoded-pixel mismatch outside the mask on canonical EXIF-corrected RGBA8; write lossless PNG.
+3. Reject wrong canvas, crop or resize, missing or mismatched hashes, alpha/EXIF ambiguity and a full/global mask with no protected outside area; an empty mask is a verified no-op. Global edits such as C06 relighting stay on semantic preservation with the raw candidate.
+4. Never claim that the editor itself preserved the outside pixels; `native_only` stays unsupported unless a backend passes its own exact evidence.
+5. Acceptance: CPU adversarial comparator tests; real-raster runs on at least tags-mug and one umbrella case with each local editor available at that point; the PM views raw and final images for seams and naturalness; all services stopped.
 
 ## Completion report
 
@@ -164,7 +210,7 @@ To be filled per changed value when implementation lands (see the Configuration 
 
 ## Handoff
 
-- **Current status:** plan approved by the user on 2026-09-24 and extended the same day with WP8-WP10; implementation not started; waiting for the user's explicit start command.
+- **Current status:** plan approved by the user on 2026-09-24, extended the same day with WP8-WP10 and amended on 2026-09-25 with decisions 11-15 (test-only runtime mocks, editor startup deadlines, WP11 composite before WP8, Claude delegation policy, push to `main`); implementation not started; waiting for the user's explicit start command.
 - **What was already done:** research in N027 (editor backends), N028 (SAM cold start) and N029 (VLM multilingual weakness and settings coverage); decisions 1-10 recorded above; CI green on Linux and Windows for commit `9c95c71`. The Windows Node curator keyboard-navigation test is a known 5,000 ms flake that passed on rerun.
-- **What the next agent must do:** read this file, `tasks/PROJECT_CONTEXT.md` and N026-N029. Then start at WP0 and follow the order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → WP10 → WP9 → WP8. After every work package, update this file's completion report and configuration audit, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `implementation-notes.md`. Stop every service and GPU allocation you start. Confirm the paid Gemini call cap with the user before WP9. Research exact runtime parameter names before WP10 code.
+- **What the next agent must do:** read this file, `tasks/PROJECT_CONTEXT.md` and N026-N029. Then start at WP0 and follow the order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP9 → WP8, dispatching each package with the agent definition in the delegation plan. After every work package, obtain the independent review, update this file's completion report and configuration audit, `tasks/STATUS.md`, `tasks/PROJECT_CONTEXT.md` and `implementation-notes.md`, then commit, push to `origin/main` and observe CI. Stop every service and GPU allocation you start. Confirm the paid Gemini call cap with the user before WP9. Research exact runtime parameter names and the pinned vLLM-Omni/SGLang versions before writing the WP7/WP10 mocks or adapter code.
 - **What must not be repeated:** unpinned installs, stale evidence reuse, silent model/VAE substitution, SAM root-cause claims that N028 already excluded (disk speed, bytecode compilation); blaming the prompt parser for the vi/JSON failures (N029: they are semantic audit errors); wiring Gemini as a hidden audit/verifier fallback; guessing vLLM/SGLang parameter names.

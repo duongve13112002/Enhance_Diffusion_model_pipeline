@@ -9,8 +9,9 @@ Use this compact template for every delegated task. Remove irrelevant rows only 
 
 - **Task name:**
 - **Responsible role:**
-- **Task difficulty and assigned model:**
+- **Task difficulty and assigned model:** (host, model and `.claude/agents/*.md` definition on Claude Code)
 - **Reasoning effort and reason:**
+- **Preloaded skills:**
 - **Objective:**
 - **Current status:**
 - **What was already done:**

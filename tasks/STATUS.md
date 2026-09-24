@@ -1,5 +1,12 @@
 # Implementation Status
 
+## 2026-09-25 R2 plan amended; delegation tooling added (implementation not started)
+
+- User decisions on 2026-09-25: no vLLM/vLLM-Omni/SGLang endpoint exists, so WP7/WP10 add test-only mock servers that emulate the researched protocol of pinned versions (`mock_contract`; live `not_run`); worker startup deadlines cover SAM 3 and every managed editor worker, each configurable; PX-01 `deterministic_composite` joins R2 as WP11 before WP8; passing work packages are pushed to `origin/main`.
+- Delegation policy: CLAUDE.md/AGENTS.md section 13 now routes by host (Claude Code: Sonnet 5 easy/medium, Opus 5.5 hard, Fable 5.1 after a recorded Opus blocker; Codex: GPT-6 Luna/Sol/Astra). The files remain byte-identical. Nine agent definitions in `.claude/agents/` fix model, effort and preloaded skills; three project skills in `.claude/skills/` (`config-audit`, `gpu-live-run`, `handoff-report`) encode the repository gates.
+- Not verified: the running PM session did not load the new agent definitions (the directory did not exist at session start), so model/effort/skill preload is `not_run` until a new session loads them.
+- No runtime code, dependency or profile changed.
+
 ## 2026-09-24 R2 plan approved (implementation not started)
 
 - User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. Plan: [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP10 (WP9: Gemini diagnostic of the vi/JSON/zh audit weakness, which needs a labelled per-stage diagnostic provider because Gemini is wired only into the planner today; WP10: provider-aware VLM settings for llama.cpp, vLLM and SGLang, including per-request thinking, seed, penalties, stop and per-stage overrides; WP8: full-flow comparison of SDXL, FLUX.2 Klein and Qwen-Image-2.1 on C01-C14 plus N026 prompts, agent-viewed images, HTML comparison page; Gemini off; starts from fixture images). State `PLANNING` complete; waits for the user's start command.

@@ -1,5 +1,13 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-25: R2 amendments and Claude Code delegation tooling
+
+User decisions: (1) no real vLLM/vLLM-Omni/SGLang endpoint exists, so their behavior is covered by test-only mock servers that emulate the documented protocol of pinned versions; evidence is `mock_contract`, live stays `not_run`, and no profile may resolve to a mock. The mocks stay inside `tests/` because CLAUDE.md forbids success-shaped fakes outside explicitly labelled tests; a runnable mock server outside tests was offered and declined. (2) The worker startup deadline covers SAM 3 and every managed editor worker, each with its own configuration value. (3) PX-01 `deterministic_composite` becomes R2 WP11 before WP8, because SDXL, FLUX.2 Klein and Qwen-Image-2.1 all decode through a VAE, which changes outside-mask pixels (tags-mug: about 99% changed); without a transparent composite, WP8 would mostly measure VAE loss. The Diffusers v0.40 inpainting guide documents the same effect and offers `VaeImageProcessor.apply_overlay()` at the cost of less natural transitions. (4) Passing work packages are pushed to `origin/main`.
+
+Delegation policy: the user asked the PM to route easy/medium work to Sonnet 5, hard work to Opus 5.5 and to escalate to Fable 5.1 only when Opus cannot finish, and to set effort and skills per agent. CLAUDE.md and AGENTS.md must stay byte-identical (the CI step asserts it) while AGENTS.md is read by Codex, so section 13 now carries a host table (Claude Code models and Codex GPT-6 models) instead of splitting the files. Claude Code documentation (sub-agents and model-config pages, read 2026-09-25) states that agent frontmatter supports `model`, `effort` (`low`-`max`) and `skills` (preloads skill content), that an unsupported effort falls back to the highest supported level at or below it, and that the delegation call itself only selects a model. Therefore each effort level is a separate checked-in definition in `.claude/agents/`. Three project skills in `.claude/skills/` hold the configuration gate, the live GPU procedure and the handoff format so every delegated agent loads the same rules. Rejected alternative: splitting CLAUDE.md and AGENTS.md, which would remove the byte-sync invariant and require a CI change.
+
+Evidence limit: the running session did not load the new definitions because `.claude/agents/` did not exist when it started; the model, effort and skill-preload smoke test is `not_run` and must be repeated in a new session before the first dispatch.
+
 ## 2026-09-24: R2 plan extended with VLM work (WP8-WP10)
 
 The user added three requirements:
