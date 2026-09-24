@@ -96,6 +96,19 @@ Order: WP0 → WP1 → WP2 → (WP3 and WP5 in parallel) → WP4 → WP6 → WP7
 1. Keep the existing `openai_images_edit` external route; add example profiles for FLUX.2 Klein and Qwen-Image-2.1 endpoints with exact provider/runtime/model identity.
 2. Qualification needs a real endpoint; mark live results `not_run` until the user supplies one.
 
+### WP8 Full-flow comparison of SDXL, FLUX.2 Klein and Qwen-Image-2.1 (user requirement, 2026-09-24)
+
+The user asked that, once WP0-WP7 are done, the complete flow is run on many cases and each case is edited by all three local editors to find which one works best.
+
+1. Cases: every defined evaluation case with the project's own images. At planning time these are the 14 cases C01-C14 in `configs/evaluation/sprint4-cases.yaml` (7 source images and 2 references in `outputs/sprint4/fixtures/`) plus the constructed multilingual/format prompts from N026 (Vietnamese, JSON, XML, tags). Confirmed by the user on 2026-09-24.
+2. Flow per case: the full durable-service path, meaning knowledge/embedding reference retrieval where the case uses references, Qwen planner, agent plan review under user delegation, observation audit, SAM 3 support, editor, technical and observation verification, and agent candidate review. The upstream prompt-enhancement and generation service is not part of this repository; the user chose to start from the existing fixture images and original prompts, passing a case's enhanced prompt only as the optional non-authoritative input. The report must state that upstream enhancement and generation were not exercised.
+3. Fair comparison: plan and review each case once, then run the same approved plan, support masks and seed policy on each editor by switching the configured route (`ordered_service_ids` with one editor at a time) and restarting `editor-serve`. A backend that cannot satisfy a strict requirement, such as references on SDXL, is reported as `unsupported`, not as a failure and not by silently dropping the reference.
+4. Self-validation: the agent views every source, mask and candidate image, writes a short visual judgement per requirement and preservation goal, and compares it with the automatic verifier verdict. These judgements are agent review under user delegation, not human review.
+5. Scope: the three local editors only; Gemini stays off (`allow_cloud=false`), confirmed by the user.
+6. Output for the user: a private HTML comparison page (published as an artifact; one row per case with source, mask and the SDXL, FLUX.2 Klein and Qwen-Image-2.1 results) built from a per-case, per-model gallery (source, mask, raw candidate, final candidate, verifier verdict, agent judgement, time, peak VRAM/RAM) in an ignored project folder `runs/r2-editor-comparison/<run-id>/`, plus a summary table ranking the three editors by accepted cases, preservation failures, unsupported cases and cost.
+7. Only one heavy model is resident at a time on the 8 GB machine; every service is stopped and the GPU returned to baseline after each editor pass.
+8. Acceptance: every case has a recorded outcome for every editor (`accepted`, `rejected`, `review`, `unsupported` or a precise failure code); the gallery and summary exist; no outcome is claimed without its image having been viewed.
+
 ## Completion report
 
 - **Work completed:** not started.

@@ -2,7 +2,7 @@
 
 ## 2026-09-24 R2 plan approved (implementation not started)
 
-- User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. Plan: [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP7. State `PLANNING` complete; waits for the user's start command.
+- User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. Plan: [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP8 (WP8: full-flow comparison of SDXL, FLUX.2 Klein and Qwen-Image-2.1 on C01-C14 plus N026 prompts, agent-viewed images, HTML comparison page; Gemini off; starts from fixture images). State `PLANNING` complete; waits for the user's start command.
 - CI for `9c95c71`: Linux and Windows Python jobs green; the Windows Node curator `workflows.test.tsx` keyboard-navigation test timed out once at 5,000 ms (frontend unchanged) and passed on rerun of run 36014438926. Treat it as a known flaky UI test.
 
 ## 2026-09-24 editor-backend research and SAM timeout diagnosis
