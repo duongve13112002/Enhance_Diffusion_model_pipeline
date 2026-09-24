@@ -791,8 +791,7 @@ def _spawn_windows_project_python(
     creationflags: int,
     cleanup_timeout_seconds: float,
 ) -> WindowsOwnedProcess:
-    if sys.platform != "win32":
-        raise ProcessOwnershipError("Windows atomic job launch is unavailable")
+    # Not platform-guarded: CPU tests drive this path on Linux with a kernel double.
     import msvcrt
     from ctypes import wintypes
 
@@ -853,7 +852,10 @@ def _spawn_windows_project_python(
         child_fds.append(child_stderr)
         for descriptor in child_fds:
             os.set_inheritable(descriptor, True)
-        child_handles = [msvcrt.get_osfhandle(descriptor) for descriptor in child_fds]
+        child_handles = [
+            msvcrt.get_osfhandle(descriptor)  # type: ignore[attr-defined, unused-ignore]
+            for descriptor in child_fds
+        ]
 
         size = ctypes.c_size_t()
         kernel.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(size))
@@ -911,7 +913,7 @@ def _spawn_windows_project_python(
             ctypes.byref(startup),
             ctypes.byref(process_info),
         ):
-            code = ctypes.get_last_error()
+            code = ctypes.get_last_error()  # type: ignore[attr-defined, unused-ignore]
             raise ProcessOwnershipError(f"Windows atomic child creation failed (OS error {code})")
         created = True
         associated = wintypes.BOOL()

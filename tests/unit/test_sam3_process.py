@@ -156,6 +156,8 @@ def test_sam_windows_spawn_failure_never_falls_back_to_popen(
         def close(self) -> None:
             closed.append(True)
 
+    # The patched platform would otherwise look for a Windows venv layout on Linux.
+    monkeypatch.setattr(process_module, "project_python", lambda _root: Path(sys.executable))
     monkeypatch.setattr(process_module.sys, "platform", "win32")
     monkeypatch.setattr(process_module, "WindowsJob", FailedJob)
     monkeypatch.setattr(process_module, "_worker_creation_flags", lambda: 0)
