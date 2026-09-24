@@ -1,16 +1,16 @@
 # Implementation Roadmap and Planning Contract
 
-## 2026-09-24 PROPOSED (awaiting user approval): configurable editor backends, FLUX.2 Klein default
+## 2026-09-24 APPROVED: configurable editor backends, FLUX.2 Klein default
 
-Research: [N027](../docs/note/N027-configurable-editor-backends-flux-default.md). Not started; no runtime code, dependency or profile change yet.
+Research: [N027](../docs/note/N027-configurable-editor-backends-flux-default.md). User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. Detailed work packages, order, acceptance and handoff: [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). Implementation not started; it starts on the user's explicit command.
 
 1. Pin WeeLLM `9ba38ac8f578` plus an exact Diffusers main commit with Qwen-Image-2.1; install into `.venv` with project-local caches; update `requirements-editor.txt`/`requirements-flux-private-eval.txt`; replace the SDXL `diffusers == 0.40.0` gate with the pinned identity; re-qualify SDXL, FLUX and SAM.
 2. Promote FLUX.2 Klein 4B to a normal managed route under the user's MIT decision (remove only the license-ambiguity gate); qualify native mask, ordered references, service concurrency and HTTP; list it first in `ordered_service_ids` of the development profiles.
-3. Add a `qwen_image_2_1` WeeLLM backend behind `project_editor_v1` with VRAM/RAM budgets and a capability-bound reference limit; needs about 14.6 GB of downloads and a user decision on the Qwen Research License.
+3. Add a `qwen_image_2_1` WeeLLM backend behind `project_editor_v1` with VRAM/RAM budgets and a capability-bound reference limit; needs about 14.6 GB of downloads (approved with the Qwen Research License).
 4. Keep vLLM-Omni/SGLang on the existing `openai_images_edit` external route with per-endpoint qualification.
-5. SAM: user decision on a separate worker startup deadline or warm-up ([N028](../docs/note/N028-sam3-cold-start-deadline.md)).
+5. SAM option A: new `segmentation.worker_startup_timeout_seconds`, a worker `ready` frame, separate `startup_timed_out` result, client/support timeouts covering startup plus inference ([N028](../docs/note/N028-sam3-cold-start-deadline.md)).
 
-Configuration impact (planned): `editor.local.backend` gains `qwen_image_2_1`; WeeLLM budgets become per-backend settings for FLUX and Qwen; route `production_eligible`/`evaluation_only` for FLUX change by profile; `correction…ordered_service_ids` defaults to FLUX first; optional `segmentation` startup-deadline field. Every changed value needs a non-default override test.
+Configuration impact (planned): `editor.local.backend` gains `qwen_image_2_1`; WeeLLM budgets become per-backend settings for FLUX and Qwen; route `production_eligible`/`evaluation_only` for FLUX change by profile; `correction…ordered_service_ids` defaults to FLUX first; new required `segmentation.worker_startup_timeout_seconds`. Every changed value needs a non-default override test.
 
 ## 2026-09-24 language-neutral planner and observation-first audit/verification (implemented)
 

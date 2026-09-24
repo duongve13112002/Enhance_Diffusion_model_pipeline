@@ -25,6 +25,10 @@ During the first durable-service E2E run, the first `POST /v1/segment` returned 
 - Do not claim NVMe/disk read speed or first-time bytecode compilation as the cause (both excluded above).
 - Options for a user decision, none implemented yet: a separately configured worker startup deadline in addition to the inference deadline; an explicit, user-approved warm-up or bounded warm pool; a larger `request_deadline_seconds` on the 8 GB development profile; or an antivirus exclusion for the project `.venv` and `models/` made by the user (agents must not change security settings).
 
+## User decision (2026-09-24)
+
+Option A is selected: a separately configured worker startup deadline (`segmentation.worker_startup_timeout_seconds`) in addition to the inference deadline, with a worker `ready` frame, a distinct `startup_timed_out` result and client/support timeouts that cover startup plus inference. Design and tests are WP5 of the [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md); not implemented yet.
+
 ## Validation still required
 
 A controlled cold-cache reproduction (for example after reboot, measuring per-phase timestamps written by the worker) and the same check on Linux, where no such delay has been observed or tested.

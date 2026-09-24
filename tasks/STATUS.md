@@ -1,5 +1,10 @@
 # Implementation Status
 
+## 2026-09-24 R2 plan approved (implementation not started)
+
+- User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. Plan: [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), WP0-WP7. State `PLANNING` complete; waits for the user's start command.
+- CI for `9c95c71`: Linux and Windows Python jobs green; the Windows Node curator `workflows.test.tsx` keyboard-navigation test timed out once at 5,000 ms (frontend unchanged) and passed on rerun of run 36014438926. Treat it as a known flaky UI test.
+
 ## 2026-09-24 editor-backend research and SAM timeout diagnosis
 
 - Research only, awaiting approval: [N027](../docs/note/N027-configurable-editor-backends-flux-default.md) finds that route switching by config already exists; FLUX.2 Klein 4B (Apache-2.0) is blocked only by private-evaluation gates now resolved by the user's WeeLLM MIT decision; Qwen-Image-2.1 needs Diffusers main, newer WeeLLM, 14.6 GB of weights and a license decision (Qwen Research License); updating WeeLLM requires pinning Diffusers and re-qualifying every local route.

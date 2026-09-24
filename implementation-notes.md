@@ -1,5 +1,9 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-24: R2 editor-backend plan approved
+
+User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. The approved work packages (dependency pinning, FLUX.2 Klein default route, Qwen-Image-2.1 WeeLLM backend, SAM startup deadline, switching recipe, server route) are in [tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md](tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), with research in [N027](docs/note/N027-configurable-editor-backends-flux-default.md) and [N028](docs/note/N028-sam3-cold-start-deadline.md). Risk: WeeLLM needs unreleased Diffusers main, which invalidates every current local-route evidence file; the plan pins exact commits and re-qualifies instead of trusting old evidence. Nothing is implemented yet.
+
 ## 2026-09-24: language-neutral planner, observation-first audit/verify and first live post-review path
 
 **Task and user decisions:** The user asked for an independent audit, a verified root cause of the C06 planner failures, a fix that works for any prompt language and format, a live end-to-end run through the durable service, and one report at the end (Option B). The user authorized free Qwen use, SAM 3/SDXL GPU use with shutdown afterwards, coverage-check changes with thorough tests and noted reasons, merging the previous agent's uncommitted work, pushing to `origin/main`, and agent review of plans and candidates on the user's behalf. Those reviews are recorded as agent review under user delegation, never as human review. Gemini stays off by default (`allow_cloud=false`); it was not called.

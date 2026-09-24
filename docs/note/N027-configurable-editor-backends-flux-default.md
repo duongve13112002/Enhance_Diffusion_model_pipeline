@@ -1,6 +1,6 @@
 # N027 Configurable editor backends with FLUX.2 Klein as default
 
-Status: research only (2026-09-24). No runtime code, dependency or profile has changed for this note. Implementation waits for the user's approval of the plan in [IMPLEMENTATION_PLAN](../../tasks/IMPLEMENTATION_PLAN.md). Owner: Claude (user-delegated).
+Status: research complete; plan approved by the user on 2026-09-24 and detailed in [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). No runtime code, dependency or profile has changed yet. Owner: Claude (user-delegated).
 
 ## Question and purpose
 
@@ -27,11 +27,13 @@ User decisions recorded on 2026-09-24: WeeLLM is accepted as MIT-licensed; switc
 6. Updating WeeLLM to its latest commit pulls unpinned Diffusers main. That breaks the SDXL `diffusers == 0.40.0` gate and changes the implementation identity that SDXL, FLUX and service evidence bind. It must be done by pinning exact WeeLLM and Diffusers commits, updating requirement files and re-qualifying every local route. `huggingface_hub` must move from 1.31.0 to at least 1.32.0 and `torchao`, `av`, `peft` become new dependencies.
 7. Reference limits differ per runtime and must stay capability-bound: SDXL 0; FLUX.2 Klein 4 on vLLM-Omni, local WeeLLM unqualified; Qwen-Image-2.1 up to 10 by model card, 4 on the current vLLM-Omni recipe; Gemini configured at most 4.
 
-## Decision impact and proposed plan (not yet approved)
+## Decision impact and approved plan
+
+Approved on 2026-09-24. The user accepted the Qwen-Image-2.1 download and the Qwen Research License because the project is research; code must still be production quality, and the license must be revisited before any commercial use.
 
 1. Pin WeeLLM `9ba38ac8f578` and a Diffusers main commit that contains Qwen-Image-2.1; resolve dependencies inside `.venv` with project-local caches; replace the SDXL exact-version gate by the pinned identity; re-qualify SDXL, FLUX and SAM.
 2. Promote FLUX.2 Klein to a normal managed route (record the user's MIT decision, remove only the license-ambiguity gate, keep evidence and capability binding), qualify native mask, references, service concurrency and HTTP, and make it the first entry of `ordered_service_ids` in the development profiles.
-3. Add a `qwen_image_2_1` WeeLLM backend behind the same `project_editor_v1` service: exact component closure using official Diffusers VAE/config, VRAM/RAM budgets, capability-bound reference limit, live qualification on 8 GB. Requires downloading about 14.6 GB and a user decision on the Qwen Research License.
+3. Add a `qwen_image_2_1` WeeLLM backend behind the same `project_editor_v1` service: exact component closure using official Diffusers VAE/config, VRAM/RAM budgets, capability-bound reference limit, live qualification on 8 GB. Requires downloading about 14.6 GB (approved).
 4. Keep server deployment on the existing `openai_images_edit` external route for vLLM-Omni/SGLang, with per-endpoint qualification for FLUX.2 Klein and Qwen-Image-2.1.
 5. Document one backend capability table and one switching recipe; keep each switch a config edit plus restart.
 
