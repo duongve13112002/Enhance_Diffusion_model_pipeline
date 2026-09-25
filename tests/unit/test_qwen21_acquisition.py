@@ -261,10 +261,19 @@ def test_child_failure_code_is_reported(project_root: Path) -> None:
     assert silent.value.code == "acquisition_failed"
 
 
+def _stub_linux_ownership(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """In-process child calls must not arm PR_SET_PDEATHSIG on the pytest process itself."""
+
+    owners: list[int] = []
+    monkeypatch.setattr(acquisition, "establish_linux_parent_death", owners.append)
+    return owners
+
+
 @pytest.mark.usefixtures("tiny_official")
 def test_child_entry_point_reports_disabled_download(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    owners = _stub_linux_ownership(monkeypatch)
     settings = _settings(project_tmp)
     profile = _write_profile(settings)
     (project_tmp / ".tmp").mkdir()
@@ -285,6 +294,7 @@ def test_child_entry_point_reports_disabled_download(
     assert status == 2
     result = json.loads((project_tmp / ".tmp" / "result.json").read_text(encoding="utf-8"))
     assert result == {"status": "failed", "code": "setup_required"}
+    assert owners == ([os.getpid()] if sys.platform == "linux" else [])
 
     _place_official(settings)
     assert (
@@ -650,6 +660,7 @@ def test_parent_reports_a_timeout_after_terminating_a_linux_child(
 def test_child_entry_point_maps_package_and_bootstrap_failures(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _stub_linux_ownership(monkeypatch)
     settings = _settings(project_tmp)
     profile = _write_profile(settings)
     (project_tmp / ".tmp").mkdir()
