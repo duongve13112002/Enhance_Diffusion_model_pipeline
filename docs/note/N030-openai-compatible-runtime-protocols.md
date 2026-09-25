@@ -167,6 +167,30 @@ The PM re-checked the Qwen-Image-2.1 finding against each project's default bran
 
 This narrows decision 5 below: a Qwen-Image-2.1 external route is possible on a pinned SGLang `main` commit, with ordered references and no mask. It stays unqualified until a live capability probe runs against that deployed commit (`not_run`: no endpoint exists).
 
+## Addendum C: FLUX.2 Klein 4B/9B on vLLM-Omni, licenses and source geometry (2026-09-25)
+
+Scope: R2 WP7 follow-up, requested after the user decided (2026-09-25) to support both Klein variants on the vLLM-Omni route. The implementer (Claude Opus 5.5, agent work under user delegation) read these official pages with WebFetch on 2026-09-25. WebFetch returns a model-generated summary with short verbatim quotes, not a line-numbered source read. No weights, configs or other files were downloaded, and no server was run.
+
+| Fact | Source | Verification status |
+|---|---|---|
+| FLUX.2 [klein] 4B is Apache-2.0, not gated, and "available for commercial use". Its diffusers class is `Flux2KleinPipeline`, and it supports text-to-image, editing and multi-reference editing. | [black-forest-labs/FLUX.2-klein-4B model card](https://huggingface.co/black-forest-labs/FLUX.2-klein-4B) | Official model card. |
+| FLUX.2 [klein] 9B uses the "FLUX Non-Commercial License" ([LICENSE.md](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B/blob/main/LICENSE.md)). The repository is gated: users must agree to that license and the Acceptable Use Policy. Its diffusers class is also `Flux2KleinPipeline`, with the same tasks. The card states about 29 GB VRAM. | [black-forest-labs/FLUX.2-klein-9B model card](https://huggingface.co/black-forest-labs/FLUX.2-klein-9B) | Official model card. The license text itself was not read. |
+| PR #7430 changes only `vllm_omni/diffusion/model_metadata.py` and one test. It sets `FLUX2_KLEIN_MAX_INPUT_IMAGES = 4` for `Flux2KleinPipeline` and does not mention 4B or 9B. | [vllm-omni PR #7430](https://github.com/vllm-project/vllm-omni/pull/7430); [`model_metadata.py` at `59db6a4`](https://raw.githubusercontent.com/vllm-project/vllm-omni/59db6a4285e9086391efc85a6eff6030a6294878/vllm_omni/diffusion/model_metadata.py) | Pinned-ref source (summary). |
+| Metadata is looked up by pipeline class name, through a direct entry, an alias, or the registry's class name for the model. Neither the metadata nor the pipeline has a 4B- or 9B-specific branch. | same `model_metadata.py` | Pinned-ref source (summary). |
+| `Flux2KleinPipeline` builds its transformer from the checkpoint's config (`get_transformer_config_kwargs(od_config.tf_model_config, ...)`). It loads `Qwen3ForCausalLM` from `subfolder="text_encoder"` and `AutoencoderKLFlux2` from `subfolder="vae"`. No hidden size or model name is hardcoded. | [`pipeline_flux2_klein.py` at `59db6a4`](https://raw.githubusercontent.com/vllm-project/vllm-omni/59db6a4285e9086391efc85a6eff6030a6294878/vllm_omni/diffusion/models/flux2_klein/pipeline_flux2_klein.py) | Pinned-ref source (summary). |
+| **Geometry.** `check_inputs` only warns when height or width is not divisible by `vae_scale_factor * 2` ("dimensions will be resized accordingly"). Condition images above `1024 * 1024` pixels are resized to that area. Their sides are then floored to a multiple of `multiple_of = vae_scale_factor * 2`, where `vae_scale_factor = 2 ** (len(self.vae.config.block_out_channels) - 1)`. | same `pipeline_flux2_klein.py` | Pinned-ref source (summary). The Klein VAE's `block_out_channels`, and therefore the multiple, was not read. |
+
+Conclusions for WP7:
+
+- **9B on the same route:** by pinned-source inspection, vLLM-Omni `v0.30.0rc1` serves any Klein checkpoint whose diffusers class is `Flux2KleinPipeline` through the same config-driven pipeline, including the four-input cap. Both official cards name that class. This is inferred from code, not a live result: no 9B (or 4B) endpoint has been called. The 9B example therefore stays evaluation-only, and its all-zero evidence digest makes it fail closed.
+- **9B license:** non-commercial and gated. The 9B profile must set `model_license_acknowledgement: flux-non-commercial-license`, and loading fails without it. The user decided on 2026-09-25 (`tasks/STATUS.md` item 13a, N034 decision 7) that a self-hosted 9B route may be `production_eligible` once it has the acknowledgement and live-endpoint evidence.
+- **Geometry on vLLM-Omni:**
+  - The pinned pipeline silently floors or resizes inputs instead of rejecting them. The route must therefore refuse such sources itself.
+  - The multiple is derived from the VAE config, and that value is unconfirmed here. The examples use `source_size_multiple: 32`, a conservative superset of the diffusers FLUX.2 value of 16 (inferred, not confirmed).
+  - They also use `max_input_pixels: 1048576`. It matches the pipeline's `1024 * 1024` condition-image resize, but that value comes from summary-level source reading (WebFetch) and was not traced through the argument types the vLLM-Omni server passes. The managed FLUX path had a similar-looking `1024 * 1024` pre-resize that did not apply to list inputs; see `tasks/LESSONS_LEARNED.md`, "Trace the argument type before claiming an upstream library limit", and N032. The value is therefore a conservative route limit, not a confirmed runtime threshold.
+  - Evidence from a live probe may relax either value.
+- **SGLang Qwen-Image-2.1:** divisibility by 32 is the source-confirmed rule in the PM addendum above. The rejection status on violation is still unconfirmed, and the route refuses before sending.
+
 ## Decision impact and tradeoffs
 
 1. WP10 must use `chat_template_kwargs.enable_thinking` (boolean) as the one thinking toggle common to all three chat runtimes, and must route `top_k`/`min_p`/`repeat_penalty`-vs-`repetition_penalty` through a per-runtime field-name adapter rather than one shared name. The runtime identity (`llama_cpp`/`vllm`/`sglang`) proposed in N029 is confirmed necessary, not optional.

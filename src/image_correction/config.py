@@ -1452,6 +1452,28 @@ class LocalEditorSettings(FrozenConfigModel):
         return self
 
 
+# Per-request Images Edit extension fields the adapter knows how to send (protocol-bound).
+# A route enables a subset explicitly, and only when its capability evidence proves it.
+OPENAI_IMAGES_EXTENSION_FIELDS = frozenset({"seed"})
+OpenAIImagesDataBoundary = Literal["self_hosted", "third_party"]
+EditorRouteDataBoundary = Literal["project_operated", "self_hosted", "third_party"]
+# Explicit served-model variant identity. It is declared by the operator, bound in
+# capability evidence and never inferred from ``model`` (the server's served name).
+# ``operator-declared`` names a third-party model the project does not catalogue.
+OpenAIImagesModelVariant = Literal[
+    "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "operator-declared"
+]
+# Variants whose weights carry a restrictive license; each needs the operator's
+# explicit acknowledgement of exactly that license (see docs/note/N030 addendum).
+OPENAI_IMAGES_RESTRICTED_LICENSES = MappingProxyType(
+    {"flux2-klein-9b": "flux-non-commercial-license"}
+)
+# Safety invariant confirmed by the user (2026-09-25): an Images Edit route whose data
+# boundary is listed here is evaluation-only, like Gemini. Configuration, the candidate
+# coordinator and the route executor all enforce it; it is not an operator setting.
+EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES: frozenset[str] = frozenset({"third_party"})
+
+
 class OpenAIImagesEditorSettings(FrozenConfigModel):
     """Evidence-bound external OpenAI Images Edit service settings."""
 
@@ -1461,8 +1483,23 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     base_url: str
     allow_remote_endpoint: Literal[True]
     service_api_key_file: str
+    # Who operates the endpoint. Only the operator knows this; an address does not prove it.
+    data_boundary: OpenAIImagesDataBoundary
     model: str
+    model_variant: OpenAIImagesModelVariant
+    # Required for a restrictively licensed variant, and null otherwise.
+    model_license_acknowledgement: Literal["flux-non-commercial-license"] | None
     provider_id: str
+    runtime_id: str
+    runtime_revision: str
+    mask_encoding: Literal["openai_alpha", "binary", "none"]
+    extension_fields: tuple[Literal["seed"], ...] = Field(max_length=8)
+    # Source width and height must both be multiples of this value; a violating source
+    # is refused before transport and never resized.
+    source_size_multiple: StrictInt = Field(ge=1, le=256)
+    # ``live_endpoint`` declares that the bound evidence is a live production
+    # qualification of this exact endpoint; it must agree with that evidence.
+    production_qualification: Literal["none", "live_endpoint"]
     output_format: Literal["png", "jpeg", "webp"]
     fixed_output_width: StrictInt | None
     fixed_output_height: StrictInt | None
@@ -1533,6 +1570,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
             raise ValueError("OpenAI Images Edit provider_id is invalid")
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.runtime_id):
+            raise ValueError("OpenAI Images Edit runtime_id is invalid")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.runtime_revision):
+            raise ValueError("OpenAI Images Edit runtime_revision is invalid")
+        if len(set(self.extension_fields)) != len(self.extension_fields):
+            raise ValueError("OpenAI Images Edit extension fields must be unique")
         if (self.fixed_output_width is None) != (self.fixed_output_height is None):
             raise ValueError("fixed output width and height must be configured together")
         if self.fixed_output_width is not None:
@@ -1545,6 +1588,27 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 raise ValueError("fixed output geometry exceeds the output pixel budget")
         if self.max_total_input_bytes < self.max_input_image_bytes:
             raise ValueError("total input budget cannot be smaller than the per-image budget")
+        if self.max_input_pixels < self.source_size_multiple**2:
+            raise ValueError("input pixel budget cannot admit one source size multiple")
+        required_license = OPENAI_IMAGES_RESTRICTED_LICENSES.get(self.model_variant)
+        if self.model_license_acknowledgement != required_license:
+            raise ValueError(
+                "OpenAI Images model license acknowledgement must equal the variant's license"
+            )
+        if self.model_variant == "operator-declared" and self.data_boundary != "third_party":
+            raise ValueError("a self-hosted Images Edit route must name a catalogued variant")
+        if self.production_qualification == "live_endpoint" and (
+            self.data_boundary != "self_hosted"
+        ):
+            raise ValueError("only a self-hosted Images Edit route can be production-qualified")
+        # Live evidence must pin an exact commit: the existing `<label>:` prefix may stay,
+        # but the commit itself must be the full lowercase 40-hex SHA-1.
+        if self.production_qualification == "live_endpoint" and not re.fullmatch(
+            r"(?:[A-Za-z0-9][A-Za-z0-9._-]{0,86}:)?[0-9a-f]{40}", self.runtime_revision
+        ):
+            raise ValueError(
+                "a production-qualified Images Edit route needs a full 40-hex runtime commit"
+            )
         return self
 
 
@@ -1788,6 +1852,55 @@ class EditorSettings(FrozenConfigModel):
         if self.local_services:
             return None
         return self.local
+
+    def openai_images_for_route(self, service_id: str) -> OpenAIImagesEditorSettings | None:
+        """Return the Images Edit endpoint settings bound to one ``openai_images_edit`` route."""
+
+        route = self.services.get(service_id)
+        if route is None or route.protocol != "openai_images_edit":
+            return None
+        return self.openai_images
+
+    def route_data_boundary(self, service_id: str) -> EditorRouteDataBoundary:
+        """Classify who operates one route's endpoint for reference and cloud policy.
+
+        Gemini is a third-party hosted service by invariant. A ``project_editor_v1`` route
+        is project-operated. An ``openai_images_edit`` route reports the operator's explicit
+        ``data_boundary``; there is no protocol- or address-based inference.
+        """
+
+        route = self.services.get(service_id)
+        if route is None:
+            raise ConfigurationError("editor route is not configured")
+        if route.protocol == "gemini_interactions":
+            return "third_party"
+        if route.protocol == "project_editor_v1":
+            return "project_operated"
+        images = self.openai_images_for_route(service_id)
+        if images is None:
+            raise ConfigurationError("OpenAI Images route lacks its endpoint settings")
+        return images.data_boundary
+
+    def route_uses_cloud_boundary(self, service_id: str) -> bool:
+        """Return whether a route needs cloud policy and cloud reference projections."""
+
+        return self.route_data_boundary(service_id) == "third_party"
+
+    @model_validator(mode="after")
+    def validate_openai_images_route_eligibility(self) -> EditorSettings:
+        images = self.openai_images
+        for route in self.services.values():
+            if not route.enabled or route.protocol != "openai_images_edit" or images is None:
+                continue
+            if images.data_boundary in EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES and (
+                route.production_eligible or not route.evaluation_only
+            ):
+                raise ValueError("third-party OpenAI Images route is evaluation-only")
+            if route.production_eligible and images.production_qualification != "live_endpoint":
+                raise ValueError(
+                    "production OpenAI Images route requires live endpoint qualification"
+                )
+        return self
 
     @model_validator(mode="after")
     def validate_named_managed_service_ids(self) -> EditorSettings:
@@ -2613,6 +2726,21 @@ class RuntimeSettings(FrozenConfigModel):
         return self
 
     @model_validator(mode="after")
+    def require_cloud_policy_for_third_party_images(self) -> RuntimeSettings:
+        # Like the Gemini rule, this holds for every profile, with or without correction.
+        images = self.editor.openai_images
+        if images is None or images.data_boundary != "third_party" or self.policy.allow_cloud:
+            return self
+        if any(
+            route.enabled and route.protocol == "openai_images_edit"
+            for route in self.editor.services.values()
+        ):
+            raise ValueError(
+                "enabled third-party OpenAI Images route requires cloud policy approval"
+            )
+        return self
+
+    @model_validator(mode="after")
     def validate_correction_composition(self) -> RuntimeSettings:
         correction = self.correction
         if correction is None:
@@ -2640,6 +2768,7 @@ class RuntimeSettings(FrozenConfigModel):
             < self.requirement_planner.request_timeout_seconds
         ):
             raise ValueError("correction planning stage cannot undercut planner deadline")
+        openai_routes = 0
         for route in self.editor.services.values():
             if not route.enabled:
                 continue
@@ -2651,10 +2780,14 @@ class RuntimeSettings(FrozenConfigModel):
                 if not self.policy.allow_cloud:
                     raise ValueError("enabled Gemini route requires cloud policy approval")
             elif route.protocol == "openai_images_edit":
+                openai_routes += 1
                 if self.editor.openai_images is None:
                     raise ValueError("enabled OpenAI Images route requires its adapter")
                 if route.model_id != self.editor.openai_images.model:
                     raise ValueError("OpenAI Images route model identity changed")
+        if openai_routes > 1:
+            # One ``editor.openai_images`` endpoint binding exists per profile.
+            raise ValueError("OpenAI Images routes cannot share one endpoint binding")
         from image_correction.qwen_client import validate_base_url
 
         route_endpoints: set[str] = set()
@@ -2710,6 +2843,13 @@ class RuntimeSettings(FrozenConfigModel):
             if self.editor.services[service_id].protocol == "project_editor_v1"
             and (local := self.editor.local_for_route(service_id)) is not None
         ]
+        # An Images Edit route has no project-owned worker startup; its bound is the
+        # configured provider-transport timeout.
+        editor_budgets.extend(
+            images.request_timeout_seconds
+            for service_id in ordered
+            if (images := self.editor.openai_images_for_route(service_id)) is not None
+        )
         if editor_budgets and service.candidate_timeout_seconds < (
             service.support_timeout_seconds + max(editor_budgets) + service.cleanup_timeout_seconds
         ):

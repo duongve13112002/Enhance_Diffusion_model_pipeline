@@ -1,0 +1,416 @@
+"""Reviewed, request-owned candidate execution through an OpenAI-compatible Images Edit route.
+
+One executor serves any ``openai_images_edit`` route: a self-hosted vLLM-Omni or SGLang
+Diffusion server, a third-party provider, or (planned for R2 WP12) the project's own
+``editor-serve`` facade. Runtime differences live only in the route's validated
+configuration and hash-bound capability evidence, never in branches here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+
+from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.config import (
+    EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
+    ResolvedRuntimeSettings,
+)
+from image_correction.correction_composition import (
+    CorrectionEditorRoute,
+    ReviewedCorrectionComposer,
+    TechnicalVerificationProfile,
+    adapt_external_sam_executor,
+)
+from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
+from image_correction.correction_runtime import DurableCorrectionRuntime
+from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.editor_contracts import (
+    EditorCapabilities,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    MaskTransport,
+)
+from image_correction.openai_images_editor import (
+    AsyncOpenAIImagesEditorAdapter,
+    OpenAIImagesEditConfig,
+    openai_images_capabilities_from_config,
+)
+from image_correction.qwen_client import CredentialProvider
+from image_correction.reviewed_authorizations import (
+    ReviewedExecutionAuthorization,
+    ReviewedExecutionRegistry,
+)
+from image_correction.sam3_client import Sam3ExternalClient
+from image_correction.visual_composition import visual_pipeline_verifier_from_settings
+
+AdapterFactory = Callable[
+    [OpenAIImagesEditConfig, CredentialProvider], AsyncOpenAIImagesEditorAdapter
+]
+
+
+class OpenAIImagesCorrectionRouteError(RuntimeError):
+    """A reviewed Images Edit route lost an exact safety or lifecycle binding."""
+
+
+class _TransportGate:
+    """Share the route's bounded request capacity across request-owned event loops."""
+
+    def __init__(self, capacity: int) -> None:
+        if type(capacity) is not int or capacity < 1:
+            raise ValueError("Images Edit transport capacity is invalid")
+        self._capacity = capacity
+        self._active = 0
+        self._condition = threading.Condition()
+
+    def acquire(self, *, deadline: float, cancelled: Callable[[], bool]) -> bool:
+        with self._condition:
+            while self._active >= self._capacity:
+                if cancelled():
+                    return False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._condition.wait(timeout=remaining)
+            if cancelled() or time.monotonic() >= deadline:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._condition:
+            if self._active < 1:
+                raise OpenAIImagesCorrectionRouteError("Images Edit lease accounting changed")
+            self._active -= 1
+            self._condition.notify_all()
+
+    def wake(self) -> None:
+        with self._condition:
+            self._condition.notify_all()
+
+
+@dataclass(slots=True)
+class _OwnedImagesCall:
+    """Thread-safe ownership of one job's async request and its cleanup callbacks."""
+
+    cancelled: threading.Event = field(default_factory=threading.Event)
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    loop: asyncio.AbstractEventLoop | None = None
+    task: asyncio.Task[EditorResult] | None = None
+    wake_waiters: Callable[[], None] | None = None
+    close_callbacks: list[Callable[[], None]] = field(default_factory=list)
+
+    def own_cleanup(self, callback: Callable[[], None]) -> None:
+        with self.lock:
+            if not self.cancelled.is_set():
+                self.close_callbacks.append(callback)
+                return
+        callback()
+
+    def cancel(self) -> None:
+        self.cancelled.set()
+        if self.wake_waiters is not None:
+            self.wake_waiters()
+        with self.lock:
+            loop, task = self.loop, self.task
+            callbacks = tuple(reversed(self.close_callbacks))
+            self.close_callbacks.clear()
+        if loop is not None and task is not None and not task.done():
+            try:
+                loop.call_soon_threadsafe(task.cancel)
+            except RuntimeError:
+                if not loop.is_closed():
+                    raise
+        first_error: Exception | None = None
+        for callback in callbacks:
+            try:
+                callback()
+            except Exception as error:
+                if first_error is None:
+                    first_error = error
+        if first_error is not None:
+            raise first_error
+
+    def register(self, loop: asyncio.AbstractEventLoop, task: asyncio.Task[EditorResult]) -> None:
+        with self.lock:
+            self.loop, self.task = loop, task
+            cancelled = self.cancelled.is_set()
+        if cancelled:
+            task.cancel()
+
+    def clear(self) -> None:
+        with self.lock:
+            self.loop, self.task = None, None
+
+
+class OpenAIImagesCorrectionRouteExecutor:
+    """Execute one evidence-bound Images Edit route and own its async call to completion."""
+
+    def __init__(
+        self,
+        *,
+        resolved: ResolvedRuntimeSettings,
+        service_id: str,
+        capabilities: EditorCapabilities,
+        config: OpenAIImagesEditConfig,
+        registry: ReviewedExecutionRegistry,
+        runtime_loader: Callable[[], DurableCorrectionRuntime],
+        technical_profile: TechnicalVerificationProfile,
+        sam_client_factory: Callable[[], Sam3ExternalClient],
+        credential_provider: CredentialProvider,
+        adapter_factory: AdapterFactory = AsyncOpenAIImagesEditorAdapter,
+    ) -> None:
+        editor = resolved.settings.editor
+        selected = editor.services.get(service_id)
+        images = editor.openai_images_for_route(service_id)
+        if (
+            selected is None
+            or images is None
+            or selected.protocol != "openai_images_edit"
+            or not selected.enabled
+            or not isinstance(config, OpenAIImagesEditConfig)
+            or config.model != selected.model_id
+            or config.model != images.model
+            or config.model_variant != images.model_variant
+            or config.data_boundary != images.data_boundary
+            or config.provider_id != images.provider_id
+            or config.runtime_id != images.runtime_id
+            or config.runtime_revision != images.runtime_revision
+            or config.mask_encoding != images.mask_encoding
+            or config.extension_fields != frozenset(images.extension_fields)
+            or config.source_size_multiple != images.source_size_multiple
+            or config.max_input_pixels != images.max_input_pixels
+            or config.production_qualification != images.production_qualification
+            or capabilities != openai_images_capabilities_from_config(config)
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit route identity differs")
+        self._cloud_editor = editor.route_uses_cloud_boundary(service_id)
+        if self._cloud_editor and not resolved.settings.policy.allow_cloud:
+            raise OpenAIImagesCorrectionRouteError("third-party Images Edit needs cloud policy")
+        if images.data_boundary in EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES and (
+            selected.production_eligible or not selected.evaluation_only
+        ):
+            raise OpenAIImagesCorrectionRouteError("third-party Images Edit is evaluation-only")
+        evidence = config.capability_evidence
+        if selected.production_eligible and not (
+            evidence.production_qualified
+            and evidence.qualification_kind == "live_endpoint"
+            and evidence.data_boundary == "self_hosted"
+        ):
+            raise OpenAIImagesCorrectionRouteError(
+                "production Images Edit route lacks live endpoint qualification"
+            )
+        multiple = config.source_size_multiple
+        # The route's evidence-bound envelope: both sides a multiple of the runtime's rule,
+        # within the input pixel budget. A violating source is refused before any call.
+        self._source_geometry = SourceGeometryBounds(
+            min_side=multiple,
+            max_side=config.max_input_pixels // multiple,
+            max_pixels=config.max_input_pixels,
+            size_multiple=multiple,
+            # The adapter refuses any larger input image after it may already be
+            # committed to this route; refusing here keeps the policy advanceable.
+            max_reference_pixels=config.max_input_pixels,
+        )
+        if not callable(credential_provider) or not callable(adapter_factory):
+            raise OpenAIImagesCorrectionRouteError("Images Edit route factories are invalid")
+        self._resolved = resolved
+        self._service_id = service_id
+        self._capabilities = capabilities
+        self._config = config
+        self._registry = registry
+        self._runtime_loader = runtime_loader
+        self._technical_profile = technical_profile
+        self._sam_client_factory = sam_client_factory
+        self._credential_provider = credential_provider
+        self._adapter_factory = adapter_factory
+        self._transport_slots = _TransportGate(config.max_concurrent_requests)
+        self._lock = threading.Lock()
+        self._calls: dict[str, _OwnedImagesCall] = {}
+
+    def supports(self, job_id: str) -> bool:
+        authorization = self._registry.for_job_route(job_id, self._service_id)
+        return authorization is not None and authorization.capability_id == (
+            self._capabilities.capability_id
+        )
+
+    def _revalidate(
+        self,
+        authorization: ReviewedExecutionAuthorization,
+        *,
+        source_sha256: str,
+    ) -> None:
+        assets = self._runtime_loader().load_request_assets(
+            authorization.job_id,
+            cloud_editor=self._cloud_editor,
+            evaluated_at=datetime.now(UTC),
+        )
+        if (
+            (self._cloud_editor and not assets.request.policy.allow_cloud)
+            or hashlib.sha256(assets.source_bytes).hexdigest() != source_sha256
+            or authorization.support_request.policy != assets.request.policy
+            or authorization.support_request.capabilities != self._capabilities
+        ):
+            raise OpenAIImagesCorrectionRouteError(
+                "Images Edit source, policy or capability changed"
+            )
+        self._registry.validate_destination_now(
+            authorization,
+            destination_references=assets.references,
+        )
+
+    def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        authorization = self._registry.for_job_route(context.job_id, self._service_id)
+        execution = self._resolved.settings.execution
+        if (
+            authorization is None
+            or context.service_id != self._service_id
+            or authorization.authorization_id != context.authorization_id
+            or authorization.capability_id != context.capability_id
+            or context.capability_id != self._capabilities.capability_id
+            or context.max_logical_calls != 1
+            or context.max_safe_transport_attempts < 1
+            or context.retry_ambiguous_outcomes
+            or context.gpu_ids != execution.gpu_ids
+            or context.max_gpu_workers != execution.max_gpu_workers
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit candidate controls changed")
+        if (
+            context.cancel_requested()
+            or time.monotonic() >= context.deadline_monotonic
+            or time.monotonic() >= context.support_deadline_monotonic
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit candidate deadline is unavailable")
+        source_sha256 = authorization.support_request.reviewed_plan.provenance.source_sha256
+        self._revalidate(authorization, source_sha256=source_sha256)
+        owned = _OwnedImagesCall(wake_waiters=self._transport_slots.wake)
+        with self._lock:
+            if context.job_id in self._calls:
+                raise OpenAIImagesCorrectionRouteError("Images Edit job already owns a call")
+            self._calls[context.job_id] = owned
+        try:
+            sam = self._sam_client_factory()
+            owned.own_cleanup(sam.close)
+            visual = visual_pipeline_verifier_from_settings(
+                self._resolved, context=authorization.visual_context
+            )
+            owned.own_cleanup(visual.close)
+
+            def cancelled() -> bool:
+                return owned.cancelled.is_set() or context.cancel_requested()
+
+            def edit(request: EditRequest, instruction: CompiledEditorInstruction) -> EditorResult:
+                if cancelled():
+                    return _cancelled_result(request)
+                if request.capabilities != self._capabilities:
+                    raise OpenAIImagesCorrectionRouteError("Images Edit capability changed")
+                if request.region_guide is not None or (
+                    self._capabilities.mask_transport is MaskTransport.NONE
+                    and request.native_mask is not None
+                ):
+                    raise OpenAIImagesCorrectionRouteError("Images Edit request gained a mask")
+                if not self._transport_slots.acquire(
+                    deadline=context.deadline_monotonic, cancelled=cancelled
+                ):
+                    if cancelled():
+                        return _cancelled_result(request)
+                    raise TimeoutError("Images Edit transport capacity deadline expired")
+                try:
+                    if cancelled():
+                        return _cancelled_result(request)
+                    self._revalidate(authorization, source_sha256=request.source.descriptor.sha256)
+                    bounded = min(
+                        self._config.request_timeout_seconds,
+                        context.deadline_monotonic - time.monotonic(),
+                    )
+                    if bounded <= 0:
+                        raise TimeoutError("Images Edit deadline expired before transport")
+                    config = self._config.model_copy(
+                        update={"request_timeout_seconds": float(bounded)}
+                    )
+                    return asyncio.run(self._run_call(owned, config, request, instruction))
+                finally:
+                    self._transport_slots.release()
+
+            composer = ReviewedCorrectionComposer(
+                route_resolver=lambda capabilities: (
+                    CorrectionEditorRoute(
+                        capabilities=self._capabilities,
+                        editor=edit,
+                        technical_profile=self._technical_profile,
+                        visual_verifier=visual,
+                        cancel_and_cleanup=owned.cancel,
+                        verify_with_diagnostic_support=True,
+                        source_geometry=self._source_geometry,
+                    )
+                    if capabilities == self._capabilities
+                    else None
+                ),
+                sam_executor=adapt_external_sam_executor(sam.segment),
+            )
+            support = replace(
+                authorization.support_request,
+                sam_timeout_seconds=min(
+                    authorization.support_request.sam_timeout_seconds,
+                    context.support_deadline_monotonic - time.monotonic(),
+                ),
+                deadline_monotonic=context.support_deadline_monotonic,
+            )
+            if support.sam_timeout_seconds <= 0:
+                raise OpenAIImagesCorrectionRouteError("Images Edit support deadline expired")
+            binding = composer.compose(
+                context.authorization_id,
+                support,
+                external_cancel_requested=cancelled,
+            )
+            return binding.runner(binding.work)
+        finally:
+            try:
+                owned.cancel()
+            finally:
+                with self._lock:
+                    self._calls.pop(context.job_id, None)
+
+    async def _run_call(
+        self,
+        owned: _OwnedImagesCall,
+        config: OpenAIImagesEditConfig,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> EditorResult:
+        adapter = self._adapter_factory(config, self._credential_provider)
+        try:
+            task = asyncio.create_task(adapter.edit(request, instruction))
+            owned.register(asyncio.get_running_loop(), task)
+            try:
+                return await task
+            except asyncio.CancelledError:
+                return _cancelled_result(request)
+            finally:
+                owned.clear()
+        finally:
+            await adapter.close()
+
+    def cancel_and_cleanup(self, job_id: str) -> None:
+        with self._lock:
+            owned = self._calls.get(job_id)
+        if owned is not None:
+            owned.cancel()
+
+
+def _cancelled_result(request: EditRequest) -> EditorResult:
+    return EditorResult(
+        request_id=request.request_id,
+        capability_id=request.capabilities.capability_id,
+        status=EditorResultStatus.CANCELLED,
+        reason_codes=("openai_images_candidate_cancelled",),
+    )
+
+
+__all__ = ["OpenAIImagesCorrectionRouteError", "OpenAIImagesCorrectionRouteExecutor"]

@@ -1,0 +1,624 @@
+"""Durable-correction tests for the ``openai_images_edit`` candidate executor.
+
+Evidence class: ``mock_contract``. A real ``CandidateCoordinator`` and durable job store
+drive the real ``OpenAIImagesCorrectionRouteExecutor``, the real reviewed support
+assembly, the real async adapter and OpenAI SDK, and the real technical verifier against
+a test-owned loopback mock with test-owned hash-bound evidence. SAM, the visual verifier,
+the reviewed-authorization registry and the request-asset loader are explicit test
+doubles. No real runtime, GPU, network or credential is used.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import json
+import threading
+import time
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+import yaml
+from PIL import Image
+from test_candidate_coordinator import job_store, queue_candidate, settings
+from test_support_assembly import SOURCE, _request
+
+import image_correction.openai_images_correction_route as route_module
+from image_correction.candidate_coordinator import (
+    CandidateCoordinator,
+    CandidateExecutionContext,
+    CandidateRoute,
+)
+from image_correction.config import RuntimeSettings, resolve_runtime_settings
+from image_correction.correction_composition import technical_profiles_from_runtime
+from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_production import (
+    CorrectionProductionError,
+    _load_route_capabilities,
+    _openai_images_route_config,
+)
+from image_correction.openai_images_correction_route import (
+    OpenAIImagesCorrectionRouteError,
+    OpenAIImagesCorrectionRouteExecutor,
+    _OwnedImagesCall,
+    _TransportGate,
+)
+from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
+from image_correction.support_assembly import assemble_correction_pipeline_input
+from tests.support.images_edit_mocks import (
+    VLLM_OMNI_FLUX2_KLEIN,
+    ImagesEditMockServer,
+    MockFault,
+    echo_candidate,
+    paint_box_candidate,
+    running_mock,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+PROFILE = "configs/external-vllm-omni-flux2-klein.example.yaml"
+ROUTE = "vllm-omni-flux2-klein"
+MODEL = "flux.2-klein-4b"
+DUMMY_KEY = "test-owned-dummy-route-key"
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_sdk_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in FORBIDDEN_AMBIENT_OPENAI_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def profile_payload() -> dict[str, Any]:
+    with (ROOT / PROFILE).open(encoding="utf-8") as handle:
+        payload = yaml.safe_load(handle)
+    assert isinstance(payload, dict)
+    return payload
+
+
+def evidence_document(
+    base_url: str,
+    *,
+    data_boundary: str = "self_hosted",
+    source_size_multiple: int = 8,
+    production_qualified: bool = False,
+    **overrides: Any,
+) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "evidence_revision": "openai_images_edit_probe_v2",
+        "report_sha256": "d" * 64,
+        "protocol": "openai_images_edit",
+        "protocol_revision": "openai-3.13.0",
+        "endpoint_route": "/images/edits",
+        "base_url": base_url,
+        "data_boundary": data_boundary,
+        "model": MODEL,
+        "model_variant": "flux2-klein-4b",
+        "provider_id": "self-hosted-vllm-omni",
+        "capability_id": f"{ROUTE}-capability",
+        "backend_id": "vllm-omni-flux2-klein",
+        "model_revision": "test-owned-model-revision",
+        "runtime_id": "vllm-omni",
+        "runtime_revision": "v0.30.0rc1:59db6a4285e9086391efc85a6eff6030a6294878",
+        "mask_transport": "none",
+        "mask_encoding": "none",
+        "extension_fields_tested": ["seed"],
+        "source_size_multiple": source_size_multiple,
+        "qualification_kind": "live_endpoint" if production_qualified else "contract_probe",
+        "production_qualified": production_qualified,
+        "reference_support": "multiple",
+        "max_reference_images": 3,
+        "canvas_modes": ["source_size"],
+        "fixed_output_size": None,
+        "cancellation": "none",
+        "idempotency": "none",
+        "concurrency_mode": "request_overlap",
+        "output_format": "png",
+        "source_edit_tested": True,
+        "base64_output_tested": True,
+        "model_identity_verified": True,
+        "mask_empty_full_partial_tested": False,
+        "mask_source_canvas_tested": False,
+        "observed_reference_images": 3,
+        "observed_concurrent_requests": 2,
+    }
+    document.update(overrides)
+    return document
+
+
+def resolved_for(
+    project_tmp: Path,
+    base_url: str,
+    *,
+    request_timeout_seconds: float = 5.0,
+    data_boundary: str = "self_hosted",
+    allow_cloud: bool = False,
+    source_size_multiple: int = 8,
+    production_qualified: bool = False,
+    production_eligible: bool = False,
+    max_input_pixels: int | None = None,
+    model_variant: str = "flux2-klein-4b",
+    model_license_acknowledgement: str | None = None,
+) -> Any:
+    document = evidence_document(
+        base_url,
+        data_boundary=data_boundary,
+        source_size_multiple=source_size_multiple,
+        production_qualified=production_qualified,
+        model_variant=model_variant,
+    )
+    encoded = json.dumps(document, separators=(",", ":")).encode()
+    (project_tmp / "runs").mkdir(exist_ok=True)
+    (project_tmp / "runs" / "evidence.json").write_bytes(encoded)
+    payload = profile_payload()
+    images = payload["editor"]["openai_images"]
+    images["base_url"] = base_url
+    images["capability_evidence_path"] = "./runs/evidence.json"
+    images["capability_evidence_sha256"] = hashlib.sha256(encoded).hexdigest()
+    images["request_timeout_seconds"] = request_timeout_seconds
+    images["data_boundary"] = data_boundary
+    images["source_size_multiple"] = source_size_multiple
+    images["production_qualification"] = "live_endpoint" if production_qualified else "none"
+    images["model_variant"] = model_variant
+    images["model_license_acknowledgement"] = model_license_acknowledgement
+    if max_input_pixels is not None:
+        images["max_input_pixels"] = max_input_pixels
+    route = payload["editor"]["services"][ROUTE]
+    route["production_eligible"] = production_eligible
+    route["evaluation_only"] = not production_eligible
+    payload["policy"]["allow_cloud"] = allow_cloud
+    return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
+
+
+class Registry:
+    """Test double for the reviewed-authorization registry."""
+
+    def __init__(self, capabilities: Any, *, seed: int | None = 11) -> None:
+        self.capabilities = capabilities
+        self.seed = seed
+        self.validations = 0
+        self.authorizations: dict[str, Any] = {}
+
+    def for_job_route(self, job_id: str, service_id: str) -> Any:
+        if service_id != ROUTE:
+            return None
+        if job_id not in self.authorizations:
+            support = _request(
+                kind="placement", capabilities=self.capabilities, editor_seed=self.seed
+            )
+            self.authorizations[job_id] = SimpleNamespace(
+                job_id=job_id,
+                service_id=service_id,
+                authorization_id=f"auth-{job_id}-{service_id}",
+                capability_id=self.capabilities.capability_id,
+                support_request=replace(support, job_id=job_id),
+                visual_context=object(),
+            )
+        return self.authorizations[job_id]
+
+    def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:
+        self.validations += 1
+
+
+class Runtime:
+    """Test double for the durable request-asset loader."""
+
+    def __init__(self, registry: Registry, *, expect_cloud: bool = False) -> None:
+        self.registry = registry
+        self.expect_cloud = expect_cloud
+        self.cloud_flags: list[bool] = []
+
+    def load_request_assets(self, job_id: str, *, cloud_editor: bool, evaluated_at: Any) -> Any:
+        self.cloud_flags.append(cloud_editor)
+        assert cloud_editor is self.expect_cloud
+        authorization = self.registry.authorizations[job_id]
+        return SimpleNamespace(
+            request=SimpleNamespace(policy=authorization.support_request.policy),
+            source_bytes=SOURCE,
+            references=object(),
+        )
+
+
+class Visual:
+    closed = 0
+
+    def __call__(self, *_args: object) -> None:
+        return None
+
+    def close(self) -> None:
+        Visual.closed += 1
+
+
+def build_executor(
+    project_tmp: Path,
+    mock: ImagesEditMockServer,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    request_timeout_seconds: float = 5.0,
+    **resolved_options: Any,
+) -> tuple[OpenAIImagesCorrectionRouteExecutor, Registry, Runtime, Any]:
+    resolved = resolved_for(
+        project_tmp,
+        mock.base_url,
+        request_timeout_seconds=request_timeout_seconds,
+        **resolved_options,
+    )
+    capabilities = _load_route_capabilities(resolved, ROUTE)
+    registry = Registry(capabilities)
+    runtime = Runtime(registry)
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
+    )
+    executor = OpenAIImagesCorrectionRouteExecutor(
+        resolved=resolved,
+        service_id=ROUTE,
+        capabilities=capabilities,
+        config=_openai_images_route_config(resolved, ROUTE),
+        registry=registry,  # type: ignore[arg-type]
+        runtime_loader=lambda: runtime,  # type: ignore[arg-type,return-value]
+        technical_profile=technical_profiles_from_runtime(resolved)[ROUTE],
+        sam_client_factory=lambda: SimpleNamespace(  # type: ignore[arg-type,return-value]
+            close=lambda: None,
+            segment=lambda _work: pytest.fail("placement support must not call SAM"),
+        ),
+        credential_provider=lambda: DUMMY_KEY,
+    )
+    return executor, registry, runtime, capabilities
+
+
+def support_box(capabilities: Any) -> tuple[int, int, int, int]:
+    work = assemble_correction_pipeline_input(_request(kind="placement", capabilities=capabilities))
+    assert work.diagnostic_support_mask_png is not None
+    with Image.open(io.BytesIO(work.diagnostic_support_mask_png)) as mask:
+        box = mask.getbbox()
+    assert box is not None
+    return box
+
+
+def coordinator_for(
+    store: Any,
+    executor: OpenAIImagesCorrectionRouteExecutor,
+    capabilities: Any,
+    *,
+    candidate_timeout_seconds: float = 20.0,
+) -> CandidateCoordinator:
+    return CandidateCoordinator(
+        store=store,
+        routes=(
+            CandidateRoute(
+                service_id=ROUTE,
+                capability_id=capabilities.capability_id,
+                production_eligible=False,
+                evaluation_only=True,
+                resource_domain="remote-vllm-omni",
+                supports=executor.supports,
+                execute=executor.execute,
+                cancel_and_cleanup=executor.cancel_and_cleanup,
+            ),
+        ),
+        settings=settings(
+            ROUTE,
+            support_timeout_seconds=5.0,
+            candidate_timeout_seconds=candidate_timeout_seconds,
+            shutdown_timeout_seconds=2.0,
+        ),
+    )
+
+
+async def run_job(coordinator: CandidateCoordinator, job: Any) -> Any:
+    return await asyncio.wait_for(
+        coordinator.run_until_pause(job.job_id, expected_etag=job.etag), timeout=30.0
+    )
+
+
+@pytest.mark.asyncio
+async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, runtime, capabilities = build_executor(project_tmp, mock, monkeypatch)
+        mock.candidate_factory = paint_box_candidate(support_box(capabilities))
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "verified-job", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert outcome.reason_code == "candidate_review_required"
+    (candidate,) = store.candidates_for_job(job.job_id)
+    assert candidate.reviewable is True
+    (received,) = mock.requests
+    assert received.authorized
+    assert received.fields()["seed"] == ["11"]
+    assert [part.filename for part in received.image_parts()] == ["000-source.png"]
+    assert set(runtime.cloud_flags) == {False}
+    assert registry.validations >= 2
+    assert executor._calls == {}
+
+
+@pytest.mark.asyncio
+async def test_source_reuse_candidate_is_rejected_and_routes_are_exhausted(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN,
+        served_model=MODEL,
+        expected_api_key=DUMMY_KEY,
+        candidate_factory=echo_candidate,
+    ) as mock:
+        executor, _, _, capabilities = build_executor(project_tmp, mock, monkeypatch)
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "rejected-job", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_routes_exhausted"
+    (candidate,) = store.candidates_for_job(job.job_id)
+    assert candidate.reviewable is False
+
+
+@pytest.mark.parametrize("status", [400, 413, 422, 429, 500, 503])
+@pytest.mark.asyncio
+async def test_every_http_error_class_ends_the_job_for_review_without_retry(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, status: int
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        mock.default_fault = MockFault(kind="status", status=status, detail="injected")
+        executor, _, _, capabilities = build_executor(project_tmp, mock, monkeypatch)
+        store = job_store(project_tmp)
+        job = queue_candidate(store, f"http-{status}", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_outcome_not_retry_safe"
+    assert len(mock.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        MockFault(kind="delay", delay_seconds=5.0),
+        MockFault(kind="truncated"),
+        MockFault(kind="oversized", oversized_bytes=40_000_000),
+    ],
+)
+@pytest.mark.asyncio
+async def test_timeout_truncated_and_oversized_responses_end_for_review(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, fault: MockFault
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        mock.default_fault = fault
+        executor, _, _, capabilities = build_executor(
+            project_tmp, mock, monkeypatch, request_timeout_seconds=0.5
+        )
+        store = job_store(project_tmp)
+        job = queue_candidate(store, f"fault-{fault.kind}", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_outcome_not_retry_safe"
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_a_slow_request_cancels_the_job_and_releases_ownership(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        mock.default_fault = MockFault(kind="delay", delay_seconds=10.0)
+        executor, _, _, capabilities = build_executor(project_tmp, mock, monkeypatch)
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "cancel-job", ROUTE)
+        coordinator = coordinator_for(store, executor, capabilities)
+        running = asyncio.create_task(run_job(coordinator, job))
+        deadline = time.monotonic() + 10.0
+        while not mock.requests and time.monotonic() < deadline:
+            await asyncio.sleep(0.02)
+        assert mock.requests, "the request never reached the mock"
+        current = store.get_job(job.job_id)
+        assert current is not None
+        coordinator.request_cancel(job.job_id, expected_etag=current.etag)
+        outcome = await running
+
+    assert outcome.state is CorrectionJobState.CANCELLED
+    assert executor._calls == {}
+
+
+@pytest.mark.asyncio
+async def test_candidate_deadline_cancels_the_request_and_times_the_job_out(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        mock.default_fault = MockFault(kind="delay", delay_seconds=10.0)
+        executor, _, _, capabilities = build_executor(project_tmp, mock, monkeypatch)
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "deadline-job", ROUTE)
+        coordinator = coordinator_for(store, executor, capabilities, candidate_timeout_seconds=7.0)
+        started = time.monotonic()
+        outcome = await run_job(coordinator, job)
+
+    assert outcome.state is CorrectionJobState.TIMED_OUT
+    assert outcome.reason_code == "candidate_deadline_exceeded"
+    assert time.monotonic() - started < 15.0
+    assert executor._calls == {}
+
+
+def test_example_profiles_fail_composition_without_real_evidence(project_tmp: Path) -> None:
+    """The all-zero example digest can never bind an endpoint or mint a capability."""
+
+    from image_correction.config import load_runtime_settings
+
+    for profile, route in (
+        ("configs/external-vllm-omni-flux2-klein.example.yaml", "vllm-omni-flux2-klein"),
+        ("configs/external-sglang-qwen-image-2-1.example.yaml", "sglang-qwen-image-2-1"),
+    ):
+        resolved = load_runtime_settings(profile, ROOT)
+        with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
+            _load_route_capabilities(resolved, route)
+        # Present but hash-mismatched evidence fails the same way.
+        rehomed = resolve_runtime_settings(resolved.settings, project_tmp)
+        evidence = rehomed.component_paths["openai_images_capability_evidence"]
+        evidence.parent.mkdir(parents=True, exist_ok=True)
+        evidence.write_bytes(b"{}")
+        with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
+            _load_route_capabilities(rehomed, route)
+
+
+def test_production_composition_refuses_the_example_before_any_service_starts(
+    project_tmp: Path,
+) -> None:
+    from image_correction.config import load_runtime_settings
+    from image_correction.correction_production import correction_production_from_settings
+
+    resolved = load_runtime_settings(PROFILE, ROOT)
+    rehomed = resolve_runtime_settings(resolved.settings, project_tmp)
+    with pytest.raises(CorrectionProductionError, match="evidence is unavailable"):
+        correction_production_from_settings(rehomed)
+
+
+def test_production_composition_builds_the_executor_from_bound_evidence(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.correction_production as production_module
+
+    resolved = resolved_for(project_tmp, "http://127.0.0.1:9/v1")
+    built: list[Any] = []
+    original = production_module.OpenAIImagesCorrectionRouteExecutor
+
+    def capture(**kwargs: Any) -> Any:
+        executor = original(**kwargs)
+        built.append(executor)
+        return executor
+
+    monkeypatch.setattr(production_module, "OpenAIImagesCorrectionRouteExecutor", capture)
+    monkeypatch.setattr(
+        production_module,
+        "requirement_audit_runtime_from_settings",
+        lambda _resolved: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        production_module,
+        "correction_jobs_app_from_runtime",
+        lambda **_kwargs: SimpleNamespace(),
+    )
+    monkeypatch.setattr(
+        production_module,
+        "DurableCorrectionRuntime",
+        lambda **kwargs: SimpleNamespace(**kwargs),
+    )
+    composition = production_module.correction_production_from_settings(resolved)
+    assert composition.route_capability_ids == {ROUTE: f"{ROUTE}-capability"}
+    assert len(built) == 1 and built[0]._cloud_editor is False
+
+
+def test_executor_refuses_identity_drift_and_changed_controls(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = resolved_for(project_tmp, "http://127.0.0.1:9/v1")
+    capabilities = _load_route_capabilities(resolved, ROUTE)
+    config = _openai_images_route_config(resolved, ROUTE)
+    registry = Registry(capabilities)
+    kwargs: dict[str, Any] = {
+        "resolved": resolved,
+        "service_id": ROUTE,
+        "capabilities": capabilities,
+        "config": config,
+        "registry": registry,
+        "runtime_loader": lambda: Runtime(registry),
+        "technical_profile": technical_profiles_from_runtime(resolved)[ROUTE],
+        "sam_client_factory": lambda: None,
+        "credential_provider": lambda: DUMMY_KEY,
+    }
+    for override in (
+        {"service_id": "unknown-route"},
+        {"capabilities": capabilities.model_copy(update={"max_concurrent_requests": 3})},
+        {"config": config.model_copy(update={"runtime_revision": "other"})},
+        {"config": config.model_copy(update={"extension_fields": frozenset()})},
+        {"credential_provider": "not-callable"},
+    ):
+        with pytest.raises(OpenAIImagesCorrectionRouteError):
+            OpenAIImagesCorrectionRouteExecutor(**{**kwargs, **override})
+
+    executor = OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    assert executor.supports("job-a")
+    now = time.monotonic()
+    context = CandidateExecutionContext(
+        job_id="job-a",
+        ordinal=0,
+        service_id=ROUTE,
+        capability_id=capabilities.capability_id,
+        authorization_id=f"auth-job-a-{ROUTE}",
+        support_deadline_monotonic=now + 5,
+        deadline_monotonic=now + 10,
+        max_logical_calls=1,
+        max_safe_transport_attempts=1,
+        retry_ambiguous_outcomes=False,
+        gpu_ids=resolved.settings.execution.gpu_ids,
+        max_gpu_workers=resolved.settings.execution.max_gpu_workers,
+        cancel_requested=lambda: False,
+    )
+    for changed in (
+        replace(context, service_id="other"),
+        replace(context, max_logical_calls=2),
+        replace(context, retry_ambiguous_outcomes=True),
+        replace(context, max_safe_transport_attempts=0),
+        replace(context, capability_id="other"),
+        replace(context, max_gpu_workers=context.max_gpu_workers + 1),
+    ):
+        with pytest.raises(OpenAIImagesCorrectionRouteError, match="controls"):
+            executor.execute(changed)
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="deadline"):
+        executor.execute(replace(context, deadline_monotonic=now - 1))
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="deadline"):
+        executor.execute(replace(context, cancel_requested=lambda: True))
+
+
+def test_transport_gate_and_owned_call_are_bounded_and_idempotent() -> None:
+    gate = _TransportGate(1)
+    assert gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: False)
+    assert not gate.acquire(deadline=time.monotonic() + 0.05, cancelled=lambda: False)
+    assert not gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: True)
+    gate.release()
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="accounting"):
+        gate.release()
+    with pytest.raises(ValueError, match="capacity"):
+        _TransportGate(0)
+
+    owned = _OwnedImagesCall()
+    closed: list[str] = []
+    owned.own_cleanup(lambda: closed.append("first"))
+    owned.cancel()
+    owned.own_cleanup(lambda: closed.append("after-cancel"))
+    owned.cancel()
+    assert closed == ["first", "after-cancel"]
+
+    failing = _OwnedImagesCall()
+    failing.own_cleanup(lambda: (_ for _ in ()).throw(RuntimeError("cleanup failed")))
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        failing.cancel()
+
+    started = threading.Event()
+
+    async def call() -> None:
+        async def slow() -> Any:
+            started.set()
+            await asyncio.sleep(10)
+
+        task = asyncio.create_task(slow())
+        registered = _OwnedImagesCall()
+        registered.cancel()
+        registered.register(asyncio.get_running_loop(), task)  # type: ignore[arg-type]
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(call())

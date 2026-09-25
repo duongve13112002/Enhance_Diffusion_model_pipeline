@@ -25,8 +25,25 @@ editor:
     base_url: https://images.internal.example:8443/v1
     allow_remote_endpoint: true
     service_api_key_file: ./.secrets/openai-images-service.api-key
+    # Operator-declared: a provider outside the user's infrastructure. Correction then
+    # requires policy.allow_cloud and sends only cloud-permitted reference projections.
+    data_boundary: third_party
     model: operator-qualified-image-edit-model
+    # A provider's model outside the project's catalogue; allowed only for third_party.
+    model_variant: operator-declared
+    model_license_acknowledgement: null
     provider_id: operator-openai-images
+    runtime_id: operator-openai-images-runtime
+    runtime_revision: operator-qualified-revision
+    # OpenAI alpha convention: source-sized RGBA PNG, alpha 0 editable, 255 preserved.
+    mask_encoding: openai_alpha
+    # No per-request extension field is proven for this provider.
+    extension_fields: []
+    # Operator placeholder: set the provider's documented size rule and bind it in
+    # evidence. 1 claims no rule.
+    source_size_multiple: 1
+    # A third-party route is evaluation-only by invariant and never production-qualified.
+    production_qualification: none
     output_format: png
     fixed_output_width: null
     fixed_output_height: null
@@ -53,6 +70,9 @@ editor:
       allow_remote_endpoint: false
       service_api_key_file: null
       enabled: true
-      production_eligible: true
-      evaluation_only: false
+      production_eligible: false
+      evaluation_only: true
       resource_domain: remote-openai-images
+# Any enabled third-party Images Edit route requires cloud policy approval at load time.
+policy:
+  allow_cloud: true

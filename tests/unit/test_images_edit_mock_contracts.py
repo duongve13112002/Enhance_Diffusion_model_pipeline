@@ -1,0 +1,568 @@
+"""Mock-contract tests: the real Images Edit adapter and OpenAI SDK against loopback mocks.
+
+Evidence class: ``mock_contract``. Every request crosses the real SDK multipart encoder
+and a real loopback HTTP connection to a test-owned mock from
+``tests/support/images_edit_mocks.py``. No real runtime, network, GPU or credential is
+used; the API key is a dummy value owned by this module. Live qualification against a
+real vLLM-Omni or SGLang Diffusion server remains ``not_run``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+from typing import Any
+
+import pytest
+from PIL import Image
+from pydantic import ValidationError
+from test_openai_images_editor import edit_request, image_payload, mask_payload
+
+from image_correction.edit_compiler import compile_edit_instruction
+from image_correction.editor_contracts import (
+    CanvasMode,
+    EditorCapabilities,
+    EditorReferenceBinding,
+    EditorResultStatus,
+    EditRequest,
+    ImageRole,
+    MaskTransport,
+    NativeMaskBinding,
+)
+from image_correction.openai_images_editor import (
+    AsyncOpenAIImagesEditorAdapter,
+    OpenAIImagesEditCapabilityEvidence,
+    OpenAIImagesEditConfig,
+    _OfficialAsyncImagesEditTransport,
+    openai_images_capabilities_from_config,
+)
+from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
+from tests.support.images_edit_mocks import (
+    OPENAI_REFERENCE,
+    SGLANG_DIFFUSION_QWEN_IMAGE_2_1,
+    UNAUTHORIZED_BODY,
+    UNAUTHORIZED_STATUS,
+    UNCONFIRMED_ASSUMPTIONS,
+    VLLM_OMNI_FLUX2_KLEIN,
+    ImagesEditMockServer,
+    MockFault,
+    MockRuntimeProfile,
+    paint_box_candidate,
+    running_mock,
+)
+
+DUMMY_KEY = "test-owned-dummy-images-key"
+
+# Per-runtime route identity used only by these tests; the example profiles carry the
+# operator-facing values.
+RUNTIMES: dict[str, dict[str, Any]] = {
+    "vllm_omni": {
+        "profile": VLLM_OMNI_FLUX2_KLEIN,
+        "model": "flux.2-klein-4b",
+        "model_variant": "flux2-klein-4b",
+        "data_boundary": "self_hosted",
+        "runtime_id": "vllm-omni",
+        "runtime_revision": "v0.30.0rc1:59db6a4285e9086391efc85a6eff6030a6294878",
+        "mask_encoding": "none",
+        "max_reference_images": 3,
+    },
+    "sglang_diffusion": {
+        "profile": SGLANG_DIFFUSION_QWEN_IMAGE_2_1,
+        "model": "qwen-image-2.1",
+        "model_variant": "qwen-image-2.1",
+        "data_boundary": "self_hosted",
+        "runtime_id": "sglang-diffusion",
+        "runtime_revision": "main:f9c2791460b3",
+        "mask_encoding": "none",
+        "max_reference_images": 0,
+    },
+    "openai_reference": {
+        "profile": OPENAI_REFERENCE,
+        "model": "reference-image-edit-model",
+        "model_variant": "operator-declared",
+        "data_boundary": "third_party",
+        "runtime_id": "reference-openai-images",
+        "runtime_revision": "reference-revision",
+        "mask_encoding": "openai_alpha",
+        "max_reference_images": 0,
+    },
+}
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_sdk_configuration(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in FORBIDDEN_AMBIENT_OPENAI_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+
+
+def route_config(
+    runtime: str,
+    base_url: str,
+    *,
+    extension_fields: frozenset[str] = frozenset({"seed"}),
+    tested_fields: frozenset[str] = frozenset({"seed"}),
+    request_timeout_seconds: float = 5.0,
+    mask_encoding: str | None = None,
+    max_response_bytes: int = 4_000_000,
+    source_size_multiple: int = 1,
+) -> OpenAIImagesEditConfig:
+    spec = RUNTIMES[runtime]
+    encoding = mask_encoding or spec["mask_encoding"]
+    native = encoding != "none"
+    references = spec["max_reference_images"]
+    reference_support = "none" if references == 0 else ("single" if references == 1 else "multiple")
+    evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
+        {
+            "evidence_revision": "openai_images_edit_probe_v2",
+            "report_sha256": hashlib.sha256(runtime.encode()).hexdigest(),
+            "protocol": "openai_images_edit",
+            "protocol_revision": "openai-3.13.0",
+            "endpoint_route": "/images/edits",
+            "base_url": base_url,
+            "data_boundary": spec["data_boundary"],
+            "model": spec["model"],
+            "model_variant": spec["model_variant"],
+            "provider_id": f"test-{spec['runtime_id']}",
+            "capability_id": f"{runtime.replace('_', '-')}-capability",
+            "backend_id": f"{spec['runtime_id']}-backend",
+            "model_revision": "test-model-revision",
+            "runtime_id": spec["runtime_id"],
+            "runtime_revision": spec["runtime_revision"],
+            "mask_transport": "native_mask" if native else "none",
+            "mask_encoding": encoding,
+            "extension_fields_tested": sorted(tested_fields),
+            "source_size_multiple": source_size_multiple,
+            "qualification_kind": "contract_probe",
+            "production_qualified": False,
+            "reference_support": reference_support,
+            "max_reference_images": references,
+            "canvas_modes": ["source_size"],
+            "fixed_output_size": None,
+            "cancellation": "none",
+            "idempotency": "none",
+            "concurrency_mode": "request_overlap",
+            "output_format": "png",
+            "source_edit_tested": True,
+            "base64_output_tested": True,
+            "model_identity_verified": True,
+            "mask_empty_full_partial_tested": native,
+            "mask_source_canvas_tested": native,
+            "observed_reference_images": references,
+            "observed_concurrent_requests": 2,
+        }
+    )
+    return OpenAIImagesEditConfig.model_validate(
+        {
+            "protocol": "openai_images_edit",
+            "protocol_revision": "openai-3.13.0",
+            "endpoint_route": "/images/edits",
+            "base_url": base_url,
+            "data_boundary": spec["data_boundary"],
+            "model": spec["model"],
+            "model_variant": spec["model_variant"],
+            "provider_id": f"test-{spec['runtime_id']}",
+            "runtime_id": spec["runtime_id"],
+            "runtime_revision": spec["runtime_revision"],
+            "mask_encoding": encoding,
+            "extension_fields": extension_fields,
+            "source_size_multiple": source_size_multiple,
+            "production_qualification": "none",
+            "output_format": "png",
+            "fixed_output_size": None,
+            "max_reference_images": references,
+            "max_concurrent_requests": 2,
+            "request_timeout_seconds": request_timeout_seconds,
+            "max_input_image_bytes": 1_000_000,
+            "max_total_input_bytes": 4_000_000,
+            "max_input_pixels": 1_000_000,
+            "max_response_bytes": max_response_bytes,
+            "max_candidate_bytes": 1_000_000,
+            "max_output_pixels": 1_000_000,
+            "max_prompt_characters": 16_384,
+            "transport_retries": 0,
+            "backend_extension_policy": "forbid",
+            "capability_evidence": evidence,
+        }
+    )
+
+
+def request_for(
+    capabilities: EditorCapabilities,
+    *,
+    references: int = 0,
+    seed: int | None = None,
+    native_mask: bool = False,
+) -> EditRequest:
+    payload = edit_request().model_dump(mode="python")
+    base_reference = payload["references"][0]
+    reference_payloads = []
+    for index in range(references):
+        reference = dict(base_reference)
+        reference["reference_id"] = f"reference-{index + 1}"
+        reference["image"] = image_payload(
+            f"reference-image-{index + 1}",
+            ImageRole.REFERENCE,
+            color=("blue", "green", "yellow", "white")[index % 4],
+        )
+        reference_payloads.append(EditorReferenceBinding.model_validate(reference))
+    payload["references"] = tuple(reference_payloads)
+    payload["edits"][0]["reference_ids"] = tuple(item.reference_id for item in reference_payloads)
+    if native_mask:
+        payload["selected_mask_transport"] = MaskTransport.NATIVE_MASK
+        payload["native_mask"] = NativeMaskBinding(
+            image=mask_payload(box=(1, 1, 3, 2)),
+            region_ids=("region-1",),
+            edit_ids=("edit-1",),
+        )
+    else:
+        payload["selected_mask_transport"] = MaskTransport.NONE
+        payload["native_mask"] = None
+    payload["capabilities"] = capabilities
+    payload["seed"] = seed
+    return EditRequest.model_validate(payload)
+
+
+async def run_edit(config: OpenAIImagesEditConfig, request: EditRequest) -> Any:
+    async with AsyncOpenAIImagesEditorAdapter(config, lambda: DUMMY_KEY) as adapter:
+        return await adapter.edit(request, compile_edit_instruction(request))
+
+
+def only_request(mock: ImagesEditMockServer) -> Any:
+    assert len(mock.requests) == 1
+    return mock.requests[0]
+
+
+@pytest.mark.asyncio
+async def test_vllm_omni_receives_ordered_source_and_references_with_proven_seed() -> None:
+    spec = RUNTIMES["vllm_omni"]
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN,
+        served_model=spec["model"],
+        expected_api_key=DUMMY_KEY,
+        candidate_factory=paint_box_candidate((0, 0, 2, 2)),
+    ) as mock:
+        config = route_config("vllm_omni", mock.base_url)
+        capabilities = openai_images_capabilities_from_config(config)
+        request = request_for(capabilities, references=3, seed=1234)
+        result = await run_edit(config, request)
+
+    assert result.status is EditorResultStatus.COMPLETED, result.reason_codes
+    received = only_request(mock)
+    assert received.authorized
+    images = received.image_parts()
+    # The OpenAI SDK sends a list as repeated ``image[]`` parts; both runtimes bind it.
+    assert [part.name for part in images] == ["image[]"] * 4
+    assert [part.filename for part in images] == [
+        "000-source.png",
+        "001-reference.png",
+        "002-reference.png",
+        "003-reference.png",
+    ]
+    assert images[0].data == request.source.data
+    assert [part.data for part in images[1:]] == [item.image.data for item in request.references]
+    fields = received.fields()
+    assert fields == {
+        "prompt": [compile_edit_instruction(request).text],
+        "model": [spec["model"]],
+        "n": ["1"],
+        "output_format": ["png"],
+        "response_format": ["b64_json"],
+        "size": ["4x3"],
+        "stream": ["false"],
+        "seed": ["1234"],
+    }
+    assert not received.files("mask", "mask_image")
+    assert mock.unbound_fields(received) == set()
+
+
+@pytest.mark.asyncio
+async def test_vllm_omni_input_cap_is_enforced_by_adapter_and_mock() -> None:
+    """Four inputs is the confirmed FLUX.2 Klein cap; a fifth is HTTP 400 (N030 B.2)."""
+
+    spec = RUNTIMES["vllm_omni"]
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        config = route_config("vllm_omni", mock.base_url)
+        capabilities = openai_images_capabilities_from_config(config)
+        # The provider-neutral contract refuses a fourth reference before any adapter call.
+        with pytest.raises(ValidationError, match="reference_limit_exceeded"):
+            request_for(capabilities, references=4)
+        assert mock.requests == []
+
+        transport = _OfficialAsyncImagesEditTransport(config, lambda: DUMMY_KEY)
+        png = request_for(capabilities).source.data
+        try:
+            with pytest.raises(Exception) as caught:
+                await transport.edit_image(
+                    images=tuple((f"{i:03d}.png", png, "image/png") for i in range(5)),
+                    prompt="five inputs",
+                    mask=None,
+                    model=spec["model"],
+                    output_format="png",
+                    size="4x3",
+                    timeout_seconds=5.0,
+                    extension_fields={},
+                )
+        finally:
+            await transport.close()
+    assert getattr(caught.value, "status_code", None) == 400
+    assert "At most 4 images are supported by this model." in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_sglang_receives_source_only_without_mask_or_strength() -> None:
+    spec = RUNTIMES["sglang_diffusion"]
+    with running_mock(
+        SGLANG_DIFFUSION_QWEN_IMAGE_2_1,
+        served_model=spec["model"],
+        expected_api_key=DUMMY_KEY,
+        candidate_factory=paint_box_candidate((1, 1, 3, 3)),
+    ) as mock:
+        config = route_config("sglang_diffusion", mock.base_url)
+        capabilities = openai_images_capabilities_from_config(config)
+        request = request_for(capabilities, seed=99)
+        result = await run_edit(config, request)
+
+    assert result.status is EditorResultStatus.COMPLETED, result.reason_codes
+    received = only_request(mock)
+    assert [part.filename for part in received.image_parts()] == ["000-source.png"]
+    fields = received.fields()
+    assert fields["seed"] == ["99"]
+    assert "strength" not in fields and "mask" not in fields
+    assert not received.files("mask")
+    # ``model`` and ``stream`` are sent by the adapter but are not SGLang route fields in
+    # N030's table; FastAPI does not bind undeclared form parts (mock assumption).
+    assert mock.unbound_fields(received) == {"model", "stream"}
+    # SGLang's response carries extra top-level fields that the adapter ignores safely.
+    assert result.candidate is not None and result.candidate.descriptor.size.width == 4
+
+
+@pytest.mark.asyncio
+async def test_openai_alpha_mask_is_sent_as_exact_rgba_alpha_conversion() -> None:
+    spec = RUNTIMES["openai_reference"]
+    with running_mock(
+        OPENAI_REFERENCE, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        config = route_config("openai_reference", mock.base_url, extension_fields=frozenset())
+        capabilities = openai_images_capabilities_from_config(config)
+        request = request_for(capabilities, native_mask=True)
+        result = await run_edit(config, request)
+
+    assert result.status is EditorResultStatus.COMPLETED, result.reason_codes
+    received = only_request(mock)
+    (mask_part,) = received.files("mask")
+    assert mask_part.filename == "000-native-mask.png"
+    with Image.open(io.BytesIO(mask_part.data)) as sent:
+        assert sent.mode == "RGBA" and sent.size == (4, 3)
+        alpha = sent.getchannel("A").tobytes()
+    assert request.native_mask is not None
+    with Image.open(io.BytesIO(request.native_mask.image.data)) as project_mask:
+        editable = project_mask.tobytes()
+    assert alpha == bytes(0 if value == 255 else 255 for value in editable)
+    assert set(alpha) == {0, 255}
+    assert "seed" not in received.fields()
+
+
+@pytest.mark.asyncio
+async def test_binary_mask_on_an_alpha_endpoint_is_rejected_by_the_server() -> None:
+    """A route declared ``binary`` sends the project mask unchanged; an alpha server refuses it."""
+
+    spec = RUNTIMES["openai_reference"]
+    with running_mock(
+        OPENAI_REFERENCE, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        config = route_config(
+            "openai_reference",
+            mock.base_url,
+            extension_fields=frozenset(),
+            mask_encoding="binary",
+        )
+        capabilities = openai_images_capabilities_from_config(config)
+        request = request_for(capabilities, native_mask=True)
+        result = await run_edit(config, request)
+
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("openai_images_request_rejected",)
+    assert request.native_mask is not None
+    assert only_request(mock).files("mask")[0].data == request.native_mask.image.data
+
+
+@pytest.mark.parametrize("runtime", ["vllm_omni", "sglang_diffusion"])
+@pytest.mark.parametrize(
+    ("status", "reason"),
+    [
+        (400, "openai_images_request_rejected"),
+        (413, "openai_images_request_too_large"),
+        (422, "openai_images_request_unprocessable"),
+        (429, "openai_images_rate_limited"),
+        (500, "openai_images_server_error"),
+        (503, "openai_images_server_error"),
+        (418, "openai_images_http_error"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_error_statuses_map_to_fixed_redacted_reason_codes(
+    runtime: str, status: int, reason: str
+) -> None:
+    spec = RUNTIMES[runtime]
+    profile: MockRuntimeProfile = spec["profile"]
+    with running_mock(profile, served_model=spec["model"], expected_api_key=DUMMY_KEY) as mock:
+        mock.faults.append(
+            MockFault(kind="status", status=status, detail=f"private detail {DUMMY_KEY}")
+        )
+        config = route_config(runtime, mock.base_url)
+        request = request_for(openai_images_capabilities_from_config(config))
+        result = await run_edit(config, request)
+
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == (reason,)
+    assert DUMMY_KEY not in repr(result)
+    assert len(mock.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("fault", "status", "reason"),
+    [
+        (
+            MockFault(kind="delay", delay_seconds=3.0),
+            "timed_out",
+            "openai_images_timeout_ambiguous",
+        ),
+        (MockFault(kind="truncated"), "failed", "openai_images_request_failed"),
+        (MockFault(kind="malformed_json"), "failed", "openai_images_request_failed"),
+        (
+            MockFault(kind="oversized", oversized_bytes=300_000),
+            "failed",
+            "openai_images_response_too_large",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_slow_truncated_malformed_and_oversized_responses_fail_closed(
+    fault: MockFault, status: str, reason: str
+) -> None:
+    spec = RUNTIMES["vllm_omni"]
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        mock.faults.append(fault)
+        config = route_config(
+            "vllm_omni",
+            mock.base_url,
+            request_timeout_seconds=0.4,
+            max_response_bytes=200_000,
+        )
+        request = request_for(openai_images_capabilities_from_config(config))
+        result = await run_edit(config, request)
+
+    assert result.status.value == status
+    assert result.reason_codes == (reason,)
+
+
+@pytest.mark.asyncio
+async def test_wrong_key_and_model_mismatch_are_server_rejections() -> None:
+    spec = RUNTIMES["vllm_omni"]
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model="another-served-model", expected_api_key=DUMMY_KEY
+    ) as mock:
+        config = route_config("vllm_omni", mock.base_url)
+        request = request_for(openai_images_capabilities_from_config(config))
+        mismatch = await run_edit(config, request)
+        async with AsyncOpenAIImagesEditorAdapter(config, lambda: "wrong-key") as adapter:
+            unauthorized = await adapter.edit(request, compile_edit_instruction(request))
+
+    assert mismatch.reason_codes == ("openai_images_request_rejected",)
+    assert unauthorized.reason_codes == ("openai_images_http_error",)
+    assert [item.authorized for item in mock.requests] == [True, False]
+    assert spec["model"] != "another-served-model"
+
+
+@pytest.mark.asyncio
+async def test_seed_not_on_allowlist_and_unknown_extension_never_reach_transport() -> None:
+    spec = RUNTIMES["vllm_omni"]
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        config = route_config("vllm_omni", mock.base_url, extension_fields=frozenset())
+        request = request_for(openai_images_capabilities_from_config(config), seed=5)
+        result = await run_edit(config, request)
+        assert result.status is EditorResultStatus.UNSUPPORTED
+        assert result.reason_codes == ("openai_images_seed_not_allowed",)
+
+        transport = _OfficialAsyncImagesEditTransport(config, lambda: DUMMY_KEY)
+        try:
+            with pytest.raises(ValueError, match="not allowlisted"):
+                await transport.edit_image(
+                    images=(("000-source.png", request.source.data, "image/png"),),
+                    prompt="unknown extension",
+                    mask=None,
+                    model=spec["model"],
+                    output_format="png",
+                    size="4x3",
+                    timeout_seconds=5.0,
+                    extension_fields={"strength": 1},
+                )
+        finally:
+            await transport.close()
+        unseeded = await run_edit(config, request.model_copy(update={"seed": None}))
+    assert unseeded.status is EditorResultStatus.COMPLETED
+    assert len(mock.requests) == 1
+    assert "seed" not in mock.requests[0].fields()
+
+
+@pytest.mark.asyncio
+async def test_two_requests_overlap_on_one_mock() -> None:
+    spec = RUNTIMES["sglang_diffusion"]
+    with running_mock(
+        SGLANG_DIFFUSION_QWEN_IMAGE_2_1, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        mock.default_fault = MockFault(kind="delay", delay_seconds=0.3)
+        config = route_config("sglang_diffusion", mock.base_url)
+        request = request_for(openai_images_capabilities_from_config(config))
+        async with AsyncOpenAIImagesEditorAdapter(config, lambda: DUMMY_KEY) as adapter:
+            import asyncio
+
+            results = await asyncio.gather(
+                adapter.edit(request, compile_edit_instruction(request)),
+                adapter.edit(request, compile_edit_instruction(request)),
+            )
+    assert [item.status for item in results] == [EditorResultStatus.COMPLETED] * 2
+    assert mock.peak_in_flight == 2
+
+
+def test_mock_assumptions_are_documented_not_invented() -> None:
+    """Pin each emulated behavior to N030 and each unconfirmed fact to "not emulated"."""
+
+    assert VLLM_OMNI_FLUX2_KLEIN.max_input_images == 4
+    assert VLLM_OMNI_FLUX2_KLEIN.mask_field is None  # mask_image binding unconfirmed
+    assert "strength" in VLLM_OMNI_FLUX2_KLEIN.bound_fields
+    assert SGLANG_DIFFUSION_QWEN_IMAGE_2_1.max_input_images is None  # cap unconfirmed
+    assert SGLANG_DIFFUSION_QWEN_IMAGE_2_1.mask_field == "mask"
+    assert not SGLANG_DIFFUSION_QWEN_IMAGE_2_1.applies_mask  # source-confirmed no-op
+    assert "strength" not in SGLANG_DIFFUSION_QWEN_IMAGE_2_1.bound_fields
+    assert "model" not in SGLANG_DIFFUSION_QWEN_IMAGE_2_1.bound_fields  # not in N030 table
+    assert OPENAI_REFERENCE.applies_mask
+    for profile in (VLLM_OMNI_FLUX2_KLEIN, SGLANG_DIFFUSION_QWEN_IMAGE_2_1, OPENAI_REFERENCE):
+        assert "image" not in profile.bound_fields  # image parts are handled separately
+    assert CanvasMode.SOURCE_SIZE.value == "source_size"
+    # The wrong-key response is a documented test assumption, not an N030 fact.
+    assert set(UNCONFIRMED_ASSUMPTIONS) == {"unauthorized_response"}
+    assert (UNAUTHORIZED_STATUS, dict(UNAUTHORIZED_BODY)) == (401, {"detail": "Invalid API key"})
+
+
+@pytest.mark.asyncio
+async def test_sglang_geometry_rule_refuses_the_source_before_transport() -> None:
+    # N030: the SGLang Qwen-Image-2.1 validation stage requires sides divisible by 32. The
+    # 4x3 fixture violates it, so the adapter refuses before any request; nothing resizes.
+    spec = RUNTIMES["sglang_diffusion"]
+    with running_mock(
+        SGLANG_DIFFUSION_QWEN_IMAGE_2_1, served_model=spec["model"], expected_api_key=DUMMY_KEY
+    ) as mock:
+        config = route_config("sglang_diffusion", mock.base_url, source_size_multiple=32)
+        capabilities = openai_images_capabilities_from_config(config)
+        result = await run_edit(config, request_for(capabilities))
+
+    assert result.status is EditorResultStatus.UNSUPPORTED
+    assert result.reason_codes == ("openai_images_source_geometry_unsupported",)
+    assert mock.requests == []

@@ -33,6 +33,9 @@ _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
     "configs/external-knowledge.example.yaml": None,
     "configs/external-openai-images.example.yaml": None,
     "configs/external-qwen.example.yaml": None,
+    "configs/external-sglang-qwen-image-2-1.example.yaml": ("sglang-qwen-image-2-1",),
+    "configs/external-vllm-omni-flux2-klein.example.yaml": ("vllm-omni-flux2-klein",),
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": ("vllm-omni-flux2-klein-9b",),
     "configs/external-sam3.example.yaml": None,
     "configs/flux2-klein-native-mask.example.yaml": None,
     "configs/qwen-image-2-1.example.yaml": None,
@@ -50,6 +53,9 @@ _EXPECTED_BACKEND: dict[str, str] = {
     "flux2-klein": "flux2_klein_native_mask",
     "sdxl": "sdxl_inpainting",
     "gemini-c06": "gemini",
+    "sglang-qwen-image-2-1": "external",
+    "vllm-omni-flux2-klein": "external",
+    "vllm-omni-flux2-klein-9b": "external",
 }
 
 

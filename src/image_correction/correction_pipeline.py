@@ -52,6 +52,9 @@ MAX_PIPELINE_REASONS = 128
 # Pre-call rejection when a request's source canvas lies outside the selected route's
 # configured, qualified source envelope. It is route-local, not a wire support code.
 SOURCE_GEOMETRY_UNSUPPORTED = "source_geometry_unsupported"
+# Pre-call rejection when a reference image exceeds the route's per-reference pixel
+# budget. Like the source rule, it is route-local and lets the candidate policy advance.
+REFERENCE_GEOMETRY_UNSUPPORTED = "reference_geometry_unsupported"
 
 
 class PipelineModel(BaseModel):
@@ -233,12 +236,17 @@ class CapabilityPreflight(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class SourceGeometryBounds:
-    """One route's configured source-canvas envelope, checked before any editor call."""
+    """One route's configured source-canvas envelope, checked before any editor call.
+
+    ``max_reference_pixels`` optionally bounds each reference image's pixel count for
+    routes whose transport refuses larger inputs; ``None`` leaves references unchecked.
+    """
 
     min_side: int
     max_side: int
     max_pixels: int
     size_multiple: int
+    max_reference_pixels: int | None = None
 
     def __post_init__(self) -> None:
         values = (self.min_side, self.max_side, self.max_pixels, self.size_multiple)
@@ -246,6 +254,13 @@ class SourceGeometryBounds:
             raise ValueError("route source geometry bounds must be positive integers")
         if self.min_side > self.max_side or self.max_pixels < self.min_side**2:
             raise ValueError("route source geometry bounds are contradictory")
+        if self.max_reference_pixels is not None and (
+            type(self.max_reference_pixels) is not int or self.max_reference_pixels < 1
+        ):
+            raise ValueError("route reference pixel bound must be a positive integer")
+
+    def admits_reference(self, width: int, height: int) -> bool:
+        return self.max_reference_pixels is None or width * height <= self.max_reference_pixels
 
     def admits(self, width: int, height: int) -> bool:
         return (
@@ -268,6 +283,13 @@ def route_capability_preflight(bounds: SourceGeometryBounds | None) -> Capabilit
         size = request.source.descriptor.size
         if bounds is not None and not bounds.admits(size.width, size.height):
             issues = (*issues, SOURCE_GEOMETRY_UNSUPPORTED)
+        if bounds is not None and any(
+            not bounds.admits_reference(
+                reference.image.descriptor.size.width, reference.image.descriptor.size.height
+            )
+            for reference in request.references
+        ):
+            issues = (*issues, REFERENCE_GEOMETRY_UNSUPPORTED)
         return issues
 
     return preflight

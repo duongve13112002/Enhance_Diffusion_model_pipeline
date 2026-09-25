@@ -27,19 +27,27 @@ from image_correction.external_openai_services import (
 
 def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v1",
+        "evidence_revision": "openai_images_edit_probe_v2",
         "report_sha256": "a" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/images/edits",
         "base_url": "https://images.internal.example:8443/v1",
+        "data_boundary": "self_hosted",
         "model": "reviewed-image-edit-model",
+        "model_variant": "flux2-klein-4b",
         "provider_id": "reviewed-provider",
         "capability_id": "reviewed-capability",
         "backend_id": "reviewed-backend",
         "model_revision": "reviewed-model-revision",
+        "runtime_id": "reviewed-runtime",
         "runtime_revision": "reviewed-runtime-revision",
         "mask_transport": "none",
+        "mask_encoding": "none",
+        "extension_fields_tested": ["seed"],
+        "source_size_multiple": 1,
+        "qualification_kind": "contract_probe",
+        "production_qualified": False,
         "reference_support": "none",
         "max_reference_images": 0,
         "canvas_modes": ["source_size"],
@@ -68,8 +76,17 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         "base_url": "https://images.internal.example:8443/v1",
         "allow_remote_endpoint": True,
         "service_api_key_file": "./.secrets/openai-images-service.api-key",
+        "data_boundary": "self_hosted",
         "model": "reviewed-image-edit-model",
+        "model_variant": "flux2-klein-4b",
+        "model_license_acknowledgement": None,
         "provider_id": "reviewed-provider",
+        "runtime_id": "reviewed-runtime",
+        "runtime_revision": "reviewed-runtime-revision",
+        "mask_encoding": "none",
+        "extension_fields": [],
+        "source_size_multiple": 1,
+        "production_qualification": "none",
         "output_format": "png",
         "fixed_output_width": None,
         "fixed_output_height": None,
@@ -197,6 +214,58 @@ def test_openai_images_evidence_is_hash_bound_and_maps_exactly(project_tmp: Path
     assert mapped.max_concurrent_requests == 2
     assert mapped.request_timeout_seconds == 12.5
     assert mapped.fixed_output_size is None
+    assert mapped.runtime_id == "reviewed-runtime"
+    assert mapped.runtime_revision == "reviewed-runtime-revision"
+    assert mapped.mask_encoding == "none"
+    assert mapped.extension_fields == frozenset()
+
+
+def test_openai_images_maps_non_default_route_fields_and_rejects_unproven_ones(
+    project_tmp: Path,
+) -> None:
+    third_party = {
+        "data_boundary": "third_party",
+        "model_variant": "operator-declared",
+        "source_size_multiple": 16,
+    }
+    encoded = json.dumps(evidence_payload(**third_party), separators=(",", ":")).encode()
+    evidence_path = project_tmp / "evidence.json"
+    evidence_path.write_bytes(encoded)
+    digest = hashlib.sha256(encoded).hexdigest()
+
+    def resolved_for(**updates: Any) -> Any:
+        values = {**third_party, **updates}
+        settings = image_settings(capability_evidence_sha256=digest, **values)
+        return SimpleNamespace(
+            settings=SimpleNamespace(editor=EditorSettings(openai_images=settings)),
+            component_paths={"openai_images_capability_evidence": evidence_path},
+        )
+
+    mapped = openai_images_config_from_settings(resolved_for(extension_fields=["seed"]))
+    assert mapped.extension_fields == frozenset({"seed"})
+    assert mapped.data_boundary == "third_party"
+    assert mapped.model_variant == "operator-declared"
+    assert mapped.source_size_multiple == 16
+    assert mapped.production_qualification == "none"
+    for drift in (
+        {"data_boundary": "self_hosted", "model_variant": "flux2-klein-4b"},
+        {"source_size_multiple": 8},
+    ):
+        with pytest.raises(ValidationError, match="belongs to another endpoint"):
+            openai_images_config_from_settings(resolved_for(**drift))
+    with pytest.raises(ValidationError, match="mask encoding disagrees"):
+        openai_images_config_from_settings(resolved_for(mask_encoding="openai_alpha"))
+    with pytest.raises(ValidationError, match="belongs to another endpoint"):
+        openai_images_config_from_settings(resolved_for(runtime_id="other-runtime"))
+    with pytest.raises(ValidationError, match="belongs to another endpoint"):
+        openai_images_config_from_settings(resolved_for(runtime_revision="other-revision"))
+    unproven = json.dumps(
+        evidence_payload(**third_party, extension_fields_tested=[]), separators=(",", ":")
+    ).encode()
+    evidence_path.write_bytes(unproven)
+    digest = hashlib.sha256(unproven).hexdigest()
+    with pytest.raises(ValidationError, match="lacks capability evidence"):
+        openai_images_config_from_settings(resolved_for(extension_fields=["seed"]))
 
 
 @pytest.mark.parametrize(
@@ -238,6 +307,24 @@ def test_openai_images_evidence_rejects_hash_and_size_before_parse(project_tmp: 
         )
 
 
+def test_openai_images_route_fields_are_required_without_defaults() -> None:
+    for name in (
+        "data_boundary",
+        "runtime_id",
+        "runtime_revision",
+        "mask_encoding",
+        "extension_fields",
+        "model_variant",
+        "model_license_acknowledgement",
+        "source_size_multiple",
+        "production_qualification",
+    ):
+        values = image_settings().model_dump(mode="python")
+        del values[name]
+        with pytest.raises(ValidationError, match="every setting explicitly"):
+            OpenAIImagesEditorSettings.model_validate(values)
+
+
 @pytest.mark.parametrize(
     ("updates", "message"),
     [
@@ -247,6 +334,26 @@ def test_openai_images_evidence_rejects_hash_and_size_before_parse(project_tmp: 
         ({"allow_remote_endpoint": 1}, "boolean remote approval"),
         ({"capability_evidence_sha256": "A" * 64}, "lowercase"),
         ({"max_total_input_bytes": 512}, "per-image"),
+        ({"data_boundary": "cloud"}, "data_boundary"),
+        ({"data_boundary": None}, "data_boundary"),
+        ({"runtime_id": "BAD RUNTIME"}, "runtime_id"),
+        ({"runtime_revision": "-bad"}, "runtime_revision"),
+        ({"mask_encoding": "grayscale"}, "mask_encoding"),
+        ({"extension_fields": ["strength"]}, "extension_fields"),
+        ({"extension_fields": ["seed", "seed"]}, "must be unique"),
+        ({"base_url": "http://images.internal.example:8080/v1"}, "HTTPS"),
+        ({"model_variant": "flux2-klein-8b"}, "model_variant"),
+        ({"model_variant": "operator-declared"}, "catalogued variant"),
+        ({"model_variant": "flux2-klein-9b"}, "license acknowledgement"),
+        ({"model_license_acknowledgement": "flux-non-commercial-license"}, "license"),
+        ({"source_size_multiple": 0}, "source_size_multiple"),
+        ({"source_size_multiple": 257}, "source_size_multiple"),
+        ({"source_size_multiple": 32}, "admit one source size multiple"),
+        ({"production_qualification": "certified"}, "production_qualification"),
+        (
+            {"data_boundary": "third_party", "production_qualification": "live_endpoint"},
+            "only a self-hosted",
+        ),
     ],
 )
 def test_openai_images_central_schema_cross_field_failures(

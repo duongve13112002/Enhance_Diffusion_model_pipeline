@@ -66,6 +66,10 @@ from image_correction.editor_contracts import (
     MaskTransport,
     ReferenceSupport,
 )
+from image_correction.external_openai_services import (
+    ExternalServiceConfigurationError,
+    openai_images_config_from_settings,
+)
 from image_correction.flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
@@ -74,6 +78,13 @@ from image_correction.managed_service_server import (
     _load_editor_capabilities,
     _verified_evidence,
 )
+from image_correction.openai_images_correction_route import (
+    OpenAIImagesCorrectionRouteExecutor,
+)
+from image_correction.openai_images_editor import (
+    OpenAIImagesEditConfig,
+    openai_images_capabilities_from_config,
+)
 from image_correction.private_flux_evaluation import (
     FluxRouteError,
     load_flux_route_binding,
@@ -81,7 +92,7 @@ from image_correction.private_flux_evaluation import (
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID, QWEN21_MODEL_ID
-from image_correction.qwen_client import LocalImageAttachment
+from image_correction.qwen_client import LocalImageAttachment, ProjectSecretCredentialProvider
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.reviewed_authorizations import (
@@ -136,10 +147,9 @@ class CorrectionProductionComposition:
         expected_capability = self.route_capability_ids.get(authorization.service_id)
         if selected is None or expected_capability != authorization.capability_id:
             raise CorrectionProductionError("authorization editor route is not qualified")
-        cloud_editor = selected.protocol in {"gemini_interactions", "openai_images_edit"}
         assets = self.runtime.load_request_assets(
             authorization.job_id,
-            cloud_editor=cloud_editor,
+            cloud_editor=settings.editor.route_uses_cloud_boundary(authorization.service_id),
             evaluated_at=evaluated_at,
         )
         return self.registry.register(
@@ -370,14 +380,30 @@ def correction_production_from_settings(
     capability_ids: dict[str, str] = {}
     for service_id in correction.candidate_policy.ordered_service_ids:
         selected = settings.editor.services[service_id]
-        if selected.protocol not in {"project_editor_v1", "gemini_interactions"}:
-            raise CorrectionProductionError(
-                "configured correction route lacks a qualified production adapter"
-            )
         capabilities = _load_route_capabilities(resolved, service_id)
         capability_id = capabilities.capability_id
-        executor: _RouteExecutor | GeminiCorrectionRouteExecutor
-        if selected.protocol == "gemini_interactions":
+        executor: (
+            _RouteExecutor | GeminiCorrectionRouteExecutor | OpenAIImagesCorrectionRouteExecutor
+        )
+        if selected.protocol == "openai_images_edit":
+            images = settings.editor.openai_images_for_route(service_id)
+            if images is None:
+                raise CorrectionProductionError("OpenAI Images route lacks its endpoint settings")
+            executor = OpenAIImagesCorrectionRouteExecutor(
+                resolved=resolved,
+                service_id=service_id,
+                capabilities=capabilities,
+                config=_openai_images_route_config(resolved, service_id),
+                registry=registry,
+                runtime_loader=lambda: runtime,
+                technical_profile=technical[service_id],
+                sam_client_factory=lambda: _sam_client(resolved),
+                credential_provider=ProjectSecretCredentialProvider(
+                    SecretLoader(resolved.project_paths),
+                    images.service_api_key_file,
+                ),
+            )
+        elif selected.protocol == "gemini_interactions":
             executor = GeminiCorrectionRouteExecutor(
                 resolved=resolved,
                 service_id=service_id,
@@ -484,10 +510,9 @@ def _import_reviewed_authorization(
     expected_capability = route_capability_ids.get(authorization.service_id)
     if selected is None or expected_capability != authorization.capability_id:
         raise CorrectionProductionError("authorization editor route is not qualified")
-    cloud_editor = selected.protocol in {"gemini_interactions", "openai_images_edit"}
     assets = runtime.load_request_assets(
         authorization.job_id,
-        cloud_editor=cloud_editor,
+        cloud_editor=settings.editor.route_uses_cloud_boundary(authorization.service_id),
         evaluated_at=evaluated_at,
     )
     return registry.import_manifest(
@@ -630,6 +655,12 @@ def _load_route_capabilities(
 ) -> EditorCapabilities:
     settings = resolved.settings
     selected = settings.editor.services[service_id]
+    if getattr(selected, "protocol", "project_editor_v1") == "openai_images_edit":
+        config = _openai_images_route_config(resolved, service_id)
+        capabilities = openai_images_capabilities_from_config(config)
+        if capabilities.model_id != selected.model_id:
+            raise CorrectionProductionError("OpenAI Images route capability identity changed")
+        return capabilities
     if getattr(selected, "protocol", "project_editor_v1") == "gemini_interactions":
         mask_profile = getattr(selected, "gemini_mask_transport", None)
         if mask_profile is None:
@@ -755,6 +786,21 @@ def _load_route_capabilities(
     ):
         raise CorrectionProductionError("editor route capability identity or capacity differs")
     return capabilities
+
+
+def _openai_images_route_config(
+    resolved: ResolvedRuntimeSettings, service_id: str
+) -> OpenAIImagesEditConfig:
+    """Bind one ``openai_images_edit`` route to its hash-verified endpoint evidence."""
+
+    if resolved.settings.editor.openai_images_for_route(service_id) is None:
+        raise CorrectionProductionError("OpenAI Images route lacks its endpoint settings")
+    try:
+        return openai_images_config_from_settings(resolved)
+    except (ExternalServiceConfigurationError, ValueError) as error:
+        raise CorrectionProductionError(
+            "OpenAI Images route evidence is unavailable or invalid"
+        ) from error
 
 
 def _load_external_route_capabilities(

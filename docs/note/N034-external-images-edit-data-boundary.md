@@ -1,6 +1,7 @@
 # N034: External Images Edit routes: data boundary and correction reachability
 
 - **Status:** code inspection on 2026-09-25 by the PM (agent work under user delegation). No runtime change, no live call. The user decided every open question the same day (see "User decisions").
+- **Implementation status:** R2 WP7 (2026-09-25, uncommitted, independent QA pending) implemented the decisions: required `data_boundary`, one `route_uses_cloud_boundary` helper at the three sites, `OpenAIImagesCorrectionRouteExecutor`, the `seed` extension allowlist and `mask_encoding`. Its QA follow-up added decision 6 (third-party evaluation-only invariant) and the live-qualification rule for self-hosted production routes. Findings 1 and 2 describe the code before WP7. Evidence is `unit`/`mock_contract` only; live qualification is `not_run`.
 - **Used by:** R2 WP7 ([task](../../tasks/R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)), later WP12.
 
 ## Question
@@ -59,6 +60,13 @@ Each sets `cloud_editor = selected.protocol in {"gemini_interactions", "openai_i
 3. **Finding 3 is extended to all local editors.** In WP12, `editor-serve` exposes `/v1/images/edits` for SDXL, FLUX.2 Klein and Qwen-Image-2.1. Correction then reaches every local editor only through that endpoint, reusing the WP7 executor. `/v1/edit` stays for internal qualification and smoke tools only.
 4. **Per-request extension fields such as `seed` and `strength` use a per-route allowlist.** A field is enabled only when the pinned runtime documents it and capability evidence proves it. Unknown fields are still rejected.
 5. **Mask encoding is declared per route: `openai_alpha`, `binary` or `none`.** The project endpoint uses the OpenAI alpha convention, strictly validated (alpha 0 or 255 only, source-sized, transparent means editable).
+6. **Third-party routes are evaluation-only by invariant, like Gemini** (confirmed later on 2026-09-25, during the WP7 QA follow-up). A `third_party` `openai_images_edit` route can never be `production_eligible`. A `self_hosted` route can be production-eligible only with live-endpoint evidence bound to its exact endpoint, runtime, model variant and data boundary. WP7 enforces both at load time, in the coordinator and in the executor (`EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES`).
+7. **Other decisions made the same day, during the WP7 follow-up:**
+   - **Geometry preflight:** each route declares a `source_size_multiple`. A source that does not fit is refused before transport; it is never resized.
+   - **`strength` is deferred to WP12.**
+   - **`allow_cloud`:** any enabled `third_party` route requires `policy.allow_cloud: true` at load time.
+   - **FLUX.2 Klein 4B and 9B** are both supported as explicit variants.
+   - **9B production:** a self-hosted 9B route (FLUX Non-Commercial License) may be production-eligible once it has the explicit license acknowledgement and live-endpoint evidence. The user's reason: the project is mainly R&D, but it targets production quality. Compliance for any commercial use stays the operator's responsibility.
 
 ## Evidence limits
 

@@ -7,6 +7,8 @@ import base64
 import hashlib
 import json
 import shutil
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -64,9 +66,16 @@ def _fixture(
     return resolved, ledger, _FakeSecretLoader()
 
 
-def _make_image(project_root: Path, *, image_format: str = "PNG") -> tuple[Path, bytes, str]:
+ProbeImageFactory = Callable[..., tuple[Path, bytes, str]]
+
+
+def _make_image(
+    project_root: Path, created: list[Path], *, image_format: str = "PNG"
+) -> tuple[Path, bytes, str]:
     test_dir = project_root / "runs" / f"multimodal-probe-test-{uuid4().hex}"
     test_dir.mkdir(parents=True)
+    # Register before writing so a failed write is still removed at teardown.
+    created.append(test_dir)
     path = test_dir / f"source.{image_format.lower()}"
     image = Image.new("RGB", (16, 12), color=(42, 71, 98))
     image.save(path, format=image_format)
@@ -75,10 +84,14 @@ def _make_image(project_root: Path, *, image_format: str = "PNG") -> tuple[Path,
 
 
 def _cleanup_image(path: Path) -> None:
+    _remove_fixture_dir(path.parent)
+
+
+def _remove_fixture_dir(directory: Path) -> None:
     project_root = Path(__file__).resolve().parents[2]
     resolved = resolve_project_path(
         project_root,
-        path.parent,
+        directory,
         approved_directories={"runs"},
         require_exists=True,
     )
@@ -90,6 +103,46 @@ def _cleanup_image(path: Path) -> None:
     ):
         raise AssertionError("refusing to remove a path outside the unique test fixture")
     shutil.rmtree(resolved)
+
+
+@contextmanager
+def _probe_images(project_root: Path) -> Iterator[ProbeImageFactory]:
+    """Create probe images under ``runs/`` and always remove them on exit.
+
+    The probe only accepts images below an approved project directory, so this
+    cannot use ``project_tmp``. Cleanup runs even when a test fails before its
+    own ``try`` block; only a killed interpreter can still leak.
+    """
+
+    created: list[Path] = []
+
+    def make(*, image_format: str = "PNG") -> tuple[Path, bytes, str]:
+        return _make_image(project_root, created, image_format=image_format)
+
+    try:
+        yield make
+    finally:
+        for directory in created:
+            if directory.exists():
+                _remove_fixture_dir(directory)
+
+
+@pytest.fixture
+def make_probe_image(project_root: Path) -> Iterator[ProbeImageFactory]:
+    with _probe_images(project_root) as make:
+        yield make
+
+
+def test_probe_images_are_removed_when_a_test_fails_before_its_cleanup(
+    project_root: Path,
+) -> None:
+    with pytest.raises(RuntimeError, match="setup failed"), _probe_images(project_root) as make:
+        image_path, _, _ = make()
+        second_path, _, _ = make()
+        assert image_path.is_file() and second_path.is_file()
+        raise RuntimeError("setup failed before the test's own cleanup")
+    assert not image_path.parent.exists()
+    assert not second_path.parent.exists()
 
 
 async def _seed_history(ledger: GeminiCallLedger) -> None:
@@ -149,10 +202,11 @@ def _factory(
 async def test_multimodal_probe_sends_only_text_then_inline_image_and_uses_slot_ten(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     await _seed_history(ledger)
-    image_path, image_bytes, digest = _make_image(project_root)
+    image_path, image_bytes, digest = make_probe_image()
     requests: list[httpx.Request] = []
     try:
         result = await run_probe(
@@ -211,12 +265,11 @@ async def test_multimodal_probe_sends_only_text_then_inline_image_and_uses_slot_
 async def test_invalid_image_stops_before_secret_or_ledger_use(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
     bad_case: str,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
-    image_path, _, digest = _make_image(
-        project_root, image_format="BMP" if bad_case == "media" else "PNG"
-    )
+    image_path, _, digest = make_probe_image(image_format="BMP" if bad_case == "media" else "PNG")
     created_image_path = image_path
     requests: list[httpx.Request] = []
     try:
@@ -252,9 +305,10 @@ async def test_invalid_image_stops_before_secret_or_ledger_use(
 async def test_wrong_history_or_profile_stops_before_secret_and_transport(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
-    image_path, _, digest = _make_image(project_root)
+    image_path, _, digest = make_probe_image()
     requests: list[httpx.Request] = []
     try:
         with pytest.raises(ValueError, match="nine planner and four image-edit"):
@@ -346,11 +400,12 @@ async def test_wrong_history_or_profile_stops_before_secret_and_transport(
 async def test_provider_rejection_is_one_attempt_and_leaves_slot_eleven_unused(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
     status: int,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     await _seed_history(ledger)
-    image_path, _, digest = _make_image(project_root)
+    image_path, _, digest = make_probe_image()
     requests: list[httpx.Request] = []
     try:
         result = await run_probe(
@@ -377,10 +432,11 @@ async def test_provider_rejection_is_one_attempt_and_leaves_slot_eleven_unused(
 async def test_competing_slot_ten_reservation_prevents_probe_transport(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     await _seed_history(ledger)
-    image_path, _, digest = _make_image(project_root)
+    image_path, _, digest = make_probe_image()
 
     class RacingLedger:
         def __init__(self, inner: GeminiCallLedger) -> None:
@@ -437,6 +493,7 @@ async def test_competing_slot_ten_reservation_prevents_probe_transport(
 async def test_nondefault_timeout_is_used_and_client_closes(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     await _seed_history(ledger)
@@ -450,7 +507,7 @@ async def test_nondefault_timeout_is_used_and_client_closes(
             }
         ),
     )
-    image_path, _, digest = _make_image(project_root)
+    image_path, _, digest = make_probe_image()
     requests: list[httpx.Request] = []
     try:
         result = await run_probe(
@@ -473,6 +530,7 @@ async def test_nondefault_timeout_is_used_and_client_closes(
 async def test_timeout_is_accounted_without_retry_and_client_closes(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     await _seed_history(ledger)
@@ -486,7 +544,7 @@ async def test_timeout_is_accounted_without_retry_and_client_closes(
             }
         ),
     )
-    image_path, _, digest = _make_image(project_root)
+    image_path, _, digest = make_probe_image()
     entered = asyncio.Event()
 
     class SlowModels:
@@ -548,10 +606,11 @@ async def test_timeout_is_accounted_without_retry_and_client_closes(
 async def test_cancelled_probe_is_accounted_and_closes_client(
     project_root: Path,
     project_tmp: Path,
+    make_probe_image: ProbeImageFactory,
 ) -> None:
     resolved, ledger, loader = _fixture(project_root, project_tmp)
     await _seed_history(ledger)
-    image_path, _, digest = _make_image(project_root)
+    image_path, _, digest = make_probe_image()
     entered = asyncio.Event()
 
     class SlowModels:

@@ -6,13 +6,17 @@ import asyncio
 import base64
 import binascii
 import hashlib
+import io
 import json
 import math
 import threading
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Literal, Protocol, cast
 
+from PIL import Image
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -24,6 +28,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.config import OPENAI_IMAGES_EXTENSION_FIELDS
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -31,6 +36,8 @@ from image_correction.editor_contracts import (
     MAX_SOURCE_IMAGE_BYTES,
     CancellationSupport,
     CanvasMode,
+    CapabilityEvidenceBinding,
+    ConcurrencyEvidence,
     ConcurrencyMode,
     EditorCapabilities,
     EditorResult,
@@ -41,12 +48,14 @@ from image_correction.editor_contracts import (
     ImageMediaType,
     ImagePayload,
     ImageRole,
+    MaskExecutionEvidence,
     MaskTransport,
     PreservationMode,
     RawCandidateProvenance,
     ReferenceSupport,
 )
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
+from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.openai_transport_safety import (
     reject_ambient_openai_configuration,
     submit_ephemeral_cpu_work,
@@ -56,16 +65,43 @@ from image_correction.qwen_client import CredentialProvider, validate_base_url
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
 OPENAI_IMAGES_EDIT_ROUTE: Literal["/images/edits"] = "/images/edits"
-OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v1"] = (
-    "openai_images_edit_probe_v1"
+OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v2"] = (
+    "openai_images_edit_probe_v2"
+)
+# Human-readable mask conventions recorded in native-mask capability evidence.
+_MASK_CONVENTIONS = MappingProxyType(
+    {
+        "openai_alpha": (
+            "PNG alpha 0 marks editable source pixels and alpha 255 marks preserved pixels"
+        ),
+        "binary": "white pixels identify editable source pixels",
+    }
 )
 
 MultipartFile = tuple[str, bytes, str]
 OutputFormat = Literal["png", "jpeg", "webp"]
+MaskEncoding = Literal["openai_alpha", "binary", "none"]
+ExtensionField = Literal["seed"]
+DataBoundary = Literal["self_hosted", "third_party"]
+ModelVariant = Literal["flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "operator-declared"]
+ProductionQualification = Literal["none", "live_endpoint"]
+# ``contract_probe`` records a reviewed request-shape probe; ``live_endpoint`` records a
+# live qualification of the exact endpoint, the only kind that may authorize production.
+QualificationKind = Literal["contract_probe", "live_endpoint"]
 
 
 class _ResponseTooLargeError(ValueError):
     """Internal marker for a response that exceeded the configured byte budget."""
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedEdit:
+    """The validated multipart plan for one Images Edit request."""
+
+    images: tuple[MultipartFile, ...]
+    mask: MultipartFile | None
+    extension_fields: Mapping[str, int]
+    output_size: ImageSize
 
 
 class OpenAIImagesLifecycleError(RuntimeError):
@@ -79,19 +115,27 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    evidence_revision: Literal["openai_images_edit_probe_v1"]
+    evidence_revision: Literal["openai_images_edit_probe_v2"]
     report_sha256: Sha256Digest
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/images/edits"]
     base_url: str
+    data_boundary: DataBoundary
     model: RegistryId
+    model_variant: ModelVariant
     provider_id: RegistryId
     capability_id: RegistryId
     backend_id: RegistryId
     model_revision: RegistryId
+    runtime_id: RegistryId
     runtime_revision: RegistryId
     mask_transport: MaskTransport
+    mask_encoding: MaskEncoding
+    extension_fields_tested: frozenset[ExtensionField]
+    source_size_multiple: StrictInt
+    qualification_kind: QualificationKind
+    production_qualified: StrictBool
     reference_support: ReferenceSupport
     max_reference_images: StrictInt
     canvas_modes: frozenset[CanvasMode] = Field(min_length=1)
@@ -117,6 +161,18 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     def validate_exercised_behavior(self) -> OpenAIImagesEditCapabilityEvidence:
         if self.mask_transport not in {MaskTransport.NONE, MaskTransport.NATIVE_MASK}:
             raise ValueError("OpenAI Images Edit evidence supports none or native-mask transport")
+        if (self.mask_encoding == "none") != (self.mask_transport is MaskTransport.NONE):
+            raise ValueError("mask encoding disagrees with the exercised mask transport")
+        if not 1 <= self.source_size_multiple <= 256:
+            raise ValueError("source_size_multiple is outside its finite supported range")
+        if self.production_qualified and (
+            self.qualification_kind != "live_endpoint" or self.data_boundary != "self_hosted"
+        ):
+            raise ValueError(
+                "production qualification requires a live self-hosted endpoint qualification"
+            )
+        if self.model_variant == "operator-declared" and self.data_boundary != "third_party":
+            raise ValueError("self-hosted evidence must name a catalogued model variant")
         if not self.source_edit_tested or not self.base64_output_tested:
             raise ValueError("capability evidence requires an exercised base64 source edit")
         if not self.model_identity_verified:
@@ -165,8 +221,16 @@ class OpenAIImagesEditConfig(BaseModel):
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/images/edits"]
     base_url: str
+    data_boundary: DataBoundary
     model: RegistryId
+    model_variant: ModelVariant
     provider_id: RegistryId
+    runtime_id: RegistryId
+    runtime_revision: RegistryId
+    mask_encoding: MaskEncoding
+    extension_fields: frozenset[ExtensionField]
+    source_size_multiple: StrictInt
+    production_qualification: ProductionQualification
     output_format: OutputFormat
     fixed_output_size: ImageSize | None
     max_reference_images: StrictInt
@@ -212,10 +276,17 @@ class OpenAIImagesEditConfig(BaseModel):
             raise ValueError("request_timeout_seconds must be finite and in (0, 3600]")
         if self.transport_retries != 0:
             raise ValueError("automatic Images Edit transport retries are disabled")
+        if not 1 <= self.source_size_multiple <= 256:
+            raise ValueError("source_size_multiple is outside its finite supported range")
+        if self.max_input_pixels < self.source_size_multiple**2:
+            raise ValueError("input pixel budget cannot admit one source size multiple")
         if self.fixed_output_size is not None:
             pixels = self.fixed_output_size.width * self.fixed_output_size.height
             if pixels > self.max_output_pixels:
                 raise ValueError("fixed output size exceeds the configured pixel bound")
+
+        if not self.extension_fields.issubset(OPENAI_IMAGES_EXTENSION_FIELDS):
+            raise ValueError("extension field is not a supported Images Edit extension")
 
         evidence = self.capability_evidence
         identity = (
@@ -223,14 +294,25 @@ class OpenAIImagesEditConfig(BaseModel):
             and evidence.protocol_revision == self.protocol_revision
             and evidence.endpoint_route == self.endpoint_route
             and evidence.base_url == self.base_url
+            and evidence.data_boundary == self.data_boundary
             and evidence.model == self.model
+            and evidence.model_variant == self.model_variant
             and evidence.provider_id == self.provider_id
+            and evidence.runtime_id == self.runtime_id
+            and evidence.runtime_revision == self.runtime_revision
             and evidence.output_format == self.output_format
             and evidence.max_reference_images == self.max_reference_images
             and evidence.fixed_output_size == self.fixed_output_size
+            and evidence.source_size_multiple == self.source_size_multiple
         )
         if not identity:
             raise ValueError("capability evidence belongs to another endpoint profile")
+        if evidence.mask_encoding != self.mask_encoding:
+            raise ValueError("configured mask encoding disagrees with capability evidence")
+        if not self.extension_fields.issubset(evidence.extension_fields_tested):
+            raise ValueError("configured extension field lacks capability evidence")
+        if (self.production_qualification == "live_endpoint") != evidence.production_qualified:
+            raise ValueError("production qualification disagrees with capability evidence")
         if evidence.observed_concurrent_requests < self.max_concurrent_requests:
             raise ValueError("configured concurrency exceeds observed capability evidence")
         return self
@@ -249,6 +331,7 @@ class AsyncImagesEditTransport(Protocol):
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
+        extension_fields: Mapping[str, int],
     ) -> Any: ...
 
     async def close(self) -> None: ...
@@ -267,6 +350,7 @@ class ImagesEditTransport(Protocol):
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
+        extension_fields: Mapping[str, int],
     ) -> Any: ...
 
     def close(self) -> None: ...
@@ -311,6 +395,7 @@ class _OfficialImagesEditTransport:
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
+        extension_fields: Mapping[str, int],
     ) -> Any:
         kwargs: dict[str, Any] = {
             "image": list(images),
@@ -325,6 +410,8 @@ class _OfficialImagesEditTransport:
         }
         if mask is not None:
             kwargs["mask"] = mask
+        if extension_fields:
+            kwargs["extra_body"] = _extension_body(extension_fields)
         return self._client.images.edit(**kwargs)
 
     def close(self) -> None:
@@ -370,6 +457,7 @@ class _OfficialAsyncImagesEditTransport:
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
+        extension_fields: Mapping[str, int],
     ) -> Any:
         kwargs: dict[str, Any] = {
             "image": list(images),
@@ -384,6 +472,8 @@ class _OfficialAsyncImagesEditTransport:
         }
         if mask is not None:
             kwargs["mask"] = mask
+        if extension_fields:
+            kwargs["extra_body"] = _extension_body(extension_fields)
         return await self._client.images.edit(**kwargs)
 
     async def close(self) -> None:
@@ -475,12 +565,12 @@ class AsyncOpenAIImagesEditorAdapter:
         transport_task: asyncio.Task[Any] | None = None
         try:
             preflight_future = submit_ephemeral_cpu_work(
-                self._validate_request,
+                self._prepare_request,
                 request,
                 instruction,
             )
             try:
-                rejection = await asyncio.shield(preflight_future)
+                prepared = await asyncio.shield(preflight_future)
             except asyncio.CancelledError:
                 release_here = False
                 self._detach_operation(preflight_future, cancel=False)
@@ -491,36 +581,20 @@ class AsyncOpenAIImagesEditorAdapter:
                     EditorResultStatus.FAILED,
                     "openai_images_input_invalid",
                 )
-            if rejection is not None:
-                status = (
-                    EditorResultStatus.FAILED
-                    if rejection.endswith("instruction_invalid")
-                    or rejection.endswith("input_invalid")
-                    or rejection.endswith("too_large")
-                    else EditorResultStatus.UNSUPPORTED
-                )
-                return _failed(request, status, rejection)
+            if isinstance(prepared, str):
+                return _failed(request, _rejection_status(prepared), prepared)
 
-            images = [request.source]
-            images.extend(reference.image for reference in request.references)
-            multipart_images = tuple(
-                _multipart_file(image, order=index) for index, image in enumerate(images)
-            )
-            multipart_mask = (
-                _multipart_file(request.native_mask.image, order=0)
-                if request.native_mask is not None
-                else None
-            )
-            output_size = self._output_size(request)
+            output_size = prepared.output_size
             transport_task = asyncio.create_task(
                 self._transport.edit_image(
-                    images=multipart_images,
+                    images=prepared.images,
                     prompt=instruction.text,
-                    mask=multipart_mask,
+                    mask=prepared.mask,
                     model=self._config.model,
                     output_format=self._config.output_format,
                     size=f"{output_size.width}x{output_size.height}",
                     timeout_seconds=self._config.request_timeout_seconds,
+                    extension_fields=prepared.extension_fields,
                 )
             )
             try:
@@ -549,17 +623,7 @@ class AsyncOpenAIImagesEditorAdapter:
             except asyncio.CancelledError:
                 raise
             except Exception as error:
-                if _is_timeout_error(error):
-                    return _failed(
-                        request,
-                        EditorResultStatus.TIMED_OUT,
-                        "openai_images_timeout_ambiguous",
-                    )
-                return _failed(
-                    request,
-                    EditorResultStatus.FAILED,
-                    "openai_images_request_failed",
-                )
+                return _transport_failure(request, error)
             try:
                 response_future = submit_ephemeral_cpu_work(
                     self._parse_response,
@@ -606,11 +670,13 @@ class AsyncOpenAIImagesEditorAdapter:
         if self._active_requests == 0:
             self._idle.set()
 
-    def _validate_request(
+    def _prepare_request(
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
-    ) -> str | None:
+    ) -> _PreparedEdit | str:
+        """Return the exact multipart plan, or one fixed rejection code before transport."""
+
         evidence = self._config.capability_evidence
         capabilities = request.capabilities
         if capabilities.provider_id != self._config.provider_id:
@@ -619,6 +685,11 @@ class AsyncOpenAIImagesEditorAdapter:
             return "openai_images_model_mismatch"
         if not _capability_identity_matches(capabilities, evidence):
             return "openai_images_capability_mismatch"
+        if (
+            self._config.mask_encoding == "none"
+            and request.selected_mask_transport is MaskTransport.NATIVE_MASK
+        ):
+            return "openai_images_native_mask_unsupported"
         if request.selected_mask_transport is not evidence.mask_transport:
             return "openai_images_mask_profile_mismatch"
         if request.selected_mask_transport not in {MaskTransport.NONE, MaskTransport.NATIVE_MASK}:
@@ -641,8 +712,16 @@ class AsyncOpenAIImagesEditorAdapter:
             return "openai_images_canvas_unsupported"
         if request.preservation_mode is not PreservationMode.SEMANTIC:
             return "openai_images_pixel_exact_unsupported"
+        source_size = request.source.descriptor.size
+        multiple = self._config.source_size_multiple
+        if source_size.width % multiple or source_size.height % multiple:
+            # A runtime may silently resize or crop other sizes; refuse instead.
+            return "openai_images_source_geometry_unsupported"
+        extension_fields: dict[str, int] = {}
         if request.seed is not None:
-            return "openai_images_seed_unsupported"
+            if "seed" not in self._config.extension_fields:
+                return "openai_images_seed_not_allowed"
+            extension_fields["seed"] = request.seed
         if len(instruction.text) > self._config.max_prompt_characters:
             return "openai_images_prompt_too_large"
         try:
@@ -657,8 +736,6 @@ class AsyncOpenAIImagesEditorAdapter:
             input_images.append(request.native_mask.image)
         if any(len(image.data) > self._config.max_input_image_bytes for image in input_images):
             return "openai_images_input_too_large"
-        if sum(len(image.data) for image in input_images) > self._config.max_total_input_bytes:
-            return "openai_images_input_too_large"
         try:
             for image in input_images:
                 descriptor = image.descriptor
@@ -670,18 +747,43 @@ class AsyncOpenAIImagesEditorAdapter:
                     expected_media_type=descriptor.media_type.value,
                     max_image_pixels=self._config.max_input_pixels,
                 )
+            multipart_mask: MultipartFile | None = None
             if request.native_mask is not None:
                 mask = request.native_mask.image.descriptor
                 if mask.media_type is not ImageMediaType.PNG:
                     return "openai_images_mask_format_unsupported"
                 if mask.size != request.source.descriptor.size:
                     return "openai_images_mask_geometry_invalid"
+                encoded_mask = encode_route_mask(
+                    request.native_mask.image.data,
+                    encoding=self._config.mask_encoding,
+                    width=mask.size.width,
+                    height=mask.size.height,
+                )
+                if len(encoded_mask) > self._config.max_input_image_bytes:
+                    return "openai_images_input_too_large"
+                multipart_mask = (_mask_filename(), encoded_mask, ImageMediaType.PNG.value)
             output_size = self._output_size(request)
             if output_size.width * output_size.height > self._config.max_output_pixels:
                 return "openai_images_canvas_unsupported"
-        except ValueError:
+        except (MaskValidationError, ValueError):
             return "openai_images_input_invalid"
-        return None
+
+        image_parts = tuple(
+            _multipart_file(image, order=index)
+            for index, image in enumerate(input_images[: 1 + len(request.references)])
+        )
+        total_bytes = sum(len(part[1]) for part in image_parts)
+        if multipart_mask is not None:
+            total_bytes += len(multipart_mask[1])
+        if total_bytes > self._config.max_total_input_bytes:
+            return "openai_images_input_too_large"
+        return _PreparedEdit(
+            images=image_parts,
+            mask=multipart_mask,
+            extension_fields=MappingProxyType(extension_fields),
+            output_size=output_size,
+        )
 
     def _output_size(self, request: EditRequest) -> ImageSize:
         if request.canvas.mode is CanvasMode.SOURCE_SIZE:
@@ -805,12 +907,12 @@ class _OpenAIImagesValidationCore:
 
     _config: OpenAIImagesEditConfig
 
-    def _validate_request(
+    def _prepare_request(
         self,
         request: EditRequest,
         instruction: CompiledEditorInstruction,
-    ) -> str | None:
-        return AsyncOpenAIImagesEditorAdapter._validate_request(
+    ) -> _PreparedEdit | str:
+        return AsyncOpenAIImagesEditorAdapter._prepare_request(
             cast(AsyncOpenAIImagesEditorAdapter, self),
             request,
             instruction,
@@ -903,56 +1005,30 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
             self._sync_active_requests += 1
         try:
             try:
-                rejection = self._validate_request(request, instruction)
+                prepared = self._prepare_request(request, instruction)
             except Exception:
                 return _failed(
                     request,
                     EditorResultStatus.FAILED,
                     "openai_images_input_invalid",
                 )
-            if rejection is not None:
-                status = (
-                    EditorResultStatus.FAILED
-                    if rejection.endswith("instruction_invalid")
-                    or rejection.endswith("input_invalid")
-                    or rejection.endswith("too_large")
-                    else EditorResultStatus.UNSUPPORTED
-                )
-                return _failed(request, status, rejection)
+            if isinstance(prepared, str):
+                return _failed(request, _rejection_status(prepared), prepared)
 
-            images = [request.source]
-            images.extend(reference.image for reference in request.references)
-            multipart_images = tuple(
-                _multipart_file(image, order=index) for index, image in enumerate(images)
-            )
-            multipart_mask = (
-                _multipart_file(request.native_mask.image, order=0)
-                if request.native_mask is not None
-                else None
-            )
-            output_size = self._output_size(request)
+            output_size = prepared.output_size
             try:
                 response = self._sync_transport.edit_image(
-                    images=multipart_images,
+                    images=prepared.images,
                     prompt=instruction.text,
-                    mask=multipart_mask,
+                    mask=prepared.mask,
                     model=self._config.model,
                     output_format=self._config.output_format,
                     size=f"{output_size.width}x{output_size.height}",
                     timeout_seconds=self._config.request_timeout_seconds,
+                    extension_fields=prepared.extension_fields,
                 )
             except Exception as error:
-                if _is_timeout_error(error):
-                    return _failed(
-                        request,
-                        EditorResultStatus.TIMED_OUT,
-                        "openai_images_timeout_ambiguous",
-                    )
-                return _failed(
-                    request,
-                    EditorResultStatus.FAILED,
-                    "openai_images_request_failed",
-                )
+                return _transport_failure(request, error)
             try:
                 return self._parse_response(request, response, output_size=output_size)
             except _ResponseTooLargeError:
@@ -1012,6 +1088,168 @@ def _capability_identity_matches(
     if capabilities.concurrency_evidence is not None:
         report_bindings.append(capabilities.concurrency_evidence.binding)
     return all(binding.report_sha256 == evidence.report_sha256 for binding in report_bindings)
+
+
+def openai_images_capabilities_from_config(config: OpenAIImagesEditConfig) -> EditorCapabilities:
+    """Derive the advertised route capability strictly from hash-bound endpoint evidence."""
+
+    if not isinstance(config, OpenAIImagesEditConfig):
+        raise TypeError("config must be OpenAIImagesEditConfig")
+    evidence = config.capability_evidence
+    binding = CapabilityEvidenceBinding(
+        evidence_id=f"openai-images-{evidence.report_sha256[:24]}",
+        report_sha256=evidence.report_sha256,
+        backend_id=evidence.backend_id,
+        model_revision=evidence.model_revision,
+        runtime_revision=evidence.runtime_revision,
+    )
+    mask_evidence = None
+    if evidence.mask_transport is MaskTransport.NATIVE_MASK:
+        mask_evidence = MaskExecutionEvidence(
+            binding=binding,
+            convention=_MASK_CONVENTIONS[evidence.mask_encoding],
+            empty_full_partial_tested=evidence.mask_empty_full_partial_tested,
+            source_canvas_tested=evidence.mask_source_canvas_tested,
+        )
+    return EditorCapabilities(
+        capability_id=evidence.capability_id,
+        backend_id=evidence.backend_id,
+        provider_id=evidence.provider_id,
+        model_id=evidence.model,
+        model_revision=evidence.model_revision,
+        runtime_revision=evidence.runtime_revision,
+        mask_transport=evidence.mask_transport,
+        reference_support=evidence.reference_support,
+        max_reference_images=evidence.max_reference_images,
+        canvas_modes=evidence.canvas_modes,
+        cancellation=evidence.cancellation,
+        idempotency=evidence.idempotency,
+        concurrency_mode=evidence.concurrency_mode,
+        max_concurrent_requests=config.max_concurrent_requests,
+        raw_candidate_output=True,
+        mask_execution_evidence=mask_evidence,
+        concurrency_evidence=ConcurrencyEvidence(
+            binding=binding,
+            mode=ConcurrencyMode.REQUEST_OVERLAP,
+            observed_concurrent_requests=evidence.observed_concurrent_requests,
+        ),
+    )
+
+
+def encode_route_mask(
+    project_mask_png: bytes,
+    *,
+    encoding: MaskEncoding,
+    width: int,
+    height: int,
+) -> bytes:
+    """Convert the project's binary support mask to one route's declared wire encoding.
+
+    The project mask is a single-channel PNG where 255 marks editable pixels. ``binary``
+    sends it unchanged after strict validation. ``openai_alpha`` sends an RGBA PNG whose
+    alpha is exactly 0 on editable pixels and 255 on preserved pixels, at source size.
+    """
+
+    if encoding == "none":
+        raise ValueError("route mask encoding does not transport a native mask")
+    if encoding not in _MASK_CONVENTIONS:
+        raise ValueError("route mask encoding is unsupported")
+    validate_mask_png(project_mask_png, width=width, height=height)
+    with Image.open(io.BytesIO(project_mask_png)) as decoded:
+        decoded.load()
+        if decoded.mode not in {"L", "1"}:
+            raise MaskValidationError("project native mask must be a single-channel PNG")
+        editable = decoded.convert("L")
+    if encoding == "binary":
+        return project_mask_png
+    alpha = editable.point(lambda value: 0 if value == 255 else 255)
+    rgba = Image.new("RGBA", (width, height), (0, 0, 0, 255))
+    rgba.putalpha(alpha)
+    buffer = io.BytesIO()
+    rgba.save(buffer, format="PNG")
+    encoded = buffer.getvalue()
+    _validate_openai_alpha_mask(encoded, expected_editable=editable)
+    return encoded
+
+
+def _validate_openai_alpha_mask(png: bytes, *, expected_editable: Image.Image) -> None:
+    with Image.open(io.BytesIO(png)) as decoded:
+        decoded.load()
+        if decoded.format != "PNG" or decoded.mode != "RGBA":
+            raise MaskValidationError("OpenAI alpha mask must be an RGBA PNG")
+        if decoded.size != expected_editable.size:
+            raise MaskValidationError("OpenAI alpha mask does not match the source canvas")
+        alpha = decoded.getchannel("A")
+    colors = alpha.getcolors(maxcolors=3)
+    if colors is None or any(value not in {0, 255} for _, value in colors):
+        raise MaskValidationError("OpenAI alpha mask must contain only alpha 0 or 255")
+    expected = expected_editable.point(lambda value: 0 if value == 255 else 255)
+    if alpha.tobytes() != expected.tobytes():
+        raise MaskValidationError("OpenAI alpha mask does not match the support mask")
+
+
+def _extension_body(extension_fields: Mapping[str, int]) -> dict[str, int]:
+    """Return only allowlisted integer extension fields for the multipart form."""
+
+    body: dict[str, int] = {}
+    for name, value in extension_fields.items():
+        if name not in OPENAI_IMAGES_EXTENSION_FIELDS:
+            raise ValueError("Images Edit extension field is not allowlisted")
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError("Images Edit extension field must be an integer")
+        body[name] = value
+    return body
+
+
+# Protocol-bound HTTP status classes reported as fixed, redacted reason codes.
+_HTTP_STATUS_REASONS = MappingProxyType(
+    {
+        400: "openai_images_request_rejected",
+        413: "openai_images_request_too_large",
+        422: "openai_images_request_unprocessable",
+        429: "openai_images_rate_limited",
+    }
+)
+
+
+def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
+    if _is_timeout_error(error):
+        return _failed(request, EditorResultStatus.TIMED_OUT, "openai_images_timeout_ambiguous")
+    status_code = _http_status_code(error)
+    if status_code is None:
+        reason = "openai_images_request_failed"
+    elif status_code in _HTTP_STATUS_REASONS:
+        reason = _HTTP_STATUS_REASONS[status_code]
+    elif 500 <= status_code <= 599:
+        reason = "openai_images_server_error"
+    else:
+        reason = "openai_images_http_error"
+    return _failed(request, EditorResultStatus.FAILED, reason)
+
+
+def _http_status_code(error: Exception) -> int | None:
+    try:
+        from openai import APIStatusError
+    except ImportError:
+        return None
+    if not isinstance(error, APIStatusError):
+        return None
+    status_code = error.status_code
+    return status_code if isinstance(status_code, int) else None
+
+
+def _rejection_status(reason: str) -> EditorResultStatus:
+    if (
+        reason.endswith("instruction_invalid")
+        or reason.endswith("input_invalid")
+        or reason.endswith("too_large")
+    ):
+        return EditorResultStatus.FAILED
+    return EditorResultStatus.UNSUPPORTED
+
+
+def _mask_filename() -> str:
+    return "000-native-mask.png"
 
 
 def _multipart_file(image: ImagePayload, *, order: int) -> MultipartFile:

@@ -26,7 +26,9 @@ Original prompt + generated image + optional enhanced prompt + selections + poli
        + host-subregion / proposed placement / permitted global support
     -> instance selection and edit-support checks
     -> editor capability and permission gate
-    -> Gemini OR real local generative editor
+    -> ordered editor routes: Gemini (gemini_interactions),
+       project editor service (project_editor_v1), or external
+       OpenAI Images Edit server (openai_images_edit)
     -> retain raw candidate and metadata
     -> technical checks + visual verification
     -> passed_automated_checks / needs_review / not_completed /
@@ -36,6 +38,8 @@ Original prompt + generated image + optional enhanced prompt + selections + poli
 Boxes in this flow are responsibilities, not necessarily separate models or calls. No segmentation is required for a justified no-op or an authorized global edit. Optional query refinement, instance resolution, placement refinement, and schema repair share a bounded extra-call budget.
 
 The deployment direction is a provider-neutral pipeline with separate orchestrator, Qwen VLM, SAM 3, embedding and editor service boundaries. Every stage may use a project-managed process or any explicitly configured compatible external service; self-deployment and localhost are not requirements. Both modes implement the same versioned request/response, capability and concurrency contracts. External transport uses HTTPS, opaque project-local credentials and bounded bytes or logical object identities rather than shared filesystem paths. The project retains its client-side artifacts under the project root and does not claim remote service models/caches/runtimes as local artifacts. A stage never silently falls back to a public or alternate provider. See [N004](note/N004-service-runtime-and-quality-gates.md).
+
+Durable correction tries `correction.candidate_policy.ordered_service_ids` in order. Each route uses one of three editor protocols: `gemini_interactions` (hosted Gemini, always a third-party data boundary), `project_editor_v1` (the project's managed or external editor service, project-operated) or `openai_images_edit` (an OpenAI-compatible Images Edit server such as self-hosted vLLM-Omni or SGLang Diffusion, R2 WP7). An Images Edit route declares `data_boundary: self_hosted | third_party`. That value, not the protocol, decides whether request assets use the cloud reference projections and whether `policy.allow_cloud` is required. A third-party Images Edit route is evaluation-only. A self-hosted one may be production-eligible only with live-endpoint evidence bound to its exact endpoint, runtime, model variant and data boundary. Every route's capabilities come from hash-bound evidence, and the route is chosen by configuration only. See [editors](editors.md#durable-correction-route-r2-wp7).
 
 Windows and Linux are global supported platforms, not a Sprint-specific option. Shared contracts, request payloads and lifecycle semantics are OS-neutral. Native runtime acquisition/build, executable names, permissions and live evidence are platform-specific and must be selected explicitly; Windows evidence never certifies Linux/H200 behavior.
 

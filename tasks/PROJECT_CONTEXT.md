@@ -41,7 +41,15 @@
   - WP12 adds `/v1/images/edits` to `editor-serve` for SDXL, FLUX and Qwen, and correction then uses only that endpoint.
   - Images Edit routes use a per-route extension allowlist (for example `seed`) and per-route mask encoding.
 - **Evidence consequence (PM decision):** WP7 edits hashed `config.py`, `correction_production.py` and `candidate_coordinator.py`. FLUX HTTP and Qwen evidence goes stale until the single WP12 re-qualification pass, so the dev FLUX route cannot serve in between.
-- **Next:** WP7 ([brief](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)).
+- **WP7 done** ([task file](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md), Opus QA APPROVE after three rounds):
+  - `openai_images_edit` is a real durable-correction route with a required `data_boundary`.
+  - `third_party` is evaluation-only.
+  - Self-hosted production needs live-endpoint evidence.
+  - Other features: the `seed` allowlist, per-route mask encoding, geometry preflight, and FLUX.2 Klein 4B/9B variants (9B needs a license acknowledgement).
+  - There are example profiles for vLLM-Omni and SGLang, and live runs are `not_run`.
+  - Five FLUX and Qwen HTTP reports are stale until WP12.
+- **User decisions** are in `tasks/STATUS.md` items 1-15 and 13a (9B may be production-eligible; the project is mainly R&D but targets production quality).
+- **Next:** WP10 (provider-aware VLM settings and mocks) and WP11 (`deterministic_composite`).
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

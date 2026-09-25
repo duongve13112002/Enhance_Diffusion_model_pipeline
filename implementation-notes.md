@@ -1,5 +1,76 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-25: R2 WP7 external Images Edit routes in durable correction
+
+Delegated Opus 5.5 implementer (high effort); not committed, independent QA pending. Task record: [R2 WP7](tasks/R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md). Research: [N030](docs/note/N030-openai-compatible-runtime-protocols.md) (facts unchanged) and [N034](docs/note/N034-external-images-edit-data-boundary.md) (status line added). Evidence: `unit` and `mock_contract` only; live qualification `not_run`.
+
+- **Implemented user decisions (approved 2026-09-25):**
+  - Required `editor.openai_images.data_boundary` (`self_hosted | third_party`). `EditorSettings.route_data_boundary` / `route_uses_cloud_boundary` replace the three protocol-set checks in `correction_production.py` (registration and import) and `correction_review_operator.py`. Gemini is `third_party` by invariant and `project_editor_v1` is `project_operated`.
+  - A real `OpenAIImagesCorrectionRouteExecutor` (`openai_images_correction_route.py`), modelled on the Gemini executor. The protocol refusal is removed only for this executor, and `candidate_coordinator.py` accepts the protocol.
+  - A per-route extension allowlist (`extension_fields`, only `seed`), which must also appear in the evidence's `extension_fields_tested`. `openai_images_seed_not_allowed` replaces `openai_images_seed_unsupported`.
+  - `mask_encoding` (`openai_alpha | binary | none`), bound to the evidence and its mask transport.
+- **Decisions not specified by the brief:**
+  - At most one enabled `openai_images_edit` route per profile, because the schema has a single `editor.openai_images` endpoint block. `openai_images_for_route` is the seam for a later per-route map. Rejected alternative: a per-route endpoint map now, which would widen the schema beyond WP7's need.
+  - `runtime_id` and `runtime_revision` are required endpoint fields and part of the evidence identity, because the brief requires exact runtime identity and the evidence had no runtime field.
+  - The evidence revision moves to `openai_images_edit_probe_v2` (adds `runtime_id`, `mask_encoding` and `extension_fields_tested`). v1 is not accepted; no real v1 evidence exists.
+  - Every HTTP status and every ambiguous transport failure maps to FAILED or TIMED_OUT. The coordinator therefore ends the job in review as `candidate_outcome_not_retry_safe`: a remote edit may already have run, so the project never retries it. Precise codes: 400 `request_rejected`, 413 `request_too_large`, 422 `request_unprocessable`, 429 `rate_limited`, 5xx `server_error`, other `http_error`, no status `request_failed`, timeout `timeout_ambiguous` (all prefixed `openai_images_`).
+  - A `binary` or `openai_alpha` route requires a single-channel project mask (mode L or 1). An RGB mask is `openai_images_input_invalid` rather than being converted.
+  - The converted mask, not the project mask, counts toward the per-image and total byte budgets.
+  - `CorrectionEditorRoute.verify_with_diagnostic_support` (default `False`) lets the new executor verify against the diagnostic support mask, as Gemini does, because a remote mask is never certified.
+  - `allow_cloud` for `third_party` is enforced by correction composition (like Gemini) and again by the executor. The standalone adapter factories do not check policy.
+  - Both new example routes are `evaluation_only: true`, `production_eligible: false`: the runtimes are pre-release pins and no live qualification exists.
+  - SGLang Qwen-Image-2.1 advertises zero extra references (N030: cap unconfirmed). The /32 geometry rule is not preflighted (open question).
+- **Evidence-hash consequence:** `config.py`, `correction_production.py`, `correction_composition.py` and `candidate_coordinator.py` are in the FLUX HTTP and Qwen HTTP hash scopes. The reports current at `HEAD` are now stale: `runs/r2-wp4-flux-http-{dev,eval,reference}-v2/flux2-http-qualification.json` and `runs/r2-wp4-qwen-http-{dev-v2,reference-v3}/qwen21-http-qualification.json`. The R2 plan defers re-qualification to WP12; no GPU run was made.
+- **Tests:** `tests/support/images_edit_mocks.py` provides loopback-only test doubles. New suites: `test_images_edit_mock_contracts.py`, `test_openai_images_route_fields.py`, `test_openai_images_correction_route.py`, `test_openai_images_data_boundary.py` and `test_images_edit_mock_isolation.py`. Existing suites were updated for the v2 evidence and new fields.
+- **Not changed:** `editor_contracts.py` and `edit_compiler.py`, which are hash-scoped. Adding `strength` would need a contract field there, so it is an open question.
+
+### Follow-up: QA fixes and user answers (2026-09-25)
+
+QA verdict APPROVE WITH FIXES. The user's answers of 2026-09-25 are applied below; the PM decision is marked. Research: [N030 addendum C](docs/note/N030-openai-compatible-runtime-protocols.md). Evidence is still `unit` and `mock_contract` only.
+
+- **Production eligibility (user-confirmed):**
+  - A `self_hosted` route may be `production_eligible` only with bound evidence whose `qualification_kind` is `live_endpoint` and `production_qualified` is `true`.
+  - Load-time validation cannot read evidence. The profile therefore declares `production_qualification: none | live_endpoint`, which must equal the evidence, the same pattern as `mask_encoding`.
+  - The rule is enforced at load time (`EditorSettings.validate_openai_images_route_eligibility`), in `candidate_routes_from_runtime` and in the executor constructor.
+- **Third-party routes are evaluation-only (user-confirmed invariant, 2026-09-25):**
+  - The PM first proposed this. The user then confirmed it, like Gemini.
+  - It is the named safety invariant `EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES` in `config.py`. Configuration, the coordinator and the executor all read it, and each has a failure test.
+  - An earlier boolean switch (`THIRD_PARTY_IMAGES_ROUTES_EVALUATION_ONLY`) was replaced, because a confirmed invariant does not need a relaxation toggle.
+- **`allow_cloud` (user-confirmed):** `RuntimeSettings.require_cloud_policy_for_third_party_images` checks every enabled third-party `openai_images_edit` route at load time, with or without a correction section. It replaces the composition-only check.
+- **Source geometry (user-confirmed):**
+  - `source_size_multiple` is bound in evidence. The executor passes `SourceGeometryBounds` into its `CorrectionEditorRoute`, so the existing preflight refuses the source with `source_geometry_unsupported` before transport and the candidate policy moves on. The adapter repeats the check (`openai_images_source_geometry_unsupported`). Nothing is resized.
+  - SGLang uses 32 (N030). The pinned vLLM-Omni pipeline derives its multiple from the VAE config, which is unconfirmed. A summary-level, untraced reading also shows it resizing condition images above 1024*1024 pixels. Its examples therefore use the conservative 32 and `max_input_pixels: 1048576`. The 1,048,576-pixel value comes from a WebFetch summary of the pinned pipeline, not from a traced source read. See the lessons-learned entry "Trace the argument type before claiming an upstream library limit": the same `1024 * 1024` pre-resize in the managed FLUX path did not apply to list inputs.
+- **FLUX.2 [klein] 4B and 9B (user-confirmed support):**
+  - `model_variant` is an explicit validated identity bound in evidence and never inferred from `model`.
+  - A separate 9B example profile was chosen instead of a commented block, because every tracked profile is load-tested and a comment block can rot unnoticed.
+  - Official sources (N030 addendum C): 4B is Apache-2.0; 9B is gated under the FLUX Non-Commercial License. The pinned vLLM-Omni `Flux2KleinPipeline` metadata does not distinguish them, so 9B support is inferred from source and not live-tested.
+  - The 9B route requires `model_license_acknowledgement: flux-non-commercial-license` (`OPENAI_IMAGES_RESTRICTED_LICENSES`, artifact-bound). Whether a non-commercial variant may ever be production-eligible is left to the PM and user; the code does not forbid it.
+- **`strength`:** deferred to R2 WP12 (user decision), because it needs a field in the hash-scoped `editor_contracts.py`.
+- **QA P3 items:**
+  - `assert images is not None` in `correction_production.py` became an explicit `CorrectionProductionError`.
+  - New executor guard tests cover a gained mask or region guide, a capability change and exhausted transport capacity.
+  - The mock's 401 body is listed in `UNCONFIRMED_ASSUMPTIONS`.
+  - The SGLang example notes that it ignores `model` and that `runtime_revision` must be a full 40-character commit.
+  - Executor revalidation was not moved: it already runs inside the transport-capacity gate immediately before the send.
+- **Evidence revision:** `openai_images_edit_probe_v2` was extended in place with `data_boundary`, `model_variant`, `source_size_multiple`, `qualification_kind` and `production_qualified`. It is uncommitted and no real v2 evidence exists.
+- **Evidence-hash consequence:** unchanged. The follow-up touched `config.py`, `correction_production.py` and `candidate_coordinator.py`, which were already in the stale set; the list above still holds.
+- **Tests:** new `tests/unit/test_openai_images_production_and_geometry.py`; existing WP7 suites were extended.
+
+### Final round: QA re-check fixes (2026-09-25)
+
+- **9B production (user decision, `tasks/STATUS.md` item 13a, N034 decision 7):** the implemented behavior is kept. A self-hosted 9B route with `model_license_acknowledgement` and live-endpoint evidence may be production-eligible. A test pins it at every layer, and a 9B route without the acknowledgement fails to load. It supersedes, for this route type only, the older 2026-09-21 precedent in `tasks/STATUS.md` (section "paused Qwen-Image-2.1 planning addition", cited by the PM as line 605 and currently at line 609) that a non-commercially licensed route stays evaluation-only.
+- **Reference geometry (decision):**
+  - `SourceGeometryBounds` gains an optional `max_reference_pixels`, and `route_capability_preflight` adds the new route-local code `reference_geometry_unsupported`. `_may_advance` admits it next to `source_geometry_unsupported`.
+  - The Images executor sets the bound to `max_input_pixels`. An oversized reference is therefore refused before transport and the next route runs. Previously the adapter refused it after the route committed, and the job ended `candidate_outcome_not_retry_safe`.
+  - Managed routes pass `None` and are unchanged. `correction_pipeline.py` is in no evidence hash list. `candidate_coordinator.py` is in the FLUX/Qwen HTTP lists but was already in the stale cause set, so the stale list is unchanged.
+  - Rejected alternative: reusing `source_geometry_unsupported` for references, which would mislabel the refused input.
+- **Live qualification requires a full commit:** with `production_qualification: live_endpoint`, `runtime_revision` must match `(<label>:)?<40 lowercase hex>`.
+- **N030 wording:** the 1 MP value is summary-level and untraced, not a confirmed threshold. The 1,048,576-pixel value comes from a WebFetch summary of the pinned pipeline, not from a traced source read. See the lessons-learned entry "Trace the argument type before claiming an upstream library limit": the same `1024 * 1024` pre-resize in the managed FLUX path did not apply to list inputs.
+- **Test leak:** `tests/unit/test_gemini_multimodal_protocol_probe.py` created `runs/multimodal-probe-test-<uuid>/source.png`.
+  - Three tests had setup code between creating the image and their `try`/`finally`, so a failure there leaked the directory.
+  - Every test now uses a `make_probe_image` fixture (a context manager) that registers each directory before writing and removes it at teardown. A new test proves removal when the body raises.
+  - The leaked directory held one 83-byte 16x12 PNG of the fixture colour (42, 71, 98), created at 21:02. All completed suite runs passed, so no test failed inside the uncovered setup code. The most likely cause is the full-suite run the implementer force-stopped during this session: an interpreter killed with `Stop-Process -Force` skips every `finally`, and no in-process cleanup can prevent that (inferred, not proven). The directory was deleted after this check.
+
 ## 2026-09-25: R2 sibling store generation races
 
 Delegated Opus 5.5 implementer; follow-up to the R2 flaky timing tests after independent QA; not committed. Task record: [R2 flaky timing tests](tasks/R2_FLAKY_TIMING_TESTS_TASK.md), section "Follow-up: sibling store races".

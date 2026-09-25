@@ -178,10 +178,15 @@ class CorrectionEditorRoute:
     visual_verifier: VisualVerifier
     cancel_and_cleanup: Callable[[], None]
     source_geometry: SourceGeometryBounds | None = None
+    # An instruction-only route has no native mask; its outside-support check then uses
+    # the assembled diagnostic support mask instead of reporting it unverifiable.
+    verify_with_diagnostic_support: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
             raise TypeError("route capabilities are invalid")
+        if type(self.verify_with_diagnostic_support) is not bool:
+            raise TypeError("route diagnostic-support flag is invalid")
         if self.source_geometry is not None and not isinstance(
             self.source_geometry, SourceGeometryBounds
         ):
@@ -340,6 +345,7 @@ class ReviewedCorrectionComposer:
                 diagnostic_support_mask_png=(
                     work.diagnostic_support_mask_png
                     if route.capabilities.provider_id == "gemini"
+                    or route.verify_with_diagnostic_support
                     else None
                 ),
             ),

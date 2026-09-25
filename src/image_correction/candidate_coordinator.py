@@ -22,6 +22,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
 )
 from image_correction.correction_pipeline import (
+    REFERENCE_GEOMETRY_UNSUPPORTED,
     SOURCE_GEOMETRY_UNSUPPORTED,
     CorrectionPipelineResult,
     PipelineStage,
@@ -839,7 +840,10 @@ def candidate_routes_from_runtime(
 ) -> tuple[CandidateRoute, ...]:
     """Bind exact configured eligibility/resource domains to real callbacks."""
 
-    from image_correction.config import ResolvedRuntimeSettings
+    from image_correction.config import (
+        EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
+        ResolvedRuntimeSettings,
+    )
 
     if not isinstance(resolved, ResolvedRuntimeSettings):
         raise TypeError("resolved settings are invalid")
@@ -852,12 +856,28 @@ def candidate_routes_from_runtime(
     routes: list[CandidateRoute] = []
     for service_id in ordered:
         selected = resolved.settings.editor.services[service_id]
-        if selected.protocol not in {"project_editor_v1", "gemini_interactions"}:
+        if selected.protocol not in {
+            "project_editor_v1",
+            "gemini_interactions",
+            "openai_images_edit",
+        }:
             raise ValueError("editor route lacks a destination-specific reviewed adapter")
         if selected.protocol == "gemini_interactions" and (
             selected.production_eligible or not selected.evaluation_only
         ):
             raise ValueError("Gemini candidate route is evaluation-only")
+        if selected.protocol == "openai_images_edit":
+            images = resolved.settings.editor.openai_images_for_route(service_id)
+            if images is None:
+                raise ValueError("Images Edit candidate route lacks its endpoint settings")
+            if images.data_boundary in EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES and (
+                selected.production_eligible or not selected.evaluation_only
+            ):
+                raise ValueError("third-party Images Edit candidate route is evaluation-only")
+            if selected.production_eligible and (
+                images.production_qualification != "live_endpoint"
+            ):
+                raise ValueError("production Images Edit route lacks live qualification")
         callback = callbacks[service_id]
         routes.append(
             CandidateRoute(
@@ -931,7 +951,8 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
             and result.editor_result is None
             and bool(result.reason_codes)
             and set(result.reason_codes).issubset(
-                {item.value for item in EditorSupportCode} | {SOURCE_GEOMETRY_UNSUPPORTED}
+                {item.value for item in EditorSupportCode}
+                | {SOURCE_GEOMETRY_UNSUPPORTED, REFERENCE_GEOMETRY_UNSUPPORTED}
             )
         )
     if result.status not in {PipelineStatus.FAILED, PipelineStatus.NOT_COMPLETED}:

@@ -205,3 +205,16 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** independent QA of the R2 flaky-tests fix found the `CorrectionJobStore` read-then-compare generation race in two more places. In `gemini_call_ledger.py` it can consume a non-retryable Gemini attempt. In `knowledge_store.py` it permanently poisons the store instance.
 - **Root cause:** the fix was scoped to the file named by the failing test, not to the shared pattern. Copies of that pattern in other stores were never searched.
 - **Prevention:** when fixing a concurrency or integrity defect, grep `src/` for the pattern (for example `_max_seen_generation` or the same check sequence). In the same change set, fix every copy or record an explicit verdict for it, each with its own deterministic test.
+
+### A new route type does not inherit the evaluation-only invariant of its peers
+
+- **Symptom:** independent QA of R2 WP7 found that a new `openai_images_edit` correction route could load as `production_eligible` with automatic review and accept candidates with no live qualification. Gemini and external `project_editor_v1` routes are forced to be evaluation-only.
+- **Root cause:** the invariant is enforced separately in the schema, the candidate coordinator and each executor, and the new route type copied none of the three checks.
+- **Prevention:** when adding a route or provider type, list the invariants its peers enforce (evaluation-only, evidence-bound production, cloud policy, geometry) at every layer. Add a failure test for each layer before handoff.
+
+### Setup before `try`/`finally`, or a killed run, leaks test directories under `runs/`
+
+- **Symptom:** during R2 WP7, a `runs/multimodal-probe-test-*` directory remained after a full-suite run, and the `runs/` count went from 160 to 161.
+- **Root cause:** `test_gemini_multimodal_protocol_probe.py` wrote its fixture image before entering `try`/`finally`. A force-stopped pytest process also skips every cleanup step.
+- **Prevention:** register each artifact directory in a fixture before writing to it, and remove it at teardown. After any forced stop, compare the `runs/` and `models/editors/` counts with the baseline and remove only verified test output.
+- **Recurrence note for "Generated patch scripts break on nested quoting":** the WP7 implementer hit the same Bash heredoc failure twice more. Never pass Markdown or code containing quotes or backticks through a Bash heredoc; write the script with the Write tool and run it with `.venv/Scripts/python.exe`.

@@ -104,21 +104,59 @@ def image_payload(
     )
 
 
+def mask_png(size: tuple[int, int] = (4, 3), box: tuple[int, int, int, int] | None = None) -> bytes:
+    """Return a project binary mask: single-channel PNG, 255 marks editable pixels."""
+
+    image = Image.new("L", size, 0 if box is not None else 255)
+    if box is not None:
+        for x in range(box[0], box[2]):
+            for y in range(box[1], box[3]):
+                image.putpixel((x, y), 255)
+    with io.BytesIO() as output:
+        image.save(output, format="PNG")
+        return output.getvalue()
+
+
+def mask_payload(
+    size: tuple[int, int] = (4, 3), box: tuple[int, int, int, int] | None = None
+) -> ImagePayload:
+    data = mask_png(size, box)
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id="mask-image",
+            role=ImageRole.NATIVE_MASK,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.PNG,
+            size=ImageSize(width=size[0], height=size[1]),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
 def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
     values: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v1",
+        "evidence_revision": "openai_images_edit_probe_v2",
         "report_sha256": REPORT_SHA256,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/images/edits",
         "base_url": "https://images.internal.example:8443/v1",
+        "data_boundary": "self_hosted",
         "model": "reviewed-image-edit-model",
+        "model_variant": "flux2-klein-4b",
         "provider_id": "openai-compatible",
         "capability_id": "openai-images-native-mask-v1",
         "backend_id": "reviewed-images-backend",
         "model_revision": "reviewed-model-revision",
+        "runtime_id": "reviewed-runtime",
         "runtime_revision": "reviewed-runtime-revision",
         "mask_transport": MaskTransport.NATIVE_MASK,
+        "mask_encoding": "binary",
+        "extension_fields_tested": frozenset(),
+        "source_size_multiple": 1,
+        "qualification_kind": "contract_probe",
+        "production_qualified": False,
         "reference_support": ReferenceSupport.SINGLE,
         "max_reference_images": 1,
         "canvas_modes": frozenset({CanvasMode.SOURCE_SIZE}),
@@ -135,6 +173,8 @@ def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
         "observed_reference_images": 1,
         "observed_concurrent_requests": 2,
     }
+    if overrides.get("mask_transport") is MaskTransport.NONE:
+        values["mask_encoding"] = "none"
     values.update(overrides)
     return OpenAIImagesEditCapabilityEvidence.model_validate(values)
 
@@ -146,8 +186,18 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "protocol_revision": "openai-3.13.0",
         "endpoint_route": "/images/edits",
         "base_url": "https://images.internal.example:8443/v1",
+        "data_boundary": selected_evidence.data_boundary,
         "model": "reviewed-image-edit-model",
+        "model_variant": selected_evidence.model_variant,
         "provider_id": "openai-compatible",
+        "runtime_id": "reviewed-runtime",
+        "runtime_revision": "reviewed-runtime-revision",
+        "mask_encoding": selected_evidence.mask_encoding,
+        "extension_fields": frozenset(),
+        "source_size_multiple": selected_evidence.source_size_multiple,
+        "production_qualification": (
+            "live_endpoint" if selected_evidence.production_qualified else "none"
+        ),
         "output_format": "png",
         "fixed_output_size": None,
         "max_reference_images": 1,
@@ -222,7 +272,7 @@ def edit_request(**overrides: Any) -> EditorRequest:
         do_not_transfer=("face", "background", "camera angle"),
     )
     native_mask = NativeMaskBinding(
-        image=image_payload("mask-image", ImageRole.NATIVE_MASK, color="white"),
+        image=mask_payload(),
         region_ids=("region-1",),
         edit_ids=("edit-1",),
     )
@@ -786,7 +836,7 @@ async def test_unsupported_profiles_stop_before_transport() -> None:
             ),
             "openai_images_canvas_unsupported",
         ),
-        (request.model_copy(update={"seed": 7}), "openai_images_seed_unsupported"),
+        (request.model_copy(update={"seed": 7}), "openai_images_seed_not_allowed"),
         (
             request.model_copy(update={"preservation_mode": PreservationMode.PIXEL_EXACT}),
             "openai_images_pixel_exact_unsupported",
@@ -1079,6 +1129,7 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
         output_format="png",
         size="4x3",
         timeout_seconds=0.5,
+        extension_fields={},
     )
     await transport.edit_image(
         images=(image,),
@@ -1088,7 +1139,20 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
         output_format="png",
         size="4x3",
         timeout_seconds=0.5,
+        extension_fields={"seed": 7},
     )
+    for rejected in ({"strength": 1}, {"seed": "7"}, {"seed": True}):
+        with pytest.raises(ValueError, match="extension field"):
+            await transport.edit_image(
+                images=(image,),
+                prompt="rejected extension",
+                mask=None,
+                model="reviewed-image-edit-model",
+                output_format="png",
+                size="4x3",
+                timeout_seconds=0.5,
+                extension_fields=rejected,
+            )
     await transport.close()
 
     assert credential_reads == 1
@@ -1120,9 +1184,11 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
             "size": "4x3",
             "stream": False,
             "timeout": 0.5,
+            "extra_body": {"seed": 7},
         },
     ]
-    assert all("extra_body" not in call and "extra_query" not in call for call in calls)
+    assert "extra_body" not in calls[0]
+    assert all("extra_query" not in call for call in calls)
     assert "mask" not in calls[1]
     assert instances[0].closed
 
@@ -1211,17 +1277,17 @@ async def test_cancelled_async_image_preflight_remains_owned_until_worker_exits(
     release = threading.Event()
     transport = FakeTransport()
     instance = adapter(transport)
-    original = instance._validate_request
+    original = instance._prepare_request
 
     def blocking_preflight(
         active_request: EditorRequest,
         active_instruction: Any,
-    ) -> str | None:
+    ) -> object:
         started.set()
         assert release.wait(timeout=1.0)
         return original(active_request, active_instruction)
 
-    monkeypatch.setattr(instance, "_validate_request", blocking_preflight)
+    monkeypatch.setattr(instance, "_prepare_request", blocking_preflight)
     active = asyncio.create_task(instance.edit(request, instruction))
     deadline = time.monotonic() + 1.0
     while not started.is_set() and time.monotonic() < deadline:
@@ -1411,6 +1477,7 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
         output_format="png",
         size="4x3",
         timeout_seconds=0.5,
+        extension_fields={},
     )
     transport.close()
 

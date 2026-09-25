@@ -32,6 +32,62 @@ These are user-confirmed requirements, answered in chat.
 10. **Mask encoding:**
     - The project `/v1/images/edits` endpoint uses the OpenAI convention, strictly validated: a PNG whose alpha is only 0 or 255, where transparent means editable, at the same size as the source.
     - Each external route declares the mask encoding its server accepts (`openai_alpha`, `binary` or `none`), backed by its own evidence. SGLang Qwen-Image-2.1 is `none`.
+11. **Geometry preflight:** each external route declares a validated dimension rule (SGLang Qwen: multiples of 32). A source that breaks it is refused before transport with a precise code. Never resize.
+12. **FLUX.2 Klein on vLLM-Omni:**
+    - Support both the 4B and 9B variants as explicit validated identities, bound in evidence.
+    - Each variant's license and vLLM-Omni support must be verified from official sources. Anything unconfirmed stays fail-closed.
+13. **Production eligibility of a `self_hosted` Images Edit route:** allowed only once a live qualification against that exact endpoint and identity is bound. The example profiles stay evaluation-only.
+    - User-confirmed on 2026-09-25: `third_party` routes stay evaluation-only, like Gemini.
+13a. **FLUX.2 Klein 9B (FLUX Non-Commercial License):**
+    - A self-hosted 9B route may be `production_eligible` once it has the explicit `model_license_acknowledgement` and bound live-endpoint evidence. This keeps the implemented behavior.
+    - User rationale: the project is mainly R&D, but the user wants production-quality results.
+    - License compliance for any commercial use is the operator's responsibility.
+14. **`strength` as an extension field:** deferred to WP12, which edits the hashed `editor_contracts.py` anyway.
+15. **`allow_cloud`:** any profile with an enabled `third_party` route must set `policy.allow_cloud: true` at load time, even without a correction section.
+
+## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
+
+- **State:** `DONE` once pushed and CI passes.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`).
+  - Independent Opus 5.5 QA (`opus-qa-high`, agent review under user delegation) ran three rounds: APPROVE WITH FIXES, then APPROVE WITH FIXES, then APPROVE.
+  - Task record: [R2 WP7](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md).
+- **Done:**
+  - `openai_images_edit` is a real durable-correction candidate route (`openai_images_correction_route.py`):
+    - capability equality with evidence schema v2;
+    - reviewed authorization and policy re-checked before each call;
+    - every HTTP or ambiguous error goes to review with no retry;
+    - cancel ends `CANCELLED` and the deadline ends `TIMED_OUT`.
+  - The user decisions in items 5-15 above are implemented:
+    - required `data_boundary`, read through one `route_uses_cloud_boundary` helper;
+    - the `third_party` evaluation-only invariant;
+    - self-hosted production only with bound live-endpoint evidence;
+    - the `seed` extension allowlist;
+    - mask encoding `openai_alpha | binary | none`;
+    - a `source_size_multiple` preflight plus an advanceable reference-geometry refusal;
+    - explicit FLUX.2 Klein `model_variant` 4B or 9B, with 9B needing a license acknowledgement;
+    - a full 40-hex `runtime_revision` for live-qualified routes;
+    - `allow_cloud` at load time for `third_party` routes.
+  - New example profiles:
+    - vLLM-Omni FLUX.2 Klein 4B and 9B;
+    - SGLang Qwen-Image-2.1 (source only, multiples of 32).
+    - All are evaluation-only, with all-zero digests that fail closed until real evidence is bound.
+  - Test-only loopback mocks are in `tests/support/images_edit_mocks.py`, and an isolation test proves runtime can never reach them.
+  - N030 addendum C records the official-source research on the FLUX.2 Klein 4B and 9B licenses and on vLLM-Omni support.
+  - A leaking probe test is fixed with a `make_probe_image` fixture.
+- **Gates (Windows):**
+  - Full suite: 3,121 passed, 17 skipped, 1 xfailed, 85.82%.
+  - ruff, format, flake8, mypy (125 files), compileall, cmp and diff-check are clean.
+  - `runs/` is back at 160 directories.
+- **Stale evidence (PM decision, accepted until WP12):** `runs/r2-wp4-flux-http-{dev,eval,reference}-v2` and `runs/r2-wp4-qwen-http-{dev-v2,reference-v3}`.
+  - The dev FLUX route cannot serve until the WP12 editor re-qualification.
+- **Not run:**
+  - live vLLM-Omni, SGLang or third-party calls, GPU and network;
+  - the Linux suite, which runs in CI on push.
+- **Open (need a real endpoint):**
+  - vLLM-Omni's real size multiple and 1 MP cap (the examples use a conservative 32 and 1 MP);
+  - the SGLang reference-image limit;
+  - the real served model names.
+- **Next:** WP10 and WP11.
 
 ## 2026-09-25 R2 flaky timing tests: one production race fixed, one hashed-file defect pinned
 
@@ -90,7 +146,7 @@ These are user-confirmed requirements, answered in chat.
     - When WP12 lands the P2-B clamp, remove the marker explicitly.
     - Add a non-rounding control request (for example 2,040.0 s) that must return 200 before the rounding request.
   - **P3-b:** the knowledge-store regression test patches `sqlite3.connect` process-wide for its duration. It is harmless (thread-filtered, restored at teardown); narrowing it to the store's `_connect` is optional.
-- **State:** `DONE` once pushed and CI passes. Next: WP7 ([task brief](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)).
+- **State:** `DONE`. Pushed as `41c2430` (fixes) and `c086c1a` (decision records). CI run `36136329976` passed on Ubuntu 24.04 and Windows (Python 3.12 and Node 24 curator). Next: WP7 ([task brief](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)).
 
 ## 2026-09-25 R2 WP6 done: editor capability table and switching recipe
 

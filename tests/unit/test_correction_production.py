@@ -327,7 +327,9 @@ def test_reviewed_manifest_import_binds_actor_job_route_and_destination(monkeypa
             editor=SimpleNamespace(
                 services={
                     "sdxl": SimpleNamespace(protocol="project_editor_v1"),
-                }
+                },
+                # The real classification is covered by test_openai_images_data_boundary.
+                route_uses_cloud_boundary=lambda service_id: service_id != "sdxl",
             )
         )
     )
@@ -513,7 +515,12 @@ def test_composition_registration_and_import_delegate_exact_bindings(monkeypatch
     )
     selected = SimpleNamespace(protocol="project_editor_v1")
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(editor=SimpleNamespace(services={"sdxl": selected}))
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(
+                services={"sdxl": selected},
+                route_uses_cloud_boundary=lambda service_id: service_id != "sdxl",
+            )
+        )
     )
     calls: list[object] = []
 

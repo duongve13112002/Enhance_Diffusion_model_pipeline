@@ -230,10 +230,9 @@ def register_human_reviewed_plan(
     ):
         raise OperatorReviewError("human-reviewed editor capability changed")
 
-    cloud_editor = selected.protocol in {"gemini_interactions", "openai_images_edit"}
     assets = composition.runtime.load_request_assets(
         decision.job_id,
-        cloud_editor=cloud_editor,
+        cloud_editor=settings.editor.route_uses_cloud_boundary(decision.service_id),
         evaluated_at=evaluated_at,
     )
     request = assets.references.correction_request
