@@ -11,7 +11,7 @@ The authoritative rules are sections 4, 6, 7 and 8 of `CLAUDE.md`. A live run is
 
 1. Use only the project interpreter: `.venv\Scripts\python.exe` on Windows, `.venv/bin/python` on Linux. Set `TEMP`, `TMP` and `PIP_CACHE_DIR` to `<project_root>/.tmp` and `<project_root>/.cache/pip` for any process you start.
 2. Record the baseline: `nvidia-smi --query-gpu=name,memory.used,memory.total --format=csv` and the listening project ports. If memory is already in use by a project process, stop and report instead of starting another heavy model.
-3. Run `python -m image_correction doctor --project-root . --config <profile>` and the matching offline verifier (`qwen-bootstrap`, `sam3-bootstrap`, `editor-bootstrap`, `embedding-bootstrap`) without `--download`. Download only when the task brief explicitly authorizes it, and only into the configured project-local path.
+3. Run `python -m image_correction doctor --project-root . --config <profile>` and the matching `*-bootstrap` verifier listed by `python -m image_correction --help`, without `--download`. Download only when the task brief explicitly authorizes it, and only into the configured project-local path.
 4. Never open, print, hash or copy anything under `.secrets/`. Only project Python code loads credentials.
 5. No paid cloud call unless the task brief states the exact call cap confirmed by the user.
 
@@ -19,7 +19,7 @@ The authoritative rules are sections 4, 6, 7 and 8 of `CLAUDE.md`. A live run is
 
 - On the 8 GB profile, only one heavy model may be resident at a time. Stop one service before starting another incompatible one.
 - Every image and output path must be below `runs/` (ignored). Use a new unique output directory per run.
-- Use the documented commands in `scripts/README.md` (`*-live-smoke`, `*-serve`, `editor_concurrency_smoke`, `sam3_parity`). Do not invent flags; read `--help` first.
+- Use the commands documented in `scripts/README.md` and listed by `python -m image_correction --help` (smoke, serve and qualification commands). Do not invent flags; read the command's `--help` first.
 - Sample peak board VRAM and process-tree RSS during the run when the harness does not already do so.
 - If the host blocks a binary (for example Windows Smart App Control rejecting a DLL), report it. Do not change operating-system security settings.
 

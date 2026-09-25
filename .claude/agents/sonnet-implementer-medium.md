@@ -1,6 +1,6 @@
 ---
 name: sonnet-implementer-medium
-description: Medium implementation or live re-qualification task following an existing procedure (for example R2 WP2, WP8 gallery, WP9 support).
+description: Medium implementation or live re-qualification task that follows an existing documented procedure.
 model: sonnet
 effort: medium
 skills:

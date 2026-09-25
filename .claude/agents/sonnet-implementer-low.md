@@ -1,6 +1,6 @@
 ---
 name: sonnet-implementer-low
-description: Easy implementation or documentation task with low uncertainty (for example R2 WP6 docs and profile-loading test).
+description: Easy implementation or documentation task with low uncertainty, such as documentation, example profiles or a profile-loading test.
 model: sonnet
 effort: low
 skills:

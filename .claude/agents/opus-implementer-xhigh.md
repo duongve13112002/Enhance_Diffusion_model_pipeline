@@ -1,6 +1,6 @@
 ---
 name: opus-implementer-xhigh
-description: Hard implementation task where a mistake silently breaks qualified routes (for example R2 WP1 dependency migration, WP4 Qwen-Image-2.1 backend).
+description: Hard implementation task where a mistake can silently break already-qualified routes or their bound evidence, such as dependency migrations, new model backends or edits to evidence-hashed shared code.
 model: opus
 effort: xhigh
 skills:

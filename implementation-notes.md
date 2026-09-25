@@ -1,5 +1,14 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-25: Prompt-surface audit of the Claude-facing instructions
+
+The PM ran `/claude-api prompt-audit` over `CLAUDE.md`/`AGENTS.md`, `.claude/agents`, `.claude/skills` and the task template; the target models are Claude Opus 5.5, Sonnet 5 and Fable 5.1. The user approved the proposed diff, applied after WP4:
+- **Literal classes aligned.** `CLAUDE.md` section 5 listed five retained-literal classes, while the `config-audit` skill and the task template listed six. Agents had started inventing classes such as `parser-bound` and `safety invariant`. The rule now names the same six classes everywhere.
+- **Agent descriptions reworded.** The `.claude/agents` descriptions described work categories through R2 work-package IDs; they now name the categories themselves, so they do not rot when R2 ends.
+- **`gpu-live-run` points at the CLI.** It no longer enumerates commands, because the list had fallen behind the CLI (`qwen21-bootstrap` and the FLUX qualification commands were missing). It points at `--help` and `scripts/README.md`.
+
+Out of scope: the runtime prompts in `prompts/` target Qwen3.5-2B and Gemini through their own SDKs; they already use structured output and no emphasis markers. No Anthropic API code exists.
+
 ## 2026-09-25: R2 WP5 QA fixes and PM decisions
 
 - **External deadline semantics (decision):**

@@ -1,6 +1,6 @@
 ---
 name: sonnet-researcher-medium
-description: Documentation and source research with a written note as output (for example R2 WP10 runtime parameter research).
+description: Documentation and source research whose output is a written note under docs/note/.
 model: sonnet
 effort: medium
 skills:

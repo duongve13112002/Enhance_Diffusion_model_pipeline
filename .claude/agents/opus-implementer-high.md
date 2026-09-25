@@ -1,6 +1,6 @@
 ---
 name: opus-implementer-high
-description: Hard implementation task (for example R2 WP3 FLUX default route, WP5 startup deadlines, WP10 runtime adapter, WP11 deterministic composite).
+description: Hard implementation task that changes runtime behavior across modules, concurrency, deadlines or live GPU paths.
 model: opus
 effort: high
 skills:

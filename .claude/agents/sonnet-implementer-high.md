@@ -1,6 +1,6 @@
 ---
 name: sonnet-implementer-high
-description: Medium task with protocol risk that needs careful reading of external documentation (for example R2 WP7 external profiles and test-only mock servers).
+description: Medium task with protocol risk that depends on careful reading of external documentation, such as external runtime profiles or test-only mock servers.
 model: sonnet
 effort: high
 skills:

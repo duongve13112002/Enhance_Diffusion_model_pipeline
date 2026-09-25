@@ -12,7 +12,8 @@
   - **P3-A:** a literal `<|image_pad|>` in user text surfaces as `unsupported_runtime` instead of an input rejection. Batch it with P2-A.
   - **P3-B:** the `model_artifacts.py` lock heartbeat stops on a transient `OSError`. With a 30 s stale age, a concurrent bootstrap could take over the lock. Fix it separately; no evidence cost.
   - **P3-8:** the `editor_service.py:92` literal `9` should use `QWEN21_MAX_REFERENCE_IMAGES`. Fix it with the next package that edits `editor_service.py`, because the edit re-qualifies FLUX and SDXL.
-- **Next:** apply the approved prompt-audit diff (separate commit), then WP6.
+- **Prompt audit:** the user-approved diff is applied as a separate commit (see `implementation-notes.md`).
+- **Next:** WP6.
 
 ## 2026-09-25 R2 WP4 QA fixes applied (independent QA: APPROVE WITH FIXES)
 
