@@ -1,0 +1,106 @@
+"""CPU contract: every tracked profile selects its intended editor route/backend (R2 WP6).
+
+This loads each tracked ``configs/*.yaml`` profile through the real loader and asserts
+the ordered candidate-policy route IDs and each route's backend, matching the
+capability table in ``docs/editors.md`` and the switching recipe in
+``configs/README.md``. It also proves the existing negative case: removing a route
+that ``ordered_service_ids`` still references fails configuration loading with the
+existing message, so an operator cannot silently break routing by editing one section
+and forgetting the other.
+
+No model, GPU, network call or credential read is exercised; this is a load-time
+configuration contract only.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from image_correction.config import RuntimeSettings, load_runtime_settings
+
+_ROOT = Path(__file__).resolve().parents[2]
+
+# Every tracked YAML profile's expected ordered candidate-policy route IDs, or ``None``
+# for a profile that intentionally has no ``correction`` section (a component/service
+# example that is not a durable-correction profile).
+_EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
+    "configs/dev.yaml": ("flux2-klein", "sdxl"),
+    "configs/linux-h200.yaml": ("sdxl",),
+    "configs/external-editor.example.yaml": None,
+    "configs/external-embeddings.example.yaml": None,
+    "configs/external-knowledge.example.yaml": None,
+    "configs/external-openai-images.example.yaml": None,
+    "configs/external-qwen.example.yaml": None,
+    "configs/external-sam3.example.yaml": None,
+    "configs/flux2-klein-native-mask.example.yaml": None,
+    "configs/qwen-image-2-1.example.yaml": None,
+    "configs/r1-c06-three-route-evaluation.example.yaml": ("flux2-klein", "sdxl", "gemini-c06"),
+    "configs/r1-gemini-planner-e2e.example.yaml": ("sdxl",),
+    "configs/r1-private-flux-evaluation.example.yaml": ("flux2-klein", "sdxl"),
+    "configs/r1-white-mug-e2e.example.yaml": ("sdxl",),
+}
+
+# Route ID -> expected backend, across every profile above that defines a
+# ``correction.candidate_policy``. A route ID is reused with the same backend in every
+# profile that defines it (the capability table in ``docs/editors.md`` documents each
+# backend once).
+_EXPECTED_BACKEND: dict[str, str] = {
+    "flux2-klein": "flux2_klein_native_mask",
+    "sdxl": "sdxl_inpainting",
+    "gemini-c06": "gemini",
+}
+
+
+def test_every_tracked_yaml_profile_is_covered_by_this_contract() -> None:
+    """Guard against a new tracked profile silently skipping this route/backend check."""
+
+    tracked = {
+        path.relative_to(_ROOT).as_posix() for path in sorted((_ROOT / "configs").glob("*.yaml"))
+    }
+    assert tracked == set(_EXPECTED_ORDER)
+
+
+@pytest.mark.parametrize("profile_path", sorted(_EXPECTED_ORDER))
+def test_profile_orders_its_intended_routes_and_backends(
+    project_root: Path, profile_path: str
+) -> None:
+    resolved = load_runtime_settings(profile_path, project_root)
+    correction = resolved.settings.correction
+    expected = _EXPECTED_ORDER[profile_path]
+    if expected is None:
+        assert correction is None, f"{profile_path} unexpectedly defines a correction section"
+        return
+    assert correction is not None, f"{profile_path} is missing its correction section"
+    ordered = correction.candidate_policy.ordered_service_ids
+    assert ordered == expected, profile_path
+    for route_id in ordered:
+        route = resolved.settings.editor.services[route_id]
+        assert route.backend == _EXPECTED_BACKEND[route_id], (profile_path, route_id)
+
+
+def test_dev_profile_qwen_route_is_defined_but_not_ordered(project_root: Path) -> None:
+    """The Qwen route stays servable/evidence-bound without spending dev correction on it."""
+
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    settings = resolved.settings
+    assert settings.correction is not None
+    ordered = settings.correction.candidate_policy.ordered_service_ids
+    assert "qwen-image" not in ordered
+    qwen_route = settings.editor.services["qwen-image"]
+    assert qwen_route.backend == "qwen_image_2_1"
+    assert qwen_route.enabled and qwen_route.production_eligible and not qwen_route.evaluation_only
+    assert settings.editor.local_services["qwen-image"].backend == "qwen_image_2_1"
+
+
+def test_removing_an_ordered_route_fails_with_the_existing_message(project_root: Path) -> None:
+    """Negative case: an ``ordered_service_ids`` entry with no matching route fails closed."""
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    assert "sdxl" in payload["correction"]["candidate_policy"]["ordered_service_ids"]
+    del payload["editor"]["services"]["sdxl"]
+    with pytest.raises(ValueError, match="candidate policy references an unknown editor service"):
+        RuntimeSettings.model_validate(payload)

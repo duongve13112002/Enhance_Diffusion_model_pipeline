@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-09-25 R2 WP6 done: editor capability table and switching recipe
+
+- **State:** `DONE` once CI passes for this change set. Independent Sonnet 5 QA (agent review under user delegation) approved it; the PM fixed a P3 wording issue. The implementer was a delegated Sonnet 5 agent (low effort) and the change is documentation plus one CPU test. Task record: [R2 WP6](R2_WP6_CAPABILITY_TABLE_TASK.md).
+- **Done:**
+  - `docs/editors.md` gained a "Capability table" section: one row each for Gemini, SDXL inpainting, FLUX.2 Klein (default route), the FLUX.2 Klein ordered-reference evaluation route, Qwen-Image-2.1 and External OpenAI Images Edit, with backend ID/pins, license, mask support, references, source geometry, measured VRAM/time and evidence-report path columns. Every figure traces to a cited `configs/dev.yaml` binding or the on-disk `gpu_live`/`http_gpu_live` report it points at; unmeasured cells are `not_run`.
+  - `configs/README.md` gained a "Switching recipe" section: which field selects the backend for `editor-serve` (`editor.local.backend` vs `editor.local_services.<id>`, and that `--service-id` selects the nested `service.service_id`, not the route key), reordering/removing routes in `ordered_service_ids` (with both existing failure messages), which evidence bindings gate `editor-serve` vs durable correction, the four budget inequalities that must stay consistent after a switch, restart/confirm steps, and the concrete example of restoring Qwen to the dev production order.
+  - New `tests/unit/test_editor_route_profiles.py` (17 tests): loads all 14 tracked `configs/*.yaml` profiles and asserts each one's ordered candidate-policy route IDs and backends, plus the negative case that removing an ordered route from `editor.services` fails with "candidate policy references an unknown editor service".
+- **No runtime code or profile value changed** (`git status --short` confirms only `docs/editors.md`, `configs/README.md` and the new test/task files).
+- **Gates:** full suite 2,981 passed, 17 skipped, 85.68% coverage (was 2,964/85.67% at the WP4 baseline; the 17-test delta is exactly the new file). Ruff, format, flake8, strict mypy (124 files, the CI-scoped `python -m mypy` invocation), compileall and `cmp AGENTS.md CLAUDE.md` are clean. `runs/` count unchanged at 160.
+- **Not run:** independent QA of this change set.
+- **Next:** WP7 (external server routes: vLLM-Omni / SGLang example profiles and test-only mocks).
+
 ## 2026-09-25 R2 WP4 released after QA re-check (APPROVE)
 
 - **State:** WP4 is `DONE` once CI passes for this change set. The independent QA re-check (a separate Opus 5.5 agent, agent review under user delegation) verified every fix. Gates: 2,964 passed, 17 skipped, 85.67%. Tokenizer parity: 0 differences over 310 prompts and 360 chat templates. Every bound report hash is current.

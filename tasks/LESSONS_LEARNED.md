@@ -181,3 +181,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** the R2 WP4 Qwen HTTP qualification, which requires two HTTP callers to share one micro-batch, passed in only four of five runs. The failing run reported `max_batch_size`.
 - **Root cause:** the callers leave a client barrier together, but multipart parsing, digest checks and admission on one uvicorn worker come after the barrier. The resulting arrival gap can exceed the 10 ms `batch_window_milliseconds`.
 - **Prevention:** size the batch window from the arrival gap measured under the real transport, and record that gap in the evidence. Do not rerun a qualification until it passes.
+
+### A wider mypy invocation than CI reports unrelated debt
+
+- **Symptom:** during R2 WP6, `mypy --strict src tests` reported about 1,650 errors in test files that CI never type-checks.
+- **Root cause:** `pyproject.toml` scopes mypy to `src/image_correction`, and CI runs the bare `python -m mypy`.
+- **Prevention:** reproduce a gate with the exact command in `.github/workflows/*.yml` before treating a broader run's output as a regression.

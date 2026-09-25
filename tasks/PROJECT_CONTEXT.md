@@ -27,7 +27,10 @@
   - QA approved after fixes.
   - Qwen is out of the dev production order until WP11 (PM decision pending user confirmation).
   - Open items: P2-A batch-window race, P3-A, P3-B and P3-8 (see `tasks/STATUS.md`).
-- **Next:** apply the prompt-audit diff (user approved on 2026-09-25), then WP6.
+- **Prompt-audit diff applied** (`5e1ad73`). The Linux-only Qwen acquisition test failure is fixed (`a2dee54`, CI green).
+- **WP6 done:** capability table in `docs/editors.md`, switching recipe in `configs/README.md`, and a route/backend contract test over every tracked profile.
+- **Open:** two flaky timing tests seen in CI, `test_candidate_coordinator.py::test_request_scoped_cancel_does_not_stop_same_service_sibling` (Linux) and `test_private_flux_evaluation.py::test_flux_service_has_two_caller_raw_candidates_and_unloads` (Windows, 422). Investigation is scheduled before WP7.
+- **Next:** flaky-test investigation, then WP7.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.
