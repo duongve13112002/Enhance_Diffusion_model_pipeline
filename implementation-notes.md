@@ -1,5 +1,31 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-25: R2 sibling store generation races
+
+Delegated Opus 5.5 implementer; follow-up to the R2 flaky timing tests after independent QA; not committed. Task record: [R2 flaky timing tests](tasks/R2_FLAKY_TIMING_TESTS_TASK.md), section "Follow-up: sibling store races".
+
+- **Correction of the 2026-09-20 entry (decision):**
+  - That entry says both stores "reject a lower generation than the process high-water". The comparison used the high-water read *at check time*, after the SQLite read. A commit recorded by another thread between the read and the check made a valid, older snapshot look like a rollback.
+  - `CorrectionJobStore`, `GeminiCallLedger` and `KnowledgeStore` now capture the floor before the read starts and reject only `generation < floor`. The high-water mark is still raised with a maximum.
+  - Why this is sound: a generation is recorded only after its commit (ledger and correction store) or after a read has observed it (knowledge store). Either way it is visible to any statement that starts later, so a read below the pre-read floor still proves a rollback.
+  - Impact before the fix: the ledger could raise after `claim_transport_attempt` had durably marked an attempt `dispatch_started`. The Gemini editor then never dispatched, and the attempt was consumed and not retryable. The knowledge store poisoned the whole store instance permanently.
+- **Known limitation (not fixed, pre-existing):** the check compares a counter, not a per-commit identity. If the file is restored to a snapshot whose generation is not below the floor, for example one generation back while a newer commit or read is still being recorded, and a later write reaches the lost generation number again, the lost commit is not detected. A per-commit token would close this; it was not implemented in this change. The limitation is stated in the docstrings of all three checks.
+- **Editor strict xfail hardening:** `test_asgi_same_tick_deadline_rounding_is_not_an_invalid_request` now raises a dedicated test-local exception only for the exact 422 `invalid_request` response and passes it as `raises=`, so any other failure fails the test. It freezes only the running loop's `time`, not `BaseEventLoop.time` process-wide. `editor_service.py` is unchanged.
+
+## 2026-09-25: R2 flaky timing tests
+
+Delegated Opus 5.5 implementer; not committed. Task record: [R2 flaky timing tests](tasks/R2_FLAKY_TIMING_TESTS_TASK.md).
+
+- **Store generation check (decision):**
+  - `CorrectionJobStore` now captures the high-water generation before the meta read and rejects only a read below that floor.
+  - Rejected alternative: holding `_generation_lock` across the SQLite read. It would serialize every store access across threads and would still compare a snapshot with a later commit.
+  - Consequence: a rollback that races a concurrent commit is detected on the next read instead of the current one.
+- **Editor deadline rounding (deviation):**
+  - The root cause is in evidence-hashed `editor_service.py`, so it was not fixed, as the brief requires.
+  - A strict-xfail test pins it instead. Changing the FLUX test's clock was rejected because it would hide a production defect.
+  - Proposed fix: `min(remaining, end_to_end_deadline_seconds)` in `/v1/edit`. It was checked only in a scratch copy of the package under `.tmp/r2flaky/fixcheck`.
+- **Evidence method:** scratch harnesses under `.tmp/r2flaky/` call the unchanged test functions repeatedly. They log store errors, wire error codes and coordinator outcomes through test doubles and can shift the event-loop clock origin. These are unit/mock-contract results, not live evidence.
+
 ## 2026-09-25: R2 WP6 editor capability table and switching recipe
 
 Delegated Sonnet 5 implementer (low effort); documentation plus one CPU test, not committed. Task record: [R2 WP6](tasks/R2_WP6_CAPABILITY_TABLE_TASK.md).
@@ -782,6 +808,8 @@ Release 0.10 includes the Sprint 1 foundation, Sprint 2 Qwen vision audit and Sp
 **Observed defect:** File-parent and inode checks rejected ordinary SQLite replacement but could not detect an older snapshot copied back into the same database file. That rollback could reset correction state or Gemini call accounting while preserving the path, inode and store identity. A naive strict observation after each writer's own commit could also false-fail when concurrent writer A committed generation N, writer B committed and observed N+1, then A recorded N.
 
 **Decision and implementation:** Correction-store schema v5 and Gemini-ledger schema v3 add a persistent random store-instance ID plus an in-database monotonic commit generation. Every project-owned write transaction increments the generation before COMMIT. Connection-open and final at-use validation reject a lower generation than the process high-water; post-COMMIT recording uses a monotonic maximum because the committing connection already owns the exact generation and a later writer may have advanced it. Both stores also require a regular, non-link database with stable parent/file identity. Explicit v4-to-v5 and v1/v2-to-v3 migrations preserve state, while newer schemas fail closed so an older runtime cannot silently bypass the identity contract.
+
+**Correction (2026-09-25):** comparing a read with the process high-water *at check time* was racy: a concurrent commit recorded between the read and the check made an older, valid snapshot look like a rollback. The correction store, the Gemini ledger and the knowledge store now capture the floor before the read starts. See the 2026-09-25 entry "R2 sibling store generation races".
 
 **Evidence and boundary:** Same-inode/same-instance SQLite backup rollback, atomic empty-store replacement, disappearance/open races, non-regular paths, at-use identity tampering, migration/downgrade and reversed post-COMMIT observation regressions pass for both stores. The expanded focused suite passed 616 tests with two Windows link-privilege skips; strict mypy for both stores, focused Ruff and diff validation passed. Store identities and generations are storage-protocol security invariants rather than deployment settings. No provider, model, GPU, network or credential was used.
 

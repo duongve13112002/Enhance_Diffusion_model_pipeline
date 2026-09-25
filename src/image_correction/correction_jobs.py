@@ -1238,6 +1238,10 @@ class CorrectionJobStore:
             return
         if (current.st_dev, current.st_ino) != self._database_identity:
             raise CorrectionJobStoreError("correction database changed after startup")
+        # Capture the floor before the read starts. A generation that another thread
+        # commits and records after this point may be newer than this statement's
+        # snapshot, so it must not count as a rollback.
+        floor = self._generation_floor()
         try:
             row = connection.execute(
                 "SELECT schema_version, store_instance_id, commit_generation "
@@ -1253,13 +1257,29 @@ class CorrectionJobStore:
             or row[2] < 0
         ):
             raise CorrectionJobStoreError("correction database instance changed after startup")
-        self._observe_generation(int(row[2]))
+        self._observe_generation(int(row[2]), floor=floor)
 
-    def _observe_generation(self, generation: int) -> None:
+    def _generation_floor(self) -> int:
         with self._generation_lock:
-            if generation < self._max_seen_generation:
+            return self._max_seen_generation
+
+    def _observe_generation(self, generation: int, *, floor: int) -> None:
+        """Reject a snapshot older than every generation known before its read began.
+
+        A commit is recorded only after SQLite reports it durable, so any generation
+        at or below ``floor`` is visible to a statement that starts afterwards. A lower
+        value therefore proves a rollback, not a concurrent commit.
+
+        Known limitation: the check compares a counter, not a per-commit identity. If
+        the file is restored to a snapshot whose generation is not below ``floor`` (for
+        example one generation back while a commit is still being recorded) and a later
+        write reaches the lost generation number again, the lost commit is not detected.
+        """
+
+        with self._generation_lock:
+            if generation < floor:
                 raise CorrectionJobStoreError("correction database generation moved backwards")
-            self._max_seen_generation = generation
+            self._max_seen_generation = max(self._max_seen_generation, generation)
 
     def _record_committed_generation(self, generation: int) -> None:
         with self._generation_lock:

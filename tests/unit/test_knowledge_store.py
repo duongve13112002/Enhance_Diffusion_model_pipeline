@@ -5,10 +5,13 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import MappingProxyType
+from types import MappingProxyType, SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
@@ -657,6 +660,90 @@ def test_store_rejects_same_inode_same_instance_snapshot_rollback(
 
     with pytest.raises(KnowledgeStoreError, match="generation rolled back"):
         store.list_current(10)
+
+
+class _IdentityReadPausingConnection:
+    """Test-only proxy that pauses after the identity read, before the rollback check."""
+
+    def __init__(self, connection: sqlite3.Connection, pause: Callable[[], None]) -> None:
+        self._connection = connection
+        self._pause = pause
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        cursor = self._connection.execute(sql, *args)
+        if "FROM knowledge_store_identity" not in sql:
+            return cursor
+        rows = cursor.fetchall()
+        self._pause()
+        return SimpleNamespace(fetchall=lambda: rows)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connection, name)
+
+
+def test_opening_read_older_than_a_concurrent_commit_does_not_poison_store(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Regression for the R2 sibling-store race (P1-B). A reader opened a connection
+    # and read the generation, another thread committed and recorded a newer one, and
+    # the reader's check then reported a rollback and poisoned the store instance.
+    store = make_store(project_root, project_tmp)
+    first = publisher_record("publisher-1", "publisher-v1")
+    store.create_version(
+        first,
+        actor_id="curator-1",
+        idempotency_key="generation-reader-first",
+        expected_version_id=None,
+    )
+    reader_fetched = threading.Event()
+    commit_recorded = threading.Event()
+    paused: list[bool] = []
+    original_connect = sqlite3.connect
+
+    def pause_first_reader_identity_read() -> None:
+        if not paused:
+            paused.append(True)
+            reader_fetched.set()
+            assert commit_recorded.wait(timeout=5)
+
+    def connect(*args: Any, **kwargs: Any) -> Any:
+        connection = original_connect(*args, **kwargs)
+        if threading.current_thread().name != "knowledge-reader":
+            return connection
+        return _IdentityReadPausingConnection(connection, pause_first_reader_identity_read)
+
+    monkeypatch.setattr(knowledge_store_module.sqlite3, "connect", connect)
+    generation_before = store._max_seen_generation
+    outcome: list[object] = []
+
+    def read() -> None:
+        try:
+            outcome.append(store.get_current(first.record_id))
+        except BaseException as error:
+            outcome.append(error)
+
+    reader = threading.Thread(target=read, name="knowledge-reader")
+    reader.start()
+    try:
+        assert reader_fetched.wait(timeout=5)
+        second = publisher_record("publisher-2", "publisher-2-v1")
+        store.create_version(
+            second,
+            actor_id="curator-1",
+            idempotency_key="generation-reader-second",
+            expected_version_id=None,
+        )
+        assert generation_before is not None
+        assert store._max_seen_generation is not None
+        assert store._max_seen_generation > generation_before
+    finally:
+        commit_recorded.set()
+        reader.join(timeout=5)
+    assert not reader.is_alive()
+    assert outcome == [first]
+    assert store.list_current(10) == (first, second)
 
 
 def test_store_accepts_monotonic_generation_from_concurrent_instances(

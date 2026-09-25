@@ -963,6 +963,63 @@ async def test_concurrent_commits_may_record_own_generations_out_of_order(
     assert ledger._max_seen_generation >= baseline + 2
 
 
+def test_claim_validation_older_than_a_concurrent_commit_is_not_a_rollback(
+    project_tmp,
+    monkeypatch,
+) -> None:
+    # Regression for the R2 sibling-store race (P1-A). The claim commits
+    # ``dispatch_started``, and its post-commit validation read then races another
+    # thread's commit. A false rollback error there consumed the attempt without dispatch.
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-generation-claim.sqlite3")
+    reservation = asyncio.run(ledger.reserve(GeminiCallRole.IMAGE_EDIT, "claim-race"))
+    claim_scope = threading.local()
+    claim_committed = threading.Event()
+    sibling_recorded = threading.Event()
+    observed: list[int] = []
+    original_claim = ledger._claim_transport_attempt_sync
+    original_observe = ledger._observe_generation
+
+    def marked_claim(*args: Any) -> bool:
+        claim_scope.active = True
+        try:
+            return original_claim(*args)
+        finally:
+            claim_scope.active = False
+
+    def observe_after_concurrent_commit(generation: int, **kwargs: int) -> None:
+        if getattr(claim_scope, "active", False):
+            observed.append(generation)
+            # The first read validates the new connection; the second runs after COMMIT.
+            if len(observed) == 2:
+                claim_committed.set()
+                assert sibling_recorded.wait(timeout=5)
+        original_observe(generation, **kwargs)
+
+    monkeypatch.setattr(ledger, "_claim_transport_attempt_sync", marked_claim)
+    monkeypatch.setattr(ledger, "_observe_generation", observe_after_concurrent_commit)
+    outcome: list[object] = []
+
+    def claim() -> None:
+        try:
+            outcome.append(asyncio.run(ledger.claim_transport_attempt(reservation)))
+        except BaseException as error:
+            outcome.append(error)
+
+    claimer = threading.Thread(target=claim, name="gemini-claimer")
+    claimer.start()
+    try:
+        assert claim_committed.wait(timeout=5)
+        asyncio.run(ledger.reserve(GeminiCallRole.IMAGE_EDIT, "claim-race-sibling"))
+        assert ledger._max_seen_generation > observed[1]
+    finally:
+        sibling_recorded.set()
+        claimer.join(timeout=5)
+    assert not claimer.is_alive()
+    assert outcome == [True]
+    assert asyncio.run(ledger.attempts_used(reservation)) == 1
+    assert asyncio.run(ledger.used(GeminiCallRole.IMAGE_EDIT)) == 2
+
+
 def test_ledger_consumes_nondefault_busy_timeout(project_root, project_tmp) -> None:
     ledger = GeminiCallLedger(
         project_root,

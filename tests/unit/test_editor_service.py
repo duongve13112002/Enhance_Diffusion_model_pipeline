@@ -421,6 +421,76 @@ async def test_asgi_and_external_client_share_bounded_multipart_contract() -> No
         managed.close()
 
 
+def _deadline_rounding_clock_reading(budget: float) -> float:
+    """Return a CPython 3.12 Windows monotonic reading where ``(t + budget) - t > budget``.
+
+    That clock is GetTickCount64() milliseconds with a 15.625 ms tick, so a handler that
+    reads it twice inside one tick gets the same value twice. Just below a power of two
+    seconds, the float sum rounds up by one unit in the last place.
+    """
+
+    for milliseconds in range(2_043_000, 2_048_000):
+        reading = milliseconds * 1_000_000 / 1e9
+        if (reading + budget) - reading > budget:
+            return reading
+    raise AssertionError("no rounding clock reading exists below 2**11 seconds")
+
+
+class _SameTickDeadlineRoundingError(Exception):
+    """Test-only signal for the exact open-defect response: HTTP 422 ``invalid_request``."""
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=_SameTickDeadlineRoundingError,
+    reason=(
+        "R2 open defect: /v1/edit passes deadline - loop.time() to EditorManagedService.edit, "
+        "which rejects a value one ulp above end_to_end_deadline_seconds as invalid_request. "
+        "The fix is in evidence-hashed editor_service.py and awaits PM approval."
+    ),
+)
+def test_asgi_same_tick_deadline_rounding_is_not_an_invalid_request(monkeypatch) -> None:
+    state = tracker()
+    managed = service(1, state)
+    reading = _deadline_rounding_clock_reading(managed.config.end_to_end_deadline_seconds)
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
+    request = make_request("rounding-complete", active_capabilities=managed.capabilities)
+    assert request.native_mask is not None
+    mask = request.native_mask.image.data
+
+    async def post() -> httpx.Response:
+        # Both loop-clock reads in the handler fall inside one coarse Windows clock tick.
+        # Only this test's running loop is frozen; no other event loop is affected.
+        monkeypatch.setattr(asyncio.get_running_loop(), "time", lambda: reading)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            return await client.post(
+                "/v1/edit",
+                headers={"Authorization": "Bearer service-test"},
+                files=(
+                    (
+                        "metadata",
+                        ("request.json", _request_metadata(request), "application/json"),
+                    ),
+                    ("source", ("source.png", request.source.data, "image/png")),
+                    ("mask", ("mask.png", mask, "image/png")),
+                ),
+            )
+
+    try:
+        response = asyncio.run(post())
+    finally:
+        managed.close()
+    try:
+        error_code = response.json()["error"]["code"]
+    except (ValueError, KeyError, TypeError):
+        error_code = None
+    if response.status_code == 422 and error_code == "invalid_request":
+        # The strict xfail accepts only this signature; any other failure fails loudly.
+        raise _SameTickDeadlineRoundingError(response.text)
+    assert response.status_code == 200, response.text
+
+
 @pytest.mark.asyncio
 async def test_asgi_deadline_covers_slow_request_stream_and_releases_admission() -> None:
     state = tracker()

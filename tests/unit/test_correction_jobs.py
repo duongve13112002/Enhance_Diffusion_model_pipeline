@@ -354,6 +354,54 @@ def test_concurrent_commits_may_observe_own_generations_out_of_order(
     assert job_store._max_seen_generation >= baseline + 2
 
 
+def test_read_snapshot_older_than_a_concurrent_commit_is_not_a_rollback(
+    project_tmp,
+    monkeypatch,
+) -> None:
+    # Regression for the R2 flaky sibling-cancel test: a reader read the generation,
+    # another thread committed and recorded a newer one, and the reader's check then
+    # reported a rollback that never happened.
+    job_store = store(project_tmp, database_name="generation-reader.sqlite3")
+    job = create_job(job_store, "generation-reader")
+    reader_fetched = threading.Event()
+    commit_recorded = threading.Event()
+    paused: list[int] = []
+    original_observe = job_store._observe_generation
+
+    def observe_after_concurrent_commit(generation: int, **kwargs: int) -> None:
+        if threading.current_thread().name == "generation-reader" and not paused:
+            paused.append(generation)
+            reader_fetched.set()
+            assert commit_recorded.wait(timeout=5)
+        original_observe(generation, **kwargs)
+
+    monkeypatch.setattr(job_store, "_observe_generation", observe_after_concurrent_commit)
+    outcome: list[object] = []
+
+    def read() -> None:
+        try:
+            outcome.append(job_store.get_job(job.job_id))
+        except BaseException as error:
+            outcome.append(error)
+
+    reader = threading.Thread(target=read, name="generation-reader")
+    reader.start()
+    try:
+        assert reader_fetched.wait(timeout=5)
+        queued = job_store.transition(
+            job.job_id,
+            CorrectionJobState.QUEUED,
+            expected_etag=job.etag,
+        )
+        assert job_store._max_seen_generation > paused[0]
+    finally:
+        commit_recorded.set()
+        reader.join(timeout=5)
+    assert not reader.is_alive()
+    assert len(outcome) == 1 and not isinstance(outcome[0], BaseException)
+    assert job_store.get_job(job.job_id) == queued
+
+
 def test_artifact_root_replacement_blocks_reads_and_writes(project_tmp) -> None:
     job_store = store(project_tmp, database_name="artifact-root-swap.sqlite3")
     job = create_job(job_store, "artifact-root-swap")

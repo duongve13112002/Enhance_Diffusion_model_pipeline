@@ -687,9 +687,27 @@ class KnowledgeStore:
         *,
         opening: bool = False,
     ) -> None:
+        """Bind a connection to the store identity and reject a rolled-back generation.
+
+        A newly opened connection must not read below the process high-water floor
+        captured before its identity read; an open connection must not read below its
+        own previous generation.
+
+        Known limitation: the check compares a counter, not a per-commit identity. If
+        the file is restored to a snapshot whose generation is not below the floor (for
+        example one generation back while another thread is still recording a newer
+        read) and a later write reaches the lost generation number again, the lost
+        commit is not detected.
+        """
+
         self._validate_database_path_identity()
         expected_instance = self._store_instance_id
         if expected_instance is not None:
+            # Capture the process-wide floor before the identity read starts. Another
+            # thread may observe and record a newer generation after this point, which can
+            # be newer than this statement's snapshot and must not count as a rollback.
+            with self._identity_lock:
+                floor = self._max_seen_generation
             try:
                 schema_rows = connection.execute(
                     "SELECT schema_version FROM knowledge_store_meta"
@@ -713,10 +731,11 @@ class KnowledgeStore:
             generation = int(identity_rows[0][1])
             connection_key = id(connection)
             with self._identity_lock:
+                # Only the thread that owns this connection writes its baseline, so reading
+                # it after the identity read is not racy.
                 baseline = self._connection_generations.get(connection_key)
-                max_seen = self._max_seen_generation
                 if opening or baseline is None:
-                    if max_seen is not None and generation < max_seen:
+                    if floor is not None and generation < floor:
                         rollback_detected = True
                     else:
                         rollback_detected = False

@@ -4,6 +4,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 ## Process and tooling
 
+### A flaky sibling test can hide a read-then-compare race in shared state
+
+- **Symptom:** the Linux CI run `36124887757` failed `test_request_scoped_cancel_does_not_stop_same_service_sibling` at `assert not second_task.done()`, although neither the test nor the coordinator had changed (R2 flaky-tests task).
+- **Root cause:** `CorrectionJobStore` read `commit_generation` and compared it with the in-process high-water mark in two separate steps. A commit recorded by another thread between those steps looked like a database rollback, and the sibling's cancel poller raised. The coordinator then recorded `candidate_outcome_ambiguous`.
+- **Prevention:** when a concurrency test finishes early, capture the sibling's terminal state and reason before blaming timing. For any monotonic or high-water check, capture the reference value before the read starts. Prove causality by widening the suspected window with a test double, and keep a deterministic regression test that pauses between the read and the check.
+
+### A remaining budget from subtraction can exceed its own budget on a coarse clock
+
+- **Symptom:** the Windows CI run for `5e1ad73` failed the FLUX two-caller test with `(200, 422)` after a documentation-only change (R2 flaky-tests task).
+- **Root cause:** `/v1/edit` computed `remaining = (t + E) - t` and passed it to a function that rejects `remaining > E`. On CPython 3.12 for Windows, `time.monotonic()` ticks every 15.625 ms, so both reads usually return the same `t`. Just below a power of two seconds of uptime, the float sum rounds up by one ulp.
+- **Prevention:** clamp a derived remaining budget to the configured budget before revalidating it, or validate only its lower bound. When reproducing, emulate the clock's exact float representation (`ms * 1_000_000 / 1e9`). Shifting its origin with `base + delta` keeps the resolution but loses the rounding and cannot reproduce the bug.
+
 ### A managed-local editor profile cannot bind `null` evidence, even for an unqualified host
 
 - **Symptom:** setting `editor.local.service.capability_evidence_path`/`capability_evidence_sha256` to `null` for `configs/linux-h200.yaml` (to avoid binding Windows-only evidence to a Linux profile) raised `pydantic_core.ValidationError: managed local editor requires capability evidence` (R2 WP2, 2026-09-25).
@@ -187,3 +199,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** during R2 WP6, `mypy --strict src tests` reported about 1,650 errors in test files that CI never type-checks.
 - **Root cause:** `pyproject.toml` scopes mypy to `src/image_correction`, and CI runs the bare `python -m mypy`.
 - **Prevention:** reproduce a gate with the exact command in `.github/workflows/*.yml` before treating a broader run's output as a regression.
+
+### A race fixed in one store can survive in sibling copies of the same code
+
+- **Symptom:** independent QA of the R2 flaky-tests fix found the `CorrectionJobStore` read-then-compare generation race in two more places. In `gemini_call_ledger.py` it can consume a non-retryable Gemini attempt. In `knowledge_store.py` it permanently poisons the store instance.
+- **Root cause:** the fix was scoped to the file named by the failing test, not to the shared pattern. Copies of that pattern in other stores were never searched.
+- **Prevention:** when fixing a concurrency or integrity defect, grep `src/` for the pattern (for example `_max_seen_generation` or the same check sequence). In the same change set, fix every copy or record an explicit verdict for it, each with its own deterministic test.
