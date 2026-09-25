@@ -7,7 +7,6 @@ import math
 import os
 import sqlite3
 import stat
-import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -16,6 +15,14 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
+from image_correction.commit_identity import (
+    CommitCheck,
+    CommitHighWater,
+    CommitMark,
+    commit_token_table_statements,
+    is_commit_token,
+    new_commit_token,
+)
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.resources import run_non_abandonable_thread
 
@@ -34,6 +41,16 @@ class GeminiCallRole(StrEnum):
 
 class GeminiCallLedgerError(RuntimeError):
     """Raised when durable Gemini accounting cannot safely proceed."""
+
+
+def _missing_commit_token(generation: int) -> GeminiCallLedgerError:
+    # A build without commit tokens (schema 3) still writing after an upgrade advances
+    # the generation without a token row; the error names that generation.
+    return GeminiCallLedgerError(
+        f"Gemini call ledger commit token is missing at generation {generation}; "
+        "a process from an older build may still be writing to this ledger. Stop "
+        "every older process before upgrading, then restore or re-create the ledger"
+    )
 
 
 class GeminiBudgetExhaustedError(GeminiCallLedgerError):
@@ -60,7 +77,10 @@ class GeminiCallLedger:
     credentials, or exception text.
     """
 
-    _SCHEMA_VERSION = 3
+    # Version 4 adds the immutable per-commit token table (R2 WP12-A0 P3-1).
+    _SCHEMA_VERSION = 4
+    _PRE_TOKEN_SCHEMA_VERSION = 3
+    _COMMIT_TOKEN_TABLE = "gemini_call_ledger_commit_tokens"
     _TERMINAL_STATES = frozenset({"completed", "failed", "timed_out", "cancelled"})
     _RETRYABLE_OUTCOMES = frozenset({"rate_limited"})
 
@@ -118,8 +138,7 @@ class GeminiCallLedger:
         self._parent_identity = (parent_stat.st_dev, parent_stat.st_ino)
         self._database_identity: tuple[int, int] | None = None
         self._store_instance_id: str | None = None
-        self._generation_lock = threading.Lock()
-        self._max_seen_generation = 0
+        self._commit_marks = CommitHighWater()
         self._store_instance_id = self._initialize()
         database_stat = self._path.lstat()
         if not stat.S_ISREG(database_stat.st_mode):
@@ -321,9 +340,14 @@ class GeminiCallLedger:
         # also fail a transport claim that is already durably ``dispatch_started``.
         floor = self._generation_floor()
         try:
+            # One statement, so the generation and both tokens come from one snapshot.
             row = connection.execute(
-                "SELECT schema_version, store_instance_id, commit_generation "
-                "FROM gemini_call_ledger_meta"
+                "SELECT meta.schema_version, meta.store_instance_id, meta.commit_generation, "
+                f"(SELECT token FROM {self._COMMIT_TOKEN_TABLE} "
+                "WHERE generation = meta.commit_generation), "
+                f"(SELECT token FROM {self._COMMIT_TOKEN_TABLE} WHERE generation = ?) "
+                "FROM gemini_call_ledger_meta AS meta",
+                (-1 if floor is None else floor.generation,),
             ).fetchone()
         except sqlite3.Error as error:
             raise GeminiCallLedgerError("Gemini call ledger identity is invalid") from error
@@ -335,33 +359,58 @@ class GeminiCallLedger:
             or row[2] < 0
         ):
             raise GeminiCallLedgerError("Gemini call ledger instance changed after startup")
-        self._observe_generation(int(row[2]), floor=floor)
+        self._observe_generation(int(row[2]), floor=floor, token=row[3], token_at_floor=row[4])
 
-    def _generation_floor(self) -> int:
-        with self._generation_lock:
-            return self._max_seen_generation
+    @property
+    def _max_seen_generation(self) -> int:
+        generation = self._commit_marks.generation
+        return 0 if generation is None else generation
 
-    def _observe_generation(self, generation: int, *, floor: int) -> None:
-        """Reject a snapshot older than every generation known before its read began.
+    def _generation_floor(self) -> CommitMark | None:
+        return self._commit_marks.floor()
+
+    def _observe_generation(
+        self,
+        generation: int,
+        *,
+        floor: CommitMark | None,
+        token: object,
+        token_at_floor: object,
+    ) -> None:
+        """Reject a rolled-back snapshot or a reused generation.
 
         A commit is recorded only after SQLite reports it durable, so any generation
-        at or below ``floor`` is visible to a statement that starts afterwards. A lower
-        value therefore proves a rollback, not a concurrent commit.
-
-        Known limitation: the check compares a counter, not a per-commit identity. If
-        the file is restored to a snapshot whose generation is not below ``floor`` (for
-        example one generation back while a commit is still being recorded) and a later
-        write reaches the lost generation number again, the lost commit is not detected.
+        at or below the floor is visible to a statement that starts afterwards. A lower
+        value therefore proves a rollback, not a concurrent commit. Each commit also
+        stores a random token (``commit_identity``): a different or missing token at the
+        floor generation proves that the file was restored and a later write reached a
+        generation this process had already seen, so the lost commit is detected.
         """
 
-        with self._generation_lock:
-            if generation < floor:
-                raise GeminiCallLedgerError("Gemini call ledger generation moved backwards")
-            self._max_seen_generation = max(self._max_seen_generation, generation)
+        check = self._commit_marks.observe(
+            floor=floor,
+            generation=generation,
+            token=token,
+            token_at_floor=token_at_floor,
+        )
+        self._raise_for_commit_check(check, generation)
 
-    def _record_committed_generation(self, generation: int) -> None:
-        with self._generation_lock:
-            self._max_seen_generation = max(self._max_seen_generation, generation)
+    def _record_committed_generation(self, generation: int, *, token: str) -> None:
+        self._raise_for_commit_check(
+            self._commit_marks.record_committed(generation, token),
+            generation,
+        )
+
+    @staticmethod
+    def _raise_for_commit_check(check: CommitCheck, generation: int) -> None:
+        if check is CommitCheck.ROLLED_BACK:
+            raise GeminiCallLedgerError("Gemini call ledger generation moved backwards")
+        if check is CommitCheck.REUSED:
+            raise GeminiCallLedgerError(
+                f"Gemini call ledger commit generation was reused (generation {generation})"
+            )
+        if check is CommitCheck.TOKEN_INVALID:
+            raise _missing_commit_token(generation)
 
     def _commit_write(self, connection: sqlite3.Connection) -> None:
         generation_row = connection.execute(
@@ -371,8 +420,20 @@ class GeminiCallLedger:
         ).fetchone()
         if generation_row is None or type(generation_row[0]) is not int:
             raise GeminiCallLedgerError("Gemini call ledger generation is unavailable")
+        generation = int(generation_row[0])
+        token = new_commit_token()
+        try:
+            connection.execute(
+                f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
+                (generation, token),
+            )
+        except sqlite3.IntegrityError as error:
+            # Token rows are immutable, so an existing row means the counter went back.
+            raise GeminiCallLedgerError(
+                f"Gemini call ledger commit generation was reused (generation {generation})"
+            ) from error
         connection.execute("COMMIT")
-        self._record_committed_generation(int(generation_row[0]))
+        self._record_committed_generation(generation, token=token)
 
     def _initialize(self) -> str:
         deadline = time.monotonic() + self._busy_timeout_ms / 1_000
@@ -413,6 +474,8 @@ class GeminiCallLedger:
                     )
                     """
                 )
+                for statement in commit_token_table_statements(self._COMMIT_TOKEN_TABLE):
+                    connection.execute(statement)
                 meta_columns = {
                     str(row[1])
                     for row in connection.execute(
@@ -478,14 +541,34 @@ class GeminiCallLedger:
                     )
                 elif (
                     len(rows) == 1
-                    and rows[0][0] == self._SCHEMA_VERSION
+                    and rows[0][0] == self._PRE_TOKEN_SCHEMA_VERSION
                     and isinstance(rows[0][1], str)
                     and len(rows[0][1]) == 32
                     and all(character in "0123456789abcdef" for character in rows[0][1])
                     and rows[0][2] is None
                 ):
                     instance_id = str(rows[0][1])
-                    connection.execute("UPDATE gemini_call_ledger_meta SET commit_generation = 0")
+                    connection.execute(
+                        "UPDATE gemini_call_ledger_meta "
+                        "SET schema_version = ?, commit_generation = 0",
+                        (self._SCHEMA_VERSION,),
+                    )
+                elif (
+                    len(rows) == 1
+                    and rows[0][0] == self._PRE_TOKEN_SCHEMA_VERSION
+                    and isinstance(rows[0][1], str)
+                    and len(rows[0][1]) == 32
+                    and all(character in "0123456789abcdef" for character in rows[0][1])
+                    and type(rows[0][2]) is int
+                    and rows[0][2] >= 0
+                ):
+                    # Additive migration: existing rows are untouched; the token of the
+                    # next commit becomes the first one a reader can compare.
+                    instance_id = str(rows[0][1])
+                    connection.execute(
+                        "UPDATE gemini_call_ledger_meta SET schema_version = ?",
+                        (self._SCHEMA_VERSION,),
+                    )
                 elif (
                     len(rows) == 1
                     and rows[0][0] == self._SCHEMA_VERSION
@@ -496,6 +579,12 @@ class GeminiCallLedger:
                     and rows[0][2] >= 0
                 ):
                     instance_id = str(rows[0][1])
+                    current_token = connection.execute(
+                        f"SELECT token FROM {self._COMMIT_TOKEN_TABLE} WHERE generation = ?",
+                        (rows[0][2],),
+                    ).fetchone()
+                    if current_token is None or not is_commit_token(current_token[0]):
+                        raise _missing_commit_token(rows[0][2])
                 else:
                     raise GeminiCallLedgerError("Gemini call ledger schema is incompatible")
                 for role, limit in self._limits.items():

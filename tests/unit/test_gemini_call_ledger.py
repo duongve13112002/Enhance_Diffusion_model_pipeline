@@ -18,6 +18,7 @@ from typing import Any, cast
 
 import pytest
 
+from image_correction.commit_identity import commit_token_table_statements
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
     GEMINI_PLANNER_CALL_LIMIT,
@@ -472,7 +473,7 @@ async def test_schema_one_ledger_migrates_without_reopening_ambiguous_dispatch(
             "FROM gemini_call_ledger_meta"
         ).fetchone()
     assert meta is not None
-    assert meta[0] == 3
+    assert meta[0] == 4
     assert isinstance(meta[1], str) and len(meta[1]) == 32
     assert type(meta[2]) is int and meta[2] >= 1
 
@@ -513,7 +514,7 @@ async def test_legacy_three_plus_four_history_survives_six_planner_ceiling(
             "SELECT role, COUNT(*), MIN(sequence_number), MAX(sequence_number), "
             "SUM(attempt_count) FROM gemini_call_reservations GROUP BY role ORDER BY role"
         ).fetchall()
-    assert meta is not None and meta[0] == 3 and meta[2] >= 1
+    assert meta is not None and meta[0] == 4 and meta[2] >= 1
     assert summary == [
         (GeminiCallRole.IMAGE_EDIT.value, 5, 1, 5, 4),
         (GeminiCallRole.PLANNER.value, 6, 1, 6, 3),
@@ -657,6 +658,7 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
     ledger = GeminiCallLedger(project_tmp.parents[2], path)
     await ledger.reserve(GeminiCallRole.PLANNER, "schema-two-budget")
     with sqlite3.connect(path) as connection:
+        _drop_commit_tokens(connection)
         connection.execute(
             "UPDATE gemini_call_ledger_meta "
             "SET schema_version = 2, store_instance_id = NULL, commit_generation = NULL"
@@ -670,7 +672,7 @@ async def test_schema_two_ledger_migrates_instance_without_resetting_budget(
             "FROM gemini_call_ledger_meta"
         ).fetchone()
     assert meta is not None
-    assert meta[0] == 3
+    assert meta[0] == 4
     assert isinstance(meta[1], str) and len(meta[1]) == 32
     assert type(meta[2]) is int and meta[2] >= 1
 
@@ -756,7 +758,7 @@ def test_spawned_processes_migrate_legacy_budget_and_fill_only_three_new_slots(
     with sqlite3.connect(path) as connection:
         assert connection.execute(
             "SELECT schema_version FROM gemini_call_ledger_meta"
-        ).fetchone() == (3,)
+        ).fetchone() == (4,)
         assert connection.execute(
             "SELECT COUNT(*), MIN(sequence_number), MAX(sequence_number) "
             "FROM gemini_call_reservations WHERE role = 'planner'"
@@ -857,7 +859,7 @@ def test_ledger_rejects_newer_schema_and_missing_live_database(project_tmp) -> N
     newer_path = root / "runs" / "gemini-newer.sqlite3"
     newer = GeminiCallLedger(root, newer_path)
     with sqlite3.connect(newer.path) as connection:
-        connection.execute("UPDATE gemini_call_ledger_meta SET schema_version = 4")
+        connection.execute("UPDATE gemini_call_ledger_meta SET schema_version = 5")
     with pytest.raises(GeminiCallLedgerError, match="schema is incompatible"):
         GeminiCallLedger(root, newer_path)
 
@@ -933,6 +935,136 @@ async def test_same_inode_same_instance_ledger_snapshot_rollback_is_rejected(
         await ledger.used(GeminiCallRole.IMAGE_EDIT)
 
 
+def _drop_commit_tokens(connection: sqlite3.Connection) -> None:
+    """Return a current ledger to the pre-token layout, as an old file would have."""
+
+    connection.execute("DROP TRIGGER gemini_call_ledger_commit_tokens_no_update")
+    connection.execute("DROP TRIGGER gemini_call_ledger_commit_tokens_no_delete")
+    connection.execute("DROP TABLE gemini_call_ledger_commit_tokens")
+
+
+@pytest.mark.asyncio
+async def test_schema_three_ledger_migrates_additively_and_keeps_its_budget(
+    project_tmp,
+) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-schema-three.sqlite3")
+    await ledger.reserve(GeminiCallRole.PLANNER, "schema-three-budget")
+    with sqlite3.connect(ledger.path) as connection:
+        _drop_commit_tokens(connection)
+        connection.execute("UPDATE gemini_call_ledger_meta SET schema_version = 3")
+        before = connection.execute(
+            "SELECT store_instance_id, commit_generation FROM gemini_call_ledger_meta"
+        ).fetchone()
+
+    migrated = GeminiCallLedger(project_tmp, ledger.path)
+    assert await migrated.used(GeminiCallRole.PLANNER) == 1
+    with sqlite3.connect(ledger.path) as connection:
+        meta = connection.execute(
+            "SELECT schema_version, store_instance_id, commit_generation "
+            "FROM gemini_call_ledger_meta"
+        ).fetchone()
+        tokens = connection.execute(
+            "SELECT generation FROM gemini_call_ledger_commit_tokens ORDER BY generation"
+        ).fetchall()
+    # The instance and the counter are kept; the migrating startup commit is the
+    # first one that carries a token.
+    assert meta is not None and meta[0] == 4
+    assert (meta[1], meta[2]) == (before[0], before[1] + 1)
+    assert tokens == [(before[1] + 1,)]
+    await migrated.reserve(GeminiCallRole.PLANNER, "schema-three-next")
+    with sqlite3.connect(ledger.path) as connection:
+        tokens = connection.execute(
+            "SELECT generation FROM gemini_call_ledger_commit_tokens ORDER BY generation"
+        ).fetchall()
+    assert tokens == [(before[1] + 1,), (before[1] + 2,)]
+
+
+@pytest.mark.asyncio
+async def test_schema_four_ledger_without_its_current_token_fails_closed(project_tmp) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-token-missing.sqlite3")
+    await ledger.reserve(GeminiCallRole.PLANNER, "token-missing")
+    with sqlite3.connect(ledger.path) as connection:
+        _drop_commit_tokens(connection)
+        for statement in commit_token_table_statements("gemini_call_ledger_commit_tokens"):
+            connection.execute(statement)
+
+    with pytest.raises(GeminiCallLedgerError, match="commit token is missing"):
+        GeminiCallLedger(project_tmp, ledger.path)
+
+
+def test_older_build_ledger_write_without_a_token_is_named_by_generation(project_tmp) -> None:
+    """QA P3-2: a build without tokens writing after the upgrade is reported precisely."""
+
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-older-writer.sqlite3")
+    asyncio.run(ledger.reserve(GeminiCallRole.PLANNER, "older-writer"))
+    with closing(sqlite3.connect(ledger.path)) as connection, connection:
+        # What a schema-3 process still running after the upgrade does on each commit.
+        generation = connection.execute(
+            "UPDATE gemini_call_ledger_meta SET commit_generation = commit_generation + 1 "
+            "RETURNING commit_generation"
+        ).fetchone()[0]
+
+    expected = rf"commit token is missing at generation {generation};.*older build"
+    with pytest.raises(GeminiCallLedgerError, match=expected):
+        asyncio.run(ledger.used(GeminiCallRole.PLANNER))
+    with pytest.raises(GeminiCallLedgerError, match=expected):
+        GeminiCallLedger(project_tmp, ledger.path)
+
+
+def test_ledger_commit_tokens_are_immutable(project_tmp) -> None:
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-token-immutable.sqlite3")
+    asyncio.run(ledger.reserve(GeminiCallRole.PLANNER, "token-immutable"))
+    with sqlite3.connect(ledger.path) as connection:
+        for statement in (
+            "UPDATE gemini_call_ledger_commit_tokens SET token = token",
+            "DELETE FROM gemini_call_ledger_commit_tokens",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                connection.execute(statement)
+
+
+def _copy_database(source_path: Path, destination_path: Path) -> None:
+    with (
+        closing(sqlite3.connect(source_path)) as source,
+        closing(sqlite3.connect(destination_path)) as destination,
+    ):
+        source.backup(destination)
+
+
+@pytest.mark.parametrize("lost_commits", [1, 2])
+def test_restored_generation_reached_again_by_another_ledger_is_detected(
+    project_tmp,
+    lost_commits: int,
+) -> None:
+    # Regression for R2 WP12-A0 P3-1 (ABA). The file is restored to a snapshot and
+    # another ledger instance commits until the lost generation number is reached
+    # again. The counter alone cannot see the lost commits; the token at the
+    # generation this process already observed differs, so the ledger fails closed.
+    ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-generation-aba.sqlite3")
+    asyncio.run(ledger.reserve(GeminiCallRole.IMAGE_EDIT, "aba-baseline"))
+    snapshot = project_tmp / f"gemini-generation-aba-{lost_commits}.sqlite3"
+    _copy_database(ledger.path, snapshot)
+    for index in range(lost_commits):
+        asyncio.run(ledger.reserve(GeminiCallRole.IMAGE_EDIT, f"aba-lost-{index}"))
+    seen = ledger._max_seen_generation
+
+    _copy_database(snapshot, ledger.path)
+    # Opening a ledger is itself a commit, so the other instance commits until it
+    # reaches the generation the first ledger has already seen.
+    other = GeminiCallLedger(project_tmp, ledger.path)
+    index = 0
+    while other._max_seen_generation < seen:
+        asyncio.run(other.reserve(GeminiCallRole.IMAGE_EDIT, f"aba-other-{index}"))
+        index += 1
+    assert other._max_seen_generation == seen
+
+    with pytest.raises(
+        GeminiCallLedgerError,
+        match=r"commit generation was reused \(generation \d+\)",
+    ):
+        asyncio.run(ledger.used(GeminiCallRole.IMAGE_EDIT))
+
+
 @pytest.mark.asyncio
 async def test_concurrent_commits_may_record_own_generations_out_of_order(
     project_tmp,
@@ -944,11 +1076,11 @@ async def test_concurrent_commits_may_record_own_generations_out_of_order(
     release_first_commit = threading.Event()
     original_record = ledger._record_committed_generation
 
-    def record_out_of_order(generation: int) -> None:
+    def record_out_of_order(generation: int, **kwargs: Any) -> None:
         if generation == baseline + 1:
             first_commit_waiting.set()
             assert release_first_commit.wait(timeout=2)
-        original_record(generation)
+        original_record(generation, **kwargs)
 
     monkeypatch.setattr(ledger, "_record_committed_generation", record_out_of_order)
     first = asyncio.create_task(ledger.reserve(GeminiCallRole.IMAGE_EDIT, "generation-first"))
@@ -986,7 +1118,7 @@ def test_claim_validation_older_than_a_concurrent_commit_is_not_a_rollback(
         finally:
             claim_scope.active = False
 
-    def observe_after_concurrent_commit(generation: int, **kwargs: int) -> None:
+    def observe_after_concurrent_commit(generation: int, **kwargs: Any) -> None:
         if getattr(claim_scope, "active", False):
             observed.append(generation)
             # The first read validates the new connection; the second runs after COMMIT.

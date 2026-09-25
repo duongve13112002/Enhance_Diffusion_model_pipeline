@@ -419,7 +419,7 @@ def test_non_default_evidence_settings_reach_the_sink_from_a_profile_load(
     payload["vision"]["reasoning_evidence"] = {
         "persist_reasoning_text": True,
         "output_directory": "./runs/custom-vlm-evidence",
-        "on_write_failure": "record_in_result",
+        "on_write_failure": "warn_and_continue",
         "retention_seconds": 3_600,
         "max_records": 7,
     }
@@ -434,7 +434,7 @@ def test_non_default_evidence_settings_reach_the_sink_from_a_profile_load(
     )
     sink = vlm_evidence_sink_from_settings(resolved)
     assert sink.persist_reasoning_text is True
-    assert sink.on_write_failure == "record_in_result"
+    assert sink.on_write_failure == "warn_and_continue"
     assert sink.output_directory == project_root / "runs" / "custom-vlm-evidence"
     assert sink._retention_seconds == 3_600
     assert sink._max_records == 7
@@ -739,13 +739,13 @@ def test_evidence_write_failure_rejects_the_completion_under_the_fail_policy(
     assert caught.value.code == "evidence_write_failed"
 
 
-def test_evidence_write_failure_is_recorded_in_the_result_when_configured(
+def test_evidence_write_failure_warns_and_continues_when_configured(
     project_tmp: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
     blocker = project_tmp / "blocked-evidence-record"
     blocker.write_text("file", encoding="utf-8")
     sink = vlm_evidence_sink(
-        blocker, persist_reasoning_text=True, on_write_failure="record_in_result"
+        blocker, persist_reasoning_text=True, on_write_failure="warn_and_continue"
     )
     with caplog.at_level(logging.WARNING, logger="image_correction.qwen_client"):
         raw = _run(
@@ -765,6 +765,34 @@ def test_evidence_write_failure_is_recorded_in_the_result_when_configured(
     assert "kept" not in caplog.text
     ok = _run(project_tmp, {"content": '{"ok":true}'}, sink=vlm_evidence_sink(project_tmp / "ok"))
     assert ok.evidence_write_failed is False
+
+
+def test_retired_record_in_result_policy_name_is_rejected() -> None:
+    # WP10 QA P3-3: the old name promised a job-result field that never existed.
+    payload = _payload("dev.yaml")
+    payload["vision"]["reasoning_evidence"]["on_write_failure"] = "record_in_result"
+    with pytest.raises(ValueError, match="on_write_failure"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_containment_treats_paths_without_a_common_root_as_outside(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # WP10 QA P3-2: ``os.path.commonpath`` raises ValueError for paths on different
+    # Windows drives; pruning must treat such a path as outside, never crash.
+    import image_correction.vlm_evidence as evidence_module
+
+    inside = project_tmp / "owner" / "record.json"
+    inside.parent.mkdir()
+    inside.write_text("{}", encoding="utf-8")
+    real_root = str(project_tmp.resolve())
+    assert evidence_module._contained(real_root, inside)
+
+    def different_drives(_paths: object) -> str:
+        raise ValueError("Paths don't have the same drive")
+
+    monkeypatch.setattr(evidence_module.os.path, "commonpath", different_drives)
+    assert evidence_module._contained(real_root, inside) is False
 
 
 def test_sink_rejects_invalid_policy_and_retention_values(project_tmp: Path) -> None:

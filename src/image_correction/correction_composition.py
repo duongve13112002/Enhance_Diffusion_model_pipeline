@@ -20,6 +20,7 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
+    CandidateColorMetadata,
     PreservationStrategy,
     PreservationStrategyName,
 )
@@ -219,12 +220,15 @@ def preservation_strategy_from_settings(
     name = PreservationStrategyName(settings.strategy)
     if name is PreservationStrategyName.NATIVE_ONLY:
         return NATIVE_ONLY_PRESERVATION
+    if settings.candidate_color_metadata is None:
+        raise ValueError("deterministic composite requires a candidate colour declaration")
     return PreservationStrategy(
         name=name,
         inner_feather_px=settings.inner_feather_px,
         png_compress_level=settings.png_compress_level,
         max_final_bytes=max_final_bytes,
         max_image_pixels=max_image_pixels,
+        candidate_color_metadata=CandidateColorMetadata(settings.candidate_color_metadata),
     )
 
 

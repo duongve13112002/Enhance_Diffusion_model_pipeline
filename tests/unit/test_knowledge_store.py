@@ -787,7 +787,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
     )
     with sqlite3.connect(legacy_path) as connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
-            (2,)
+            (3,)
         ]
         identity_rows = connection.execute(
             "SELECT store_instance_id, commit_generation "
@@ -819,7 +819,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
     newer_path = project_tmp / "newer.sqlite3"
     with sqlite3.connect(newer_path) as connection:
         connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
-        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (3)")
+        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (4)")
     with pytest.raises(KnowledgeStoreError, match="schema is incompatible"):
         KnowledgeStore(
             project_root,
@@ -834,6 +834,253 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
             ).fetchall()
             == []
         )
+
+
+def _drop_knowledge_commit_tokens(connection: sqlite3.Connection) -> None:
+    """Return a current store to the schema-2 layout, as an old file would have."""
+
+    connection.execute("DROP TRIGGER knowledge_commit_tokens_no_update")
+    connection.execute("DROP TRIGGER knowledge_commit_tokens_no_delete")
+    connection.execute("DROP TABLE knowledge_commit_tokens")
+    connection.execute("UPDATE knowledge_store_meta SET schema_version = 2")
+
+
+def test_store_migrates_schema_two_additively_and_keeps_its_records(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    first = publisher_record("publisher-1", "publisher-v1")
+    store.create_version(
+        first,
+        actor_id="curator-1",
+        idempotency_key="schema-two-record",
+        expected_version_id=None,
+    )
+    with sqlite3.connect(store.database_path) as connection:
+        _drop_knowledge_commit_tokens(connection)
+        identity_before = connection.execute(
+            "SELECT store_instance_id, commit_generation FROM knowledge_store_identity"
+        ).fetchone()
+        audit_before = connection.execute("SELECT COUNT(*) FROM knowledge_audit_events").fetchone()
+
+    migrated = make_store(project_root, project_tmp)
+    assert migrated.list_current(10) == (first,)
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
+            (3,)
+        ]
+        assert (
+            connection.execute(
+                "SELECT store_instance_id, commit_generation FROM knowledge_store_identity"
+            ).fetchone()
+            == identity_before
+        )
+        assert (
+            connection.execute("SELECT COUNT(*) FROM knowledge_audit_events").fetchone()
+            == audit_before
+        )
+        assert connection.execute("SELECT generation FROM knowledge_commit_tokens").fetchall() == [
+            (identity_before[1],)
+        ]
+
+
+def test_concurrent_openers_migrate_a_schema_two_store_exactly_once(
+    project_root: Path,
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both openers read schema 2 before either may migrate; only one migrates (QA P2-1)."""
+
+    store = make_store(project_root, project_tmp)
+    first = publisher_record("publisher-1", "publisher-v1")
+    store.create_version(
+        first,
+        actor_id="curator-1",
+        idempotency_key="schema-two-race",
+        expected_version_id=None,
+    )
+    with sqlite3.connect(store.database_path) as connection:
+        _drop_knowledge_commit_tokens(connection)
+    connection.close()
+
+    past_schema_read: set[int] = set()
+    past_schema_read_lock = threading.Lock()
+    both_past_schema_read = threading.Event()
+    original_connect = KnowledgeStore._connect
+
+    def traced_connect(self: KnowledgeStore) -> sqlite3.Connection:
+        connection = original_connect(self)
+
+        def trace(statement: str) -> None:
+            # The WAL pragma runs after the fail-fast schema read and before any write.
+            if statement.startswith("PRAGMA journal_mode"):
+                with past_schema_read_lock:
+                    past_schema_read.add(threading.get_ident())
+                    if len(past_schema_read) == 2:
+                        both_past_schema_read.set()
+
+        connection.set_trace_callback(trace)
+        return connection
+
+    monkeypatch.setattr(KnowledgeStore, "_connect", traced_connect)
+    blocker = sqlite3.connect(store.database_path, isolation_level=None)
+    outcomes: list[str] = []
+    try:
+        blocker.execute("BEGIN IMMEDIATE")
+
+        def open_store() -> None:
+            try:
+                make_store(project_root, project_tmp, busy_timeout_ms=20_000)
+                outcomes.append("opened")
+            except Exception as error:  # the test asserts every outcome
+                outcomes.append(f"{type(error).__name__}: {error}")
+
+        threads = [threading.Thread(target=open_store) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        assert both_past_schema_read.wait(timeout=10)
+        blocker.execute("ROLLBACK")
+    finally:
+        blocker.close()
+    for thread in threads:
+        thread.join(timeout=30)
+        assert not thread.is_alive()
+
+    assert outcomes == ["opened", "opened"]
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
+            (3,)
+        ]
+        generation = connection.execute(
+            "SELECT commit_generation FROM knowledge_store_identity"
+        ).fetchone()[0]
+        assert connection.execute("SELECT generation FROM knowledge_commit_tokens").fetchall() == [
+            (generation,)
+        ]
+    connection.close()
+    assert make_store(project_root, project_tmp).list_current(10) == (first,)
+
+
+def test_older_build_write_without_a_token_is_named_by_generation(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    """QA P3-2: a build without tokens writing after the upgrade is reported precisely."""
+
+    store = make_store(project_root, project_tmp)
+    with sqlite3.connect(store.database_path) as connection:
+        # What a schema-2 process still running after the upgrade does on each commit.
+        generation = connection.execute(
+            "UPDATE knowledge_store_identity SET commit_generation = commit_generation + 1 "
+            "RETURNING commit_generation"
+        ).fetchone()[0]
+    connection.close()
+
+    expected = rf"commit token is missing at generation {generation};.*older build"
+    with pytest.raises(KnowledgeStoreError, match=expected):
+        store.list_current(10)
+    with pytest.raises(KnowledgeStoreError, match=expected):
+        make_store(project_root, project_tmp)
+
+
+def test_store_schema_three_without_its_token_table_fails_closed(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    with sqlite3.connect(store.database_path) as connection:
+        _drop_knowledge_commit_tokens(connection)
+        connection.execute("UPDATE knowledge_store_meta SET schema_version = 3")
+
+    with pytest.raises(KnowledgeStoreError, match="commit token is missing"):
+        make_store(project_root, project_tmp)
+    with sqlite3.connect(store.database_path) as connection:
+        assert (
+            connection.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'knowledge_commit_tokens'"
+            ).fetchall()
+            == []
+        )
+
+
+def test_store_pre_token_schema_with_a_token_row_is_not_rewritten(
+    project_root: Path,
+    project_tmp: Path,
+) -> None:
+    store = make_store(project_root, project_tmp)
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE knowledge_store_meta SET schema_version = 2")
+
+    with pytest.raises(KnowledgeStoreError, match="conflict with its schema version"):
+        make_store(project_root, project_tmp)
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
+            (2,)
+        ]
+
+
+def test_store_commit_tokens_are_immutable(project_root: Path, project_tmp: Path) -> None:
+    store = make_store(project_root, project_tmp)
+    with sqlite3.connect(store.database_path) as connection:
+        for statement in (
+            "UPDATE knowledge_commit_tokens SET token = token",
+            "DELETE FROM knowledge_commit_tokens",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+                connection.execute(statement)
+
+
+def _copy_knowledge_database(source_path: Path, destination_path: Path) -> None:
+    connection_pair = (sqlite3.connect(source_path), sqlite3.connect(destination_path))
+    try:
+        connection_pair[0].backup(connection_pair[1])
+    finally:
+        for connection in connection_pair:
+            connection.close()
+
+
+@pytest.mark.parametrize("lost_commits", [1, 2])
+def test_store_detects_a_restored_generation_reached_again_by_another_instance(
+    project_root: Path,
+    project_tmp: Path,
+    lost_commits: int,
+) -> None:
+    # Regression for R2 WP12-A0 P3-1 (ABA). The file is restored to a snapshot and
+    # another store instance commits until the lost generation number is reached
+    # again. The counter alone cannot see the lost commits; the token at the
+    # generation this process already observed differs, so the store fails closed.
+    store = make_store(project_root, project_tmp)
+    store.create_version(
+        publisher_record("publisher-0", "publisher-0-v1"),
+        actor_id="curator-1",
+        idempotency_key="aba-baseline",
+        expected_version_id=None,
+    )
+    snapshot = project_tmp / f"knowledge-aba-{lost_commits}.sqlite3"
+    _copy_knowledge_database(store.database_path, snapshot)
+    for index in range(lost_commits):
+        store.create_version(
+            publisher_record(f"publisher-lost-{index}", f"publisher-lost-{index}-v1"),
+            actor_id="curator-1",
+            idempotency_key=f"aba-lost-{index}",
+            expected_version_id=None,
+        )
+    seen = store._max_seen_generation
+
+    _copy_knowledge_database(snapshot, store.database_path)
+    other = make_store(project_root, project_tmp)
+    for index in range(lost_commits):
+        other.create_version(
+            publisher_record(f"publisher-other-{index}", f"publisher-other-{index}-v1"),
+            actor_id="curator-2",
+            idempotency_key=f"aba-other-{index}",
+            expected_version_id=None,
+        )
+    assert other._max_seen_generation == seen
+
+    with pytest.raises(KnowledgeStoreError, match="commit generation was reused"):
+        store.list_current(10)
 
 
 def test_store_database_creation_race_is_a_typed_failure(

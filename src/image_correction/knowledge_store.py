@@ -21,6 +21,12 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from image_correction.commit_identity import (
+    CommitMark,
+    commit_token_table_sql,
+    is_commit_token,
+    new_commit_token,
+)
 from image_correction.knowledge_contracts import (
     AuditAction,
     KnowledgeAuditEvent,
@@ -45,6 +51,16 @@ _STORE_INSTANCE_ID = re.compile(r"^[0-9a-f]{32}$")
 
 class KnowledgeStoreError(RuntimeError):
     """Base failure for durable knowledge persistence."""
+
+
+def _missing_commit_token_message(generation: int) -> str:
+    # A build without commit tokens (schema 2) still writing after an upgrade advances
+    # the generation without a token row; the message names that generation.
+    return (
+        f"knowledge database commit token is missing at generation {generation}; "
+        "a process from an older build may still be writing to this database. Stop "
+        "every older process before upgrading, then restore or re-create the database"
+    )
 
 
 class KnowledgeConflictError(KnowledgeStoreError):
@@ -141,8 +157,10 @@ class KnowledgeSnapshot:
 class KnowledgeStore:
     """Append-only record store with optimistic heads and a durable audit trail."""
 
-    _SCHEMA_VERSION = 2
-    _MIGRATABLE_SCHEMA_VERSION = 1
+    # Version 3 adds the immutable per-commit token table (R2 WP12-A0 P3-1).
+    _SCHEMA_VERSION = 3
+    _MIGRATABLE_SCHEMA_VERSIONS = (1, 2)
+    _COMMIT_TOKEN_TABLE = "knowledge_commit_tokens"
 
     def __init__(
         self,
@@ -211,8 +229,10 @@ class KnowledgeStore:
         self._identity_lock = threading.Lock()
         self._database_identity: os.stat_result | None = None
         self._store_instance_id: str | None = None
-        self._max_seen_generation: int | None = None
-        self._connection_generations: dict[int, int] = {}
+        # Highest commit this process has observed, and each open connection's own
+        # last observed commit; both guarded by ``_identity_lock``.
+        self._commit_mark: CommitMark | None = None
+        self._connection_generations: dict[int, CommitMark] = {}
         self._identity_failure: str | None = None
         self._blob_root_identity: os.stat_result | None = None
         self._blob_shard_identities: dict[str, os.stat_result] = {}
@@ -224,6 +244,11 @@ class KnowledgeStore:
     @property
     def database_path(self) -> Path:
         return self._database_path
+
+    @property
+    def _max_seen_generation(self) -> int | None:
+        with self._identity_lock:
+            return None if self._commit_mark is None else self._commit_mark.generation
 
     @property
     def blob_root(self) -> Path:
@@ -383,14 +408,16 @@ class KnowledgeStore:
                         json.dumps(event_ids, separators=(",", ":")),
                     ),
                 )
-                updated = connection.execute(
+                generation_rows = connection.execute(
                     "UPDATE knowledge_store_identity "
                     "SET commit_generation = commit_generation + 1 "
-                    "WHERE singleton = 1 AND store_instance_id = ?",
+                    "WHERE singleton = 1 AND store_instance_id = ? "
+                    "RETURNING commit_generation",
                     (self._store_instance_id,),
-                )
-                if updated.rowcount != 1:
+                ).fetchall()
+                if len(generation_rows) != 1 or type(generation_rows[0][0]) is not int:
                     raise KnowledgeStoreError("knowledge database persistent identity changed")
+                self._insert_commit_token(connection, int(generation_rows[0][0]))
                 connection.execute("COMMIT")
                 return KnowledgeWriteResult(
                     records=validated_records,
@@ -689,32 +716,37 @@ class KnowledgeStore:
     ) -> None:
         """Bind a connection to the store identity and reject a rolled-back generation.
 
-        A newly opened connection must not read below the process high-water floor
+        A newly opened connection must not read below the process high-water mark
         captured before its identity read; an open connection must not read below its
-        own previous generation.
-
-        Known limitation: the check compares a counter, not a per-commit identity. If
-        the file is restored to a snapshot whose generation is not below the floor (for
-        example one generation back while another thread is still recording a newer
-        read) and a later write reaches the lost generation number again, the lost
-        commit is not detected.
+        own previous mark. Each commit also stores a random token (``commit_identity``):
+        a different or missing token at the reference generation proves that the file
+        was restored and a later write reached that generation number again, so the
+        lost commit is detected even though the counter did not go down.
         """
 
         self._validate_database_path_identity()
         expected_instance = self._store_instance_id
         if expected_instance is not None:
-            # Capture the process-wide floor before the identity read starts. Another
-            # thread may observe and record a newer generation after this point, which can
-            # be newer than this statement's snapshot and must not count as a rollback.
+            connection_key = id(connection)
+            # Capture the reference mark before the identity read starts. Another thread
+            # may observe and record a newer generation after this point, which can be
+            # newer than this statement's snapshot and must not count as a rollback. Only
+            # the thread that owns this connection writes its baseline.
             with self._identity_lock:
-                floor = self._max_seen_generation
+                baseline = self._connection_generations.get(connection_key)
+                reference = self._commit_mark if opening or baseline is None else baseline
             try:
                 schema_rows = connection.execute(
                     "SELECT schema_version FROM knowledge_store_meta"
                 ).fetchall()
+                # One statement, so the generation and both tokens come from one snapshot.
                 identity_rows = connection.execute(
-                    "SELECT store_instance_id, commit_generation "
-                    "FROM knowledge_store_identity WHERE singleton = 1"
+                    "SELECT identity.store_instance_id, identity.commit_generation, "
+                    f"(SELECT token FROM {self._COMMIT_TOKEN_TABLE} "
+                    "WHERE generation = identity.commit_generation), "
+                    f"(SELECT token FROM {self._COMMIT_TOKEN_TABLE} WHERE generation = ?) "
+                    "FROM knowledge_store_identity AS identity WHERE identity.singleton = 1",
+                    (-1 if reference is None else reference.generation,),
                 ).fetchall()
             except sqlite3.Error:
                 self._poison_database_identity(
@@ -729,29 +761,52 @@ class KnowledgeStore:
             ):
                 self._poison_database_identity("knowledge database persistent identity changed")
             generation = int(identity_rows[0][1])
-            connection_key = id(connection)
-            with self._identity_lock:
-                # Only the thread that owns this connection writes its baseline, so reading
-                # it after the identity read is not racy.
-                baseline = self._connection_generations.get(connection_key)
-                if opening or baseline is None:
-                    if floor is not None and generation < floor:
-                        rollback_detected = True
-                    else:
-                        rollback_detected = False
-                        self._connection_generations[connection_key] = generation
-                elif generation < baseline:
-                    rollback_detected = True
-                else:
-                    rollback_detected = False
-                    self._connection_generations[connection_key] = generation
-                if not rollback_detected and (
-                    self._max_seen_generation is None or generation > self._max_seen_generation
-                ):
-                    self._max_seen_generation = generation
-            if rollback_detected:
+            token = identity_rows[0][2]
+            if not is_commit_token(token):
+                self._poison_database_identity(_missing_commit_token_message(generation))
+            if reference is not None and generation < reference.generation:
                 self._poison_database_identity("knowledge database commit generation rolled back")
+            if reference is not None and identity_rows[0][3] != reference.token:
+                self._poison_database_identity("knowledge database commit generation was reused")
+            mark = CommitMark(generation, str(token))
+            with self._identity_lock:
+                current = self._commit_mark
+                reused = (
+                    current is not None
+                    and current.generation == generation
+                    and current.token != mark.token
+                )
+                if not reused:
+                    self._connection_generations[connection_key] = mark
+                    if current is None or generation > current.generation:
+                        self._commit_mark = mark
+            if reused:
+                self._poison_database_identity("knowledge database commit generation was reused")
         self._validate_database_path_identity()
+
+    def _insert_initial_commit_token(self, connection: sqlite3.Connection, generation: int) -> None:
+        try:
+            connection.execute(
+                f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
+                (generation, new_commit_token()),
+            )
+        except sqlite3.IntegrityError as error:
+            # A pre-token schema that already holds a token row was edited by hand or by
+            # a newer build; it is never rewritten silently.
+            raise KnowledgeStoreError(
+                "knowledge database commit tokens conflict with its schema version"
+            ) from error
+
+    def _insert_commit_token(self, connection: sqlite3.Connection, generation: int) -> None:
+        try:
+            connection.execute(
+                f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
+                (generation, new_commit_token()),
+            )
+        except sqlite3.IntegrityError:
+            # Token rows are immutable, so an existing row means the counter went back.
+            # Raised as a store error so the write is not reported as a revision conflict.
+            self._poison_database_identity("knowledge database commit generation was reused")
 
     def _poison_database_identity(self, message: str) -> NoReturn:
         with self._identity_lock:
@@ -759,6 +814,23 @@ class KnowledgeStore:
                 self._identity_failure = message
             failure = self._identity_failure
         raise KnowledgeStoreError(failure)
+
+    def _schema_version(self, connection: sqlite3.Connection) -> int | None:
+        """Return the stored schema version, ``None`` for an empty meta table, or fail."""
+
+        rows = connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall()
+        if not rows:
+            return None
+        if (
+            len(rows) != 1
+            or type(rows[0][0]) is not int
+            or (
+                rows[0][0] not in self._MIGRATABLE_SCHEMA_VERSIONS
+                and rows[0][0] != self._SCHEMA_VERSION
+            )
+        ):
+            raise KnowledgeStoreError("knowledge database schema is incompatible")
+        return int(rows[0][0])
 
     def _initialize(self) -> None:
         with (
@@ -770,25 +842,27 @@ class KnowledgeStore:
                     "SELECT 1 FROM sqlite_master "
                     "WHERE type = 'table' AND name = 'knowledge_store_meta'"
                 ).fetchone()
-                existing_schema_rows = (
-                    connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall()
-                    if meta_exists is not None
-                    else []
+                # A fail-fast check before any DDL; the decision is taken again below,
+                # inside the write transaction, because another opener may migrate the
+                # file in between (R2 WP12-A0 QA P2-1).
+                existing_schema = (
+                    self._schema_version(connection) if meta_exists is not None else None
                 )
-                if existing_schema_rows not in (
-                    [],
-                    [(self._MIGRATABLE_SCHEMA_VERSION,)],
-                    [(self._SCHEMA_VERSION,)],
-                ):
-                    raise KnowledgeStoreError("knowledge database schema is incompatible")
                 identity_exists = connection.execute(
                     "SELECT 1 FROM sqlite_master "
                     "WHERE type = 'table' AND name = 'knowledge_store_identity'"
                 ).fetchone()
-                if existing_schema_rows == [(self._SCHEMA_VERSION,)] and identity_exists is None:
+                # Version 1 predates the identity table; every later version has one.
+                if existing_schema not in (None, 1) and identity_exists is None:
                     raise KnowledgeStoreError(
                         "knowledge database persistent identity is unavailable"
                     )
+                token_table_exists = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                    (self._COMMIT_TOKEN_TABLE,),
+                ).fetchone()
+                if existing_schema == self._SCHEMA_VERSION and token_table_exists is None:
+                    raise KnowledgeStoreError("knowledge database commit token is missing")
                 mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()
                 if mode is None or str(mode[0]).lower() != "wal":
                     raise KnowledgeStoreError("knowledge database could not enable WAL mode")
@@ -862,14 +936,20 @@ class KnowledgeStore:
                         SELECT RAISE(ABORT, 'knowledge store identity is immutable');
                     END;
                     """
+                    + commit_token_table_sql(self._COMMIT_TOKEN_TABLE)
                 )
                 connection.execute("BEGIN IMMEDIATE")
-                if not existing_schema_rows:
+                # Authoritative read under the write lock: a concurrent opener that
+                # already created or migrated the store is seen here, not re-migrated.
+                existing_schema = self._schema_version(connection)
+                if existing_schema is None:
                     connection.execute(
                         "INSERT INTO knowledge_store_meta (schema_version) VALUES (?)",
                         (self._SCHEMA_VERSION,),
                     )
-                elif existing_schema_rows == [(self._MIGRATABLE_SCHEMA_VERSION,)]:
+                elif existing_schema in self._MIGRATABLE_SCHEMA_VERSIONS:
+                    # Additive migration: records, heads, audit events and the identity
+                    # are untouched; only the schema version and the new token row change.
                     connection.execute(
                         "UPDATE knowledge_store_meta SET schema_version = ?",
                         (self._SCHEMA_VERSION,),
@@ -896,8 +976,19 @@ class KnowledgeStore:
                     commit_generation = int(identity_rows[0][1])
                 else:
                     raise KnowledgeStoreError("knowledge database persistent identity is invalid")
+                if existing_schema != self._SCHEMA_VERSION:
+                    # A new or migrated store gets the token of its current generation, so
+                    # the first read already has a commit identity to compare.
+                    self._insert_initial_commit_token(connection, commit_generation)
+                token_rows = connection.execute(
+                    f"SELECT token FROM {self._COMMIT_TOKEN_TABLE} WHERE generation = ?",
+                    (commit_generation,),
+                ).fetchall()
+                if len(token_rows) != 1 or not is_commit_token(token_rows[0][0]):
+                    raise KnowledgeStoreError(_missing_commit_token_message(commit_generation))
                 self._store_instance_id = store_instance_id
-                self._max_seen_generation = commit_generation
+                with self._identity_lock:
+                    self._commit_mark = CommitMark(commit_generation, str(token_rows[0][0]))
                 connection.execute("COMMIT")
             except BaseException:
                 _rollback(connection)

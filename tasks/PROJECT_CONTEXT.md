@@ -64,7 +64,8 @@
   - Managed llama.cpp is re-qualified live. vLLM and SGLang are `not_run`.
 - **WP12 started:** the [WP12 master brief](R2_WP12_INDEPENDENT_SERVICES_TASK.md) runs phases 0, A0, A1, A2, B, C and D.
   - WP12-0 audit: done ([N036](../docs/note/N036-wp12-service-independence-audit.md)).
-  - WP12-A0 comes next, and includes the WP10 QA P3 items.
+  - WP12-A0 done: lock heartbeat, event-loop store I/O, per-commit tokens, colour pre-check with `candidate_color_metadata`, and thread-safe cancel (Opus QA APPROVE after fixes).
+  - WP12-A1 (service independence) is next.
 - **Next:** WP12, then WP9 (at most 15 Gemini Flash-Lite calls), WP8, and the final report.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**

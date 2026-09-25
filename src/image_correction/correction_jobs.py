@@ -13,7 +13,6 @@ import os
 import re
 import sqlite3
 import stat
-import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -25,6 +24,14 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
+from image_correction.commit_identity import (
+    CommitCheck,
+    CommitHighWater,
+    CommitMark,
+    commit_token_table_sql,
+    is_commit_token,
+    new_commit_token,
+)
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 
 _IDENTIFIER = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -42,6 +49,16 @@ class CorrectionJobConflictError(CorrectionJobStoreError):
 
 class CorrectionJobLimitError(CorrectionJobStoreError):
     """A configured store concurrency or transaction bound was reached."""
+
+
+def _missing_commit_token(generation: int) -> CorrectionJobStoreError:
+    # A build without commit tokens (schema 5) still writing after an upgrade advances
+    # the generation without a token row; the error names that generation.
+    return CorrectionJobStoreError(
+        f"correction database commit token is missing at generation {generation}; "
+        "a process from an older build may still be writing to this database. Stop "
+        "every older process before upgrading, then restore or re-create the database"
+    )
 
 
 class CorrectionJobState(StrEnum):
@@ -272,7 +289,12 @@ _ALLOWED_TRANSITIONS: dict[CorrectionJobState, frozenset[CorrectionJobState]] = 
 class CorrectionJobStore:
     """Append-only evidence plus optimistic mutable job heads in SQLite WAL."""
 
-    _SCHEMA_VERSION = 5
+    # Version 6 adds the immutable per-commit token table (R2 WP12-A0 P3-1).
+    _SCHEMA_VERSION = 6
+    _PRE_TOKEN_SCHEMA_VERSION = 5
+    # Schema 4 predates the persistent identity columns.
+    _LEGACY_SCHEMA_VERSION = 4
+    _COMMIT_TOKEN_TABLE = "correction_commit_tokens"
 
     def __init__(
         self,
@@ -334,8 +356,7 @@ class CorrectionJobStore:
         )
         self._database_identity: tuple[int, int] | None = None
         self._store_instance_id: str | None = None
-        self._generation_lock = threading.Lock()
-        self._max_seen_generation = 0
+        self._commit_marks = CommitHighWater()
         self._store_instance_id = self._initialize()
         database_stat = self._database_path.lstat()
         if not stat.S_ISREG(database_stat.st_mode):
@@ -1344,9 +1365,14 @@ class CorrectionJobStore:
         # snapshot, so it must not count as a rollback.
         floor = self._generation_floor()
         try:
+            # One statement, so the generation and both tokens come from one snapshot.
             row = connection.execute(
-                "SELECT schema_version, store_instance_id, commit_generation "
-                "FROM correction_store_meta"
+                "SELECT meta.schema_version, meta.store_instance_id, meta.commit_generation, "
+                f"(SELECT token FROM {self._COMMIT_TOKEN_TABLE} "
+                "WHERE generation = meta.commit_generation), "
+                f"(SELECT token FROM {self._COMMIT_TOKEN_TABLE} WHERE generation = ?) "
+                "FROM correction_store_meta AS meta",
+                (-1 if floor is None else floor.generation,),
             ).fetchone()
         except sqlite3.Error as error:
             raise CorrectionJobStoreError("correction database identity is invalid") from error
@@ -1358,33 +1384,58 @@ class CorrectionJobStore:
             or row[2] < 0
         ):
             raise CorrectionJobStoreError("correction database instance changed after startup")
-        self._observe_generation(int(row[2]), floor=floor)
+        self._observe_generation(int(row[2]), floor=floor, token=row[3], token_at_floor=row[4])
 
-    def _generation_floor(self) -> int:
-        with self._generation_lock:
-            return self._max_seen_generation
+    @property
+    def _max_seen_generation(self) -> int:
+        generation = self._commit_marks.generation
+        return 0 if generation is None else generation
 
-    def _observe_generation(self, generation: int, *, floor: int) -> None:
-        """Reject a snapshot older than every generation known before its read began.
+    def _generation_floor(self) -> CommitMark | None:
+        return self._commit_marks.floor()
+
+    def _observe_generation(
+        self,
+        generation: int,
+        *,
+        floor: CommitMark | None,
+        token: object,
+        token_at_floor: object,
+    ) -> None:
+        """Reject a rolled-back snapshot or a reused generation.
 
         A commit is recorded only after SQLite reports it durable, so any generation
-        at or below ``floor`` is visible to a statement that starts afterwards. A lower
-        value therefore proves a rollback, not a concurrent commit.
-
-        Known limitation: the check compares a counter, not a per-commit identity. If
-        the file is restored to a snapshot whose generation is not below ``floor`` (for
-        example one generation back while a commit is still being recorded) and a later
-        write reaches the lost generation number again, the lost commit is not detected.
+        at or below the floor is visible to a statement that starts afterwards. A lower
+        value therefore proves a rollback, not a concurrent commit. Each commit also
+        stores a random token (``commit_identity``): a different or missing token at the
+        floor generation proves that the file was restored and a later write reached a
+        generation this process had already seen, so the lost commit is detected.
         """
 
-        with self._generation_lock:
-            if generation < floor:
-                raise CorrectionJobStoreError("correction database generation moved backwards")
-            self._max_seen_generation = max(self._max_seen_generation, generation)
+        check = self._commit_marks.observe(
+            floor=floor,
+            generation=generation,
+            token=token,
+            token_at_floor=token_at_floor,
+        )
+        self._raise_for_commit_check(check, generation)
 
-    def _record_committed_generation(self, generation: int) -> None:
-        with self._generation_lock:
-            self._max_seen_generation = max(self._max_seen_generation, generation)
+    def _record_committed_generation(self, generation: int, *, token: str) -> None:
+        self._raise_for_commit_check(
+            self._commit_marks.record_committed(generation, token),
+            generation,
+        )
+
+    @staticmethod
+    def _raise_for_commit_check(check: CommitCheck, generation: int) -> None:
+        if check is CommitCheck.ROLLED_BACK:
+            raise CorrectionJobStoreError("correction database generation moved backwards")
+        if check is CommitCheck.REUSED:
+            raise CorrectionJobStoreError(
+                f"correction database commit generation was reused (generation {generation})"
+            )
+        if check is CommitCheck.TOKEN_INVALID:
+            raise _missing_commit_token(generation)
 
     def _commit_write(self, connection: sqlite3.Connection) -> None:
         generation_row = connection.execute(
@@ -1394,8 +1445,20 @@ class CorrectionJobStore:
         ).fetchone()
         if generation_row is None or type(generation_row[0]) is not int:
             raise CorrectionJobStoreError("correction database generation is unavailable")
+        generation = int(generation_row[0])
+        token = new_commit_token()
+        try:
+            connection.execute(
+                f"INSERT INTO {self._COMMIT_TOKEN_TABLE} (generation, token) VALUES (?, ?)",
+                (generation, token),
+            )
+        except sqlite3.IntegrityError as error:
+            # Token rows are immutable, so an existing row means the counter went back.
+            raise CorrectionJobStoreError(
+                f"correction database commit generation was reused (generation {generation})"
+            ) from error
         connection.execute("COMMIT")
-        self._record_committed_generation(int(generation_row[0]))
+        self._record_committed_generation(generation, token=token)
 
     def _validated_database_path(self) -> Path:
         parent = self._database_path.parent
@@ -1600,8 +1663,38 @@ class CorrectionJobStore:
                 _rollback(connection)
                 raise
 
+    def _reject_unknown_schema_before_ddl(self, connection: sqlite3.Connection) -> None:
+        exists = connection.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'correction_store_meta'"
+        ).fetchone()
+        if exists is None:
+            return
+        versions = [
+            row[0] for row in connection.execute("SELECT schema_version FROM correction_store_meta")
+        ]
+        if not versions:
+            return
+        known = (
+            self._LEGACY_SCHEMA_VERSION,
+            self._PRE_TOKEN_SCHEMA_VERSION,
+            self._SCHEMA_VERSION,
+        )
+        if len(versions) != 1 or type(versions[0]) is not int or versions[0] not in known:
+            raise CorrectionJobStoreError("correction database schema is incompatible")
+        if versions[0] == self._SCHEMA_VERSION:
+            token_table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (self._COMMIT_TOKEN_TABLE,),
+            ).fetchone()
+            if token_table is None:
+                raise CorrectionJobStoreError("correction database commit token is missing")
+
     def _initialize(self) -> str:
         with self._connection() as connection:
+            # The DDL below autocommits, so an unknown or newer schema is refused before
+            # it can add tables to the file (WP12-A0 QA P3-1). The authoritative decision
+            # is still taken again under ``BEGIN IMMEDIATE``.
+            self._reject_unknown_schema_before_ddl(connection)
             mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()
             if mode is None or str(mode[0]).lower() != "wal":
                 raise CorrectionJobStoreError("correction database could not enable WAL mode")
@@ -1721,6 +1814,7 @@ class CorrectionJobStore:
                     SELECT RAISE(ABORT, 'correction authorizations are immutable');
                 END;
                 """
+                + commit_token_table_sql(self._COMMIT_TOKEN_TABLE)
             )
             connection.execute("BEGIN IMMEDIATE")
             try:
@@ -1751,7 +1845,10 @@ class CorrectionJobStore:
                         (self._SCHEMA_VERSION, instance_id),
                     )
                 elif (
-                    len(rows) == 1 and rows[0][0] == 4 and rows[0][1] is None and rows[0][2] is None
+                    len(rows) == 1
+                    and rows[0][0] == self._LEGACY_SCHEMA_VERSION
+                    and rows[0][1] is None
+                    and rows[0][2] is None
                 ):
                     instance_id = uuid4().hex
                     connection.execute(
@@ -1762,13 +1859,32 @@ class CorrectionJobStore:
                     )
                 elif (
                     len(rows) == 1
-                    and rows[0][0] == self._SCHEMA_VERSION
+                    and rows[0][0] == self._PRE_TOKEN_SCHEMA_VERSION
                     and isinstance(rows[0][1], str)
                     and re.fullmatch(r"[0-9a-f]{32}", rows[0][1]) is not None
                     and rows[0][2] is None
                 ):
                     instance_id = str(rows[0][1])
-                    connection.execute("UPDATE correction_store_meta SET commit_generation = 0")
+                    connection.execute(
+                        "UPDATE correction_store_meta "
+                        "SET schema_version = ?, commit_generation = 0",
+                        (self._SCHEMA_VERSION,),
+                    )
+                elif (
+                    len(rows) == 1
+                    and rows[0][0] == self._PRE_TOKEN_SCHEMA_VERSION
+                    and isinstance(rows[0][1], str)
+                    and re.fullmatch(r"[0-9a-f]{32}", rows[0][1]) is not None
+                    and type(rows[0][2]) is int
+                    and rows[0][2] >= 0
+                ):
+                    # Additive migration: existing rows are untouched; the token of the
+                    # next commit becomes the first one a reader can compare.
+                    instance_id = str(rows[0][1])
+                    connection.execute(
+                        "UPDATE correction_store_meta SET schema_version = ?",
+                        (self._SCHEMA_VERSION,),
+                    )
                 elif (
                     len(rows) == 1
                     and rows[0][0] == self._SCHEMA_VERSION
@@ -1778,6 +1894,12 @@ class CorrectionJobStore:
                     and rows[0][2] >= 0
                 ):
                     instance_id = str(rows[0][1])
+                    current_token = connection.execute(
+                        f"SELECT token FROM {self._COMMIT_TOKEN_TABLE} WHERE generation = ?",
+                        (rows[0][2],),
+                    ).fetchone()
+                    if current_token is None or not is_commit_token(current_token[0]):
+                        raise _missing_commit_token(rows[0][2])
                 else:
                     raise CorrectionJobStoreError("correction database schema is incompatible")
                 self._commit_write(connection)

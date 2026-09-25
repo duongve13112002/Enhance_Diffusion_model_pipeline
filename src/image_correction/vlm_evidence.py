@@ -9,6 +9,12 @@ Retention is explicit (R2 WP10 QA P2-1): after each write the sink prunes its ow
 records oldest-first by age (``retention_seconds``) and count (``max_records``). Pruning
 touches only regular files and owner directories whose names match the names this sink
 creates, never follows a symlink or junction and stays inside the configured root.
+
+The retention bounds apply to the whole root, not to one owner (WP10 QA P3-5): each
+write scans every owner directory under ``output_directory`` and prunes the oldest
+records of any owner, including records written by another run or process that shares
+the same root. Give a run its own ``output_directory`` when its records must survive
+other runs' writes; the WP10 driver does this per label.
 """
 
 from __future__ import annotations
@@ -29,10 +35,13 @@ from uuid import uuid4
 
 from .vlm_runtime import ReasoningTokenSource, VlmRequestParameters, VlmRuntime, VlmStageRole
 
-EvidenceWriteFailurePolicy = Literal["fail", "record_in_result"]
+# ``warn_and_continue`` keeps the completion and logs a warning; the failure is marked
+# only on the internal raw response, never in a job result (renamed from
+# ``record_in_result`` by WP10 QA P3-3 because nothing reaches the result).
+EvidenceWriteFailurePolicy = Literal["fail", "warn_and_continue"]
 EVIDENCE_WRITE_FAILURE_POLICIES: tuple[EvidenceWriteFailurePolicy, ...] = (
     "fail",
-    "record_in_result",
+    "warn_and_continue",
 )
 VLM_COMPLETION_EVIDENCE_SCHEMA = "vlm-completion-evidence-v1"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_-]")
@@ -259,7 +268,13 @@ def _contained(real_root: str, path: Path) -> bool:
     if _is_link(path):
         return False
     real = os.path.realpath(path)
-    return os.path.commonpath([real_root, real]) == real_root and real != real_root
+    try:
+        common = os.path.commonpath([real_root, real])
+    except ValueError:
+        # Different Windows drives, or a mix of absolute and relative paths, share no
+        # root; such a path is never inside the evidence root (WP10 QA P3-2).
+        return False
+    return common == real_root and real != real_root
 
 
 def _safe_fragment(value: str) -> str:

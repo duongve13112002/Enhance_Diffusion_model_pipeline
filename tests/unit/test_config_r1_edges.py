@@ -283,6 +283,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
         "inner_feather_px": None,
         "png_compress_level": None,
         "max_feather_pixel_passes": None,
+        "candidate_color_metadata": None,
     }
     payload["correction"]["review"]["mode"] = "automatic"
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):

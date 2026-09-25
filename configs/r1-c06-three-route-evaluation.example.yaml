@@ -669,16 +669,19 @@ correction:
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
+      candidate_color_metadata: null
     flux2-klein:
       strategy: native_only
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
+      candidate_color_metadata: null
     gemini-c06:
       strategy: native_only
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
+      candidate_color_metadata: null
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

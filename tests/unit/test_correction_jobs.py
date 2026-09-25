@@ -229,6 +229,10 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
     original = store(project_tmp, database_name="schema-migration.sqlite3")
     job = create_job(original, "migration-job")
     with sqlite3.connect(original.database_path) as connection:
+        # A schema 4 file predates the generation counter and the commit token table.
+        connection.execute("DROP TRIGGER correction_commit_tokens_no_update")
+        connection.execute("DROP TRIGGER correction_commit_tokens_no_delete")
+        connection.execute("DROP TABLE correction_commit_tokens")
         connection.execute(
             "UPDATE correction_store_meta "
             "SET schema_version = 4, store_instance_id = NULL, commit_generation = NULL"
@@ -240,14 +244,175 @@ def test_database_schema_four_migrates_identity_and_newer_schema_is_rejected(
         meta = connection.execute(
             "SELECT schema_version, store_instance_id, commit_generation FROM correction_store_meta"
         ).fetchone()
-        connection.execute("UPDATE correction_store_meta SET schema_version = 6")
+        connection.execute("UPDATE correction_store_meta SET schema_version = 7")
     assert meta is not None
-    assert meta[0] == 5
+    assert meta[0] == 6
     assert isinstance(meta[1], str) and len(meta[1]) == 32
     assert type(meta[2]) is int and meta[2] >= 1
 
     with pytest.raises(CorrectionJobStoreError, match="schema is incompatible"):
         store(project_tmp, database_name="schema-migration.sqlite3")
+
+
+def _downgrade_to_schema_five(database_path) -> tuple[int, int]:
+    """Rebuild a pre-token (schema 5) database the way the previous release left it."""
+
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("DROP TRIGGER correction_commit_tokens_no_update")
+        connection.execute("DROP TRIGGER correction_commit_tokens_no_delete")
+        connection.execute("DROP TABLE correction_commit_tokens")
+        connection.execute("UPDATE correction_store_meta SET schema_version = 5")
+        generation = connection.execute(
+            "SELECT commit_generation FROM correction_store_meta"
+        ).fetchone()[0]
+        jobs = connection.execute("SELECT COUNT(*) FROM correction_jobs").fetchone()[0]
+    return int(generation), int(jobs)
+
+
+def test_schema_five_store_migrates_additively_and_keeps_its_records(project_tmp) -> None:
+    original = store(project_tmp, database_name="schema-five.sqlite3")
+    job = create_job(original, "schema-five-job")
+    artifact, _ = original.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.SOURCE_IMAGE,
+        "image/png",
+        b"schema-five-source",
+    )
+    before = original.get_job(job.job_id)
+    generation, jobs = _downgrade_to_schema_five(original.database_path)
+
+    migrated = store(project_tmp, database_name="schema-five.sqlite3")
+
+    assert migrated.get_job(job.job_id) == before
+    assert migrated.read_artifact(artifact.artifact_id) == b"schema-five-source"
+    with sqlite3.connect(migrated.database_path) as connection:
+        meta = connection.execute(
+            "SELECT schema_version, commit_generation FROM correction_store_meta"
+        ).fetchone()
+        tokens = connection.execute(
+            "SELECT generation, token FROM correction_commit_tokens ORDER BY generation"
+        ).fetchall()
+        assert connection.execute("SELECT COUNT(*) FROM correction_jobs").fetchone()[0] == jobs
+    assert meta[0] == 6
+    assert meta[1] == generation + 1
+    # Only the migration commit has a token; earlier generations stay unverifiable.
+    assert [row[0] for row in tokens] == [generation + 1]
+    assert len(tokens[0][1]) == 32
+
+
+def test_schema_six_store_without_its_current_token_fails_closed(project_tmp) -> None:
+    original = store(project_tmp, database_name="token-missing.sqlite3")
+    create_job(original, "token-missing-job")
+    with sqlite3.connect(original.database_path) as connection:
+        connection.execute("DROP TRIGGER correction_commit_tokens_no_delete")
+        connection.execute("DELETE FROM correction_commit_tokens")
+
+    with pytest.raises(CorrectionJobStoreError, match="commit token is missing"):
+        store(project_tmp, database_name="token-missing.sqlite3")
+    with pytest.raises(CorrectionJobStoreError, match="commit token is missing"):
+        original.get_job("token-missing-job")
+
+
+@pytest.mark.parametrize(
+    ("schema_version", "message"),
+    [(99, "schema is incompatible"), (6, "commit token is missing")],
+    ids=["newer_schema", "schema_six_without_token_table"],
+)
+def test_unknown_schema_is_refused_before_any_ddl(
+    project_tmp,
+    schema_version: int,
+    message: str,
+) -> None:
+    """QA P3-1: the autocommitting DDL never runs against a file it cannot open."""
+
+    database_path = project_tmp / f"pre-ddl-{schema_version}.sqlite3"
+    with sqlite3.connect(database_path) as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
+        connection.execute(
+            "CREATE TABLE correction_store_meta (schema_version INTEGER PRIMARY KEY, "
+            "store_instance_id TEXT, commit_generation INTEGER)"
+        )
+        connection.execute(
+            "INSERT INTO correction_store_meta VALUES (?, ?, 0)",
+            (schema_version, "a" * 32),
+        )
+    connection.close()
+
+    with pytest.raises(CorrectionJobStoreError, match=message):
+        store(project_tmp, database_name=database_path.name)
+    with sqlite3.connect(database_path) as connection:
+        names = connection.execute("SELECT name FROM sqlite_master ORDER BY name").fetchall()
+    connection.close()
+    assert names == [("correction_store_meta",)]
+
+
+def test_older_build_write_without_a_token_is_named_by_generation(project_tmp) -> None:
+    """QA P3-2: a build without tokens writing after the upgrade is reported precisely."""
+
+    job_store = store(project_tmp, database_name="older-writer.sqlite3")
+    job = create_job(job_store, "older-writer-job")
+    with sqlite3.connect(job_store.database_path) as connection:
+        # What a schema-5 process still running after the upgrade does on each commit.
+        generation = connection.execute(
+            "UPDATE correction_store_meta SET commit_generation = commit_generation + 1 "
+            "RETURNING commit_generation"
+        ).fetchone()[0]
+    connection.close()
+
+    expected = rf"commit token is missing at generation {generation};.*older build"
+    with pytest.raises(CorrectionJobStoreError, match=expected):
+        job_store.get_job(job.job_id)
+    with pytest.raises(CorrectionJobStoreError, match=expected):
+        store(project_tmp, database_name="older-writer.sqlite3")
+
+
+def test_commit_tokens_are_immutable(project_tmp) -> None:
+    job_store = store(project_tmp, database_name="token-immutable.sqlite3")
+    create_job(job_store, "token-immutable-job")
+    with sqlite3.connect(job_store.database_path) as connection:
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            connection.execute("UPDATE correction_commit_tokens SET token = ?", ("0" * 32,))
+        with pytest.raises(sqlite3.IntegrityError, match="immutable"):
+            connection.execute("DELETE FROM correction_commit_tokens")
+
+
+def _backup(source_path, destination_path) -> None:
+    with (
+        sqlite3.connect(source_path) as source,
+        sqlite3.connect(destination_path) as destination,
+    ):
+        source.backup(destination)
+
+
+@pytest.mark.parametrize("later_writes", [1, 2])
+def test_restored_generation_reached_again_by_another_instance_is_detected(
+    project_tmp,
+    later_writes: int,
+) -> None:
+    # P3-1 regression (generation reuse, ABA): the live instance saw generation N.
+    # The file is restored to N - 1 in place, and another instance commits until it
+    # reaches N (or passes it). A counter-only check accepts that snapshot and the lost
+    # commit disappears silently; the per-commit token detects it.
+    job_store = store(project_tmp, database_name=f"aba-{later_writes}.sqlite3")
+    job = create_job(job_store, f"aba-job-{later_writes}")
+    snapshot = project_tmp / f"aba-snapshot-{later_writes}.sqlite3"
+    _backup(job_store.database_path, snapshot)
+    lost = job_store.transition(
+        job.job_id,
+        CorrectionJobState.QUEUED,
+        expected_etag=job.etag,
+    )
+    seen_generation = job_store._max_seen_generation
+    _backup(snapshot, job_store.database_path)
+
+    other = store(project_tmp, database_name=f"aba-{later_writes}.sqlite3")
+    for index in range(later_writes - 1):
+        create_job(other, f"aba-other-{later_writes}-{index}")
+    assert other._max_seen_generation == seen_generation + later_writes - 1
+    assert other.get_job(job.job_id).state is not lost.state
+
+    with pytest.raises(CorrectionJobStoreError, match=r"generation was reused \(generation \d+\)"):
+        job_store.get_job(job.job_id)
 
 
 def test_database_disappearance_fails_without_recreating_state(project_tmp) -> None:
@@ -334,11 +499,11 @@ def test_concurrent_commits_may_observe_own_generations_out_of_order(
     release_first_commit = threading.Event()
     original_record = job_store._record_committed_generation
 
-    def record_out_of_order(generation: int) -> None:
+    def record_out_of_order(generation: int, **kwargs: str) -> None:
         if generation == baseline + 1:
             first_commit_waiting.set()
             assert release_first_commit.wait(timeout=2)
-        original_record(generation)
+        original_record(generation, **kwargs)
 
     monkeypatch.setattr(job_store, "_record_committed_generation", record_out_of_order)
     with ThreadPoolExecutor(max_workers=2) as executor:

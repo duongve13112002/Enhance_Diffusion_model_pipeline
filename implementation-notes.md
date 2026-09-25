@@ -1266,6 +1266,94 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 
   Peak board memory was 2,190-2,340 MiB, and the board read 0 MiB before and after every run. `runs/r2-wp10-live/evidence-manifest.json` (schema v2) binds 13 per-call records.
 
+## 2026-09-26: R2 WP12-A0 store and test hardening
+
+**Task:** WP12-A0 in [tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md](tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md). Implementer: Claude Opus 5.5 (`opus-implementer-high`). CPU only; nothing committed.
+
+**What changed:**
+- **P3-B, artifact lock heartbeat** (`model_artifacts.py`).
+  - A transient `OSError`, `UnicodeError` or `ValueError` while the heartbeat reads or touches the lock no longer stops refreshes. The heartbeat retries every interval within a refresh budget of `stale_after - interval`, derived from the existing stale-age and interval values.
+  - When the budget runs out, or the lock file is removed or shows another token, the lock is marked lost. `ensure_held()` runs just before promotion, and the bootstrap then raises `ArtifactLockLostError`. It does not promote, and it keeps the shared download cache, which a new owner may now be using.
+  - Refreshes use `os.utime`, which never recreates a removed lock file.
+- **P3-C, planning store I/O off the event loop** (`correction_runtime.py`).
+  - Root cause: `DurableCorrectionRuntime.execute_planning` ran synchronous SQLite work on the event loop. A watchdog sampler under 16 CPU burners caught `store.add_artifact` holding the loop for 0.25-0.28 s, which delayed the API's `asyncio.timeout` for an unrelated request.
+  - The begin (stale check, deadline, PLANNING transition), the failure and cancel settlement, and the post-gate persistence now run in worker threads through `run_non_abandonable_thread`.
+  - A cancellation that arrives while the PLANNING transition is running is deferred until that thread finishes. The job it started is then settled like a cancelled gate: CANCELLED if cancellation was requested, otherwise `planning_outcome_ambiguous`.
+  - The flaky test and its 0.15 s bound are unchanged.
+- **P3-1, per-commit tokens** (`commit_identity.py`, new; `correction_jobs.py`, `gemini_call_ledger.py`, `knowledge_store.py`).
+  - Every write inserts one immutable `(generation, random 16-byte token)` row. Triggers forbid UPDATE and DELETE on these rows.
+  - Validation reads the current generation, its token and the stored token at the generation this process last saw, all in one SQL statement. A missing or different token at a seen generation fails closed with "commit generation was reused". A lower generation is still reported as a rollback.
+  - Schemas: correction 5 to 6, ledger 3 to 4, knowledge 2 to 3.
+  - The migration is additive. Existing rows are untouched; only the schema version changes, and the knowledge store seeds a token at its current generation. A current-schema file without its token fails with "commit token is missing". In the knowledge store, a pre-token schema that already holds a token row fails with "commit tokens conflict with its schema version". In the other two stores, a leftover token row at the next generation fails as a reused generation. None of these files is rewritten.
+  - Older code refuses the newer schemas.
+- **WP11 P3-A, colour pre-check** (`deterministic_composite.py`, `correction_pipeline.py`, `correction_composition.py`, `config.py`, nine tracked profiles).
+  - The new required route field `correction.preservation.<route>.candidate_color_metadata` is `untagged` or `undeclared` for a composite and `null` for `native_only`. There is no default.
+  - For an `untagged` route, a source carrying an ICC profile or a `gAMA`, `cHRM` or `sRGB` chunk is refused before the editor call. The refusal is `composite_route_output_color_mismatch`, which is in `COMPOSITE_PRECALL_REFUSALS`, so the ordered policy advances.
+  - The post-call `composite_candidate_color_mismatch` check is unchanged.
+- **WP10 QA follow-ups.**
+  - P3-1: the WP10 driver rebuilds the edit request from `edit_request.json` plus `source.png` and `mask.png`, whose SHA-256 and byte counts are checked. It refuses references and region guides that have no stored bytes, and `pickle` is gone. A scratch check showed the JSON rebuild equals the earlier pickled request for `runs/r2-wp11-live/sdxl-tags-mug`.
+  - P3-2: `vlm_evidence._contained` treats a `commonpath` `ValueError` as outside.
+  - P3-3: `record_in_result` is renamed to `warn_and_continue`, and the old name is rejected. Profiles keep `fail`.
+  - P3-4: new public seams `correction_runtime.planning_request` and `RequirementAuditRuntime.managed_clients`.
+  - P3-5: the whole-root pruning behaviour is documented in the `vlm_evidence` docstring and `docs/qwen-vlm.md`.
+
+**Decisions (PM decision pending user review):**
+- The route colour declaration is a required field, not an inferred default. `configs/dev.yaml` declares its managed SDXL, FLUX.2 and Qwen-Image routes `untagged`. Evidence: code inspection shows the adapters save a fresh Pillow image as PNG without colour options, and N035 records that the real raw candidates carry no colour chunks. The external vLLM-Omni and SGLang examples declare `undeclared`.
+- The pre-check runs after the empty-mask no-op check, so an empty mask is still reported as a no-op.
+- The knowledge store, which does not commit when it opens, seeds a token at its current generation during migration. The correction store and the ledger commit when they open, so their migrating startup commit carries the first token. Generations before the migration stay unverifiable in all three stores.
+
+**Rejected alternatives:**
+- Widening the P3-C bound, which would hide the loop blocking.
+- Hashing whole rows per commit, which is costly and unnecessary: the random token already identifies each commit.
+- Treating an untagged candidate as sRGB.
+- Deleting the shared download cache when the lock is lost, since a new owner may be using it.
+
+**Evidence (unit, CPU):**
+- **Repetition runs.** Each regression was run 200 times on HEAD `9f68930` code (a scratch copy) and on the new code:
+  - P3-B lock test: HEAD 200/200 failed; new 200/200 passed.
+  - P3-1 ABA tests: HEAD 1200/1200 failed (`DID NOT RAISE`); new 1200/1200 passed.
+  - P3-C loop-thread test: HEAD 800/800 failed; new 800/800 passed, plus 200/200 for the begin-cancellation test.
+- **The original flaky test under 16 CPU burners:** HEAD failed 4 of 400 runs (0.20-0.31 s); new code passed 600 of 600.
+- Full gates are listed in the WP12-A0 completion report.
+
+**Stale evidence:**
+- The WP10 manifest `runs/r2-wp10-live/evidence-manifest.json` is stale. It hashes `config.py`, `qwen_client.py`, `requirement_runtime.py`, `vlm_evidence.py` and the driver script. WP12-B re-runs it.
+- The FLUX private HTTP and Qwen21 HTTP qualification hash lists include `config.py`, `qwen_client.py` and `correction_composition.py`. Those reports were already stale.
+- Every profile with a `correction` section changed, so its full-settings hash changed.
+
+**Risks:**
+- `run_candidates`, the interrupt paths and `candidate_coordinator` still do synchronous store I/O on the loop; these are open items.
+- ~~`DurableCorrectionRuntime.request_cancel` runs in a worker thread and calls `Task.cancel()` there, which asyncio does not make thread-safe.~~ Fixed in the QA fix round below (P2-4).
+- Ignored `configs/evaluation/*.local.yaml` profiles fail to load until they add `candidate_color_metadata`.
+
+### QA fix round (QA verdict APPROVE WITH FIXES)
+
+**What changed:**
+- **Knowledge migration race** (P2-1, `knowledge_store.py`). The schema version is read again after `BEGIN IMMEDIATE`, and the store acts only on that value. A concurrent opener that already migrated the file is seen there, so the file is neither updated nor re-seeded. Before, the second opener failed with "commit tokens conflict".
+- **Lost-lock cache** (P2-2, `model_artifacts.py`). The new `still_held()` never raises. The bootstrap removes the shared cache only while the lock is provably held, whatever the error. An unreadable lock file counts as not held: an orphaned cache is harmless, while removing a cache the new owner is using is not.
+- **Planning cancellation window** (P2-3, P2-4, P3-5, `correction_runtime.py`).
+  - `_planning_tasks` now means "cancellable". It is registered before the begin thread and released before any settle or persist await. `_planning_owners` stays until planning returns, so the drain paths still wait for an in-flight settle.
+  - `request_cancel` cancels through a loop-thread check (`call_soon_threadsafe` when called off-loop). A late request therefore never cancels a settling task or the dispatcher's later work.
+  - The settle retries once after a stale ETag. The persist path absorbs only a concurrent cancel request, and never writes an artifact twice.
+- **Pre-DDL schema check** (P3-1, `correction_jobs.py`). An unknown or newer schema, or schema 6 without its token table, is refused before the autocommitting DDL.
+- **Named generations** (P3-2). All three stores name the generation in missing-token and reused-generation errors. The upgrade rule "stop every older process before upgrading" is in `docs/architecture.md`.
+- **Minimum lock stale age** (P3-3). A stale age below 0.03 s (three minimum heartbeat intervals) is rejected, so the refresh budget is always positive.
+- **Lock clock assumption** (P3-4). Stated in the lock docstring and `docs/model-storage.md`: waiters use wall-clock mtimes, and the owner uses a monotonic budget, so both need one shared host clock.
+- **WP10 driver** (P3-6). `_inside_project` treats a `commonpath` `ValueError` (another Windows drive) as not contained.
+- **Colour evidence** (P3-7, `docs/editors.md`). The per-route evidence for `untagged` is now separate. SDXL and FLUX.2 rest on code inspection plus the chunk-free raw candidates in `runs/r2-wp11-live`; Qwen-Image rests on code inspection only. The page also records the consequence: any colour-chunked PNG source, including one with only `sRGB`, is refused before the call on every dev route.
+
+**Correction to the decision above:** the earlier text credited N035 for the colour evidence. The raw candidates actually checked are the four in `runs/r2-wp11-live` (SDXL and FLUX.2). No Qwen-Image raw candidate was checked.
+
+**Rejected alternatives:**
+- Clamping the refresh budget to a positive floor. A silent clamp would make the configured stale age mean something else; validation fails clearly instead.
+- Popping the only planning registry before the settle, as literally suggested. The drain paths (`request_cancel_and_interrupt`, `interrupt_cancelled`) would then return before the settle finished, so a separate owner registry keeps them.
+- Retrying the whole persist on conflict, which could write the review bundle twice.
+
+**Evidence (unit, CPU).** Every probe in `.tmp/qa-a0/` became a deterministic test:
+- On a pre-fix copy of the tree (`.tmp/wp12a0/preqa/`): 19 changed cases failed 190/190 over 10 runs each, and the WP10 path test failed once.
+- On the new code, 21 cases (including one control) passed 1,260/1,260 over 60 runs each. The concurrency subset also passed 420/420 under 16 CPU burners.
+- Full suite: 3,415 passed, 17 skipped, 1 xfailed; coverage 86.22%.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

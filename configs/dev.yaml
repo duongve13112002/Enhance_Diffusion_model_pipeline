@@ -792,16 +792,31 @@ correction:
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
+      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
+      # writes candidate PNGs without colour chunks (code inspection, confirmed by
+      # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
+      # refused before the editor call.
+      candidate_color_metadata: untagged
     sdxl:
       strategy: deterministic_composite
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
+      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
+      # writes candidate PNGs without colour chunks (code inspection, confirmed by
+      # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
+      # refused before the editor call.
+      candidate_color_metadata: untagged
     qwen-image:
       strategy: deterministic_composite
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
+      # PM decision pending user review (R2 WP12-A0 P3-A): the managed editor
+      # writes candidate PNGs without colour chunks (code inspection only; no
+      # Qwen-Image raw candidate was checked), so a colour-tagged source is
+      # refused before the editor call.
+      candidate_color_metadata: untagged
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

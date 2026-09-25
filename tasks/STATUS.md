@@ -112,9 +112,53 @@ These are user-confirmed requirements, answered in chat.
   - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
   - WP10 follows WP11, because both edit `config.py`.
 
-## 2026-09-26 R2 WP10 done: provider-aware VLM runtime settings
+## 2026-09-26 R2 WP12-A0 done: store and test hardening
 
 - **State:** `DONE` once pushed and CI passes.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`), using the WP12-A0 brief in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
+  - Independent Opus QA (`opus-qa-high`, agent review under user delegation) first returned APPROVE WITH FIXES (four P2 and seven P3). After the fixes it returned APPROVE.
+- **Result:**
+  - **P3-B lock heartbeat:** it survives transient `OSError`s within the stale-age budget. A lost lock aborts before promotion, and the shared cache is removed only while `still_held()` is true.
+  - **P3-C:** the root cause was synchronous SQLite store I/O on the event loop in `execute_planning`. It now runs in worker threads. The 0.15 s test bound is unchanged.
+  - **P3-1 commit tokens:** a random token for each commit in the correction store, the Gemini ledger and the knowledge store. Schemas go from 5 to 6, 3 to 4 and 2 to 3; migrations are additive and fail closed.
+  - **WP11 P3-A:** a new required route field, `candidate_color_metadata` (`untagged`, `undeclared`, or `null` for `native_only`). A colour-tagged source is refused before the editor call on an `untagged` route, and that refusal can advance to the next route.
+  - **WP10 QA follow-ups:**
+    - the driver no longer uses pickle;
+    - a cross-drive `commonpath` is treated as not contained;
+    - `record_in_result` is renamed to `warn_and_continue`;
+    - public seams were added;
+    - pruning documentation was added.
+  - **QA-round fixes:**
+    - knowledge migration re-reads the schema inside `BEGIN IMMEDIATE`;
+    - `still_held()` gates cache removal;
+    - two planning registries (cancellable window and drain owner), so a cancelled job cannot stick in PLANNING;
+    - `request_cancel` uses `call_soon_threadsafe` (fixing a pre-existing `Task.cancel()` call from a worker thread);
+    - the correction store refuses an unknown schema before any DDL;
+    - a minimum lock stale age.
+- **Gates:** 3,415 passed, 17 skipped, 1 xfailed; coverage 86.23% (QA run with `--cov=image_correction`).
+  - New regressions: 190 of 190 failed on the pre-fix copy; 1,260 of 1,260 and 1,800 of 1,800 passed on the new code.
+  - ruff, format, flake8, mypy (129 files), compileall, cmp, diff-check and LF are clean. `runs/` stays at 162.
+- **Evidence staled** (WP12-B re-runs it; never re-bind):
+  - the WP10 manifest `runs/r2-wp10-live/evidence-manifest.json`;
+  - the FLUX and Qwen-Image-2.1 HTTP evidence (already stale);
+  - the full-settings hashes of the correction profiles.
+- **Upgrade rule:** stop every older process before opening a store with a newer build. A generation written without a token by an older build fails with a precise error.
+- **PM decisions pending user review:**
+  1. The route field `candidate_color_metadata`:
+     - dev managed SDXL, FLUX.2 and Qwen-Image routes are `untagged`. SDXL and FLUX are confirmed by recorded raw candidates; Qwen-Image rests on code inspection only.
+     - The external vLLM-Omni and SGLang examples are `undeclared`.
+  2. Consequence: a source PNG with only an `sRGB` chunk is refused before the editor call on every dev composite route. It already failed after the call before this change.
+     - Treating an untagged candidate as sharing the source colour space needs a user decision.
+  3. The ignored local profiles under `configs/evaluation/` were updated by the PM with the same rule (`untagged` on composite routes, `null` on `native_only`).
+- **Open P3 items (moved to WP12-A1):**
+  - the knowledge store's "reused" errors should name the generation;
+  - the duplicate-planning refusal needs a dedicated error type;
+  - a drain should use `asyncio.wait` instead of `gather`;
+  - `ArtifactBootstrapper.stale_lock_seconds = 3600.0` is a hidden default on non-qwen21 bootstrap paths.
+
+## 2026-09-26 R2 WP10 done: provider-aware VLM runtime settings
+
+- **State:** `DONE`. Commit `9f68930` was pushed to origin/main, and CI run 36174230182 passed.
   - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`) using the brief [R2 WP10](R2_WP10_VLM_RUNTIME_SETTINGS_TASK.md).
   - Independent Opus QA (`opus-qa-high`, an agent review under user delegation): first APPROVE WITH FIXES (one P2, six P3), then APPROVE after the fixes.
 - **Result:**

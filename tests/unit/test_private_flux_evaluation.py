@@ -53,6 +53,7 @@ def _native_ordered_routes(payload: dict[str, Any]) -> None:
             "inner_feather_px": None,
             "png_compress_level": None,
             "max_feather_pixel_passes": None,
+            "candidate_color_metadata": None,
         }
 
 

@@ -18,6 +18,7 @@ from image_correction.correction_composition import technical_profiles_from_runt
 from image_correction.deterministic_composite import (
     MAX_INNER_FEATHER_PX,
     MAX_PNG_COMPRESS_LEVEL,
+    CandidateColorMetadata,
     PreservationStrategyName,
 )
 
@@ -35,6 +36,13 @@ NATIVE_PROFILES = (
     "configs/r1-private-flux-evaluation.example.yaml",
     "configs/r1-white-mug-e2e.example.yaml",
 )
+# Managed routes write untagged PNGs; external runtimes are not qualified (P3-A).
+COMPOSITE_COLOR = {
+    "configs/dev.yaml": "untagged",
+    "configs/external-sglang-qwen-image-2-1.example.yaml": "undeclared",
+    "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "undeclared",
+    "configs/external-vllm-omni-flux2-klein.example.yaml": "undeclared",
+}
 
 
 def _payload(path: str = "configs/dev.yaml") -> dict[str, object]:
@@ -67,6 +75,7 @@ def test_composite_profiles_name_every_route_explicitly(path: str) -> None:
         assert settings.strategy == "deterministic_composite"
         assert settings.inner_feather_px == 0 and settings.png_compress_level == 6
         assert settings.max_feather_pixel_passes == 1_073_741_824
+        assert settings.candidate_color_metadata == COMPOSITE_COLOR[path]
         strategy = profiles[route].preservation
         assert strategy.name is PreservationStrategyName.DETERMINISTIC_COMPOSITE
         technical = correction.technical_verification[route]
@@ -84,6 +93,7 @@ def test_native_profiles_stay_native_only(path: str) -> None:
         item.preservation for item in technical_profiles_from_runtime(resolved).values()
     ):
         assert not strategy.is_composite
+        assert strategy.candidate_color_metadata is None
 
 
 def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
@@ -102,7 +112,29 @@ NATIVE_ENTRY: dict[str, object] = {
     "inner_feather_px": None,
     "png_compress_level": None,
     "max_feather_pixel_passes": None,
+    "candidate_color_metadata": None,
 }
+
+
+def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
+    # dev declares its managed routes untagged (R2 WP12-A0 P3-A, pending review).
+    payload = _payload()
+    settings = RuntimeSettings.model_validate(payload)
+    profiles = technical_profiles_from_runtime(_resolved(settings))
+    assert profiles["sdxl"].preservation.candidate_color_metadata is (
+        CandidateColorMetadata.UNTAGGED
+    )
+    # A non-default per-route override reaches only that route.
+    payload = _payload()
+    _preservation(payload)["sdxl"]["candidate_color_metadata"] = "undeclared"
+    settings = RuntimeSettings.model_validate(payload)
+    profiles = technical_profiles_from_runtime(_resolved(settings))
+    assert profiles["sdxl"].preservation.candidate_color_metadata is (
+        CandidateColorMetadata.UNDECLARED
+    )
+    assert profiles["flux2-klein"].preservation.candidate_color_metadata is (
+        CandidateColorMetadata.UNTAGGED
+    )
 
 
 def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
@@ -172,6 +204,9 @@ def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
         ({"inner_feather_px": None}, "requires inner_feather_px"),
         ({"png_compress_level": None}, "requires inner_feather_px"),
         ({"max_feather_pixel_passes": None}, "requires inner_feather_px"),
+        ({"candidate_color_metadata": None}, "candidate_color_metadata"),
+        ({"candidate_color_metadata": "srgb"}, "candidate_color_metadata"),
+        ({"candidate_color_metadata": True}, "candidate_color_metadata"),
         ({"strategy": "native_only"}, "must set composite settings to null"),
         ({"unknown": 1}, "unknown"),
     ],
@@ -184,7 +219,14 @@ def test_invalid_route_strategy_settings_fail(updates: dict[str, object], messag
 
 
 @pytest.mark.parametrize(
-    "key", ["strategy", "inner_feather_px", "png_compress_level", "max_feather_pixel_passes"]
+    "key",
+    [
+        "strategy",
+        "inner_feather_px",
+        "png_compress_level",
+        "max_feather_pixel_passes",
+        "candidate_color_metadata",
+    ],
 )
 def test_every_strategy_key_is_required(key: str) -> None:
     payload = _payload()

@@ -20,6 +20,7 @@ from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     MAX_INNER_FEATHER_PX,
     NATIVE_ONLY_PRESERVATION,
+    CandidateColorMetadata,
     CompositeCode,
     CompositeInputs,
     CompositeInterruptedError,
@@ -33,6 +34,7 @@ from image_correction.deterministic_composite import (
     composite_source_facts,
     decode_support_mask,
     deterministic_composite,
+    route_output_color_refusal,
     verify_composite_outcome,
 )
 
@@ -70,13 +72,19 @@ def _mask(box: tuple[int, int, int, int] | None, size: tuple[int, int] = (WIDTH,
     return _encode(image)
 
 
-def _strategy(feather: int = 0, *, max_bytes: int = 1 << 20) -> PreservationStrategy:
+def _strategy(
+    feather: int = 0,
+    *,
+    max_bytes: int = 1 << 20,
+    color: CandidateColorMetadata = CandidateColorMetadata.UNDECLARED,
+) -> PreservationStrategy:
     return PreservationStrategy(
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
         inner_feather_px=feather,
         png_compress_level=6,
         max_final_bytes=max_bytes,
         max_image_pixels=PIXEL_BOUND,
+        candidate_color_metadata=color,
     )
 
 
@@ -411,6 +419,37 @@ def test_candidate_in_another_color_space_is_refused(source: bytes, candidate: b
     )
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        _with_chunks(SOURCE, GAMA),
+        _with_chunks(SOURCE, SRGB),
+        _with_chunks(SOURCE, GAMA, CHRM),
+        _encode(_noise(1), icc_profile=b"profile-a"),
+    ],
+)
+def test_untagged_route_output_cannot_match_a_tagged_source(source: bytes) -> None:
+    color = canonical_rgba8(source, max_image_pixels=PIXEL_BOUND, role="source").color
+    untagged = _strategy(color=CandidateColorMetadata.UNTAGGED)
+    code = route_output_color_refusal(untagged, color)
+    assert code is CompositeCode.ROUTE_OUTPUT_COLOR_MISMATCH
+    assert code.value in COMPOSITE_PRECALL_REFUSALS
+    # Nothing is known in advance for an undeclared route.
+    assert route_output_color_refusal(_strategy(), color) is None
+    # The post-call comparison stays in force for an untagged candidate.
+    assert _refusal(_inputs(source, CANDIDATE, MASK), untagged) == (
+        CompositeCode.CANDIDATE_COLOR_MISMATCH.value
+    )
+
+
+def test_untagged_route_output_matches_an_untagged_source() -> None:
+    color = canonical_rgba8(SOURCE, max_image_pixels=PIXEL_BOUND, role="source").color
+    assert (
+        route_output_color_refusal(_strategy(color=CandidateColorMetadata.UNTAGGED), color) is None
+    )
+    assert route_output_color_refusal(NATIVE_ONLY_PRESERVATION, color) is None
+
+
 def test_reverification_rejects_a_final_that_drops_the_color_metadata() -> None:
     source = _with_chunks(_encode(_noise(1)), GAMA)
     candidate = _with_chunks(_encode(_noise(2)), GAMA)
@@ -531,7 +570,14 @@ def test_strategy_validation_is_explicit() -> None:
             png_compress_level=None,
             max_final_bytes=None,
             max_image_pixels=None,
+            candidate_color_metadata=None,
         )
+    with pytest.raises(ValueError, match="native_only"):
+        replace(NATIVE_ONLY_PRESERVATION, candidate_color_metadata=CandidateColorMetadata.UNTAGGED)
+    with pytest.raises(ValueError, match="candidate colour declaration"):
+        replace(_strategy(), candidate_color_metadata=None)
+    with pytest.raises(ValueError, match="candidate colour declaration"):
+        replace(_strategy(), candidate_color_metadata="untagged")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="every integer"):
         replace(_strategy(), png_compress_level=None)
     with pytest.raises(ValueError, match="every integer"):

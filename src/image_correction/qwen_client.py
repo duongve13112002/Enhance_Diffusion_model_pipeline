@@ -372,7 +372,7 @@ class OwnedRawResponse:
     finish_reason: str
     # Token counts and reasoning hashes only; reasoning text never enters this object.
     usage: CompletionUsageRecord | None = None
-    # True only under ``on_write_failure: record_in_result`` when the evidence record
+    # True only under ``on_write_failure: warn_and_continue`` when the evidence record
     # could not be written; the completion itself was kept.
     evidence_write_failed: bool = False
 

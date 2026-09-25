@@ -56,6 +56,26 @@ def test_paths_outside_their_approved_directory_are_refused(driver: ModuleType) 
     )
 
 
+def test_paths_without_a_common_root_are_refused_not_crashed(
+    driver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA P3-6: ``commonpath`` raises ``ValueError`` for another Windows drive."""
+
+    if sys.platform == "win32":
+        other_drive = "Z:" if ROOT.drive.upper() != "Z:" else "Y:"
+        with pytest.raises(driver.RequalificationError, match="must be a path below"):
+            driver._inside_project(f"{other_drive}\\runs\\x", under="runs")
+
+    def no_common_root(_paths: object) -> str:
+        raise ValueError("Paths don't have the same drive")
+
+    # The same refusal on every platform, independent of the drive layout.
+    monkeypatch.setattr(driver.os.path, "commonpath", no_common_root)
+    with pytest.raises(driver.RequalificationError, match="must be a path below"):
+        driver._inside_project("runs/r2-wp10-live", under="runs")
+
+
 @pytest.mark.parametrize("label", ["", "a/b", "..", "x" * 65, "run 1"])
 def test_labels_are_portable_fragments(driver: ModuleType, label: str) -> None:
     import argparse
@@ -103,6 +123,55 @@ def test_thinking_on_profile_requires_an_explicit_budget(driver: ModuleType) -> 
     )
     assert code == 2
     assert not (ROOT / "configs" / "evaluation" / "wp10-never-written.local.yaml").exists()
+
+
+def _stored_edit_dir(project_tmp: Path) -> tuple[Path, Any]:
+    from test_correction_pipeline import SOURCE_BYTES, edit_request
+
+    request = edit_request()
+    directory = project_tmp / "verifier"
+    directory.mkdir()
+    payload = request.model_dump(mode="json", exclude={"source": {"data"}})
+    (directory / "edit_request.json").write_text(json.dumps(payload), encoding="utf-8")
+    (directory / "source.png").write_bytes(SOURCE_BYTES)
+    return directory, request
+
+
+def test_stored_edit_request_is_rebuilt_from_json_and_bound_files(
+    driver: ModuleType, project_tmp: Path
+) -> None:
+    # WP10 QA P3-1: the driver reads JSON plus hash-bound image files, never a pickle.
+    script = SCRIPT.read_text(encoding="utf-8")
+    assert "import pickle" not in script and "pickle.load" not in script
+    directory, request = _stored_edit_dir(project_tmp)
+    assert driver._stored_edit_request(directory) == request
+
+
+def test_stored_edit_request_rejects_changed_or_unstored_images(
+    driver: ModuleType, project_tmp: Path
+) -> None:
+    directory, _ = _stored_edit_dir(project_tmp)
+    original_source = (directory / "source.png").read_bytes()
+    (directory / "source.png").write_bytes(b"source-image-bytez")
+    with pytest.raises(driver.RequalificationError, match="source image does not match"):
+        driver._stored_edit_request(directory)
+    (directory / "source.png").write_bytes(original_source)
+
+    path = directory / "edit_request.json"
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    for key, value in (("references", [{"reference_id": "r1"}]), ("region_guide", {})):
+        path.write_text(json.dumps({**payload, key: value}), encoding="utf-8")
+        with pytest.raises(driver.RequalificationError, match="without stored bytes"):
+            driver._stored_edit_request(directory)
+    path.write_text(json.dumps({**payload, "native_mask": {"image": "x"}}), encoding="utf-8")
+    with pytest.raises(driver.RequalificationError, match="native mask is invalid"):
+        driver._stored_edit_request(directory)
+    path.write_text("[]", encoding="utf-8")
+    with pytest.raises(driver.RequalificationError, match="JSON is invalid"):
+        driver._stored_edit_request(directory)
+    path.unlink()
+    with pytest.raises(driver.RequalificationError, match="unreadable"):
+        driver._stored_edit_request(directory)
 
 
 def test_call_records_bind_each_record_and_reasoning_file(

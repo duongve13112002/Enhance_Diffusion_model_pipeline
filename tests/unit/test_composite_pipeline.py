@@ -9,9 +9,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import struct
+import zlib
 from dataclasses import replace
 
 import pytest
+import test_support_assembly as assembly_fixtures
 from PIL import Image
 from pydantic import TypeAdapter
 from test_support_assembly import (
@@ -55,6 +58,7 @@ from image_correction.correction_pipeline import (
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     NATIVE_ONLY_PRESERVATION,
+    CandidateColorMetadata,
     PreservationStrategy,
     PreservationStrategyName,
 )
@@ -86,13 +90,18 @@ PIXEL_BOUND = 64
 BYTE_BOUND = 1024 * 1024
 
 
-def _strategy(feather: int = 0) -> PreservationStrategy:
+def _strategy(
+    feather: int = 0,
+    *,
+    color: CandidateColorMetadata = CandidateColorMetadata.UNDECLARED,
+) -> PreservationStrategy:
     return PreservationStrategy(
         name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
         inner_feather_px=feather,
         png_compress_level=6,
         max_final_bytes=BYTE_BOUND,
         max_image_pixels=PIXEL_BOUND,
+        candidate_color_metadata=color,
     )
 
 
@@ -392,6 +401,51 @@ def test_full_support_mask_is_an_advanceable_precall_rejection() -> None:
     assert result.reason_codes == ("composite_support_mask_full",)
     assert set(result.reason_codes) <= COMPOSITE_PRECALL_REFUSALS
     assert _may_advance(result, None)  # type: ignore[arg-type]
+
+
+def _with_srgb_chunk(png: bytes) -> bytes:
+    """Insert an sRGB chunk right after IHDR (signature 8 bytes plus a 25-byte IHDR)."""
+
+    body = b"\x00"
+    chunk = struct.pack(">I", len(body)) + b"sRGB" + body
+    chunk += struct.pack(">I", zlib.crc32(b"sRGB" + body))
+    return png[:33] + chunk + png[33:]
+
+
+def test_untagged_route_refuses_a_color_tagged_source_before_the_editor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # R2 WP12-A0 P3-A: the route declares untagged candidates, so a colour-tagged
+    # source cannot match. The refusal happens before the editor call and advances.
+    tagged = _with_srgb_chunk(assembly_fixtures.SOURCE)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", tagged)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(tagged).hexdigest())
+
+    binding, editor, _ = _compose(_strategy(color=CandidateColorMetadata.UNTAGGED))
+    assert binding.work.edit_request is not None
+    assert binding.work.edit_request.source.data == tagged
+    result = binding.runner(binding.work)
+    assert editor.calls == 0
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.terminal_stage is PipelineStage.PREFLIGHT
+    assert result.reason_codes == ("composite_route_output_color_mismatch",)
+    assert set(result.reason_codes) <= COMPOSITE_PRECALL_REFUSALS
+    assert _may_advance(result, None)  # type: ignore[arg-type]
+
+    # An undeclared route calls the editor; the post-call comparison still refuses.
+    binding, editor, _ = _compose(_strategy(color=CandidateColorMetadata.UNDECLARED))
+    result = binding.runner(binding.work)
+    assert editor.calls == 1
+    assert result.status is PipelineStatus.FAILED
+    assert result.reason_codes == ("composite_refused", "composite_candidate_color_mismatch")
+    assert result.composite is None
+
+
+def test_untagged_route_accepts_an_untagged_source() -> None:
+    binding, editor, _ = _compose(_strategy(color=CandidateColorMetadata.UNTAGGED))
+    result = binding.runner(binding.work)
+    assert editor.calls == 1
+    assert result.composite is not None
 
 
 def _direct(

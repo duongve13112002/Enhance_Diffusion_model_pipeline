@@ -29,7 +29,6 @@ import asyncio
 import hashlib
 import json
 import os
-import pickle
 import subprocess
 import sys
 import threading
@@ -74,7 +73,12 @@ def _sha(data: bytes) -> str:
 def _inside_project(value: str | Path, *, under: str) -> Path:
     path = (ROOT / value).resolve() if not Path(value).is_absolute() else Path(value).resolve()
     anchor = (ROOT / under).resolve()
-    if os.path.commonpath([anchor, path]) != str(anchor) or path == anchor:
+    try:
+        common = os.path.commonpath([anchor, path])
+    except ValueError:
+        # Windows raises for paths on different drives; such a path is never inside.
+        common = None
+    if common != str(anchor) or path == anchor:
         raise RequalificationError(f"{value} must be a path below {under}/")
     return path
 
@@ -183,7 +187,7 @@ def _gate_invocation(job_dir: Path, run_token: str) -> tuple[Any, str, str]:
     from image_correction.audit_service import AuditInvocation
     from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
     from image_correction.correction_gate import CorrectionGateInvocation
-    from image_correction.correction_runtime import _planning_request
+    from image_correction.correction_runtime import planning_request
     from image_correction.production_prompt_formats import build_verified_prompt_envelope
     from image_correction.prompts import PromptRole
     from image_correction.qwen_client import LocalImageAttachment
@@ -197,7 +201,7 @@ def _gate_invocation(job_dir: Path, run_token: str) -> tuple[Any, str, str]:
         if raw.get("schema_version") == "0.6"
         else CorrectionRequest.model_validate(raw)
     )
-    planned = _planning_request(stored)
+    planned = planning_request(stored)
     if planned.policy.allow_cloud:
         raise RequalificationError("the stored request allows cloud; requalification refuses it")
     stored_request_id = planned.request_id
@@ -247,6 +251,51 @@ def _gate_invocation(job_dir: Path, run_token: str) -> tuple[Any, str, str]:
     return invocation, stored_request_id, run_request_id
 
 
+def _bound_image_bytes(descriptor: Any, path: Path, label: str) -> bytes:
+    """Read one stored image and require the digest and size its descriptor records."""
+
+    if not isinstance(descriptor, dict):
+        raise RequalificationError(f"the stored edit request {label} descriptor is invalid")
+    data = path.read_bytes()
+    if _sha(data) != descriptor.get("sha256") or len(data) != descriptor.get("byte_count"):
+        raise RequalificationError(f"the stored {label} image does not match the edit request")
+    return data
+
+
+def _stored_edit_request(verifier_dir: Path) -> Any:
+    """Rebuild the stored edit request from JSON plus its hash-bound image files.
+
+    ``edit_request.json`` omits image bytes; ``source.png`` and, for a native-mask
+    request, ``mask.png`` supply them after their SHA-256 and byte counts are checked.
+    References and a region guide would need their own files, so they are refused.
+    Nothing is deserialized as code (WP10 QA P3-1 replaced the earlier pickle).
+    """
+
+    from image_correction.editor_contracts import EditRequest
+
+    try:
+        raw = json.loads((verifier_dir / "edit_request.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise RequalificationError("the stored edit request JSON is unreadable") from error
+    if not isinstance(raw, dict) or not isinstance(raw.get("source"), dict):
+        raise RequalificationError("the stored edit request JSON is invalid")
+    if raw.get("references") or raw.get("region_guide") is not None:
+        raise RequalificationError("the stored edit request carries images without stored bytes")
+    source = raw["source"]
+    source["data"] = _bound_image_bytes(
+        source.get("descriptor"), verifier_dir / "source.png", "source"
+    )
+    native_mask = raw.get("native_mask")
+    if native_mask is not None:
+        image = native_mask.get("image") if isinstance(native_mask, dict) else None
+        if not isinstance(image, dict):
+            raise RequalificationError("the stored edit request native mask is invalid")
+        image["data"] = _bound_image_bytes(
+            image.get("descriptor"), verifier_dir / "mask.png", "native mask"
+        )
+    return EditRequest.model_validate(raw)
+
+
 def _verification_inputs(
     authorization_path: Path, verifier_dir: Path, run_token: str
 ) -> tuple[Any, Any, Any, Any, Any, str, str]:
@@ -255,9 +304,7 @@ def _verification_inputs(
     from image_correction.technical_verifier import TechnicalVerificationReport
 
     authorization = decode_reviewed_execution_authorization(authorization_path.read_bytes())
-    # The edit request was pickled by the project's own earlier WP11 live run under runs/;
-    # it is trusted project evidence, never external input.
-    stored_edit = pickle.loads((verifier_dir / "edit_request.pickle").read_bytes())
+    stored_edit = _stored_edit_request(verifier_dir)
     stored = json.loads((verifier_dir / "pipeline_result.json").read_text(encoding="utf-8"))
     raw = (verifier_dir / "raw.png").read_bytes()
     final = (verifier_dir / "final.png").read_bytes()
@@ -393,7 +440,7 @@ def command_stages(args: argparse.Namespace) -> int:
     runtime = requirement_audit_runtime_from_settings(resolved)
     # The verifier shares the runtime's managed pool so one server serves every stage.
     visual = visual_pipeline_verifier_from_settings(
-        resolved, context=context, managed_clients=runtime._managed_clients
+        resolved, context=context, managed_clients=runtime.managed_clients
     )
     wall = time.monotonic()
     with GpuSampler(args.gpu_sample_seconds) as sampler:

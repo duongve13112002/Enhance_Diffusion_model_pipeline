@@ -25,6 +25,7 @@ from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionArtifactRecord,
     CorrectionAuthorizationRecord,
+    CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStore,
     DurableCorrectionJob,
@@ -178,7 +179,12 @@ class DurableCorrectionRuntime:
         self._admission_lock = threading.Lock()
         self._admitted = 0
         self._max_admitted = settings.max_concurrent_jobs + settings.max_queue_jobs
+        # Loop-thread-owned registries. ``_planning_tasks`` holds a planning task only
+        # while a cancellation request may still interrupt it; it is released before the
+        # task settles the job, so a late request never cancels settling or unrelated
+        # work. ``_planning_owners`` holds it until planning returns, for draining.
         self._planning_tasks: dict[str, asyncio.Task[object]] = {}
+        self._planning_owners: dict[str, asyncio.Task[object]] = {}
         self._closed = False
         self._close_task: asyncio.Task[None] | None = None
 
@@ -419,160 +425,276 @@ class DurableCorrectionRuntime:
             raise TypeError("correction gate invocation is invalid")
         if invocation.request != submission.planning_request:
             raise CorrectionRuntimeError("planning invocation does not match bound request")
+        job_id = submission.job.job_id
+        planning_task = asyncio.current_task()
+        if planning_task is None:
+            raise CorrectionRuntimeError("correction planning task is unavailable")
         with self._admission_lock:
             if self._admitted >= self._max_admitted:
                 raise CorrectionRuntimeAdmissionError("correction planning admission is full")
             self._admitted += 1
         try:
             async with self._planning_slots:
-                job = self._store.get_job(submission.job.job_id)
-                if job is None or job.etag != submission.job.etag:
-                    raise CorrectionRuntimeError("correction planning submission is stale")
-                if job.state is not CorrectionJobState.QUEUED:
-                    raise CorrectionRuntimeError("correction job is not queued for planning")
-                if job.deadline_expired:
-                    return (
-                        self._store.transition(
-                            job.job_id,
-                            CorrectionJobState.TIMED_OUT,
-                            expected_etag=job.etag,
-                            reason_code="job_deadline_exceeded",
-                        ),
-                        None,
-                    )
-                running = self._store.transition(
-                    job.job_id,
-                    CorrectionJobState.PLANNING,
-                    expected_etag=job.etag,
-                )
-                planning_task = asyncio.current_task()
-                if planning_task is None:
-                    raise CorrectionRuntimeError("correction planning task is unavailable")
-                self._planning_tasks[job.job_id] = planning_task
-                gate_task = asyncio.create_task(
-                    self._requirements.coordinator.run(invocation),
-                    name=f"correction-planning-gate:{job.job_id}",
-                )
+                if job_id in self._planning_owners:
+                    raise CorrectionRuntimeError("correction job is already planning")
+                # Registered before the begin thread starts, so a cancellation request
+                # that sees the job in PLANNING always finds this task (WP12-A0 QA P3-5).
+                self._planning_owners[job_id] = planning_task
+                self._planning_tasks[job_id] = planning_task
                 try:
-                    timeout_seconds = min(
-                        self._settings.planning_timeout_seconds,
-                        max(
-                            0.0,
-                            (running.deadline_at - datetime.now(UTC)).total_seconds(),
-                        ),
-                    )
-                    done, _pending = await asyncio.wait(
-                        (gate_task,),
-                        timeout=timeout_seconds,
-                    )
-                    if not done:
-                        cleanup_task = asyncio.create_task(
-                            self._settle_cancelled_planning(job.job_id, gate_task),
-                            name=f"correction-planning-timeout-cleanup:{job.job_id}",
-                        )
-                        return await wait_non_abandonable_task(cleanup_task), None
-                    outcome = await gate_task
-                except asyncio.CancelledError as cancellation:
-                    cleanup_task = asyncio.create_task(
-                        self._settle_cancelled_planning(job.job_id, gate_task),
-                        name=f"correction-planning-cancel-cleanup:{job.job_id}",
-                    )
-                    try:
-                        settled = await wait_non_abandonable_task(cleanup_task)
-                    except asyncio.CancelledError:
-                        settled = cleanup_task.result()
-                    if settled.state is CorrectionJobState.CANCELLED:
-                        return settled, None
-                    raise cancellation from None
-                except Exception:
-                    current = self._store.get_job(job.job_id)
-                    if current is None:
-                        raise CorrectionRuntimeError("correction job disappeared") from None
-                    if current.cancel_requested:
-                        return (
-                            self._store.transition(
-                                job.job_id,
-                                CorrectionJobState.CANCELLED,
-                                expected_etag=current.etag,
-                                reason_code="cancellation_acknowledged",
-                            ),
-                            None,
-                        )
-                    return self._transition_planning_ambiguous(current), None
+                    return await self._run_planning(submission, invocation, planning_task)
                 finally:
-                    if self._planning_tasks.get(job.job_id) is planning_task:
-                        self._planning_tasks.pop(job.job_id, None)
-                evidence = outcome.model_dump_json().encode("utf-8")
-                self._store.add_artifact(
-                    job.job_id,
-                    CorrectionArtifactKind.PLANNING_EVIDENCE,
-                    "application/json",
-                    evidence,
-                )
-                current = self._store.get_job(job.job_id)
-                if current is None:
-                    raise CorrectionRuntimeError("correction job disappeared")
-                if current.cancel_requested:
-                    return (
-                        self._store.transition(
-                            job.job_id,
-                            CorrectionJobState.CANCELLED,
-                            expected_etag=current.etag,
-                            reason_code="cancellation_acknowledged",
-                        ),
-                        outcome,
-                    )
-                if outcome.status is PreEditorStatus.NO_OP:
-                    return (
-                        self._store.transition(
-                            job.job_id,
-                            CorrectionJobState.COMPLETED,
-                            expected_etag=current.etag,
-                            reason_code="planning_no_op",
-                        ),
-                        outcome,
-                    )
-                if outcome.status is PreEditorStatus.NEEDS_REVIEW:
-                    return (
-                        self._store.transition(
-                            job.job_id,
-                            CorrectionJobState.NEEDS_REVIEW,
-                            expected_etag=current.etag,
-                            reason_code="planning_requires_review",
-                        ),
-                        outcome,
-                    )
-                if outcome.review_bundle is None:
-                    return (
-                        self._store.transition(
-                            job.job_id,
-                            CorrectionJobState.FAILED,
-                            expected_etag=current.etag,
-                            reason_code="planning_review_bundle_missing",
-                        ),
-                        outcome,
-                    )
-                self._store.add_artifact(
-                    job.job_id,
-                    CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
-                    "application/json",
-                    outcome.review_bundle.model_dump_json().encode("utf-8"),
-                )
-                current = self._store.get_job(job.job_id)
-                if current is None:
-                    raise CorrectionRuntimeError("correction job disappeared")
-                return (
-                    self._store.transition(
-                        job.job_id,
-                        CorrectionJobState.AWAITING_PLAN_REVIEW,
-                        expected_etag=current.etag,
-                        reason_code="reviewed_replay_required",
-                    ),
-                    outcome,
-                )
+                    self._release_planning_cancellation(job_id, planning_task)
+                    if self._planning_owners.get(job_id) is planning_task:
+                        self._planning_owners.pop(job_id, None)
         finally:
             with self._admission_lock:
                 self._admitted -= 1
+
+    def _release_planning_cancellation(
+        self,
+        job_id: str,
+        planning_task: asyncio.Task[object],
+    ) -> None:
+        """Stop routing cancellation requests to ``planning_task``; loop thread only."""
+
+        if self._planning_tasks.get(job_id) is planning_task:
+            self._planning_tasks.pop(job_id, None)
+
+    async def _run_planning(
+        self,
+        submission: CorrectionSubmission,
+        invocation: CorrectionGateInvocation,
+        planning_task: asyncio.Task[object],
+    ) -> tuple[DurableCorrectionJob, PreEditorOutcome | None]:
+        # Store I/O runs in worker threads: a synchronous SQLite write on the event
+        # loop delays every other coroutine, including request deadlines (WP12-A0 P3-C).
+        begin_task = asyncio.create_task(
+            asyncio.to_thread(self._begin_planning, submission),
+            name=f"correction-planning-begin:{submission.job.job_id}",
+        )
+        try:
+            running, started = await wait_non_abandonable_task(begin_task)
+        except asyncio.CancelledError:
+            # The thread finished before the cancellation was raised. A job it moved
+            # to PLANNING is settled exactly as a cancelled gate would be.
+            if begin_task.cancelled() or begin_task.exception() is not None:
+                raise
+            begun, begun_started = begin_task.result()
+            if not begun_started:
+                raise
+            self._release_planning_cancellation(begun.job_id, planning_task)
+            settle_task = asyncio.create_task(
+                asyncio.to_thread(self._settle_interrupted_planning, begun.job_id),
+                name=f"correction-planning-begin-cleanup:{begun.job_id}",
+            )
+            try:
+                settled = await wait_non_abandonable_task(settle_task)
+            except asyncio.CancelledError:
+                settled = settle_task.result()
+            if settled.state is CorrectionJobState.CANCELLED:
+                return settled, None
+            raise
+        if not started:
+            return running, None
+        job = running
+        gate_task = asyncio.create_task(
+            self._requirements.coordinator.run(invocation),
+            name=f"correction-planning-gate:{job.job_id}",
+        )
+        try:
+            timeout_seconds = min(
+                self._settings.planning_timeout_seconds,
+                max(
+                    0.0,
+                    (running.deadline_at - datetime.now(UTC)).total_seconds(),
+                ),
+            )
+            done, _pending = await asyncio.wait(
+                (gate_task,),
+                timeout=timeout_seconds,
+            )
+            if not done:
+                self._release_planning_cancellation(job.job_id, planning_task)
+                cleanup_task = asyncio.create_task(
+                    self._settle_cancelled_planning(job.job_id, gate_task),
+                    name=f"correction-planning-timeout-cleanup:{job.job_id}",
+                )
+                return await wait_non_abandonable_task(cleanup_task), None
+            outcome = await gate_task
+        except asyncio.CancelledError as cancellation:
+            self._release_planning_cancellation(job.job_id, planning_task)
+            cleanup_task = asyncio.create_task(
+                self._settle_cancelled_planning(job.job_id, gate_task),
+                name=f"correction-planning-cancel-cleanup:{job.job_id}",
+            )
+            try:
+                settled = await wait_non_abandonable_task(cleanup_task)
+            except asyncio.CancelledError:
+                settled = cleanup_task.result()
+            if settled.state is CorrectionJobState.CANCELLED:
+                return settled, None
+            raise cancellation from None
+        except Exception:
+            # Released before the settle awaits its thread: a concurrent cancellation
+            # request is absorbed by the settle's re-read, never by cancelling this
+            # task mid-settle (WP12-A0 QA P2-3).
+            self._release_planning_cancellation(job.job_id, planning_task)
+            return (
+                await run_non_abandonable_thread(
+                    self._settle_interrupted_planning,
+                    job.job_id,
+                ),
+                None,
+            )
+        self._release_planning_cancellation(job.job_id, planning_task)
+        return (
+            await run_non_abandonable_thread(
+                self._persist_planning_outcome,
+                job.job_id,
+                outcome,
+            ),
+            outcome,
+        )
+
+    def _begin_planning(
+        self,
+        submission: CorrectionSubmission,
+    ) -> tuple[DurableCorrectionJob, bool]:
+        """Move a queued job to PLANNING; return ``(job, False)`` when it timed out."""
+
+        job = self._store.get_job(submission.job.job_id)
+        if job is None or job.etag != submission.job.etag:
+            raise CorrectionRuntimeError("correction planning submission is stale")
+        if job.state is not CorrectionJobState.QUEUED:
+            raise CorrectionRuntimeError("correction job is not queued for planning")
+        if job.deadline_expired:
+            return (
+                self._store.transition(
+                    job.job_id,
+                    CorrectionJobState.TIMED_OUT,
+                    expected_etag=job.etag,
+                    reason_code="job_deadline_exceeded",
+                ),
+                False,
+            )
+        return (
+            self._store.transition(
+                job.job_id,
+                CorrectionJobState.PLANNING,
+                expected_etag=job.etag,
+            ),
+            True,
+        )
+
+    def _settle_interrupted_planning(self, job_id: str) -> DurableCorrectionJob:
+        """Settle a PLANNING job whose gate failed, was cancelled or never started.
+
+        A cancellation request committed between the read and the transition makes the
+        ETag stale; the settle then re-reads and retries exactly once (WP12-A0 QA P2-3).
+        """
+
+        try:
+            return self._settle_interrupted_planning_once(job_id)
+        except CorrectionJobConflictError:
+            return self._settle_interrupted_planning_once(job_id)
+
+    def _settle_interrupted_planning_once(self, job_id: str) -> DurableCorrectionJob:
+        current = self._store.get_job(job_id)
+        if current is None:
+            raise CorrectionRuntimeError("correction job disappeared")
+        if current.cancel_requested:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=current.etag,
+                reason_code="cancellation_acknowledged",
+            )
+        return self._transition_planning_ambiguous(current)
+
+    def _persist_planning_outcome(
+        self,
+        job_id: str,
+        outcome: PreEditorOutcome,
+    ) -> DurableCorrectionJob:
+        """Persist the gate evidence and move the job to its post-planning state."""
+
+        self._store.add_artifact(
+            job_id,
+            CorrectionArtifactKind.PLANNING_EVIDENCE,
+            "application/json",
+            outcome.model_dump_json().encode("utf-8"),
+        )
+        try:
+            return self._settle_planning_outcome(job_id, outcome)
+        except CorrectionJobConflictError:
+            # One re-read: only a concurrent cancellation request is absorbed, so no
+            # artifact is written twice; any other stale write still fails closed.
+            current = self._store.get_job(job_id)
+            if (
+                current is None
+                or current.state is not CorrectionJobState.PLANNING
+                or not current.cancel_requested
+            ):
+                raise
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=current.etag,
+                reason_code="cancellation_acknowledged",
+            )
+
+    def _settle_planning_outcome(
+        self,
+        job_id: str,
+        outcome: PreEditorOutcome,
+    ) -> DurableCorrectionJob:
+        current = self._store.get_job(job_id)
+        if current is None:
+            raise CorrectionRuntimeError("correction job disappeared")
+        if current.cancel_requested:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.CANCELLED,
+                expected_etag=current.etag,
+                reason_code="cancellation_acknowledged",
+            )
+        if outcome.status is PreEditorStatus.NO_OP:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.COMPLETED,
+                expected_etag=current.etag,
+                reason_code="planning_no_op",
+            )
+        if outcome.status is PreEditorStatus.NEEDS_REVIEW:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.NEEDS_REVIEW,
+                expected_etag=current.etag,
+                reason_code="planning_requires_review",
+            )
+        if outcome.review_bundle is None:
+            return self._store.transition(
+                job_id,
+                CorrectionJobState.FAILED,
+                expected_etag=current.etag,
+                reason_code="planning_review_bundle_missing",
+            )
+        self._store.add_artifact(
+            job_id,
+            CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+            "application/json",
+            outcome.review_bundle.model_dump_json().encode("utf-8"),
+        )
+        current = self._store.get_job(job_id)
+        if current is None:
+            raise CorrectionRuntimeError("correction job disappeared")
+        return self._store.transition(
+            job_id,
+            CorrectionJobState.AWAITING_PLAN_REVIEW,
+            expected_etag=current.etag,
+            reason_code="reviewed_replay_required",
+        )
 
     def authorize_registered_candidates(
         self,
@@ -721,12 +843,42 @@ class DurableCorrectionRuntime:
         )
 
     def request_cancel(self, job_id: str, *, expected_etag: str) -> DurableCorrectionJob:
+        """Persist a cancellation request; callable from the loop or a worker thread."""
+
         job = self._candidates.request_cancel(job_id, expected_etag=expected_etag)
         if job.state is CorrectionJobState.PLANNING:
             task = self._planning_tasks.get(job_id)
-            if task is not None and not task.done():
-                task.cancel()
+            if task is not None:
+                self._interrupt_planning(job_id, task)
         return job
+
+    def _interrupt_planning(self, job_id: str, task: asyncio.Task[object]) -> None:
+        """Cancel ``task`` on its own loop while it is still interruptible.
+
+        ``Task.cancel`` is not thread-safe, and the API runs ``request_cancel`` in a
+        worker thread (WP12-A0 QA P2-4). The check runs on the loop thread, which owns
+        the registry, so a task that already released it is never cancelled.
+        """
+
+        loop = task.get_loop()
+
+        def cancel_if_interruptible() -> None:
+            if self._planning_tasks.get(job_id) is task and not task.done():
+                task.cancel()
+
+        try:
+            running_loop: asyncio.AbstractEventLoop | None = asyncio.get_running_loop()
+        except RuntimeError:
+            running_loop = None
+        if running_loop is loop:
+            cancel_if_interruptible()
+            return
+        try:
+            loop.call_soon_threadsafe(cancel_if_interruptible)
+        except RuntimeError:
+            # A closed loop runs no planning; the durable request stands on its own.
+            if not loop.is_closed():
+                raise
 
     async def request_cancel_and_interrupt(
         self,
@@ -739,7 +891,7 @@ class DurableCorrectionRuntime:
             raise CorrectionRuntimeError("correction job does not exist")
         if job.state is CorrectionJobState.PLANNING:
             requested = self.request_cancel(job_id, expected_etag=expected_etag)
-            task = self._planning_tasks.get(job_id)
+            task = self._planning_owners.get(job_id)
             if task is not None:
                 await asyncio.gather(task, return_exceptions=True)
             current = self._store.get_job(job_id)
@@ -752,7 +904,7 @@ class DurableCorrectionRuntime:
     async def interrupt_cancelled(self, job_id: str) -> None:
         """Drain request-owned planning or editor work after cancellation was persisted."""
 
-        task = self._planning_tasks.get(job_id)
+        task = self._planning_owners.get(job_id)
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
             return
@@ -837,17 +989,7 @@ class DurableCorrectionRuntime:
         gate_task.cancel()
         await run_non_abandonable_thread(self._requirements.cancel, job_id)
         await asyncio.gather(gate_task, return_exceptions=True)
-        current = self._store.get_job(job_id)
-        if current is None:
-            raise CorrectionRuntimeError("correction job disappeared")
-        if current.cancel_requested:
-            return self._store.transition(
-                job_id,
-                CorrectionJobState.CANCELLED,
-                expected_etag=current.etag,
-                reason_code="cancellation_acknowledged",
-            )
-        return self._transition_planning_ambiguous(current)
+        return await run_non_abandonable_thread(self._settle_interrupted_planning, job_id)
 
     async def _close_owned(self) -> None:
         close_task = asyncio.create_task(
@@ -921,6 +1063,18 @@ def correction_store_from_runtime(resolved: object) -> CorrectionJobStore:
             retention_seconds=store.retention_seconds,
         ),
     )
+
+
+def planning_request(
+    request: CorrectionRequest | CorrectionRequestV06,
+) -> CorrectionRequest:
+    """Return the schema-0.5 request the planning gate receives for a stored request.
+
+    Public seam for evidence drivers (WP10 QA P3-4): they rebuild exactly the request
+    durable planning uses instead of importing a private helper.
+    """
+
+    return _planning_request(request)
 
 
 def _planning_request(

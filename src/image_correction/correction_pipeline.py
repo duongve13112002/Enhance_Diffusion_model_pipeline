@@ -35,6 +35,7 @@ from image_correction.deterministic_composite import (
     PreservationStrategyName,
     composite_source_facts,
     deterministic_composite,
+    route_output_color_refusal,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -894,7 +895,7 @@ class CorrectionPipeline:
         ):
             return PipelineStatus.FAILED, CompositeCode.SUPPORT_MASK_MISMATCH.value
         try:
-            _source, support = composite_source_facts(
+            source, support = composite_source_facts(
                 request.source.data,
                 mask,
                 max_image_pixels=self._preservation.max_image_pixels,
@@ -908,6 +909,11 @@ class CorrectionPipeline:
             return status, refusal.code.value
         if support.support_pixels == 0:
             return PipelineStatus.NO_OP, CompositeCode.SUPPORT_MASK_EMPTY.value
+        # A certain colour mismatch is refused before the editor call (and cost) instead
+        # of after it; the post-call comparison of the actual candidate still runs.
+        color_refusal = route_output_color_refusal(self._preservation, source.color)
+        if color_refusal is not None:
+            return PipelineStatus.UNSUPPORTED, color_refusal.value
         assert mask is not None
         return mask
 

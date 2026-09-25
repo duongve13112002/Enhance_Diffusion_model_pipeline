@@ -77,6 +77,16 @@ class RequirementAuditRuntime:
     _closed: bool = field(init=False, repr=False, default=False)
     _close_lock: Lock = field(init=False, repr=False, default_factory=Lock)
 
+    @property
+    def managed_clients(self) -> ManagedQwenClientPool | None:
+        """The owned synchronous managed Qwen pool, or ``None`` for an external endpoint.
+
+        Public seam (WP10 QA P3-4) so a caller can share this pool, and so one managed
+        server, with another stage; the runtime keeps ownership and stops it on close.
+        """
+
+        return self._managed_clients
+
     def close(self) -> None:
         """Stop any owned managed Qwen pool after its active leases drain."""
 

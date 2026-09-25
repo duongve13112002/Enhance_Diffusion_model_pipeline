@@ -9,7 +9,7 @@ import zipfile
 from dataclasses import FrozenInstanceError, replace
 from io import BytesIO
 from pathlib import Path
-from threading import Lock, Thread
+from threading import Event, Lock, Thread, current_thread, main_thread
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -34,6 +34,7 @@ from image_correction.model_artifacts import (
     ArtifactDownloader,
     ArtifactDownloadRequest,
     ArtifactFile,
+    ArtifactLockLostError,
     ArtifactLockTimeoutError,
     ArtifactManifest,
     ArtifactManifestError,
@@ -45,6 +46,7 @@ from image_correction.model_artifacts import (
     DownloadPolicy,
     GitHubReleaseDownloader,
     HuggingFaceHubDownloader,
+    InterProcessArtifactLock,
     RuntimeArchitecture,
     RuntimeOperatingSystem,
     approved_llama_cpp_manifest,
@@ -614,6 +616,285 @@ def test_stale_lock_is_recovered_before_bootstrap(project_tmp: Path) -> None:
 
     assert result.downloaded
     assert not lock.exists()
+
+
+def test_lock_heartbeat_survives_a_transient_read_error(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P3-B regression: one transient OSError must not stop the heartbeat."""
+
+    root = _test_root(project_tmp)
+    lock_path = root / ".tmp" / "locks" / "transient.lock"
+    failed = Event()
+    refreshed_after_failure = Event()
+    original_read_text = Path.read_text
+    original_utime = os.utime
+
+    def flaky_read_text(self: Path, *args: object, **kwargs: object) -> str:
+        if self == lock_path and current_thread() is not main_thread() and not failed.is_set():
+            failed.set()
+            raise PermissionError("simulated sharing violation")
+        return original_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+    def recording_utime(path: object, *args: object, **kwargs: object) -> None:
+        if failed.is_set() and Path(os.fspath(path)) == lock_path:  # type: ignore[arg-type]
+            refreshed_after_failure.set()
+        original_utime(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Path, "read_text", flaky_read_text)
+    monkeypatch.setattr(os, "utime", recording_utime)
+    with InterProcessArtifactLock(
+        lock_path,
+        timeout_seconds=0.0,
+        stale_after_seconds=0.3,
+        poll_interval_seconds=0.01,
+    ):
+        assert failed.wait(timeout=5.0)
+        assert refreshed_after_failure.wait(timeout=5.0)
+        with (
+            pytest.raises(ArtifactLockTimeoutError),
+            InterProcessArtifactLock(
+                lock_path,
+                timeout_seconds=0.0,
+                stale_after_seconds=0.3,
+                poll_interval_seconds=0.01,
+            ),
+        ):
+            pass
+    assert not lock_path.exists()
+
+
+class _ManualClock:
+    def __init__(self, now: float) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def _manual_lock(lock_path: Path, clock: _ManualClock) -> InterProcessArtifactLock:
+    lock = InterProcessArtifactLock(
+        lock_path,
+        timeout_seconds=0.0,
+        stale_after_seconds=3.0,
+        poll_interval_seconds=0.01,
+        monotonic=clock,
+    )
+    # The test drives each heartbeat tick itself instead of a background thread.
+    lock._heartbeat_loop = lambda: None  # type: ignore[method-assign]
+    return lock
+
+
+def test_lock_retries_transient_refresh_failures_within_the_stale_budget(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _test_root(project_tmp)
+    lock_path = root / ".tmp" / "locks" / "budget.lock"
+    clock = _ManualClock(100.0)
+    lock = _manual_lock(lock_path, clock)
+    original_utime = os.utime
+    failing = {"active": False}
+
+    def flaky_utime(path: object, *args: object, **kwargs: object) -> None:
+        if failing["active"] and Path(os.fspath(path)) == lock_path:  # type: ignore[arg-type]
+            raise PermissionError("simulated sharing violation")
+        original_utime(path, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "utime", flaky_utime)
+    with lock:
+        failing["active"] = True
+        # Stale age 3 s, heartbeat 1 s: the refresh budget is 2 s after the last refresh.
+        clock.now = 101.0
+        assert lock._heartbeat_tick() is True
+        clock.now = 101.9
+        assert lock._heartbeat_tick() is True
+        lock.ensure_held()
+        failing["active"] = False
+        clock.now = 102.5
+        assert lock._heartbeat_tick() is True
+        failing["active"] = True
+        clock.now = 104.4
+        assert lock._heartbeat_tick() is True
+        assert not lock.lost
+        # 2 s without a refresh: lost before a waiter could see the 3 s stale age.
+        clock.now = 104.5
+        assert lock._heartbeat_tick() is False
+        assert lock.lost
+        with pytest.raises(ArtifactLockLostError, match="before promotion"):
+            lock.ensure_held()
+        failing["active"] = False
+    assert not lock_path.exists()
+
+
+def test_lock_ensure_held_fails_closed_on_an_expired_budget_without_a_tick(
+    project_tmp: Path,
+) -> None:
+    root = _test_root(project_tmp)
+    lock_path = root / ".tmp" / "locks" / "stalled.lock"
+    clock = _ManualClock(10.0)
+    lock = _manual_lock(lock_path, clock)
+    with lock:
+        clock.now = 11.99
+        lock.ensure_held()
+        # A stalled heartbeat thread must not keep a caller trusting the lock.
+        clock.now = 12.0
+        with pytest.raises(ArtifactLockLostError):
+            lock.ensure_held()
+
+
+@pytest.mark.parametrize("takeover", ["foreign_token", "removed"])
+def test_lock_taken_over_or_removed_is_lost_immediately(project_tmp: Path, takeover: str) -> None:
+    root = _test_root(project_tmp)
+    lock_path = root / ".tmp" / "locks" / f"{takeover}.lock"
+    clock = _ManualClock(50.0)
+    lock = _manual_lock(lock_path, clock)
+    with lock:
+        if takeover == "removed":
+            lock_path.unlink()
+        else:
+            lock_path.write_text('{"pid": 2, "token": "other"}', encoding="utf-8")
+        clock.now = 50.5
+        assert lock._heartbeat_tick() is False
+        assert lock.lost
+        with pytest.raises(ArtifactLockLostError):
+            lock.ensure_held()
+    if takeover == "foreign_token":
+        # The new owner's lock file is never removed by the previous owner.
+        assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "other"
+    else:
+        assert not lock_path.exists()
+
+
+def test_bootstrap_aborts_before_promotion_when_the_lock_is_lost(project_tmp: Path) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    lock_path = root / ".tmp" / "model-bootstrap" / "locks" / f"{manifest.sha256}.lock"
+    cache = root / ".cache" / "models" / manifest.sha256
+
+    class TakeoverDownloader(RecordingDownloader):
+        def download(self, request: ArtifactDownloadRequest) -> Path:
+            path = super().download(request)
+            if len(self.requests) == len(manifest.files):
+                # Another bootstrap removed this lock as stale and now owns it.
+                lock_path.write_text('{"pid": 2, "token": "other"}', encoding="utf-8")
+            return path
+
+    with pytest.raises(ArtifactLockLostError):
+        _enabled_bootstrapper(
+            root,
+            TakeoverDownloader(payloads),
+            lock_timeout_seconds=1,
+            stale_lock_seconds=60,
+            lock_poll_seconds=0.005,
+        ).ensure(manifest)
+
+    assert not (root / "models" / "test-model").exists()
+    assert cache.is_dir()
+    assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.part"))
+    assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "other"
+
+
+@pytest.mark.parametrize("taken_over", [False, True], ids=["still_held", "taken_over"])
+def test_failed_bootstrap_removes_the_shared_cache_only_while_the_lock_is_held(
+    project_tmp: Path,
+    taken_over: bool,
+) -> None:
+    """QA P2-2: an ordinary error after a takeover must not remove the new owner's cache."""
+
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    manifest = _manifest(payloads)
+    lock_path = root / ".tmp" / "model-bootstrap" / "locks" / f"{manifest.sha256}.lock"
+    cache = root / ".cache" / "models" / manifest.sha256
+
+    class FailingDownloader(RecordingDownloader):
+        def download(self, request: ArtifactDownloadRequest) -> Path:
+            super().download(request)
+            if taken_over:
+                # Another bootstrap took the lock over as stale and uses the cache.
+                lock_path.write_text('{"pid": 2, "token": "other"}', encoding="utf-8")
+                (cache / "new-owner-partial.bin").write_bytes(b"in use by the new owner")
+            raise OSError("simulated network failure")
+
+    with pytest.raises(ArtifactBootstrapError):
+        _enabled_bootstrapper(
+            root,
+            FailingDownloader(payloads),
+            lock_timeout_seconds=1,
+            stale_lock_seconds=60,
+            lock_poll_seconds=0.005,
+        ).ensure(manifest)
+
+    assert not (root / "models" / "test-model").exists()
+    assert not list((root / ".tmp" / "model-bootstrap" / "staging").glob("*.part"))
+    if taken_over:
+        assert (cache / "new-owner-partial.bin").read_bytes() == b"in use by the new owner"
+        assert json.loads(lock_path.read_text(encoding="utf-8"))["token"] == "other"
+    else:
+        assert not cache.exists()
+        assert not lock_path.exists()
+
+
+def test_lock_still_held_reports_loss_without_raising(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = _test_root(project_tmp)
+    lock_path = root / ".tmp" / "locks" / "still-held.lock"
+    clock = _ManualClock(20.0)
+    lock = _manual_lock(lock_path, clock)
+    with lock:
+        assert lock.still_held()
+        original_read_text = Path.read_text
+
+        def unreadable(self: Path, *args: object, **kwargs: object) -> str:
+            if self == lock_path:
+                raise PermissionError("simulated sharing violation")
+            return original_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        # An unreadable file is "not provably held" for cleanup, but not yet lost.
+        monkeypatch.setattr(Path, "read_text", unreadable)
+        assert lock.still_held() is False
+        assert not lock.lost
+        monkeypatch.setattr(Path, "read_text", original_read_text)
+        assert lock.still_held()
+        # An expired refresh budget is a loss, reported without an exception.
+        clock.now = 22.0
+        assert lock.still_held() is False
+        assert lock.lost
+
+
+@pytest.mark.parametrize("stale_after_seconds", [0.0, 0.01, 0.029])
+def test_lock_rejects_a_stale_age_without_a_positive_refresh_budget(
+    project_tmp: Path,
+    stale_after_seconds: float,
+) -> None:
+    """QA P3-3: the stale age must leave a positive refresh budget after one interval."""
+
+    lock_path = _test_root(project_tmp) / ".tmp" / "locks" / "short.lock"
+    with pytest.raises(ValueError, match="lock"):
+        InterProcessArtifactLock(
+            lock_path,
+            timeout_seconds=0.0,
+            stale_after_seconds=stale_after_seconds,
+            poll_interval_seconds=0.01,
+        )
+    with pytest.raises(ValueError, match=r"stale_lock_seconds|timing values"):
+        _enabled_bootstrapper(
+            _test_root(project_tmp),
+            RecordingDownloader({}),
+            stale_lock_seconds=stale_after_seconds,
+        )
+    minimum = InterProcessArtifactLock(
+        lock_path,
+        timeout_seconds=0.0,
+        stale_after_seconds=InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS,
+        poll_interval_seconds=0.01,
+    )
+    assert minimum._refresh_budget > 0
 
 
 def test_verification_detects_post_bootstrap_tampering(project_tmp: Path) -> None:

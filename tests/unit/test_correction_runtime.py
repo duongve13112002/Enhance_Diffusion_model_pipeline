@@ -7,10 +7,11 @@ import hashlib
 import io
 import shutil
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
@@ -54,6 +55,7 @@ from image_correction.correction_runtime import (
     DurableCorrectionRuntime,
     correction_settings_from_runtime,
     correction_store_from_runtime,
+    planning_request,
 )
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
@@ -534,6 +536,328 @@ async def test_planning_cancel_interrupts_and_drains_request_scoped_audit(
     await runtime.close()
 
 
+def _record_store_threads(
+    runtime: DurableCorrectionRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> list[tuple[str, int]]:
+    """Test-only: record which thread runs each durable store call."""
+
+    calls: list[tuple[str, int]] = []
+
+    def recorder(name: str) -> Callable[..., object]:
+        original = getattr(runtime.store, name)
+
+        def recording(*args: object, **kwargs: object) -> object:
+            calls.append((name, threading.get_ident()))
+            return original(*args, **kwargs)
+
+        return recording
+
+    for name in ("get_job", "transition", "add_artifact"):
+        monkeypatch.setattr(runtime.store, name, recorder(name))
+    return calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gate", ["review", "no_op", "failure", "cancelled"])
+async def test_planning_store_io_never_runs_on_the_event_loop_thread(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gate: str,
+) -> None:
+    # Regression for R2 WP12-A0 P3-C. Synchronous SQLite writes inside
+    # ``execute_planning`` ran on the event loop and delayed unrelated coroutines,
+    # including an API request deadline, by up to 0.3 s under CPU load.
+    runtime = composed_runtime(
+        project_tmp,
+        auditor=ScriptedAuditor(mode="no_op" if gate == "no_op" else "edit"),
+    )
+    source = png_bytes()
+    correction_request = request(source)
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key=f"loop-thread-{gate}",
+        evaluated_at=datetime.now(UTC),
+    )
+    gate_started = asyncio.Event()
+    if gate == "failure":
+
+        async def fail(_invocation: object) -> object:
+            raise RuntimeError("test-only coordinator failure")
+
+        runtime._requirements.coordinator.run = fail  # type: ignore[method-assign]
+    elif gate == "cancelled":
+
+        async def wait_forever(_invocation: object) -> object:
+            gate_started.set()
+            await asyncio.Future()
+            raise AssertionError("unreachable")
+
+        runtime._requirements.coordinator.run = wait_forever  # type: ignore[method-assign]
+    calls = _record_store_threads(runtime, monkeypatch)
+    loop_thread = threading.get_ident()
+
+    task = asyncio.create_task(
+        runtime.execute_planning(
+            submission,
+            gate_invocation(project_tmp, correction_request, source),
+        )
+    )
+    if gate == "cancelled":
+        await gate_started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        await task
+    planning_calls = list(calls)
+    final = runtime.store.get_job(submission.job.job_id)
+    assert final is not None
+    expected = {
+        "review": (CorrectionJobState.AWAITING_PLAN_REVIEW, "reviewed_replay_required"),
+        "no_op": (CorrectionJobState.COMPLETED, "planning_no_op"),
+        "failure": (CorrectionJobState.NEEDS_REVIEW, "planning_outcome_ambiguous"),
+        "cancelled": (CorrectionJobState.NEEDS_REVIEW, "planning_outcome_ambiguous"),
+    }
+    assert (final.state, final.reason_code) == expected[gate]
+    assert {"get_job", "transition"} <= {name for name, _thread in planning_calls}
+    assert [name for name, thread in planning_calls if thread == loop_thread] == []
+    await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_while_planning_begins_settles_the_started_job(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The PLANNING transition now runs in a worker thread. A cancellation that
+    # arrives meanwhile is delayed until the thread finishes; the job it moved to
+    # PLANNING is then settled like a cancelled gate instead of being left running.
+    runtime = composed_runtime(project_tmp)
+    source = png_bytes()
+    correction_request = request(source)
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="cancel-while-beginning",
+        evaluated_at=datetime.now(UTC),
+    )
+    entered = threading.Event()
+    release = threading.Event()
+    original_transition = runtime.store.transition
+
+    def blocking_transition(*args: Any, **kwargs: Any) -> DurableCorrectionJob:
+        if args[1] is CorrectionJobState.PLANNING:
+            entered.set()
+            assert release.wait(timeout=5)
+        return original_transition(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.store, "transition", blocking_transition)
+
+    async def unreachable_gate(_invocation: object) -> object:
+        raise AssertionError("a cancelled planning run must not start its gate")
+
+    runtime._requirements.coordinator.run = unreachable_gate  # type: ignore[method-assign]
+    task = asyncio.create_task(
+        runtime.execute_planning(
+            submission,
+            gate_invocation(project_tmp, correction_request, source),
+        )
+    )
+    assert await asyncio.to_thread(entered.wait, 5)
+    task.cancel()
+    await asyncio.sleep(0.01)
+    assert not task.done()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    final = runtime.store.get_job(submission.job.job_id)
+    assert final is not None
+    assert final.state is CorrectionJobState.NEEDS_REVIEW
+    assert final.reason_code == "planning_outcome_ambiguous"
+    await runtime.close()
+
+
+def _submit_planning(
+    runtime: DurableCorrectionRuntime,
+    project_tmp: Path,
+    idempotency_key: str,
+) -> tuple[Any, CorrectionGateInvocation]:
+    source = png_bytes()
+    correction_request = request(source)
+    submission = runtime.submit(
+        correction_request,
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key=idempotency_key,
+        evaluated_at=datetime.now(UTC),
+    )
+    return submission, gate_invocation(project_tmp, correction_request, source)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("gate", "settle_state"),
+    [
+        ("failure", CorrectionJobState.NEEDS_REVIEW),
+        ("no_op", CorrectionJobState.COMPLETED),
+    ],
+)
+async def test_cancel_request_racing_the_planning_settle_ends_cancelled_exactly_once(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    gate: str,
+    settle_state: CorrectionJobState,
+) -> None:
+    """QA P2-3: a cancel committed between the settle's read and write is absorbed.
+
+    The request runs in the settle's worker thread, exactly between its read and its
+    transition, so the transition carries a stale ETag every time.
+    """
+
+    runtime = composed_runtime(
+        project_tmp,
+        auditor=ScriptedAuditor(mode="no_op" if gate == "no_op" else "edit"),
+    )
+    submission, invocation = _submit_planning(runtime, project_tmp, f"settle-race-{gate}")
+    if gate == "failure":
+
+        async def fail(_invocation: object) -> object:
+            raise RuntimeError("test-only coordinator failure")
+
+        runtime._requirements.coordinator.run = fail  # type: ignore[method-assign]
+    original_transition = runtime.store.transition
+    injected: list[int] = []
+
+    def racing_transition(*args: Any, **kwargs: Any) -> DurableCorrectionJob:
+        if args[1] is settle_state and not injected:
+            injected.append(threading.get_ident())
+            current = runtime.store.get_job(args[0])
+            assert current is not None
+            runtime.request_cancel(current.job_id, expected_etag=current.etag)
+        return original_transition(*args, **kwargs)
+
+    monkeypatch.setattr(runtime.store, "transition", racing_transition)
+    settled, outcome = await asyncio.wait_for(
+        runtime.execute_planning(submission, invocation),
+        timeout=10,
+    )
+
+    assert injected and injected[0] != threading.get_ident()
+    assert settled.state is CorrectionJobState.CANCELLED
+    assert settled.reason_code == "cancellation_acknowledged"
+    assert (outcome is None) is (gate == "failure")
+    final = runtime.store.get_job(submission.job.job_id)
+    assert final is not None and final.state is CorrectionJobState.CANCELLED
+    assert final.cancel_requested is True
+    assert runtime._planning_tasks == {} and runtime._planning_owners == {}
+    await runtime.close()
+
+
+def test_thread_cancel_request_during_the_gate_is_thread_safe_on_a_debug_loop(
+    project_tmp: Path,
+) -> None:
+    """QA P2-4: the API runs ``request_cancel`` in a worker thread.
+
+    A dedicated debug loop reports any off-thread loop call as ``RuntimeError``. It is
+    owned by the test, so a regression that strands the planning task fails here
+    instead of hanging the shared loop's teardown.
+    """
+
+    runtime = composed_runtime(project_tmp)
+    submission, invocation = _submit_planning(runtime, project_tmp, "thread-cancel")
+
+    async def scenario() -> tuple[DurableCorrectionJob, object]:
+        entered = asyncio.Event()
+
+        async def wait_forever(_invocation: object) -> object:
+            entered.set()
+            await asyncio.Future()
+            raise AssertionError("unreachable")
+
+        runtime._requirements.coordinator.run = wait_forever  # type: ignore[method-assign]
+        task = asyncio.create_task(runtime.execute_planning(submission, invocation))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=10)
+            running = runtime.store.get_job(submission.job.job_id)
+            assert running is not None and running.state is CorrectionJobState.PLANNING
+            requested = await asyncio.to_thread(
+                runtime.request_cancel,
+                running.job_id,
+                expected_etag=running.etag,
+            )
+            assert requested.cancel_requested is True
+            return await asyncio.wait_for(asyncio.shield(task), timeout=10)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.wait({task}, timeout=5)
+            await asyncio.wait_for(runtime.close(), timeout=5)
+
+    loop = asyncio.new_event_loop()
+    loop.set_debug(True)
+    try:
+        cancelled, outcome = loop.run_until_complete(scenario())
+        loop.run_until_complete(loop.shutdown_default_executor())
+    finally:
+        loop.close()
+
+    assert outcome is None
+    assert cancelled.state is CorrectionJobState.CANCELLED
+    assert cancelled.reason_code == "cancellation_acknowledged"
+
+
+@pytest.mark.asyncio
+async def test_cancel_request_as_planning_begins_is_delivered_before_the_gate(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA P3-5: the task is registered before the begin thread starts.
+
+    The request commits in the begin thread right after the PLANNING transition, before
+    the planning coroutine resumes; it must still interrupt planning before the gate.
+    """
+
+    runtime = composed_runtime(project_tmp)
+    submission, invocation = _submit_planning(runtime, project_tmp, "cancel-at-begin")
+    original_transition = runtime.store.transition
+
+    def transition_then_cancel(*args: Any, **kwargs: Any) -> DurableCorrectionJob:
+        job = original_transition(*args, **kwargs)
+        if args[1] is CorrectionJobState.PLANNING:
+            return runtime.request_cancel(job.job_id, expected_etag=job.etag)
+        return job
+
+    monkeypatch.setattr(runtime.store, "transition", transition_then_cancel)
+    gate_calls: list[object] = []
+
+    async def recording_gate(invocation_: object) -> object:
+        gate_calls.append(invocation_)
+        raise RuntimeError("test-only gate reached after cancellation")
+
+    runtime._requirements.coordinator.run = recording_gate  # type: ignore[method-assign]
+    settled, outcome = await asyncio.wait_for(
+        runtime.execute_planning(submission, invocation),
+        timeout=10,
+    )
+
+    assert gate_calls == []
+    assert outcome is None
+    assert settled.state is CorrectionJobState.CANCELLED
+    assert settled.reason_code == "cancellation_acknowledged"
+    await runtime.close()
+
+
 @pytest.mark.asyncio
 async def test_runtime_close_drains_before_repeated_caller_cancellation(
     project_tmp: Path,
@@ -595,6 +919,22 @@ def test_schema_06_binding_is_destination_specific_and_policy_is_not_defaulted()
             cloud_editor=False,
             evaluated_at=NOW,
         )
+
+
+def test_public_seams_expose_the_planning_request_and_managed_pool(project_tmp: Path) -> None:
+    # WP10 QA P3-4: evidence drivers use these instead of private names.
+    schema_06 = CorrectionRequestV06.model_validate(
+        reference_request(schema="0.6", bundle=_bundle(), allow_cloud=True)
+    )
+    planned = planning_request(schema_06)
+    assert planned.schema_version == "0.5"
+    assert planned.request_id == schema_06.request_id
+    schema_05 = CorrectionRequest.model_validate(reference_request(schema="0.5"))
+    assert planning_request(schema_05) is schema_05
+    runtime = composed_runtime(project_tmp)
+    # The test runtime owns no managed pool; the property reports that truthfully.
+    assert runtime._requirements.managed_clients is None
+    asyncio.run(runtime.close())
 
 
 def test_request_asset_reload_tolerates_repeated_candidate_evidence(project_tmp: Path) -> None:

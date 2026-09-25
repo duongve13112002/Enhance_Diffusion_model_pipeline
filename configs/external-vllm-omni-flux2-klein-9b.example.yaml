@@ -473,6 +473,9 @@ correction:
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
+      # PM decision pending user review (R2 WP12-A0 P3-A): the external runtime's
+      # candidate colour metadata is not qualified; only the post-call check runs.
+      candidate_color_metadata: undeclared
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

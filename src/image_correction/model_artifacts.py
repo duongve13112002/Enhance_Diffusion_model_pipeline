@@ -83,6 +83,14 @@ class ArtifactLockTimeoutError(ArtifactBootstrapError):
     """Raised after bounded waiting for another bootstrap process."""
 
 
+class ArtifactLockLostError(ArtifactBootstrapError):
+    """Raised when the bootstrap lock may no longer be exclusively held.
+
+    The owner stops before any irreversible step (promotion or shared-cache removal),
+    because another process may already have taken the lock over as stale.
+    """
+
+
 class ArtifactSource(StrEnum):
     """Supported immutable repository types."""
 
@@ -940,7 +948,27 @@ class VerifiedArtifactSet:
 
 
 class InterProcessArtifactLock:
-    """Exclusive file lock with bounded waiting and heartbeat-based stale recovery."""
+    """Exclusive file lock with bounded waiting and heartbeat-based stale recovery.
+
+    A waiter removes the lock file once its mtime is ``stale_after_seconds`` old, so
+    the owner refreshes the mtime every heartbeat interval. A transient ``OSError`` or
+    an unreadable payload does not stop the heartbeat: it retries on the next interval.
+    The owner treats the lock as lost when the file names another token or is gone, or
+    when no refresh has succeeded for ``stale_after_seconds`` minus one interval, which
+    is before any waiter can see the file as stale. ``ensure_held`` then raises
+    :class:`ArtifactLockLostError`, so the caller aborts before an irreversible step;
+    ``still_held`` answers the same question without raising, for cleanup paths.
+
+    Clock assumption: a waiter judges staleness from the file mtime against wall-clock
+    time (``time.time``), while the owner measures its refresh budget with a monotonic
+    clock. The one-interval margin covers scheduling delay, not clock disagreement:
+    owner and waiters must share one host clock (or a filesystem whose mtimes track it),
+    and a large wall-clock step can make a live lock look stale to a waiter.
+    """
+
+    # Safety-bound: three minimum heartbeat intervals, so the refresh budget
+    # (stale age minus one interval) is always positive.
+    MIN_STALE_AFTER_SECONDS = 0.03
 
     def __init__(
         self,
@@ -949,15 +977,29 @@ class InterProcessArtifactLock:
         timeout_seconds: float,
         stale_after_seconds: float,
         poll_interval_seconds: float,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if timeout_seconds < 0 or stale_after_seconds <= 0 or poll_interval_seconds <= 0:
             raise ValueError("lock timing values are invalid")
+        if stale_after_seconds < self.MIN_STALE_AFTER_SECONDS:
+            raise ValueError(
+                f"lock stale age must be at least {self.MIN_STALE_AFTER_SECONDS} seconds"
+            )
+        if not callable(monotonic):
+            raise ValueError("lock clock is invalid")
         self._path = path
         self._timeout = timeout_seconds
         self._stale_after = stale_after_seconds
         self._poll = poll_interval_seconds
+        self._monotonic = monotonic
+        # Existing heartbeat cadence: a third of the stale age, clamped to [10 ms, 1 s].
+        self._interval = max(0.01, min(1.0, stale_after_seconds / 3))
+        # Refresh budget: one interval short of the stale age (safety-bound margin).
+        self._refresh_budget = stale_after_seconds - self._interval
         self._token = uuid4().hex
         self._stop = Event()
+        self._lost = Event()
+        self._last_refresh = 0.0
         self._heartbeat: Thread | None = None
 
     def __enter__(self) -> Self:
@@ -984,6 +1026,7 @@ class InterProcessArtifactLock:
                 os.fsync(descriptor)
             finally:
                 os.close(descriptor)
+            self._last_refresh = self._monotonic()
             self._heartbeat = Thread(target=self._heartbeat_loop, daemon=True)
             self._heartbeat.start()
             return self
@@ -999,15 +1042,91 @@ class InterProcessArtifactLock:
         except (OSError, UnicodeError, ValueError, AttributeError):
             return
 
-    def _heartbeat_loop(self) -> None:
-        interval = max(0.01, min(1.0, self._stale_after / 3))
-        while not self._stop.wait(interval):
+    @property
+    def lost(self) -> bool:
+        """True once exclusive ownership can no longer be assumed."""
+
+        return self._lost.is_set()
+
+    def ensure_held(self) -> None:
+        """Raise :class:`ArtifactLockLostError` unless the lock is still exclusively held.
+
+        Call it immediately before an irreversible step. Ownership is assumed only while
+        the last successful refresh is inside the refresh budget and the file, when it
+        can be read, still names this owner's token.
+        """
+
+        self._expire_refresh_budget()
+        if not self._lost.is_set():
+            self._read_owner()
+        if self._lost.is_set():
+            raise ArtifactLockLostError(
+                "The artifact bootstrap lock was lost; the bootstrap stopped before promotion."
+            )
+
+    def still_held(self) -> bool:
+        """Return True only while the lock is provably still held; never raises.
+
+        Stricter than :meth:`ensure_held`: an unreadable lock file also counts as not
+        held, so a cleanup that touches shared state is skipped when in doubt.
+        """
+
+        self._expire_refresh_budget()
+        if self._lost.is_set():
+            return False
+        return self._read_owner()
+
+    def _expire_refresh_budget(self) -> None:
+        if not self._lost.is_set() and (
+            self._monotonic() - self._last_refresh >= self._refresh_budget
+        ):
+            self._lost.set()
+
+    def _read_owner(self) -> bool:
+        """Return True when the file names this owner; mark the lock lost otherwise.
+
+        A transient read failure returns False without marking the lock lost.
+        """
+
+        try:
+            payload = json.loads(self._path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            self._lost.set()
+            return False
+        except (OSError, UnicodeError, ValueError):
+            return False
+        if not isinstance(payload, dict) or payload.get("token") != self._token:
+            self._lost.set()
+            return False
+        return True
+
+    def _heartbeat_tick(self) -> bool:
+        """Refresh the lock once; return False when the heartbeat must stop."""
+
+        if self._lost.is_set():
+            return False
+        if self._read_owner():
             try:
-                payload = json.loads(self._path.read_text(encoding="utf-8"))
-                if payload.get("token") != self._token:
-                    return
-                self._path.touch()
-            except (OSError, UnicodeError, ValueError, AttributeError):
+                # ``os.utime`` never recreates a removed file, unlike ``Path.touch``.
+                os.utime(self._path)
+            except FileNotFoundError:
+                self._lost.set()
+                return False
+            except OSError:
+                pass
+            else:
+                self._last_refresh = self._monotonic()
+                return True
+        if self._lost.is_set():
+            return False
+        if self._monotonic() - self._last_refresh >= self._refresh_budget:
+            self._lost.set()
+            return False
+        return True
+
+    def _heartbeat_loop(self) -> None:
+        while not self._stop.wait(self._interval):
+            if not self._heartbeat_tick():
                 return
 
     def _remove_if_stale(self) -> None:
@@ -1055,6 +1174,11 @@ class ArtifactBootstrapper:
             or self.lock_poll_seconds <= 0
         ):
             raise ValueError("bootstrap timing values are invalid")
+        if self.stale_lock_seconds < InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS:
+            raise ValueError(
+                "stale_lock_seconds must be at least "
+                f"{InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS} seconds"
+            )
         if type(self.max_extracted_bytes) is not int or self.max_extracted_bytes < 1:
             raise ValueError("max_extracted_bytes must be positive")
 
@@ -1132,6 +1256,9 @@ class ArtifactBootstrapper:
                 _write_manifest_marker(staging, manifest)
                 _verify_directory(staging, manifest, require_marker=True)
 
+                # Promotion replaces the configured destination; never do it after the
+                # lock may have been taken over by another bootstrap.
+                lock.ensure_held()
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 if destination.exists():
                     backup = staging_parent / f"{manifest.sha256}-{uuid4().hex}.previous"
@@ -1148,7 +1275,10 @@ class ArtifactBootstrapper:
             except BaseException as error:
                 if staging.exists():
                     shutil.rmtree(staging, ignore_errors=True)
-                shutil.rmtree(cache_directory, ignore_errors=True)
+                if lock.still_held():
+                    # The shared download cache belongs to the lock owner. Once the lock
+                    # is lost, whatever the error, another bootstrap may be using it.
+                    shutil.rmtree(cache_directory, ignore_errors=True)
                 if isinstance(
                     error,
                     (

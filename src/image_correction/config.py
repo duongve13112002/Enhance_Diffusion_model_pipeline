@@ -363,8 +363,10 @@ class VisionReasoningEvidenceSettings(FrozenConfigModel):
 
     persist_reasoning_text: StrictBool
     output_directory: str = Field(min_length=1, max_length=512)
-    # ``fail`` rejects a completion whose record cannot be written; ``record_in_result``
-    # keeps the completion and marks it (R2 WP10 QA P2-1, PM decision pending review).
+    # ``fail`` rejects a completion whose record cannot be written; ``warn_and_continue``
+    # keeps the completion and logs a warning; the mark stays on the internal raw
+    # response and never reaches a job result (R2 WP10 QA P2-1 and P3-3, PM decision
+    # pending review). Every tracked profile uses ``fail``.
     on_write_failure: EvidenceWriteFailurePolicy
     # Oldest-first pruning bounds inside ``output_directory`` only.
     retention_seconds: StrictInt = Field(ge=1, le=MAX_RETENTION_SECONDS)
@@ -2865,12 +2867,20 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     ``inner_feather_px`` times its technical ``max_image_pixels`` must not exceed it. One
     pass costs about 17 ns per pixel on the development host (N035); the composite also
     stops at cancellation or the candidate deadline inside the loop.
+
+    ``candidate_color_metadata`` declares the colour metadata of the route's raw
+    candidates (R2 WP12-A0 P3-A; PM decision pending user review). ``untagged`` means
+    the editor writes no iCCP, gAMA, cHRM or sRGB, so a source that carries any of them
+    is refused before the editor call with an advanceable pre-call code. ``undeclared``
+    keeps only the post-call comparison. An untagged candidate is never treated as
+    sharing the source colour space.
     """
 
     strategy: Literal["native_only", "deterministic_composite"]
     inner_feather_px: StrictInt | None = Field(ge=0, le=MAX_INNER_FEATHER_PX)
     png_compress_level: StrictInt | None = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     max_feather_pixel_passes: StrictInt | None = Field(ge=0, le=MAX_FEATHER_PIXEL_PASSES)
+    candidate_color_metadata: Literal["untagged", "undeclared"] | None
 
     @model_validator(mode="after")
     def validate_strategy_settings(self) -> CorrectionPreservationSettings:
@@ -2878,13 +2888,17 @@ class CorrectionPreservationSettings(FrozenConfigModel):
             self.inner_feather_px,
             self.png_compress_level,
             self.max_feather_pixel_passes,
+            self.candidate_color_metadata,
         )
         if self.strategy == "native_only" and any(item is not None for item in composite_values):
             raise ValueError("native_only preservation must set composite settings to null")
         if self.strategy == "deterministic_composite" and any(
             item is None for item in composite_values
         ):
-            raise ValueError("deterministic_composite requires inner_feather_px and compression")
+            raise ValueError(
+                "deterministic_composite requires inner_feather_px, compression, the feather "
+                "pass bound and candidate_color_metadata"
+            )
         return self
 
 

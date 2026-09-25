@@ -59,6 +59,19 @@ class PreservationStrategyName(StrEnum):
     DETERMINISTIC_COMPOSITE = "deterministic_composite"
 
 
+class CandidateColorMetadata(StrEnum):
+    """What a composite route declares about the colour metadata of its raw candidates.
+
+    ``untagged``: the editor writes candidates without iCCP, gAMA, cHRM or sRGB, so a
+    source that carries any of them cannot match and is refused before the editor call.
+    An untagged candidate is never assumed to share the source colour space.
+    ``undeclared``: nothing is known in advance; only the post-call comparison applies.
+    """
+
+    UNTAGGED = "untagged"
+    UNDECLARED = "undeclared"
+
+
 @dataclass(frozen=True, slots=True)
 class PreservationStrategy:
     """Validated route strategy plus the composite limits taken from its profile."""
@@ -68,6 +81,7 @@ class PreservationStrategy:
     png_compress_level: int | None
     max_final_bytes: int | None
     max_image_pixels: int | None
+    candidate_color_metadata: CandidateColorMetadata | None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, PreservationStrategyName):
@@ -79,11 +93,15 @@ class PreservationStrategy:
             self.max_image_pixels,
         )
         if self.name is PreservationStrategyName.NATIVE_ONLY:
-            if any(value is not None for value in values):
+            if any(value is not None for value in values) or (
+                self.candidate_color_metadata is not None
+            ):
                 raise ValueError("native_only preservation takes no composite settings")
             return
         if any(type(value) is not int for value in values):
             raise ValueError("deterministic composite requires every integer setting")
+        if not isinstance(self.candidate_color_metadata, CandidateColorMetadata):
+            raise ValueError("deterministic composite requires a candidate colour declaration")
         assert self.inner_feather_px is not None
         assert self.png_compress_level is not None
         assert self.max_final_bytes is not None
@@ -106,6 +124,7 @@ NATIVE_ONLY_PRESERVATION = PreservationStrategy(
     png_compress_level=None,
     max_final_bytes=None,
     max_image_pixels=None,
+    candidate_color_metadata=None,
 )
 
 
@@ -133,6 +152,7 @@ class CompositeCode(StrEnum):
     CANDIDATE_MULTIFRAME = "composite_candidate_multiframe"
     CANDIDATE_COLOR_AMBIGUOUS = "composite_candidate_color_ambiguous"
     CANDIDATE_COLOR_MISMATCH = "composite_candidate_color_mismatch"
+    ROUTE_OUTPUT_COLOR_MISMATCH = "composite_route_output_color_mismatch"
     CANDIDATE_CANVAS_MISMATCH = "composite_candidate_canvas_mismatch"
     FINAL_UNDECODABLE = "composite_final_undecodable"
     FINAL_TOO_LARGE = "composite_final_too_large"
@@ -153,6 +173,7 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
         CompositeCode.SOURCE_EXIF_AMBIGUOUS.value,
         CompositeCode.SOURCE_MULTIFRAME.value,
         CompositeCode.SOURCE_COLOR_AMBIGUOUS.value,
+        CompositeCode.ROUTE_OUTPUT_COLOR_MISMATCH.value,
     }
 )
 
@@ -627,6 +648,24 @@ def composite_source_facts(
     return source, mask
 
 
+def route_output_color_refusal(
+    strategy: PreservationStrategy,
+    source_color: ColorSignature,
+) -> CompositeCode | None:
+    """Pre-call refusal when the route's declared output cannot match the source colour.
+
+    Only a certain mismatch is refused: an ``untagged`` route against a source that
+    carries colour metadata. The post-call comparison of the actual candidate stays in
+    force for every route.
+    """
+
+    if strategy.candidate_color_metadata is CandidateColorMetadata.UNTAGGED and (
+        source_color.icc_profile is not None or source_color.png_chunks
+    ):
+        return CompositeCode.ROUTE_OUTPUT_COLOR_MISMATCH
+    return None
+
+
 def _encode_final(output: Image.Image, color: ColorSignature, compress_level: int) -> bytes:
     """Write the lossless final PNG carrying exactly the source colour metadata."""
 
@@ -806,6 +845,7 @@ __all__ = [
     "MAX_INNER_FEATHER_PX",
     "MAX_PNG_COMPRESS_LEVEL",
     "NATIVE_ONLY_PRESERVATION",
+    "CandidateColorMetadata",
     "CanonicalImage",
     "ColorSignature",
     "CompositeCode",
@@ -824,5 +864,6 @@ __all__ = [
     "decode_support_mask",
     "deterministic_composite",
     "measure_composite",
+    "route_output_color_refusal",
     "verify_composite_outcome",
 ]

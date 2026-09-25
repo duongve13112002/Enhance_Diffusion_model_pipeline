@@ -245,3 +245,36 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Root cause:** the rule lived only in task briefs and in this file, which an agent may read after it has already chosen a tool habit.
 - **Prevention:** a process rule that recurs goes into every `.claude/agents/*.md` definition, so it is loaded at agent start. The heredoc rule was added there on 2026-09-26.
 - **Follow-up (same day):** in its fix round, the same implementer ran three one-line `sed -i` edits through Bash. The files stayed LF-clean, but in-place shell edits bypass match-count assertions. The rule covers every shell in-place edit, not only heredocs: use Edit or an asserted Write-tool script.
+
+### Synchronous durable-store I/O on the event loop causes load-dependent deadline failures
+
+- **Symptom:** `test_api_request_deadline_cancels_slow_async_body` failed occasionally in full runs (0.20-0.31 s against a 0.15 s bound). In R2 WP12-A0, a stack sampler caught `store.add_artifact` holding the event loop for 0.25-0.28 s under CPU load.
+- **Root cause:** `execute_planning` called the synchronous SQLite store directly from async code, so a slow write delayed every timer on the loop.
+- **Prevention:** async runtime code calls durable stores only through a worker thread. A test that records the thread of each store call catches a regression deterministically; a wall-clock bound fails only under load. Never widen the bound to hide it.
+
+### A generation counter alone cannot detect a restored store followed by new writes
+
+- **Symptom:** the R2 flaky-tests QA (P3-1) showed that a store file restored from backup, and then written again, can reach a generation number a reader has already seen with different content (ABA). The generation check cannot notice.
+- **Root cause:** a monotonic integer identifies a position, not a specific commit.
+- **Prevention:** pair each generation with a random per-commit identity, read in the same SQL statement as the generation. Treat a seen generation with a different identity as reuse, and fail closed.
+
+### Regression runs against old code need an isolated copy of the package
+
+- **Symptom:** in WP12-A0, tests meant to run against HEAD code imported the modified working-tree `src` instead.
+- **Root cause:** `pythonpath = ["src"]` in `pyproject.toml` puts the current `src` first on the import path.
+- **Prevention:** to prove that a regression test fails on the old code, export HEAD into a separate directory under `.tmp/` and run pytest from there. Record the failure and pass counts for both copies.
+
+### Concurrency fixes: decide inside the transaction, cancel on the owning loop, keep drain registries
+
+- **Symptom:** independent QA of R2 WP12-A0 reproduced four new or pre-existing races:
+  - a knowledge-store migration decided on a schema version read before `BEGIN IMMEDIATE`, so a concurrent opener failed;
+  - a lost lock owner deleted the new owner's shared cache;
+  - narrowing the planning-task registry left a cancelled job stuck in PLANNING;
+  - `Task.cancel()` was called from a worker thread and hung on a debug loop.
+- **Root cause:** each fix reasoned about one path at a time. Decisions used state read outside the lock that protects them, and lifetimes were shortened without checking the paths that drain them.
+- **Prevention:**
+  - Read the migration or ownership state inside the write transaction or lock that acts on it; an earlier read is only a fail-fast hint.
+  - Never call `Task.cancel()` from another thread. Use `loop.call_soon_threadsafe`, and re-check on the loop that the task is still cancellable.
+  - Test loop-thread safety on a dedicated debug loop owned by the test, because a stranded task otherwise hangs the shared pytest loop's teardown.
+  - When narrowing a registry's lifetime, keep a separate registry for the paths that wait on it, and test each drain path.
+- **Process note:** the Bash heredoc rule was broken again: one empty heredoc by the QA, and one scratch file by the implementer. Neither touched a repository file.
