@@ -21,7 +21,13 @@
 - **PM durable E2E with FLUX:**
   - tags-mug was rejected for VAE-round-trip drift outside the support region; WP11 addresses this.
   - C06 was a good edit, but the Qwen 2B verifier gave a false failure; this is evidence for WP8.
-- **Next:** WP4 (Qwen-Image-2.1 WeeLLM backend; it must declare `worker_startup_timeout_seconds`).
+- **WP4 done:**
+  - The Qwen-Image-2.1 WeeLLM route (N033) edits end to end on the 8 GB GPU: about 193 s inference and 3.8 GB VRAM for 1024x1024.
+  - It is instruction/reference editing only; there is no native mask.
+  - QA approved after fixes.
+  - Qwen is out of the dev production order until WP11 (PM decision pending user confirmation).
+  - Open items: P2-A batch-window race, P3-A, P3-B and P3-8 (see `tasks/STATUS.md`).
+- **Next:** apply the prompt-audit diff (user approved on 2026-09-25), then WP6.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

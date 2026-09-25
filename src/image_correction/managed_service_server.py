@@ -98,9 +98,9 @@ def serve_editor_service(
 ) -> None:
     """Serve one selected, evidence-qualified managed editor service.
 
-    A FLUX route is admitted from its current base and service-concurrency reports.
-    When it enables references it must also hold current HTTP evidence, because only
-    that report exercised the advertised reference count. The one exception is the
+    A FLUX or Qwen-Image route is admitted from its current base and service-concurrency
+    reports. When it enables references it must also hold current HTTP evidence, because
+    only that report exercised the advertised reference count. The one exception is the
     owned child spawned by the HTTP qualification itself (``http_qualification_child``).
     """
 
@@ -158,6 +158,27 @@ def serve_editor_service(
                 service = flux_service_from_settings(resolved, selected_route_id)
             except FluxRouteError as error:
                 raise ManagedServiceServerError("FLUX route evidence is invalid") from error
+        elif local.backend == "qwen_image_2_1":
+            if selected_route_id is None:
+                raise ManagedServiceServerError("Qwen-Image requires a named editor route")
+            if not isinstance(resolved, ResolvedRuntimeSettings):
+                raise ManagedServiceServerError("Qwen-Image requires resolved project settings")
+            from .qwen21_qualification import (
+                Qwen21QualificationError,
+                load_qwen21_route_binding,
+                qwen21_service_from_settings,
+                validate_qwen21_http_report,
+            )
+
+            try:
+                if local.reference_evaluation_enabled and not http_qualification_child:
+                    # Only the HTTP report exercised the advertised reference count.
+                    validate_qwen21_http_report(
+                        resolved, load_qwen21_route_binding(resolved, selected_route_id)
+                    )
+                service = qwen21_service_from_settings(resolved, selected_route_id)
+            except Qwen21QualificationError as error:
+                raise ManagedServiceServerError("Qwen-Image route evidence is invalid") from error
         else:
             capabilities = _load_editor_capabilities(resolved, local, api)
             service = editor_service_from_settings(resolved, capabilities=capabilities)

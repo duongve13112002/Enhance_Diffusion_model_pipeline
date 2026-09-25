@@ -1,0 +1,1422 @@
+"""CPU contract tests of the Qwen-Image-2.1 qualification runners and evidence validators.
+
+Every GPU-facing boundary (the transient-child adapter, the managed service, nvidia-smi
+and the process-tree RSS probe) is replaced by an explicitly labelled test double. The
+adapter double drives the real ``Qwen21ReferenceEditBackend`` with a fake pipeline, so
+admission, the ``prompt_too_long`` gate and provenance are the production code paths.
+None of this is live inference evidence.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import shutil
+import threading
+import time
+import uuid
+from collections.abc import Iterator, Sequence
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+from PIL import Image
+from test_qwen21_editor import (
+    QwenPipeline,
+    _tokenizer_loader,
+    fake_torch,
+    qwen_config,
+    with_references,
+)
+
+import image_correction.qwen21_qualification as q
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
+from image_correction.contracts import ImageSize
+from image_correction.editor_contracts import EditorResult, MaskTransport
+from image_correction.editor_service import EditorBatchObservation
+from image_correction.local_editor import EditorWorkItem, LocalEditorError
+from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
+from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+
+GIB = 1 << 30
+
+
+def _probe(_timeout: float, include_gpus: bool) -> ResourceInventory:
+    return ResourceInventory(
+        host=HostMemory(32 * GIB, 24 * GIB),
+        devices=(DeviceMemory(0, 8 * GIB, 8 * GIB),) if include_gpus else (),
+    )
+
+
+def _gpu(_ids: Sequence[int]) -> list[dict[str, object]]:
+    return [
+        {
+            "index": 0,
+            "name": "Test double GPU",
+            "memory_total_mib": 8151,
+            "memory_used_mib": 0,
+            "driver_version": "0.0",
+        }
+    ]
+
+
+def _png(color: tuple[int, int, int], size: int = 1024) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", (size, size), color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+class FakeAdapter:
+    """Test double of ``EditorProcessAdapter``: one fresh real backend per compute batch."""
+
+    def __init__(self, backend_root: Path) -> None:
+        self.root = backend_root
+        self.generation = 0
+        self.closed = False
+
+    def _backend(self) -> Qwen21ReferenceEditBackend:
+        config = qwen_config(
+            self.root,
+            source_min_side=256,
+            source_max_side=1024,
+            source_max_pixels=1_048_576,
+            condition_resolution=1024,
+            max_prompt_tokens=2048,
+            max_prompt_characters=16384,
+        )
+        return Qwen21ReferenceEditBackend(
+            config,
+            pipeline_loader=lambda _config: (QwenPipeline(), fake_torch()),
+            tokenizer_loader=_tokenizer_loader,
+        )
+
+    def snapshot(self) -> SimpleNamespace:
+        return SimpleNamespace(
+            generation=self.generation,
+            compute_child_alive=False,
+            compute_child_reaped=True,
+            cleanup_verified=True,
+            last_startup_seconds=0.5,
+            last_inference_seconds=0.0,  # Windows monotonic ticks are coarse.
+        )
+
+    def _owned_process_ids(self) -> tuple[int, ...]:
+        return (4242,)
+
+    def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        backend = self._backend()
+        for item in items:
+            backend.compatibility_key(item.request)
+        self.generation += 1
+        return backend.edit_batch(items)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+@pytest.fixture
+def run_dir(project_root: Path) -> Iterator[str]:
+    relative = f"runs/test-qwen21-{uuid.uuid4().hex[:12]}"
+    yield relative
+    shutil.rmtree(project_root / relative, ignore_errors=True)
+
+
+@pytest.fixture
+def qwen_resolved(project_root: Path) -> Any:
+    loaded = load_runtime_settings("configs/dev.yaml", project_root)
+    return q._route_resolved(loaded, loaded.settings.editor.local_services["qwen-image"])
+
+
+@pytest.fixture
+def fakes(monkeypatch: pytest.MonkeyPatch, project_tmp: Path) -> list[FakeAdapter]:
+    adapters: list[FakeAdapter] = []
+
+    def adapter(_config: object) -> FakeAdapter:
+        created = FakeAdapter(project_tmp)
+        adapters.append(created)
+        return created
+
+    def backend_config(_root: Path, _paths: object, local: Any, _envelope: object) -> Any:
+        assert local.qwen_image is not None
+        return SimpleNamespace(
+            source_min_side=local.source_min_side,
+            source_max_side=local.source_max_side,
+            source_max_pixels=local.source_max_pixels,
+            source_size_multiple=local.source_size_multiple,
+            condition_resolution=local.qwen_image.condition_resolution,
+            inference_steps=local.inference_steps,
+            use_kv_cache=local.qwen_image.use_kv_cache,
+        )
+
+    monkeypatch.setattr(q, "EditorProcessAdapter", adapter)
+    monkeypatch.setattr(q, "_backend_config", backend_config)
+    monkeypatch.setattr(
+        q,
+        "_process_config",
+        lambda *_args: SimpleNamespace(
+            startup_timeout_seconds=1.0,
+            request_timeout_seconds=1.0,
+            shutdown_seconds=0.1,
+            kill_seconds=0.1,
+        ),
+    )
+    monkeypatch.setattr(q, "_base_config_sha256", lambda *_args: "c" * 64)
+    monkeypatch.setattr(q, "_prove_closure", lambda _backend: _closure())
+    monkeypatch.setattr(q, "_service_config_sha256", lambda _resolved: "e" * 64)
+    monkeypatch.setattr(q, "_gpu_memory_snapshot", _gpu)
+    monkeypatch.setattr(q, "_process_tree_rss_bytes", lambda _ids: 1_000_000)
+    return adapters
+
+
+def _closure(**transformer: Any) -> q.Qwen21ClosureReport:
+    """Synthetic closure numbers equal to the pinned package (test double of the proof)."""
+
+    return q.Qwen21ClosureReport.model_validate(
+        {
+            "transformer": {
+                "expected_parameters": 297,
+                "raw_tensors": 297,
+                "split_tensors": 0,
+                "type_counts": {"Q4_K": 165, "Q6_K": 64, "BF16": 68},
+                "keymap": "QwenImage21KeyMap",
+                **transformer,
+            },
+            "text_encoder": {
+                "expected_parameters": 750,
+                "loaded_parameters": 748,
+                "unused_parameters": ["lm_head.weight", "model.language_model.norm.weight"],
+                "quantized_weights": 254,
+                "marker_formats": ["int8_tensorwise"],
+                "convrot_group_sizes": [256],
+            },
+            "vae": {"expected_parameters": 238, "file_tensors": 238},
+        }
+    )
+
+
+def test_closure_report_accepts_only_the_pinned_package() -> None:
+    assert _closure().transformer.raw_tensors == 297
+    with pytest.raises(ValueError, match="closure differs"):
+        _closure(raw_tensors=296)
+    with pytest.raises(ValueError, match="closure differs"):
+        _closure(keymap="OtherKeyMap")
+
+
+def test_closure_failure_is_a_qualification_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from image_correction.qwen21_artifacts import Qwen21PackageError
+
+    def failing(*_args: object) -> object:
+        raise Qwen21PackageError("tensor_contract_mismatch", "missing tensor")
+
+    monkeypatch.setattr(q, "prove_qwen21_closure", failing)
+    backend = SimpleNamespace(
+        official_snapshot_path=Path("a"),
+        transformer_gguf_path=Path("b"),
+        text_encoder_path=Path("c"),
+        vae_path=Path("d"),
+    )
+    with pytest.raises(q.Qwen21QualificationError, match="closure"):
+        q._prove_closure(backend)  # type: ignore[arg-type]
+
+
+class FakeService:
+    """Test double of the qualification service: two callers meet in one batch."""
+
+    def __init__(self, backend_root: Path, observer: Any) -> None:
+        self.adapter = FakeAdapter(backend_root)
+        self.observer = observer
+        self.barrier = threading.Barrier(2)
+        self.lock = threading.Lock()
+        self.arrivals: list[str] = []
+        self.closed = False
+        self.model_resident = False
+        self._registries: dict[int, object] = {}
+
+    def snapshot(self) -> Any:
+        from image_correction.concurrency import ConcurrencySnapshot
+
+        if not self.arrivals:
+            return ConcurrencySnapshot(0, 0, 0, 0, 0, 0, 0, 0)
+        return ConcurrencySnapshot(2, 2, 0, 0, 0, 0, 1, 2)
+
+    def edit(self, request: Any) -> EditorResult:
+        with self.lock:
+            self.arrivals.append(request.request_id)
+        self.barrier.wait(timeout=5.0)
+        with self.lock:
+            if len(self.arrivals) == 2:
+                self.arrivals.append("observed")
+                self.observer(
+                    EditorBatchObservation(
+                        slot=0,
+                        request_ids=tuple(sorted(q.SERVICE_IDS)),
+                        started_monotonic=1.0,
+                        ended_monotonic=3.0,
+                        outcome="completed",
+                    )
+                )
+        result = self.adapter.edit_batch((EditorWorkItem(request),))[0]
+        time.sleep(0.01)
+        return result
+
+    def close(self, *, timeout_seconds: float | None = None) -> None:
+        del timeout_seconds
+        self.closed = True
+
+    def lifecycle_snapshot(self) -> dict[str, object]:
+        return {
+            "healthy": True,
+            "cleanup_verified": True,
+            "workers": [
+                {
+                    "slot": 0,
+                    "generation": 1,
+                    "generations_reaped": 1,
+                    "compute_child_alive": False,
+                    "compute_child_reaped": True,
+                    "cleanup_verified": True,
+                    "healthy": True,
+                    "io_worker_alive": False,
+                    "last_startup_seconds": 0.5,
+                    "last_inference_seconds": 0.25,
+                }
+            ],
+        }
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def test_base_service_and_route_binding_contract(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = project_root / run_dir / "input" / "source.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_png((40, 80, 120)))
+
+    base = q.run_qwen21_live_qualification(
+        qwen_resolved,
+        f"{run_dir}/input/source.png",
+        f"{run_dir}/base",
+        prompt="Paint the mug cobalt blue.",
+        seed=7,
+        resource_inventory_probe=_probe,
+    )
+
+    assert base.rejection.code == "prompt_too_long"
+    assert base.rejection.child_spawned is False
+    assert [case.name for case in base.cases] == ["instruction"]
+    assert base.cases[0].mean_absolute_error > q._EDIT_MAE_FLOOR
+    assert base.cases[0].peak_process_tree_rss_bytes == 1_000_000
+    assert (base.source_width, base.source_height) == (1024, 1024)
+    assert base.use_kv_cache is False and base.condition_resolution == 1024
+    assert fakes[0].closed and fakes[0].generation == 1
+    base_path = project_root / run_dir / "base" / q.BASE_REPORT
+    assert q.validate_qwen21_qualification_report(qwen_resolved, base_path) == base
+
+    monkeypatch.setattr(
+        q,
+        "editor_service_for_concurrency_qualification_from_settings",
+        lambda _resolved, *, base_capabilities, batch_observer, resource_inventory_probe: (
+            FakeService(project_tmp, batch_observer)
+        ),
+    )
+    service = q.run_qwen21_service_concurrency_qualification(
+        qwen_resolved,
+        base_path,
+        f"{run_dir}/service",
+        prompts=("Paint the mug cobalt blue.", "Paint the mug bright red."),
+        seeds=(7, 8),
+        resource_inventory_probe=_probe,
+    )
+    assert service.batch_seconds == 2.0 and service.seconds_per_image == 1.0
+    assert service.scheduler_max_batch_size == 2
+    service_path = project_root / run_dir / "service" / q.SERVICE_REPORT
+    assert q.validate_qwen21_service_report(qwen_resolved, base_path, service_path) == service
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    managed = payload["editor"]["local_services"]["qwen-image"]["service"]
+    managed["capability_evidence_path"] = f"./{run_dir}/base/{q.BASE_REPORT}"
+    managed["capability_evidence_sha256"] = _sha(base_path)
+    managed["concurrency_evidence_path"] = f"./{run_dir}/service/{q.SERVICE_REPORT}"
+    managed["concurrency_evidence_sha256"] = _sha(service_path)
+    bound = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    binding = q.load_qwen21_route_binding(bound, "qwen-image")
+    capabilities = binding.capabilities
+    assert capabilities.capability_id.startswith("qwen21-instruction-")
+    assert capabilities.mask_transport is MaskTransport.NONE
+    assert capabilities.max_concurrent_requests == 2
+    assert capabilities.concurrency_evidence is not None
+    assert capabilities.supports_pixel_exact is False
+    assert binding.source_sha256 == base.source_sha256
+
+    # Production routing additionally requires the HTTP report, which is absent here.
+    from image_correction.correction_production import (
+        CorrectionProductionError,
+        _load_route_capabilities,
+    )
+
+    with pytest.raises(CorrectionProductionError, match="Qwen-Image route evidence"):
+        _load_route_capabilities(bound, "qwen-image")
+
+    http_path = _write_http_report(bound, binding, project_root / run_dir / "http", project_tmp)
+    route = payload["editor"]["services"]["qwen-image"]
+    route["http_evidence_path"] = f"./{run_dir}/http/{q.HTTP_REPORT}"
+    route["http_evidence_sha256"] = _sha(http_path)
+    served = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    served_binding = q.load_qwen21_route_binding(served, "qwen-image")
+    assert served_binding.capabilities == capabilities
+    assert q.validate_qwen21_http_report(served, served_binding).route_id == "qwen-image"
+    assert _load_route_capabilities(served, "qwen-image") == capabilities
+
+    import image_correction.editor_service as editor_service_module
+
+    # Test double: never hash the real 15 GB component bundle in the CPU suite.
+    verified_bundles: list[object] = []
+    monkeypatch.setattr(
+        editor_service_module,
+        "qwen21_bundle_from_settings",
+        lambda _paths, local: verified_bundles.append(local) or SimpleNamespace(),
+    )
+    backend_budgets: list[dict[str, Any]] = []
+    fixture_models = project_root / "models" / "editors" / f"test-q21-{uuid.uuid4().hex[:12]}"
+
+    def backend_config(_root: Path, _bundle: object, local: Any, **budgets: Any) -> Any:
+        backend_budgets.append(budgets)
+        # The process config requires the backend under the same project root and
+        # with the route's own output bound.
+        return qwen_config(
+            project_root, name=fixture_models.name, max_output_bytes=local.max_output_bytes
+        )
+
+    monkeypatch.setattr(
+        editor_service_module, "qwen21_backend_config_from_settings", backend_config
+    )
+    import image_correction.qwen21_editor as qwen_editor_module
+
+    # Test double of the pinned tokenizer: service construction loads admission state.
+    admission_loads: list[object] = []
+
+    def admission_tokenizer(config: Any) -> tuple[Any, int]:
+        admission_loads.append(config)
+        return _tokenizer_loader(config)
+
+    monkeypatch.setattr(qwen_editor_module, "_load_pinned_tokenizer", admission_tokenizer)
+    managed_service = None
+    try:
+        managed_service = q.qwen21_service_from_settings(
+            q._route_resolved(served, served.settings.editor.local_services["qwen-image"]),
+            "qwen-image",
+            resource_inventory_probe=_probe,
+        )
+        assert managed_service.capabilities == capabilities
+        assert not managed_service.model_resident
+        assert len(verified_bundles) == 1
+        # Admission state is ready before the first request, without a model load.
+        assert len(admission_loads) == 1
+        # The child budgets are the admitted envelope, not the raw profile numbers.
+        assert backend_budgets[0]["gpu_id"] == 0
+        assert 0 < backend_budgets[0]["effective_vram_budget_gb"] <= 6.0
+        assert 0 < backend_budgets[0]["effective_ram_budget_gb"] <= 16.0
+    finally:
+        if managed_service is not None:
+            managed_service.close(timeout_seconds=5.0)
+        shutil.rmtree(fixture_models, ignore_errors=True)
+
+    provenance = http_path.parent / "provenance-qwen-http-a.json"
+    provenance.write_bytes(provenance.read_bytes() + b" ")
+    with pytest.raises(q.Qwen21QualificationError, match="HTTP evidence is invalid"):
+        q.validate_qwen21_http_report(served, served_binding)
+
+    # Any change to a bound file makes the evidence stale.
+    candidate = base_path.parent / base.cases[0].output_file
+    candidate.write_bytes(candidate.read_bytes() + b"x")
+    with pytest.raises(q.Qwen21QualificationError, match="changed"):
+        q.validate_qwen21_qualification_report(qwen_resolved, base_path)
+
+
+def _write_http_report(
+    resolved: Any, binding: q.Qwen21RouteBinding, output: Path, backend_root: Path
+) -> Path:
+    """Write a synthetic, internally consistent HTTP report (test double of a live run)."""
+
+    from image_correction.editor_concurrency_smoke import (
+        ServiceBatchEvidence,
+        ServiceCallerEvidence,
+    )
+    from image_correction.flux2_smoke import GpuSample
+
+    output.mkdir(parents=True)
+    local = resolved.settings.editor.local_for_route(binding.route_id)
+    route = resolved.settings.editor.services[binding.route_id]
+    candidates = []
+    for index, request_id in enumerate(sorted(q.HTTP_CALLER_IDS)):
+        source = _png((40, 80, 120))
+        assert hashlib.sha256(source).hexdigest() == binding.source_sha256
+        request = q.qwen21_request(
+            request_id,
+            source,
+            ImageSize(width=binding.source_width, height=binding.source_height),
+            binding.capabilities,
+            prompt="Paint the mug cobalt blue.",
+            seed=index,
+        )
+        result = FakeAdapter(backend_root).edit_batch((EditorWorkItem(request),))[0]
+        assert result.candidate is not None and result.provenance is not None
+        image = result.candidate.data
+        provenance = result.provenance.model_dump_json().encode()
+        (output / f"candidate-{request_id}.png").write_bytes(image)
+        (output / f"provenance-{request_id}.json").write_bytes(provenance)
+        candidates.append(
+            q.Qwen21HttpCandidate(
+                request_id=request_id,
+                source_sha256=binding.source_sha256,
+                reference_sha256s=(),
+                seed=index,
+                output_file=f"candidate-{request_id}.png",
+                provenance_file=f"provenance-{request_id}.json",
+                image_sha256=hashlib.sha256(image).hexdigest(),
+                provenance_sha256=hashlib.sha256(provenance).hexdigest(),
+                byte_count=len(image),
+                width=binding.source_width,
+                height=binding.source_height,
+                submitted_monotonic=1.0 + index,
+                completed_monotonic=5.0 + index,
+                raw_candidate_retained=True,
+            )
+        )
+    capacity, transport = q._wire_config_digests(resolved, binding, local)
+    gpu = GpuSample.model_validate(_gpu((0,))[0])
+    report = q.Qwen21HttpReport(
+        schema_version="0.1",
+        evidence_type="http_gpu_live",
+        test="qwen21_two_http_callers",
+        passed=True,
+        production_eligible=route.production_eligible,
+        evaluation_only=route.evaluation_only,
+        pixel_exact_supported=False,
+        mask_transport="none",
+        cloud_called=False,
+        credential_loaded=False,
+        route_id=binding.route_id,
+        protocol="project_editor_v1",
+        managed_service_id=binding.managed_service_id,
+        server_pid=4242,
+        base_url=binding.base_url,
+        package_id=route.model_id,
+        capability_id=binding.capabilities.capability_id,
+        backend_id="qwen_image_2_1",
+        provider_id="weellm_diffusers",
+        model_id="qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32",
+        model_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
+        runtime_revision=binding.capabilities.runtime_revision,
+        base_report_sha256=binding.base_report_sha256,
+        service_report_sha256=binding.service_report_sha256,
+        implementation_sha256=q._files_sha256(q.HTTP_IMPLEMENTATION_FILES),
+        configuration_sha256=q.http_configuration_sha256(resolved, binding),
+        service_capacity_sha256=capacity,
+        transport_config_sha256=transport,
+        prompt_sha256="a" * 64,
+        gpu_ids=(0,),
+        max_concurrent_requests=2,
+        max_batch_size=2,
+        callers=tuple(
+            ServiceCallerEvidence(
+                request_id=item.request_id,
+                submitted_monotonic=item.submitted_monotonic,
+                completed_monotonic=item.completed_monotonic,
+                outcome="completed",
+            )
+            for item in candidates
+        ),
+        observed_batch=ServiceBatchEvidence(
+            slot=0,
+            request_ids=tuple(sorted(q.HTTP_CALLER_IDS)),
+            started_monotonic=2.0,
+            ended_monotonic=4.0,
+            outcome="completed",
+        ),
+        candidates=tuple(candidates),
+        reference_case=None,
+        exercised_reference_count=0,
+        scheduler_admitted=2,
+        scheduler_completed=2,
+        scheduler_rejected=0,
+        scheduler_max_batch_size=2,
+        wrong_capability_rejected=True,
+        wrong_capability_admission_unchanged=True,
+        model_resident_after=False,
+        lifecycle_cleanup_verified=True,
+        scheduler_worker_count_after=0,
+        baseline_gpu=gpu,
+        peak_gpu_used_mib=4620,
+        after_gpu=gpu,
+        process_tree_peak_rss_bytes=1,
+        process_reaped=True,
+        process_tree_reaped=True,
+        resource_returned=True,
+        teardown_complete=True,
+    )
+    path = output / q.HTTP_REPORT
+    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    return path
+
+
+def test_base_runner_rejects_invalid_inputs_before_any_child(
+    project_root: Path, run_dir: str, qwen_resolved: Any, fakes: list[FakeAdapter]
+) -> None:
+    source = project_root / run_dir / "input" / "source.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_png((40, 80, 120), size=512))
+
+    def run(**overrides: Any) -> None:
+        arguments: dict[str, Any] = {
+            "prompt": "Paint the mug blue.",
+            "seed": 7,
+            "resource_inventory_probe": _probe,
+        }
+        arguments.update(overrides)
+        q.run_qwen21_live_qualification(
+            qwen_resolved,
+            arguments.pop("source", f"{run_dir}/input/source.png"),
+            arguments.pop("output", f"{run_dir}/base"),
+            **arguments,
+        )
+
+    with pytest.raises(q.Qwen21QualificationError, match="seed"):
+        run(seed=-1)
+    with pytest.raises(q.Qwen21QualificationError, match="prompt"):
+        run(prompt="   ")
+    with pytest.raises(q.Qwen21QualificationError, match="reference hard limit"):
+        run(reference_images=(f"{run_dir}/input/source.png",), reference_prompt="x")
+    with pytest.raises(q.Qwen21QualificationError, match="under runs"):
+        run(output="configs/qwen-output")
+    with pytest.raises(q.Qwen21QualificationError, match="geometry ceiling"):
+        run()
+    assert fakes == []  # The adapter is created only after the source geometry passes.
+
+
+def test_prompt_rejection_proof_requires_a_pre_compute_token_rejection(
+    project_tmp: Path, qwen_resolved: Any
+) -> None:
+    local = qwen_resolved.settings.editor.local
+    capabilities = q._base_capabilities("c" * 64, 0, False)
+    source = _png((40, 80, 120))
+    size = ImageSize(width=1024, height=1024)
+    adapter = FakeAdapter(project_tmp)
+    evidence = q._prove_prompt_rejection(adapter, source, size, capabilities, local)
+    assert evidence.rejected_by_token_budget is True
+    assert evidence.compiled_prompt_characters <= local.max_prompt_characters
+
+    class Accepting(FakeAdapter):
+        def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+            return ()
+
+    with pytest.raises(q.Qwen21QualificationError, match="not rejected"):
+        q._prove_prompt_rejection(Accepting(project_tmp), source, size, capabilities, local)
+
+    class OtherCode(FakeAdapter):
+        def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+            raise LocalEditorError("unsupported", "different")
+
+    with pytest.raises(q.Qwen21QualificationError, match="differently"):
+        q._prove_prompt_rejection(OtherCode(project_tmp), source, size, capabilities, local)
+
+
+def test_resource_sampler_ends_on_its_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(q, "_gpu_memory_snapshot", _gpu)
+    monkeypatch.setattr(q, "_process_tree_rss_bytes", lambda ids: 10 * len(ids))
+    sampler = q._ResourceSampler(0, lambda: (1, 2), deadline_seconds=0.5)
+    started = time.monotonic()
+    sampler.start()
+    sampler._thread.join(timeout=10)
+    assert not sampler._thread.is_alive()
+    assert time.monotonic() - started < 10
+    sampler.sample_now()
+    sampler.stop()
+    assert sampler.peaks() == (0, 20)
+    assert sampler.window(0.0, 0.0) == (0, 0)
+
+    def failing() -> tuple[int, ...]:
+        raise RuntimeError("process table unavailable")
+
+    broken = q._ResourceSampler(0, failing, deadline_seconds=0.1)
+    broken.sample_now()
+    assert broken.peaks() == (0, 0)
+
+
+def test_request_builder_and_capabilities_are_maskless() -> None:
+    capabilities = q._base_capabilities("a" * 64, 2, True)
+    assert capabilities.max_reference_images == 2
+    assert capabilities.reference_support.value == "multiple"
+    assert q._base_capabilities("a" * 64, 2, False).max_reference_images == 0
+    reference = _png((0, 0, 200), size=64)
+    request = q.qwen21_request(
+        "qwen-ref",
+        _png((1, 2, 3), size=64),
+        ImageSize(width=64, height=64),
+        capabilities,
+        prompt="Use the reference color.",
+        seed=3,
+        references=(reference, reference),
+    )
+    assert request.schema_version == "0.2"
+    assert request.selected_mask_transport is MaskTransport.NONE
+    assert request.native_mask is None
+    assert [item.reference_id for item in request.references] == [
+        "reference-0-qwen-ref",
+        "reference-1-qwen-ref",
+    ]
+    plain = q.qwen21_request(
+        "qwen-plain",
+        _png((1, 2, 3), size=64),
+        ImageSize(width=64, height=64),
+        q._base_capabilities("a" * 64, 0, False),
+        prompt="Paint it.",
+        seed=0,
+        requirement_texts=("First.", "Second."),
+    )
+    assert plain.schema_version == "0.1"
+    assert [item.text for item in plain.requirements] == ["First.", "Second."]
+
+
+def _case(**updates: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "name": "instruction",
+        "request_id": "qwen-base-instruction",
+        "source_sha256": "a" * 64,
+        "reference_sha256s": (),
+        "seed": 1,
+        "prompt_tokens_checked": True,
+        "output_file": "candidate-instruction.png",
+        "output_sha256": "b" * 64,
+        "provenance_file": "provenance-instruction.json",
+        "provenance_sha256": "c" * 64,
+        "width": 1024,
+        "height": 1024,
+        "startup_seconds": 1.0,
+        "inference_seconds": 2.0,
+        "wall_seconds": 3.0,
+        "peak_gpu_used_mib": 4000,
+        "peak_process_tree_rss_bytes": 1,
+        "mean_absolute_error": 12.0,
+        "child_reaped": True,
+        "raw_candidate_retained": True,
+        "client_postprocessing": "none",
+    }
+    values.update(updates)
+    return values
+
+
+@pytest.mark.parametrize(
+    "updates",
+    (
+        {"request_id": "qwen-base-reference"},
+        {"reference_sha256s": ("d" * 64,)},
+        {"inference_seconds": 5.0},
+    ),
+)
+def test_case_evidence_rejects_inconsistent_claims(updates: dict[str, Any]) -> None:
+    q.Qwen21CaseEvidence.model_validate(_case())
+    with pytest.raises(ValueError):
+        q.Qwen21CaseEvidence.model_validate(_case(**updates))
+
+
+def test_rejection_evidence_must_exercise_the_token_budget() -> None:
+    values = {
+        "request_id": "qwen-base-prompt-too-long",
+        "code": "prompt_too_long",
+        "compiled_prompt_characters": 9000,
+        "max_prompt_characters": 16384,
+        "max_prompt_tokens": 2048,
+        "rejected_by_token_budget": True,
+        "child_spawned": False,
+    }
+    q.Qwen21RejectionEvidence.model_validate(values)
+    with pytest.raises(ValueError, match="token budget"):
+        q.Qwen21RejectionEvidence.model_validate({**values, "compiled_prompt_characters": 20000})
+    with pytest.raises(ValueError):
+        q.Qwen21RejectionEvidence.model_validate({**values, "child_spawned": True})
+
+
+def test_report_readers_reject_non_finite_and_oversized_json(
+    project_root: Path, run_dir: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = project_root / run_dir
+    directory.mkdir(parents=True)
+    report = directory / "report.json"
+    report.write_text('{"x": NaN}', encoding="utf-8")
+    with pytest.raises(q.Qwen21QualificationError, match="invalid"):
+        q._read_model(report, q.Qwen21RejectionEvidence)
+    monkeypatch.setattr(q, "_MAX_REPORT_BYTES", 4)
+    with pytest.raises(q.Qwen21QualificationError, match="byte bound"):
+        q._read_model(report, q.Qwen21RejectionEvidence)
+    with pytest.raises(q.Qwen21QualificationError, match="under runs"):
+        q._run_file(project_root, "configs/dev.yaml")
+
+
+def test_failure_record_is_redacted_and_written_once(project_tmp: Path) -> None:
+    path = project_tmp / "failure.json"
+    q._write_failure(path, RuntimeError("secret detail"), False, True)
+    q._write_failure(path, q.Qwen21QualificationError("second"), True, True)
+    recorded = json.loads(path.read_text(encoding="utf-8"))
+    assert recorded["error_type"] == "RuntimeError"
+    assert recorded["error_reason"] is None
+    assert recorded["passed"] is False and recorded["cleanup_verified"] is False
+
+
+class ReferenceAdapter(FakeAdapter):
+    """Test double whose real backend admits exactly one ordered reference."""
+
+    def _backend(self) -> Qwen21ReferenceEditBackend:
+        base = super()._backend()
+        config = replace(with_references(base.config), max_total_reference_pixels=1_048_576)
+        return Qwen21ReferenceEditBackend(
+            config,
+            pipeline_loader=lambda _config: (QwenPipeline(), fake_torch()),
+            tokenizer_loader=_tokenizer_loader,
+        )
+
+
+def test_base_runner_exercises_the_profile_reference_limit(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    loaded = load_runtime_settings("configs/qwen-image-2-1.example.yaml", project_root)
+    resolved = q._route_resolved(loaded, loaded.settings.editor.local_services["qwen-image"])
+    monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: ReferenceAdapter(project_tmp))
+    inputs = project_root / run_dir / "input"
+    inputs.mkdir(parents=True)
+    (inputs / "source.png").write_bytes(_png((40, 80, 120)))
+    (inputs / "reference.png").write_bytes(_png((200, 30, 30), size=512))
+
+    report = q.run_qwen21_live_qualification(
+        resolved,
+        f"{run_dir}/input/source.png",
+        f"{run_dir}/base",
+        prompt="Paint the mug cobalt blue.",
+        seed=11,
+        reference_images=(f"{run_dir}/input/reference.png",),
+        reference_prompt="Put the emblem from the reference image on the mug.",
+        resource_inventory_probe=_probe,
+    )
+
+    assert [case.name for case in report.cases] == ["instruction", "reference"]
+    assert report.reference_files == ("reference-0.png",)
+    assert report.cases[1].reference_sha256s == report.reference_sha256s
+    path = project_root / run_dir / "base" / q.BASE_REPORT
+    assert q.validate_qwen21_qualification_report(resolved, path) == report
+    (project_root / run_dir / "base" / "reference-0.png").write_bytes(_png((1, 2, 3), size=512))
+    with pytest.raises(q.Qwen21QualificationError, match="changed"):
+        q.validate_qwen21_qualification_report(resolved, path)
+
+
+def test_base_runner_records_a_case_failure_and_closes_the_adapter(
+    project_root: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing_case(*_args: Any) -> Any:
+        raise RuntimeError("child failed")
+
+    monkeypatch.setattr(q, "_run_base_case", failing_case)
+    source = project_root / run_dir / "input" / "source.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(_png((40, 80, 120)))
+    with pytest.raises(q.Qwen21QualificationError, match="base qualification failed"):
+        q.run_qwen21_live_qualification(
+            qwen_resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base",
+            prompt="Paint the mug cobalt blue.",
+            seed=7,
+            resource_inventory_probe=_probe,
+        )
+    failure = json.loads(
+        (project_root / run_dir / "base" / q.BASE_FAILURE).read_text(encoding="utf-8")
+    )
+    assert failure["passed"] is False and failure["error_type"] == "RuntimeError"
+    assert fakes[0].closed
+    assert not (project_root / run_dir / "base" / q.BASE_REPORT).exists()
+
+
+def _capability_client(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: bytes
+) -> list[httpx.Request]:
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, content=body, headers={"content-type": "application/json"})
+
+    def client(**kwargs: Any) -> httpx.Client:
+        return httpx.Client(transport=httpx.MockTransport(handler), **kwargs)
+
+    # Replace only the module reference, so the real httpx.Client stays untouched.
+    monkeypatch.setattr(q, "httpx", SimpleNamespace(Client=client))
+    return seen
+
+
+def test_wrong_capability_probe_requires_a_pre_admission_422(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capabilities = q._base_capabilities("c" * 64, 0, False)
+    request = q.qwen21_request(
+        "qwen-http-a",
+        _png((40, 80, 120), size=256),
+        ImageSize(width=256, height=256),
+        capabilities,
+        prompt="Paint the mug blue.",
+        seed=1,
+    )
+    rejection = json.dumps({"error": {"code": "capability_mismatch", "retryable": False}}).encode()
+    seen = _capability_client(monkeypatch, 422, rejection)
+    q._require_wrong_capability_rejection("http://127.0.0.1:1/v1", request, 1.0)
+    assert seen[0].url.path == "/v1/edit"
+    assert b'name="mask"' not in seen[0].read()  # Qwen requests never carry a mask part.
+
+    _capability_client(monkeypatch, 200, b'{"error": {}}')
+    with pytest.raises(q.Qwen21QualificationError, match="not rejected"):
+        q._require_wrong_capability_rejection("http://127.0.0.1:1/v1", request, 1.0)
+    _capability_client(monkeypatch, 422, b"not json")
+    with pytest.raises(q.Qwen21QualificationError, match="response is invalid"):
+        q._require_wrong_capability_rejection("http://127.0.0.1:1/v1", request, 1.0)
+
+
+def test_gpu_and_process_helpers_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(q, "_gpu_memory_snapshot", lambda _ids: [])
+    with pytest.raises(q.Qwen21QualificationError, match="unavailable"):
+        q._gpu_sample(0)
+
+    monkeypatch.setattr(q, "_gpu_memory_snapshot", _gpu)
+    baseline = q._gpu_sample(0)
+    assert q._await_gpu_return_seconds(0, baseline, 0.0) == baseline
+
+    class OwnedAdapter(q.EditorProcessAdapter):
+        def __init__(self) -> None:
+            pass
+
+        def _owned_process_ids(self) -> tuple[int, ...]:
+            return (11, 12)
+
+    registry = SimpleNamespace(resolve=lambda _backend_id: OwnedAdapter())
+    other = SimpleNamespace(resolve=lambda _backend_id: object())
+    service = SimpleNamespace(_registries={0: registry, 1: other})
+    assert q._service_process_ids(service) == (11, 12)  # type: ignore[arg-type]
+
+
+def test_source_and_evidence_helpers_reject_bad_inputs(project_root: Path, run_dir: str) -> None:
+    backend = SimpleNamespace(
+        source_min_side=256,
+        source_max_side=1024,
+        source_max_pixels=1_048_576,
+        source_size_multiple=32,
+    )
+    with pytest.raises(q.Qwen21QualificationError, match="outside the profile geometry"):
+        q._normalize_source(_png((1, 2, 3), size=2048), backend)  # type: ignore[arg-type]
+    with pytest.raises(q.Qwen21QualificationError, match="cannot be decoded"):
+        q._decode_rgb(b"not an image")
+    with pytest.raises(TypeError):
+        q._json_default(object())
+    directory = project_root / run_dir
+    directory.mkdir(parents=True)
+    evidence = directory / "evidence.bin"
+    evidence.write_bytes(b"evidence")
+    q._require_file_sha(project_root, evidence, hashlib.sha256(b"evidence").hexdigest())
+    with pytest.raises(q.Qwen21QualificationError, match="changed"):
+        q._require_file_sha(project_root, evidence, "0" * 64)
+
+
+def _bound_qwen_route(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    http_output: str,
+) -> tuple[dict[str, Any], Any, Path, Path]:
+    """Run the fake base and service stages and bind them into a dev payload copy."""
+
+    source = project_root / run_dir / "input" / "source.png"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_bytes(_png((40, 80, 120)))
+    q.run_qwen21_live_qualification(
+        qwen_resolved,
+        f"{run_dir}/input/source.png",
+        f"{run_dir}/base",
+        prompt="Paint the mug cobalt blue.",
+        seed=7,
+        resource_inventory_probe=_probe,
+    )
+    base_path = project_root / run_dir / "base" / q.BASE_REPORT
+    monkeypatch.setattr(
+        q,
+        "editor_service_for_concurrency_qualification_from_settings",
+        lambda _resolved, *, base_capabilities, batch_observer, resource_inventory_probe: (
+            FakeService(project_tmp, batch_observer)
+        ),
+    )
+    q.run_qwen21_service_concurrency_qualification(
+        qwen_resolved,
+        base_path,
+        f"{run_dir}/service",
+        prompts=("Paint the mug cobalt blue.", "Paint the mug bright red."),
+        seeds=(7, 8),
+        resource_inventory_probe=_probe,
+    )
+    service_path = project_root / run_dir / "service" / q.SERVICE_REPORT
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    managed = payload["editor"]["local_services"]["qwen-image"]["service"]
+    managed["capability_evidence_path"] = f"./{run_dir}/base/{q.BASE_REPORT}"
+    managed["capability_evidence_sha256"] = _sha(base_path)
+    managed["concurrency_evidence_path"] = f"./{run_dir}/service/{q.SERVICE_REPORT}"
+    managed["concurrency_evidence_sha256"] = _sha(service_path)
+    route = payload["editor"]["services"]["qwen-image"]
+    route["http_qualification"]["output_directory"] = f"./{run_dir}/{http_output}"
+    bound = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    return payload, bound, base_path, service_path
+
+
+def test_qualification_environment_scopes_temp_and_caches(
+    project_root: Path, qwen_resolved: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    previous = os.environ.get("TEMP")
+    with q.qualification_environment(qwen_resolved):
+        scoped = Path(tempfile.gettempdir()).resolve()
+        assert scoped.is_relative_to(project_root.resolve())
+        assert scoped.name == "qwen-image-editor"
+        assert Path(os.environ["HF_HOME"]).resolve().is_relative_to(project_root.resolve())
+    assert os.environ.get("TEMP") == previous
+    assert tempfile.tempdir is None
+
+    @contextlib.contextmanager
+    def unscoped(_resolved: object, _service_id: str) -> Iterator[None]:
+        yield
+
+    outside = str(project_root.resolve().parent)
+    monkeypatch.setattr(q, "managed_runtime_environment", unscoped)
+    monkeypatch.setattr(q, "tempfile", SimpleNamespace(tempdir=None, gettempdir=lambda: outside))
+    with (
+        pytest.raises(q.Qwen21QualificationError, match="temporary path escapes"),
+        q.qualification_environment(qwen_resolved),
+    ):
+        pass
+    serviceless = SimpleNamespace(
+        project_paths=qwen_resolved.project_paths,
+        settings=SimpleNamespace(
+            editor=SimpleNamespace(local_for_route=lambda _route: SimpleNamespace(service=None))
+        ),
+    )
+    with (
+        pytest.raises(q.Qwen21QualificationError, match="service identity"),
+        q.qualification_environment(serviceless, "qwen-image"),
+    ):
+        pass
+
+
+def _without(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
+    changed = json.loads(json.dumps(payload))
+    changed.update(updates)
+    return changed
+
+
+def test_report_models_reject_untruthful_claims(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _payload, _bound, base_path, service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+    )
+    base = json.loads(base_path.read_text(encoding="utf-8"))
+    q.Qwen21QualificationReport.model_validate(base)
+    instruction = base["cases"][0]
+    reference = {
+        **instruction,
+        "name": "reference",
+        "request_id": "qwen-base-reference",
+        "reference_sha256s": ["d" * 64],
+        "output_file": "candidate-reference.png",
+        "provenance_file": "provenance-reference.json",
+    }
+    base_cases: tuple[tuple[dict[str, Any], str], ...] = (
+        (_without(base, artifact_manifest_sha256s=["0" * 64] * 4), "artifact identity"),
+        (
+            _without(base, reference_files=["reference-0.png"], reference_sha256s=["d" * 64]),
+            "cases are incomplete",
+        ),
+        (
+            _without(
+                base,
+                reference_files=["reference-0.png"],
+                reference_sha256s=[],
+                cases=[instruction, reference],
+            ),
+            "references are inconsistent",
+        ),
+        (
+            _without(base, cases=[{**instruction, "mean_absolute_error": 0.1}]),
+            "bound source edit",
+        ),
+        (
+            _without(base, after_gpu={**base["after_gpu"], "memory_used_mib": 4096}),
+            "did not return",
+        ),
+        (
+            _without(base, peak_gpu_used_mib=0, cases=[{**instruction, "peak_gpu_used_mib": 10}]),
+            "peak VRAM",
+        ),
+    )
+    for changed, message in base_cases:
+        with pytest.raises(ValueError, match=message):
+            q.Qwen21QualificationReport.model_validate(changed)
+
+    service = json.loads(service_path.read_text(encoding="utf-8"))
+    q.Qwen21ServiceReport.model_validate(service)
+    first, second = service["callers"]
+    late = {**second, "submitted_monotonic": first["completed_monotonic"] + 1.0}
+    late["completed_monotonic"] = late["submitted_monotonic"] + 1.0
+    shared = [dict(item) for item in service["candidates"]]
+    shared[1]["candidate_image_id"] = shared[0]["candidate_image_id"]
+    service_cases: tuple[tuple[dict[str, Any], str], ...] = (
+        (
+            _without(service, callers=[first, {**second, "outcome": "deadline_exceeded"}]),
+            "incomplete",
+        ),
+        (_without(service, callers=[first, late]), "did not overlap"),
+        (
+            _without(
+                service, batches=[{**service["batches"][0], "request_ids": ["qwen-service-a"]}]
+            ),
+            "did not coalesce",
+        ),
+        (_without(service, candidates=shared), "incomplete or shared"),
+    )
+    for changed, message in service_cases:
+        with pytest.raises(ValueError, match=message):
+            q.Qwen21ServiceReport.model_validate(changed)
+
+
+def test_report_file_validators_fail_closed_on_stale_or_foreign_evidence(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload, bound, base_path, service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+    )
+    local = qwen_resolved.settings.editor.local
+    wider = q._route_resolved(
+        qwen_resolved,
+        local.model_copy(update={"source_max_side": 2048, "source_max_pixels": 4_194_304}),
+    )
+    with pytest.raises(q.Qwen21QualificationError, match="geometry exceeds"):
+        q.validate_qwen21_qualification_report(wider, base_path)
+    referenced = q._route_resolved(
+        qwen_resolved,
+        local.model_copy(update={"reference_evaluation_enabled": True, "reference_hard_limit": 1}),
+    )
+    with pytest.raises(q.Qwen21QualificationError, match="references differ"):
+        q.validate_qwen21_qualification_report(referenced, base_path)
+    with pytest.raises(q.Qwen21QualificationError, match="not independent"):
+        q.validate_qwen21_service_report(qwen_resolved, base_path, base_path)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(q, "_service_config_sha256", lambda _resolved: "f" * 64)
+        with pytest.raises(q.Qwen21QualificationError, match="service evidence is stale"):
+            q.validate_qwen21_service_report(qwen_resolved, base_path, service_path)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(q, "_base_config_sha256", lambda *_args: "d" * 64)
+        with pytest.raises(q.Qwen21QualificationError, match="base report is stale"):
+            q.validate_qwen21_qualification_report(qwen_resolved, base_path)
+
+    narrowed = json.loads(json.dumps(payload))
+    narrowed["editor"]["local_services"]["qwen-image"]["max_concurrent_requests"] = 3
+    with pytest.raises(q.Qwen21QualificationError, match="policy or qualified topology"):
+        q.load_qwen21_route_binding(
+            resolve_runtime_settings(RuntimeSettings.model_validate(narrowed), project_root),
+            "qwen-image",
+        )
+    tampered = json.loads(json.dumps(payload))
+    tampered["editor"]["local_services"]["qwen-image"]["service"]["concurrency_evidence_sha256"] = (
+        "0" * 64
+    )
+    with pytest.raises(q.Qwen21QualificationError, match="evidence is invalid"):
+        q.load_qwen21_route_binding(
+            resolve_runtime_settings(RuntimeSettings.model_validate(tampered), project_root),
+            "qwen-image",
+        )
+    assert q.load_qwen21_route_binding(bound, "qwen-image").route_id == "qwen-image"
+
+    report = q.validate_qwen21_service_report(qwen_resolved, base_path, service_path)
+    candidate = service_path.parent / report.candidates[0].output_file
+    candidate.write_bytes(candidate.read_bytes() + b"x")
+    with pytest.raises(q.Qwen21QualificationError, match="candidate changed"):
+        q.validate_qwen21_service_report(qwen_resolved, base_path, service_path)
+
+
+class _FakeServedProcess:
+    """Test double of the owned ``serve-editor`` child."""
+
+    pid = 4242
+
+    def __init__(self, exit_code: int | None = None) -> None:
+        self.returncode = exit_code
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+class _FakeJob:
+    def __init__(self, process: _FakeServedProcess) -> None:
+        self.process = process
+        self.closed = False
+        self.spawned: list[dict[str, Any]] = []
+
+    def spawn_project_python(self, **options: Any) -> _FakeServedProcess:
+        self.spawned.append(options)
+        return self.process
+
+    def process_ids(self) -> tuple[int, ...]:
+        return (4242,)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _fake_http_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+    project_tmp: Path,
+    bound: Any,
+    binding: q.Qwen21RouteBinding,
+    process: _FakeServedProcess,
+) -> list[_FakeJob]:
+    """Replace the child, service-info and multipart client with labelled test doubles."""
+
+    from dataclasses import asdict
+
+    import image_correction.editor_client as editor_client_module
+
+    jobs: list[_FakeJob] = []
+
+    def job() -> _FakeJob:
+        created = _FakeJob(process)
+        jobs.append(created)
+        return created
+
+    local = bound.settings.editor.local_for_route(binding.route_id)
+    capacity = asdict(
+        q.editor_service_config_from_settings(
+            q._route_resolved(bound, local), capabilities=binding.capabilities
+        )
+    )
+    completed: list[str] = []
+    lock = threading.Lock()
+
+    def service_info(_base_url: str, _timeout: float) -> dict[str, Any]:
+        settled = len(completed) >= 2
+        count = 2 if settled else 0
+        return {
+            "status": "configured",
+            "server_pid": 4242,
+            "capabilities": binding.capabilities.model_dump(mode="json"),
+            "capacity": json.loads(json.dumps(capacity)),
+            "concurrency": {
+                "admitted": count,
+                "completed": count,
+                "rejected": 0,
+                "max_batch_size": 2 if settled else 0,
+                "active_batches": 0,
+                "queue_depth": 0,
+                "worker_count": 0,
+            },
+            "lifecycle": {"cleanup_verified": True},
+            "model_resident": False,
+            "recent_batches": (
+                [
+                    {
+                        "slot": 0,
+                        "request_ids": sorted(q.HTTP_CALLER_IDS),
+                        "started_monotonic": 1.0,
+                        "ended_monotonic": 2.0,
+                        "outcome": "completed",
+                    }
+                ]
+                if settled
+                else []
+            ),
+        }
+
+    class Client:
+        def __init__(self, _config: object) -> None:
+            pass
+
+        def __enter__(self) -> Client:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def edit(self, request: Any) -> EditorResult:
+            with lock:
+                result = FakeAdapter(project_tmp).edit_batch((EditorWorkItem(request),))[0]
+                completed.append(request.request_id)
+            return result
+
+    def stop(owned: _FakeServedProcess, _job: object, _timeout: float) -> None:
+        owned.returncode = 0
+
+    monkeypatch.setattr(q, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(q, "WindowsJob", job)
+    monkeypatch.setattr(q, "project_editor_python", lambda _root: Path("python"))
+    monkeypatch.setattr(q, "project_editor_environment", lambda _config: {})
+    monkeypatch.setattr(q, "_creation_flags", lambda: 0)
+    monkeypatch.setattr(q, "_sample_owned", lambda *args: args[-1].append(2_000_000))
+    monkeypatch.setattr(q, "_service_info", service_info)
+    monkeypatch.setattr(q, "_require_wrong_capability_rejection", lambda *_args: None)
+    monkeypatch.setattr(q, "_stop_owned", stop)
+    monkeypatch.setattr(q, "_owned_tree_gone", lambda _pid, _job: True)
+    monkeypatch.setattr(editor_client_module, "EditorExternalClient", Client)
+    return jobs
+
+
+def test_http_runner_publishes_a_report_its_validator_accepts(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload, bound, _base_path, _service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+    )
+    binding = q.load_qwen21_route_binding(bound, "qwen-image")
+    jobs = _fake_http_boundary(monkeypatch, project_tmp, bound, binding, _FakeServedProcess())
+    report = q.run_qwen21_http_qualification(
+        bound,
+        config_path=Path("configs/dev.yaml"),
+        route_id="qwen-image",
+        prompt="Paint the mug cobalt blue.",
+        reference_prompt=None,
+        seed_a=1,
+        seed_b=2,
+    )
+    assert report.scheduler_admitted == 2 and report.reference_case is None
+    assert set(report.observed_batch.request_ids) == q.HTTP_CALLER_IDS
+    assert report.process_tree_peak_rss_bytes == 2_000_000
+    assert jobs[0].closed and "--serve-child" in jobs[0].spawned[0]["argv"]
+    http_path = project_root / run_dir / "http" / q.HTTP_REPORT
+    route = payload["editor"]["services"]["qwen-image"]
+    route["http_evidence_path"] = f"./{run_dir}/http/{q.HTTP_REPORT}"
+    route["http_evidence_sha256"] = _sha(http_path)
+    served = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    assert q.validate_qwen21_http_report(served, binding) == report
+
+    wire = json.loads(http_path.read_text(encoding="utf-8"))
+    q.Qwen21HttpReport.model_validate(wire)
+    candidate = wire["candidates"][0]
+    wire_cases: tuple[tuple[dict[str, Any], str], ...] = (
+        (_without(wire, callers=[wire["callers"][0]] * 2), "callers are incomplete"),
+        (
+            _without(
+                wire, observed_batch={**wire["observed_batch"], "request_ids": ["qwen-http-a"]}
+            ),
+            "did not coalesce",
+        ),
+        (_without(wire, scheduler_admitted=3), "scheduler totals"),
+        (_without(wire, exercised_reference_count=1), "reference evidence"),
+        (
+            _without(wire, after_gpu={**wire["after_gpu"], "memory_used_mib": 4096}),
+            "did not return",
+        ),
+    )
+    for changed, message in wire_cases:
+        with pytest.raises(ValueError, match=message):
+            q.Qwen21HttpReport.model_validate(changed)
+    with pytest.raises(ValueError, match="identity is inconsistent"):
+        q.Qwen21HttpCandidate.model_validate(
+            {**candidate, "output_file": "candidate-qwen-http-x.png"}
+        )
+
+    # A foreign flag in the report (for example eligibility) is stale evidence.
+    flipped = _without(wire, evaluation_only=True, production_eligible=False)
+    http_path.write_text(json.dumps(flipped), encoding="utf-8")
+    route["http_evidence_sha256"] = _sha(http_path)
+    served = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    with pytest.raises(q.Qwen21QualificationError, match="HTTP evidence is invalid"):
+        q.validate_qwen21_http_report(served, binding)
+
+
+def test_http_runner_records_a_server_that_exits_before_readiness(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _payload, bound, _base_path, _service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="failed"
+    )
+    binding = q.load_qwen21_route_binding(bound, "qwen-image")
+    jobs = _fake_http_boundary(
+        monkeypatch, project_tmp, bound, binding, _FakeServedProcess(exit_code=3)
+    )
+    arguments: dict[str, Any] = {
+        "config_path": Path("configs/dev.yaml"),
+        "route_id": "qwen-image",
+        "prompt": "Paint the mug cobalt blue.",
+        "reference_prompt": None,
+        "seed_a": 1,
+        "seed_b": 2,
+    }
+    with pytest.raises(q.Qwen21QualificationError, match="HTTP qualification failed"):
+        q.run_qwen21_http_qualification(bound, **arguments)
+    failure = json.loads(
+        (project_root / run_dir / "failed" / q.HTTP_FAILURE).read_text(encoding="utf-8")
+    )
+    assert failure["error_reason"] == "Qwen HTTP server exited before readiness"
+    assert failure["process_reaped"] is True and failure["resource_returned"] is True
+    assert jobs[0].closed
+    assert not (project_root / run_dir / "failed" / q.HTTP_REPORT).exists()
+    with pytest.raises(q.Qwen21QualificationError, match="prompt or seeds"):
+        q.run_qwen21_http_qualification(bound, **{**arguments, "seed_a": -1})
+    monkeypatch.setattr(q, "sys", SimpleNamespace(platform="linux"))
+    with pytest.raises(q.Qwen21QualificationError, match="cross-session"):
+        q.run_qwen21_http_qualification(bound, **arguments)

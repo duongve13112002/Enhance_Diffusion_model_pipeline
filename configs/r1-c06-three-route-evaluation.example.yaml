@@ -178,6 +178,7 @@ editor:
     text_encoder_artifact_manifest_path: null
     text_encoder_gguf_path: null
     weellm_revision: null
+    qwen_image: null
     local_files_only: true
     offline_only_startup: true
     mask_white_means_edit: true
@@ -244,8 +245,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
-      concurrency_evidence_path: ./runs/r2-wp5-sdxl-service/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 4bb62da88cd9bed4a64e8378ccf632ff5297093f0576d8bddcda2353a55c8373
+      concurrency_evidence_path: ./runs/r2-wp4-sdxl-service/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -277,6 +278,7 @@ editor:
       text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
       weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      qwen_image: null
       local_files_only: true
       offline_only_startup: true
       mask_white_means_edit: true
@@ -343,8 +345,8 @@ editor:
         server_header_enabled: false
         capability_evidence_path: ./runs/r2-wp5-flux-base-v2/flux2-qualification.json
         capability_evidence_sha256: 572886e4269078e1e222b6b851eef8bd24d1b50763b5804f538e0e6de053db6d
-        concurrency_evidence_path: ./runs/r2-wp5-flux-service-v2/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 8736df04d89e0b3bd1c375c4f7b444828a2fefc96994294de201d11d830c877c
+        concurrency_evidence_path: ./runs/r2-wp4-flux-service/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 3ecbb1538e722cd90358174aaeb9d1af55461f72ac52bd5bbe49dff203618c89
   services:
     sdxl:
       protocol: project_editor_v1
@@ -368,10 +370,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp5-flux-http-eval-v3/flux2-http-qualification.json
-      http_evidence_sha256: 90628044a656087a3faba7086698a93458eec6e9582aa5e0f527b4276df04a51
+      http_evidence_path: ./runs/r2-wp4-flux-http-eval-v2/flux2-http-qualification.json
+      http_evidence_sha256: 8db36c344a12c8c4441777cda3c6d814459cb242859a0ed4fa6b76f10a0f8cf1
       http_qualification:
-        output_directory: ./runs/r2-wp5-flux-http-eval-v3
+        output_directory: ./runs/r2-wp4-flux-http-eval-v2
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -596,7 +598,7 @@ correction:
     request_timeout_seconds: 120.0
     max_concurrent_jobs: 2
     max_queue_jobs: 16
-    job_timeout_seconds: 2400.0
+    job_timeout_seconds: 3000.0
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
     support_timeout_seconds: 300.0

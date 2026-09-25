@@ -159,11 +159,11 @@ def test_flux_route_is_a_normal_loopback_route_with_explicit_controls(
         "http_evidence_path": None,
         "http_evidence_sha256": None,
     }
-    with pytest.raises(ValueError, match="only valid on a managed FLUX route"):
+    with pytest.raises(ValueError, match="only valid on a managed WeeLLM route"):
         EditorServiceSelectionSettings.model_validate(
             {**sdxl, "reference_evaluation_enabled": True}
         )
-    with pytest.raises(ValueError, match="belongs only to a managed FLUX route"):
+    with pytest.raises(ValueError, match="belongs only to a managed WeeLLM route"):
         EditorServiceSelectionSettings.model_validate(
             {**sdxl, "http_qualification": payload["http_qualification"]}
         )
@@ -635,8 +635,9 @@ def test_production_composition_selects_flux_first_only_with_current_evidence(
         execute=lambda _context: None,  # type: ignore[arg-type]
         cancel_and_cleanup=lambda _job_id: None,
     )
+    # Qwen stays defined but outside the dev production order (R2 WP4 QA decision).
     routes = candidate_routes_from_runtime(combined, {"sdxl": callback, "flux2-klein": callback})
-    assert [route.service_id for route in routes][:2] == ["flux2-klein", "sdxl"]
+    assert [route.service_id for route in routes] == ["flux2-klein", "sdxl"]
     assert routes[0].production_eligible is True
     assert routes[0].evaluation_only is False
 

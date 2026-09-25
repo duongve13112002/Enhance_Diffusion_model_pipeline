@@ -648,6 +648,10 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["store"]["busy_timeout_ms"] = 777
     payload["correction"]["service"]["max_queue_jobs"] = 3
     payload["correction"]["service"]["support_timeout_seconds"] = 320.0
+    # The candidate stage must still cover support + the slowest editor route + cleanup.
+    payload["correction"]["service"]["candidate_timeout_seconds"] = 1120.0
+    # ...and the job must cover planning plus one candidate stage per ordered route.
+    payload["correction"]["service"]["job_timeout_seconds"] = 2600.0
     payload["correction"]["service"]["request_timeout_seconds"] = 111.0
     payload["correction"]["service"]["reference_timeout_seconds"] = 77.0
     payload["correction"]["technical_verification"]["sdxl"]["pixel_change_threshold"] = 7
@@ -669,7 +673,7 @@ def test_configuration_factories_consume_non_default_operational_values(
             execute=unused,  # type: ignore[arg-type]
             cancel_and_cleanup=lambda _job_id: None,
         )
-        for service_id in ("flux2-klein", "sdxl")
+        for service_id in resolved.settings.correction.candidate_policy.ordered_service_ids
     }
     routes = candidate_routes_from_runtime(resolved, callbacks)
 

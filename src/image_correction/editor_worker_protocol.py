@@ -245,7 +245,9 @@ def _decode_request_wire(
             raise EditorWorkerProtocolError("editor worker image exceeds its bound")
         total += len(data)
         container["data"] = data
-    if len(encoded_values) < 2 or total > max_request_body_bytes:
+    # The source is required; masks and references are optional wire parts whose
+    # presence each backend validates against its capability (a Qwen request has none).
+    if not encoded_values or encoded_values[0][0] is not source or total > max_request_body_bytes:
         raise EditorWorkerProtocolError("editor worker request body exceeds its bound")
     return payload
 

@@ -1,0 +1,1077 @@
+"""Instruction-and-reference Qwen-Image-2.1 backend over the pinned WeeLLM driver.
+
+The pinned ``QwenImage21Pipeline`` has no mask and no strength: it generates the
+whole target from noise, conditioned on an ordered set of images read both by the
+Qwen3-VL text encoder and by the VAE. This adapter therefore advertises
+``mask_transport=none`` and never claims pixel preservation. The source image is
+always condition image 1 and ordered references follow it.
+"""
+
+from __future__ import annotations
+
+import gc
+import hashlib
+import importlib
+import importlib.metadata
+import inspect
+import io
+import math
+import os
+import threading
+import time
+from collections.abc import Callable, Hashable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import ModuleType
+from typing import Any, Protocol
+
+from PIL import Image
+
+from .config import (
+    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
+    EDITOR_SOURCE_MAX_SIDE_LIMIT,
+    QWEN21_MAX_REFERENCE_IMAGES,
+    QWEN21_REVISION,
+    QWEN21_ROPE_POSITION_LIMIT,
+)
+from .contracts import ImageSize
+from .edit_compiler import compile_edit_instruction
+from .editor_contracts import (
+    CanvasMode,
+    EditorResult,
+    EditorResultStatus,
+    EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    MaskTransport,
+    RawCandidateProvenance,
+    ReferenceSupport,
+    reference_input_manifest,
+)
+from .flux2_editor import (
+    FLUX2_PROVIDER_ID,
+    FLUX2_RUNTIME_REVISION,
+    _bounded_tensors,
+    _flux2_gguf_mapped_shapes,
+    _gguf_tensor_names,
+    _shutdown_streamer,
+    _verify_local_component_policy,
+    _verify_weellm_provenance,
+)
+from .local_editor import (
+    BackendCompatibilityKey,
+    EditorWorkItem,
+    LocalEditorError,
+    _decode_image,
+    _is_out_of_memory,
+    _request_seed,
+)
+from .paths import resolve_project_path, resolve_project_root
+from .qwen21_artifacts import read_safetensors_header
+from .qwen21_component_mapping import QWEN21_GGUF_KEYMAP, TRANSFORMER_RAW_TENSOR_COUNT
+from .references import EDITOR_INPUT_ROLES
+from .runtime_pins import RuntimePinError, module_is_from_distribution, verify_pinned_diffusers
+
+QWEN21_BACKEND_ID = "qwen_image_2_1"
+# Artifact-bound model identity: the Q4_K_M transformer, the int8 ConvRot Qwen3-VL-8B
+# text encoder and the official F32 VAE of Qwen-Image-2.1 (package ``QWEN21_PACKAGE_ID``).
+QWEN21_MODEL_ID = "qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32"
+# The managed provider and runtime are the same pinned WeeLLM and Diffusers commits
+# used by the FLUX route (protocol-bound and artifact-bound respectively).
+QWEN21_PROVIDER_ID = FLUX2_PROVIDER_ID
+QWEN21_RUNTIME_REVISION = FLUX2_RUNTIME_REVISION
+_EXPECTED_WEELLM_VERSION = "0.1.0"
+_PIPELINE_CLASS = "QwenImage21Pipeline"
+_VAE_CLASS = "AutoencoderKLQwenImage21"
+# Pinned pipeline constants (Diffusers e0118ade ``pipeline_qwenimage21.py``): the VAE
+# compresses 16x and output geometry is floored to multiples of 32.
+_VAE_SCALE = 16
+_GEOMETRY_MULTIPLE = 32
+_REQUIRED_CALL_PARAMETERS = frozenset(
+    {
+        "prompt",
+        "image",
+        "true_cfg_scale",
+        "height",
+        "width",
+        "num_inference_steps",
+        "generator",
+        "num_images_per_prompt",
+        "output_type",
+        "return_dict",
+        "callback_on_step_end",
+        "callback_on_step_end_tensor_inputs",
+        "output_resolution",
+        "use_kv_cache",
+    }
+)
+_FINITE_STAGE_CODES = {
+    "prompt": "qwen_non_finite_prompt",
+    "latent_init": "qwen_non_finite_latent_init",
+    "transformer": "qwen_non_finite_transformer",
+    "scheduler_step": "qwen_non_finite_scheduler_step",
+    "denoise": "qwen_non_finite_denoise",
+    "decode": "qwen_non_finite_decode",
+}
+QWEN21_FINITE_FAILURE_CODES = frozenset(_FINITE_STAGE_CODES.values())
+# Deterministic request rejection raised before compute (protocol-bound code).
+QWEN21_PROMPT_TOO_LONG = "prompt_too_long"
+
+
+@dataclass(frozen=True, slots=True)
+class Qwen21BackendConfig:
+    """Trusted settings for the exact streamed Qwen-Image-2.1 runtime."""
+
+    project_root: Path
+    official_snapshot_path: Path
+    transformer_gguf_path: Path
+    text_encoder_path: Path
+    vae_path: Path
+    device: str
+    dtype: str
+    gpu_id: int | None
+    source_min_side: int
+    source_max_side: int
+    source_max_pixels: int
+    source_size_multiple: int
+    inference_steps: int
+    condition_resolution: int
+    use_kv_cache: bool
+    max_prompt_tokens: int
+    max_output_bytes: int
+    enable_vae_tiling: bool
+    enable_vae_slicing: bool
+    prefetch: bool
+    cache_to_ram: bool
+    vram_budget_gb: float
+    vram_reserve_gb: float
+    ram_budget_gb: float
+    max_prompt_characters: int
+    reference_evaluation_enabled: bool
+    reference_hard_limit: int
+    reference_soft_limit: int
+    reference_overflow_mode: str
+    max_total_reference_pixels: int
+
+    def __post_init__(self) -> None:
+        root = resolve_project_root(self.project_root)
+        object.__setattr__(self, "project_root", root)
+        for field_name in (
+            "official_snapshot_path",
+            "transformer_gguf_path",
+            "text_encoder_path",
+            "vae_path",
+        ):
+            resolved = resolve_project_path(
+                root,
+                getattr(self, field_name),
+                approved_directories={"models"},
+                require_exists=True,
+            )
+            object.__setattr__(self, field_name, resolved)
+        if not self.official_snapshot_path.is_dir():
+            raise ValueError("Qwen official snapshot must be a directory")
+        if (
+            not self.transformer_gguf_path.is_file()
+            or self.transformer_gguf_path.suffix.casefold() != ".gguf"
+        ):
+            raise ValueError("Qwen transformer GGUF path is invalid")
+        for path in (self.text_encoder_path, self.vae_path):
+            if not path.is_file() or path.suffix.casefold() != ".safetensors":
+                raise ValueError("Qwen safetensors component path is invalid")
+        if self.device != "cuda" or self.dtype != "bfloat16":
+            raise ValueError("Qwen device or dtype is invalid")
+        if type(self.gpu_id) is not int or self.gpu_id < 0:
+            raise ValueError("CUDA Qwen requires a non-negative GPU ID")
+        integers = (
+            self.source_min_side,
+            self.source_max_side,
+            self.source_max_pixels,
+            self.source_size_multiple,
+            self.inference_steps,
+            self.condition_resolution,
+            self.max_prompt_tokens,
+            self.max_output_bytes,
+            self.max_prompt_characters,
+        )
+        if any(type(value) is not int or value < 1 for value in integers):
+            raise ValueError("Qwen integer settings must be positive")
+        smallest = (
+            (self.source_min_side + self.source_size_multiple - 1)
+            // self.source_size_multiple
+            * self.source_size_multiple
+        )
+        if (
+            self.source_size_multiple != _GEOMETRY_MULTIPLE
+            or self.source_min_side > self.source_max_side
+            or smallest > self.source_max_side
+            or self.source_max_pixels < smallest**2
+            or self.source_max_side > EDITOR_SOURCE_MAX_SIDE_LIMIT
+            or self.source_max_pixels > EDITOR_SOURCE_MAX_PIXELS_LIMIT
+            or self.inference_steps > 100
+            or not 256 <= self.condition_resolution <= 2_048
+            or self.condition_resolution % _GEOMETRY_MULTIPLE
+            or not 64 <= self.max_prompt_tokens <= QWEN21_ROPE_POSITION_LIMIT
+            or self.max_output_bytes > 64 << 20
+            or not 1_024 <= self.max_prompt_characters <= 65_536
+        ):
+            raise ValueError("Qwen geometry, step, token or output bounds are invalid")
+        for numeric_value in (self.vram_budget_gb, self.vram_reserve_gb, self.ram_budget_gb):
+            if (
+                isinstance(numeric_value, bool)
+                or not isinstance(numeric_value, (int, float))
+                or not math.isfinite(numeric_value)
+            ):
+                raise ValueError("Qwen numeric setting must be finite")
+        if (
+            not 0 < self.vram_budget_gb <= 64
+            or not 0 < self.vram_reserve_gb < self.vram_budget_gb
+            or self.vram_budget_gb - self.vram_reserve_gb < 1
+            or not 0 < self.ram_budget_gb <= 512
+        ):
+            raise ValueError("Qwen memory budget is invalid")
+        booleans = (
+            self.use_kv_cache,
+            self.enable_vae_tiling,
+            self.enable_vae_slicing,
+            self.prefetch,
+            self.cache_to_ram,
+            self.reference_evaluation_enabled,
+        )
+        if any(type(value) is not bool for value in booleans) or self.cache_to_ram:
+            raise ValueError("Qwen runtime booleans or cache policy are invalid")
+        if (
+            type(self.reference_hard_limit) is not int
+            or not 0 <= self.reference_hard_limit <= QWEN21_MAX_REFERENCE_IMAGES
+            or type(self.reference_soft_limit) is not int
+            or not 0 <= self.reference_soft_limit <= self.reference_hard_limit
+            or type(self.max_total_reference_pixels) is not int
+            or not 1 <= self.max_total_reference_pixels <= 67_108_864
+            or self.reference_overflow_mode not in {"strict", "warning"}
+            or (self.reference_evaluation_enabled and self.reference_hard_limit == 0)
+            or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
+        ):
+            raise ValueError("Qwen reference evaluation policy is invalid")
+
+
+@dataclass(frozen=True, slots=True)
+class Qwen21RawInferenceItem:
+    prompt: str
+    source: Image.Image
+    seed: int
+    references: tuple[Image.Image, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Qwen21PositionBudget:
+    """RoPE frame budget of one prompt with its actual condition geometry."""
+
+    prompt_tokens: int
+    text_tokens: int
+    condition_frames: int
+    target_frame: int
+
+    @property
+    def within_limit(self) -> bool:
+        return self.target_frame < QWEN21_ROPE_POSITION_LIMIT
+
+
+def condition_dimensions(resolution: int, width: int, height: int) -> tuple[int, int]:
+    """Mirror the pinned ``calculate_dimensions`` for one condition image."""
+
+    ratio = width / height
+    target_width = math.sqrt(resolution * resolution * ratio)
+    target_height = target_width / ratio
+    return (
+        round(target_width / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
+        round(target_height / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
+    )
+
+
+def prompt_position_budget(
+    tokenizer: Any,
+    prompt: str,
+    *,
+    condition_sizes: Sequence[tuple[int, int]],
+    target_size: tuple[int, int],
+    resolution: int,
+    drop_tokens: int,
+) -> Qwen21PositionBudget:
+    """Compute the frame index the target image block reaches in the pinned RoPE.
+
+    Every non-image text token advances the shared frame position by one and every
+    image block advances it by ``max(latent_height, latent_width)`` (pinned
+    ``QwenImage21Rope.forward``). The target block is appended after all text, so
+    its frame index is the largest one used; indexes of 8192 and above would alias
+    into the negative table, so they are rejected before compute.
+    """
+
+    if not condition_sizes:
+        raise ValueError("Qwen editing requires at least the source condition image")
+    placeholder = "<|vision_start|><|image_pad|><|vision_end|>"
+    images = "".join(
+        ("" if index == 1 else " ") + f"<image{index}>{placeholder}"
+        for index in range(1, len(condition_sizes) + 1)
+    )
+    text = prompt if prompt else " "
+    template = (
+        "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
+        f"<|im_start|>user\n{images}{text}<|im_end|>\n<|im_start|>assistant\n"
+    )
+    token_ids = list(tokenizer(template, add_special_tokens=False)["input_ids"])
+    pad_id = tokenizer.convert_tokens_to_ids("<|image_pad|>")
+    pads = sum(1 for token in token_ids if token == pad_id)
+    if pads != len(condition_sizes) or drop_tokens < 0 or len(token_ids) <= drop_tokens:
+        raise ValueError("Qwen prompt template tokenization is unexpected")
+    prompt_tokens = len(tokenizer(text, add_special_tokens=False)["input_ids"])
+    text_tokens = len(token_ids) - drop_tokens - pads
+    frames = 0
+    for width, height in condition_sizes:
+        condition_width, condition_height = condition_dimensions(resolution, width, height)
+        frames += max(condition_width // _VAE_SCALE, condition_height // _VAE_SCALE)
+    del target_size  # The target block's own extent does not advance past its frame.
+    return Qwen21PositionBudget(
+        prompt_tokens=prompt_tokens,
+        text_tokens=text_tokens,
+        condition_frames=frames,
+        target_frame=text_tokens + frames,
+    )
+
+
+QwenPipelineLoader = Callable[[Qwen21BackendConfig], tuple[Any, ModuleType]]
+QwenTokenizerLoader = Callable[[Qwen21BackendConfig], tuple[Any, int]]
+
+
+@dataclass(slots=True)
+class Qwen21ReferenceEditBackend:
+    """One-shot streamed Qwen-Image-2.1 pipeline called only with its audited API."""
+
+    config: Qwen21BackendConfig
+    pipeline_loader: QwenPipelineLoader | None = field(default=None, repr=False)
+    tokenizer_loader: QwenTokenizerLoader | None = field(default=None, repr=False)
+    backend_id: str = field(default=QWEN21_BACKEND_ID, init=False)
+    _pipeline: Any | None = field(default=None, init=False, repr=False)
+    _torch: ModuleType | None = field(default=None, init=False, repr=False)
+    _tokenizer: Any | None = field(default=None, init=False, repr=False)
+    _drop_tokens: int = field(default=0, init=False, repr=False)
+    _tokenizer_lock: threading.Lock = field(
+        default_factory=threading.Lock, init=False, repr=False, compare=False
+    )
+    _inference_consumed: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def loaded(self) -> bool:
+        return self._pipeline is not None
+
+    def load(self) -> None:
+        """Load and verify everything needed before the first denoising step."""
+
+        self._load()
+
+    def compatibility_key(self, request: EditRequest) -> Hashable:
+        self._validate_request(request)
+        size = request.source.descriptor.size
+        # One pipeline call shares one ordered condition-image set across all prompts,
+        # so only requests with the same source and references can share a batch.
+        return BackendCompatibilityKey(
+            self.backend_id,
+            request.capabilities.capability_id,
+            size.width,
+            size.height,
+            request.selected_mask_transport,
+            request.prompt_revision,
+            (
+                ("source", ImageRole.SOURCE.value, request.source.descriptor.sha256),
+                *(
+                    (ref.reference_id, ref.role.value, ref.image.descriptor.sha256)
+                    for ref in request.references
+                ),
+            ),
+        )
+
+    def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
+        items = tuple(work_items)
+        if not items:
+            raise LocalEditorError("invalid_request", "Qwen edit batch is empty.")
+        if len({self.compatibility_key(item.request) for item in items}) != 1:
+            raise LocalEditorError("incompatible_batch", "Qwen edit batch is incompatible.")
+        now = time.monotonic()
+        raw_items: list[Qwen21RawInferenceItem] = []
+        for item in items:
+            if item.deadline_monotonic is not None and item.deadline_monotonic <= now:
+                raise LocalEditorError("deadline_exceeded", "Qwen edit batch expired.")
+            source, references = self._decode_inputs(item.request)
+            raw_items.append(
+                Qwen21RawInferenceItem(
+                    prompt=compile_edit_instruction(item.request).text,
+                    source=source,
+                    seed=_request_seed(item.request),
+                    references=references,
+                )
+            )
+        images = self.infer_raw_batch(raw_items)
+        return tuple(
+            self._result(item.request, image) for item, image in zip(items, images, strict=True)
+        )
+
+    def infer_raw_batch(
+        self, raw_items: Sequence[Qwen21RawInferenceItem]
+    ) -> tuple[Image.Image, ...]:
+        items = tuple(raw_items)
+        if not items:
+            raise LocalEditorError("invalid_request", "Qwen raw batch is empty.")
+        first = items[0]
+        first_size = first.source.size
+        for item in items:
+            if (
+                not item.prompt
+                or len(item.prompt) > self.config.max_prompt_characters
+                or type(item.seed) is not int
+                or not 0 <= item.seed <= 0x7FFF_FFFF_FFFF_FFFF
+                or item.source.mode != "RGB"
+                or item.source.size != first_size
+                or len(item.references) > self.config.reference_hard_limit
+                or (item.references and not self.config.reference_evaluation_enabled)
+                or sum(ref.width * ref.height for ref in item.references)
+                > self.config.max_total_reference_pixels
+                or any(ref.mode != "RGB" for ref in item.references)
+            ):
+                raise LocalEditorError("invalid_image", "Qwen raw batch input is invalid.")
+            if not _same_images((item.source, *item.references), (first.source, *first.references)):
+                raise LocalEditorError(
+                    "incompatible_batch",
+                    "Qwen batch items must share one source and one ordered reference set.",
+                )
+        self._validate_geometry(*first_size)
+        condition_images = [first.source, *first.references]
+        for item in items:
+            self._check_prompt(item.prompt, condition_images, first_size)
+        pipeline, torch = self._load()
+        generators = [
+            torch.Generator(device=self._generator_device()).manual_seed(item.seed)
+            for item in items
+        ]
+        width, height = first_size
+        kwargs = {
+            "prompt": [item.prompt for item in items],
+            "image": condition_images,
+            # Qwen-Image-2.1 is sampled without classifier-free guidance (pinned default).
+            "true_cfg_scale": 1.0,
+            "height": height,
+            "width": width,
+            "num_inference_steps": self.config.inference_steps,
+            "generator": generators,
+            "num_images_per_prompt": 1,
+            "output_type": "pil",
+            "return_dict": True,
+            "callback_on_step_end": _finite_denoise_callback(torch),
+            "callback_on_step_end_tensor_inputs": ["latents"],
+            "output_resolution": self.config.condition_resolution,
+            "use_kv_cache": self.config.use_kv_cache,
+        }
+        _validate_call(pipeline)
+        if self._inference_consumed:
+            raise LocalEditorError(
+                "lifecycle_reuse_unsupported",
+                "Qwen compute core is single-use; start a fresh transient child.",
+            )
+        self._inference_consumed = True
+        try:
+            output = pipeline(**kwargs)
+        except LocalEditorError:
+            raise
+        except Exception as error:
+            code = "out_of_memory" if _is_out_of_memory(error, torch) else "runtime_failed"
+            raise LocalEditorError(code, "Qwen reference-edit inference failed.") from error
+        images = getattr(output, "images", None)
+        if not isinstance(images, list) or len(images) != len(items):
+            raise LocalEditorError("runtime_failed", "Qwen returned an invalid image batch.")
+        if any(not isinstance(image, Image.Image) or image.size != first_size for image in images):
+            raise LocalEditorError("invalid_output", "Qwen returned invalid image geometry.")
+        return tuple(flatten_rgba_over_white(image) for image in images)
+
+    def unload(self) -> None:
+        pipeline = self._pipeline
+        self._pipeline = None
+        if pipeline is not None:
+            _remove_finite_hooks(pipeline)
+            for name in ("transformer", "text_encoder", "vae"):
+                component = getattr(pipeline, name, None)
+                _shutdown_streamer(getattr(component, "_weellm_streamer", None))
+            _shutdown_streamer(getattr(pipeline, "vae_streamer", None))
+        gc.collect()
+        if self._torch is not None:
+            cuda = getattr(self._torch, "cuda", None)
+            if cuda is not None and callable(getattr(cuda, "empty_cache", None)):
+                cuda.empty_cache()
+        self._torch = None
+
+    def _load(self) -> tuple[Any, ModuleType]:
+        if self._pipeline is not None and self._torch is not None:
+            return self._pipeline, self._torch
+        try:
+            loader = self.pipeline_loader or _load_pinned_qwen21_pipeline
+            pipeline, torch = loader(self.config)
+            _validate_call(pipeline)
+            _install_finite_guards(pipeline, torch)
+            self._pipeline = pipeline
+            self._torch = torch
+            return pipeline, torch
+        except LocalEditorError:
+            self.unload()
+            raise
+        except Exception as error:
+            self.unload()
+            raise LocalEditorError("setup_required", "Qwen/WeeLLM runtime setup failed.") from error
+
+    def prepare_admission(self) -> None:
+        """Load the CPU-only tokenizer that request admission needs; no model is loaded.
+
+        Admission counts prompt tokens in the parent. Loading the tokenizer lazily in the
+        first request would delay that caller by seconds, so concurrent first callers
+        would miss the batch window and never share a micro-batch.
+        """
+
+        self._tokenizer_and_drop()
+
+    def _tokenizer_and_drop(self) -> tuple[Any, int]:
+        # Concurrent admission threads share one tokenizer and load it at most once.
+        with self._tokenizer_lock:
+            if self._tokenizer is None:
+                loader = self.tokenizer_loader or _load_pinned_tokenizer
+                try:
+                    self._tokenizer, self._drop_tokens = loader(self.config)
+                except LocalEditorError:
+                    raise
+                except Exception as error:
+                    raise LocalEditorError(
+                        "setup_required", "Qwen tokenizer setup failed."
+                    ) from error
+            return self._tokenizer, self._drop_tokens
+
+    def _check_prompt(
+        self,
+        prompt: str,
+        condition_images: Sequence[_HasSize],
+        target_size: tuple[int, int],
+    ) -> Qwen21PositionBudget:
+        tokenizer, drop_tokens = self._tokenizer_and_drop()
+        try:
+            budget = prompt_position_budget(
+                tokenizer,
+                prompt,
+                condition_sizes=[image.size for image in condition_images],
+                target_size=target_size,
+                resolution=self.config.condition_resolution,
+                drop_tokens=drop_tokens,
+            )
+        except (TypeError, ValueError, KeyError) as error:
+            raise LocalEditorError(
+                "unsupported_runtime", "Qwen prompt budget could not be computed."
+            ) from error
+        if budget.prompt_tokens > self.config.max_prompt_tokens or not budget.within_limit:
+            raise LocalEditorError(
+                QWEN21_PROMPT_TOO_LONG,
+                "Qwen instruction and condition images exceed the position budget.",
+            )
+        return budget
+
+    def _validate_request(self, request: EditRequest) -> None:
+        capabilities = request.capabilities
+        if (
+            capabilities.backend_id != self.backend_id
+            or capabilities.provider_id != QWEN21_PROVIDER_ID
+            or capabilities.model_id != QWEN21_MODEL_ID
+            or capabilities.model_revision != QWEN21_REVISION
+            or capabilities.runtime_revision != QWEN21_RUNTIME_REVISION
+            or capabilities.mask_transport is not MaskTransport.NONE
+            or capabilities.mask_execution_evidence is not None
+            or capabilities.supports_pixel_exact
+            or (
+                not self.config.reference_evaluation_enabled
+                and capabilities.reference_support is not ReferenceSupport.NONE
+            )
+            or request.selected_mask_transport is not MaskTransport.NONE
+            or request.native_mask is not None
+            or request.region_guide is not None
+            or len(request.references) > self.config.reference_hard_limit
+            or (
+                request.references
+                and (
+                    not self.config.reference_evaluation_enabled
+                    or request.schema_version != "0.2"
+                    or capabilities.max_reference_images != self.config.reference_hard_limit
+                )
+            )
+            or request.canvas.mode is not CanvasMode.SOURCE_SIZE
+        ):
+            raise LocalEditorError("unsupported", "Qwen request exceeds backend capabilities.")
+        size = request.source.descriptor.size
+        self._validate_geometry(size.width, size.height)
+        if (
+            len(request.references) > self.config.reference_soft_limit
+            and self.config.reference_overflow_mode == "strict"
+        ):
+            raise LocalEditorError("unsupported", "Qwen reference soft limit exceeded.")
+        if any(reference.role not in EDITOR_INPUT_ROLES for reference in request.references):
+            raise LocalEditorError("unsupported", "Qwen reference transfer is not approved.")
+        if (
+            sum(
+                ref.image.descriptor.size.width * ref.image.descriptor.size.height
+                for ref in request.references
+            )
+            > self.config.max_total_reference_pixels
+        ):
+            raise LocalEditorError("resource_limited", "Qwen reference pixels exceed budget.")
+        prompt = compile_edit_instruction(request).text
+        if len(prompt) > self.config.max_prompt_characters:
+            raise LocalEditorError(QWEN21_PROMPT_TOO_LONG, "Qwen instruction is too long.")
+        self._check_prompt(
+            prompt,
+            [
+                _SizedImage(size.width, size.height),
+                *(
+                    _SizedImage(ref.image.descriptor.size.width, ref.image.descriptor.size.height)
+                    for ref in request.references
+                ),
+            ],
+            (size.width, size.height),
+        )
+
+    def _validate_geometry(self, width: int, height: int) -> None:
+        if (
+            min(width, height) < self.config.source_min_side
+            or max(width, height) > self.config.source_max_side
+            or width * height > self.config.source_max_pixels
+            or width % self.config.source_size_multiple != 0
+            or height % self.config.source_size_multiple != 0
+        ):
+            raise LocalEditorError("invalid_image", "Qwen source geometry is invalid.")
+
+    def _decode_inputs(self, request: EditRequest) -> tuple[Image.Image, tuple[Image.Image, ...]]:
+        try:
+            source = _decode_image(request.source, "RGB")
+            references = tuple(_decode_image(ref.image, "RGB") for ref in request.references)
+        except (OSError, ValueError) as error:
+            raise LocalEditorError(
+                "invalid_image", "Qwen source or reference is invalid."
+            ) from error
+        return source, references
+
+    def _result(self, request: EditRequest, image: Image.Image) -> EditorResult:
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", optimize=False)
+        data = buffer.getvalue()
+        if not 0 < len(data) <= self.config.max_output_bytes:
+            raise LocalEditorError("output_too_large", "Qwen output exceeded its byte bound.")
+        digest = hashlib.sha256(data).hexdigest()
+        suffix = hashlib.sha256(f"{request.request_id}:{digest}".encode()).hexdigest()[:24]
+        image_id = f"candidate-{suffix}"
+        return EditorResult(
+            request_id=request.request_id,
+            capability_id=request.capabilities.capability_id,
+            status=EditorResultStatus.COMPLETED,
+            reason_codes=(
+                ("reference_soft_limit_exceeded",)
+                if len(request.references) > self.config.reference_soft_limit
+                else ()
+            ),
+            candidate=ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id=image_id,
+                    role=ImageRole.CANDIDATE,
+                    sha256=digest,
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=image.width, height=image.height),
+                    byte_count=len(data),
+                ),
+                data=data,
+            ),
+            provenance=RawCandidateProvenance(
+                provenance_id=f"provenance-{suffix}",
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                raw_candidate_image_id=image_id,
+                raw_candidate_sha256=digest,
+                raw_candidate_byte_count=len(data),
+                raw_candidate_retained=True,
+                client_postprocessing="none",
+                reference_inputs=reference_input_manifest(request),
+            ),
+        )
+
+    def _generator_device(self) -> str:
+        return f"cuda:{self.config.gpu_id}" if self.config.device == "cuda" else "cpu"
+
+
+class _HasSize(Protocol):
+    @property
+    def size(self) -> tuple[int, int]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class _SizedImage:
+    """Geometry-only stand-in used by admission before any image is decoded."""
+
+    width: int
+    height: int
+
+    @property
+    def size(self) -> tuple[int, int]:
+        return (self.width, self.height)
+
+
+def flatten_rgba_over_white(image: Image.Image) -> Image.Image:
+    """Return RGB output; the pinned VAE decodes four channels (RGBA).
+
+    Alpha is composited over white, the convention the pinned pipeline itself uses
+    when it hands an RGBA condition image to the vision encoder.
+    """
+
+    if image.mode == "RGB":
+        return image
+    if image.mode != "RGBA":
+        raise LocalEditorError("invalid_output", "Qwen returned an unexpected image mode.")
+    flattened = Image.new("RGB", image.size, (255, 255, 255))
+    flattened.paste(image, mask=image.getchannel("A"))
+    return flattened
+
+
+def _same_images(left: Sequence[Image.Image], right: Sequence[Image.Image]) -> bool:
+    if len(left) != len(right):
+        return False
+    return all(
+        a is b or (a.size == b.size and a.mode == b.mode and a.tobytes() == b.tobytes())
+        for a, b in zip(left, right, strict=True)
+    )
+
+
+def _validate_call(pipeline: object) -> None:
+    if not callable(pipeline):
+        raise LocalEditorError("unsupported_runtime", "Qwen pipeline is not callable.")
+    parameters = inspect.signature(pipeline).parameters
+    if _REQUIRED_CALL_PARAMETERS - parameters.keys():
+        raise LocalEditorError(
+            "unsupported_runtime", "Qwen pipeline lacks the audited reference-edit controls."
+        )
+    if {"mask_image", "strength"} & parameters.keys():
+        raise LocalEditorError(
+            "unsupported_runtime", "Qwen pipeline API differs from the audited revision."
+        )
+
+
+def _finite_denoise_callback(
+    torch: ModuleType,
+) -> Callable[[Any, int, Any, dict[str, Any]], dict[str, Any]]:
+    def callback(
+        _pipeline: Any, _step: int, _timestep: Any, callback_kwargs: dict[str, Any]
+    ) -> dict[str, Any]:
+        if "latents" not in callback_kwargs:
+            raise LocalEditorError(
+                _FINITE_STAGE_CODES["denoise"], "Qwen denoise instrumentation is unavailable."
+            )
+        _require_finite(callback_kwargs.get("latents"), torch, "denoise")
+        return callback_kwargs
+
+    return callback
+
+
+def _install_finite_guards(pipeline: Any, torch: ModuleType) -> None:
+    """Reject non-finite tensors before Diffusers converts them into image bytes."""
+
+    if getattr(pipeline, "_image_correction_finite_guards", False):
+        return
+    transformer = getattr(pipeline, "transformer", None)
+    register_forward_hook = getattr(transformer, "register_forward_hook", None)
+    scheduler = getattr(pipeline, "scheduler", None)
+    if not callable(register_forward_hook) or not callable(getattr(scheduler, "step", None)):
+        raise LocalEditorError("unsupported_runtime", "Qwen finite-value hooks are unavailable.")
+
+    def transformer_output_guard(_module: Any, _inputs: Any, output: Any) -> None:
+        _require_finite(output, torch, "transformer")
+
+    hook = register_forward_hook(transformer_output_guard)
+    if not callable(getattr(hook, "remove", None)):
+        raise LocalEditorError("unsupported_runtime", "Qwen transformer hook is invalid.")
+    pipeline._image_correction_finite_hook_handles = [hook]
+    for owner, name, stage in (
+        (pipeline, "encode_prompt", "prompt"),
+        (pipeline, "prepare_latents", "latent_init"),
+        (scheduler, "step", "scheduler_step"),
+        (getattr(pipeline, "vae", None), "decode", "decode"),
+    ):
+        original = getattr(owner, name, None)
+        if owner is None or not callable(original):
+            raise LocalEditorError("unsupported_runtime", "Qwen finite-value stage is unavailable.")
+
+        def guarded(
+            *args: Any,
+            _original: Callable[..., Any] = original,
+            _stage: str = stage,
+            **kwargs: Any,
+        ) -> Any:
+            _require_finite((args, kwargs), torch, _stage)
+            value = _original(*args, **kwargs)
+            _require_finite(value, torch, _stage)
+            return value
+
+        setattr(owner, name, guarded)
+    pipeline._image_correction_finite_guards = True
+
+
+def _remove_finite_hooks(pipeline: Any) -> None:
+    handles = getattr(pipeline, "_image_correction_finite_hook_handles", None)
+    if not isinstance(handles, list):
+        return
+    for handle in tuple(handles):
+        remove = getattr(handle, "remove", None)
+        if callable(remove):
+            remove()
+    handles.clear()
+
+
+def _require_finite(value: Any, torch: ModuleType, stage: str) -> None:
+    code = _FINITE_STAGE_CODES.get(stage)
+    if code is None:
+        raise RuntimeError("unknown Qwen finite-value stage")
+    for tensor in _bounded_tensors(value, torch):
+        if not tensor.is_floating_point():
+            continue
+        try:
+            finite = bool(torch.isfinite(tensor).all().item())
+        except (AttributeError, RuntimeError, TypeError, ValueError) as error:
+            raise LocalEditorError(code, "Qwen finite-value validation failed.") from error
+        if not finite:
+            raise LocalEditorError(code, "Qwen produced non-finite intermediate values.")
+
+
+class _DiscardedLogits:
+    """Factory for the zero-width replacement of the unused text-encoder ``lm_head``."""
+
+    @staticmethod
+    def build(torch: ModuleType) -> Any:
+        class ZeroWidthHead(torch.nn.Module):  # type: ignore[misc, name-defined]
+            """The pinned pipeline reads hidden states only; logits are never used.
+
+            The pinned WeeLLM streamer leaves ``lm_head`` on the meta device (it is not
+            tied and not streamed), and transformers 5.17 computes full-vocabulary
+            logits in ``forward``. A zero-width view keeps the call valid at no cost.
+            """
+
+            def forward(self, hidden_states: Any) -> Any:
+                return hidden_states[..., :0]
+
+        return ZeroWidthHead()
+
+
+class _PinnedPromptTokenizer:
+    """The two tokenizer calls admission needs, over the pinned ``tokenizer.json``.
+
+    The parent service keeps this object for its whole lifetime, so it uses only the
+    Rust ``tokenizers`` library: ``transformers.AutoTokenizer`` would import torch and
+    transformers into the parent (about 0.7 GB RSS and seconds of startup, R2 WP4 QA).
+    Token-for-token parity with the pinned ``AutoTokenizer`` is a checked test.
+    """
+
+    __slots__ = ("_tokenizer",)
+
+    def __init__(self, tokenizer: Any) -> None:
+        self._tokenizer = tokenizer
+
+    def __call__(self, text: str, add_special_tokens: bool = False) -> dict[str, list[int]]:
+        if add_special_tokens:
+            raise ValueError("Qwen admission never adds special tokens")
+        encoding = self._tokenizer.encode(text, add_special_tokens=False)
+        return {"input_ids": [int(token) for token in encoding.ids]}
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        token_id = self._tokenizer.token_to_id(token)
+        if type(token_id) is not int:
+            raise KeyError("Qwen tokenizer lacks a required special token")
+        return token_id
+
+
+def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:
+    """Load the pinned processor ``tokenizer.json`` offline and derive the system-token drop."""
+
+    _verify_local_component_policy(config.official_snapshot_path)
+    tokenizers = importlib.import_module("tokenizers")
+    tokenizer_file = config.official_snapshot_path / "processor" / "tokenizer.json"
+    tokenizer = _PinnedPromptTokenizer(tokenizers.Tokenizer.from_file(str(tokenizer_file)))
+    system = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
+    drop = len(tokenizer(system, add_special_tokens=False)["input_ids"])
+    return tokenizer, drop
+
+
+def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, ModuleType]:
+    """Build the source-verified Qwen-Image-2.1 class with WeeLLM-streamed components."""
+
+    if any(
+        os.environ.get(name) != "1"
+        for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE")
+    ):
+        raise LocalEditorError("unsupported_runtime", "Qwen runtime must be fully offline.")
+    # The pinned WeeLLM Qwen3-VL streamer reads the text-encoder config with
+    # ``trust_remote_code=True``; this policy check keeps any code out of the snapshot.
+    _verify_local_component_policy(config.official_snapshot_path)
+    try:
+        distribution = importlib.metadata.distribution("weellm")
+        weellm = importlib.import_module("weellm")
+        diffusers = importlib.import_module("diffusers")
+        torch = importlib.import_module("torch")
+    except (ImportError, importlib.metadata.PackageNotFoundError) as error:
+        raise LocalEditorError("setup_required", "Pinned WeeLLM is not installed.") from error
+    if getattr(weellm, "__version__", None) != _EXPECTED_WEELLM_VERSION:
+        raise LocalEditorError("unsupported_runtime", "Qwen runtime versions are not pinned.")
+    try:
+        verify_pinned_diffusers(diffusers)
+    except RuntimePinError as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "Qwen runtime versions are not pinned."
+        ) from error
+    _verify_weellm_provenance(distribution)
+    if not module_is_from_distribution(weellm, distribution, "weellm/__init__.py"):
+        raise LocalEditorError(
+            "unsupported_runtime", "Imported WeeLLM is not the verified distribution."
+        )
+    pipeline_class = getattr(diffusers, _PIPELINE_CLASS, None)
+    if pipeline_class is None:
+        raise LocalEditorError("unsupported_runtime", "Qwen-Image-2.1 class is unavailable.")
+    _validate_call(pipeline_class.__new__(pipeline_class))
+    base = getattr(weellm, "WeeImageToImagePipeline", None)
+    if not isinstance(base, type):
+        raise LocalEditorError("unsupported_runtime", "WeeLLM image pipeline is unavailable.")
+
+    base_text_encoder_loader: Any = getattr(base, "_load_text_encoders", None)
+    if not callable(base_text_encoder_loader):
+        raise LocalEditorError("unsupported_runtime", "WeeLLM text-encoder loader is unavailable.")
+
+    class QwenImage21Builder(base):  # type: ignore[misc, valid-type]
+        _is_edit_model = True
+
+        @classmethod
+        def _get_diffusers_pipeline_class(cls, _index: dict[str, object]) -> str:
+            return _PIPELINE_CLASS
+
+        @staticmethod
+        def _load_text_encoders(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            # Pinned WeeLLM keeps text-encoder streamers only in hook closures; attach
+            # each one to its module so the adapter can verify the file it reads.
+            streamers: dict[str, Any] = base_text_encoder_loader(*args, **kwargs)
+            components = kwargs.get("out", args[6] if len(args) > 6 else None)
+            if not isinstance(components, dict):
+                raise LocalEditorError(
+                    "unsupported_runtime", "WeeLLM text-encoder loader signature changed."
+                )
+            for key, streamer in streamers.items():
+                module = components.get(key)
+                if module is None:
+                    raise LocalEditorError(
+                        "unsupported_runtime", "WeeLLM did not build the text encoder."
+                    )
+                module._weellm_streamer = streamer
+            return streamers
+
+    device = f"cuda:{config.gpu_id}"
+    wrapper = QwenImage21Builder.from_pretrained(
+        config.official_snapshot_path,
+        device=device,
+        torch_dtype=getattr(torch, config.dtype),
+        prefetch=config.prefetch,
+        cache_to_ram=config.cache_to_ram,
+        transformer_path=config.transformer_gguf_path,
+        text_encoder_path=config.text_encoder_path,
+        vae_path=config.vae_path,
+        vram_budget_gb=config.vram_budget_gb - config.vram_reserve_gb,
+        ram_budget_gb=config.ram_budget_gb,
+    )
+    pipeline = getattr(wrapper, "_pipeline", None)
+    if pipeline is None or pipeline.__class__.__name__ != _PIPELINE_CLASS:
+        raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct Qwen-Image-2.1.")
+    verify_qwen21_runtime_components(pipeline, config)
+    text_encoder = pipeline.text_encoder
+    text_encoder.lm_head = _DiscardedLogits.build(torch)
+    vae = pipeline.vae
+    for enabled, enable_name, disable_name in (
+        (config.enable_vae_tiling, "enable_tiling", "disable_tiling"),
+        (config.enable_vae_slicing, "enable_slicing", "disable_slicing"),
+    ):
+        method = getattr(vae, enable_name if enabled else disable_name, None)
+        if not callable(method):
+            raise LocalEditorError("unsupported_runtime", "Qwen VAE controls are unavailable.")
+        method()
+    return pipeline, torch
+
+
+def verify_qwen21_runtime_components(pipeline: Any, config: Qwen21BackendConfig) -> None:
+    """Fail closed when WeeLLM swallowed a component error or bound other weights.
+
+    WeeLLM logs VAE, processor and tokenizer failures as warnings, so this checks
+    that every component exists and reads exactly the configured files: the
+    transformer through the reviewed GGUF key map with exact shape coverage, the
+    text encoder and VAE through seekers whose tensor sets equal the file headers.
+    """
+
+    for name in ("processor", "scheduler", "text_encoder", "transformer", "vae"):
+        if getattr(pipeline, name, None) is None:
+            raise LocalEditorError("unsupported_runtime", f"Qwen component {name} is missing.")
+    vae_streamer = getattr(pipeline, "vae_streamer", None)
+    vae = pipeline.vae
+    if vae_streamer is None or not any(cls.__name__ == _VAE_CLASS for cls in type(vae).__mro__):
+        raise LocalEditorError("unsupported_runtime", "Qwen VAE was not streamed as audited.")
+    _verify_transformer_coverage(pipeline.transformer, config.transformer_gguf_path)
+    text_streamer = getattr(pipeline.text_encoder, "_weellm_streamer", None)
+    for streamer, path, label in (
+        (text_streamer, config.text_encoder_path, "text encoder"),
+        (vae_streamer, config.vae_path, "VAE"),
+    ):
+        seeker = getattr(streamer, "_seeker", None) or getattr(streamer, "seeker", None)
+        weight_map = getattr(seeker, "weight_map", None)
+        if not isinstance(weight_map, dict) or set(weight_map) != set(
+            read_safetensors_header(path)
+        ):
+            raise LocalEditorError(
+                "unsupported_runtime", f"Qwen {label} does not read the configured file."
+            )
+
+
+def _verify_transformer_coverage(transformer: Any, gguf_path: Path) -> None:
+    streamer = getattr(transformer, "_weellm_streamer", None)
+    seeker = getattr(streamer, "seeker", None)
+    weight_map = getattr(seeker, "weight_map", None)
+    tensor_meta = getattr(seeker, "_tensor_meta", None)
+    keymap = getattr(seeker, "keymap_cls", None)
+    state_dict = getattr(transformer, "state_dict", None)
+    if (
+        not isinstance(weight_map, dict)
+        or not isinstance(tensor_meta, dict)
+        or not callable(state_dict)
+    ):
+        raise LocalEditorError(
+            "unsupported_runtime", "Pinned WeeLLM Qwen tensor metadata is unavailable."
+        )
+    if getattr(keymap, "__name__", None) != QWEN21_GGUF_KEYMAP:
+        raise LocalEditorError(
+            "unsupported_runtime", "Pinned WeeLLM selected an unreviewed Qwen key map."
+        )
+    try:
+        expected = {
+            str(name): tuple(int(value) for value in tensor.shape)
+            for name, tensor in state_dict().items()
+        }
+        observed, consumed = _flux2_gguf_mapped_shapes(tensor_meta)
+    except (AttributeError, TypeError, ValueError) as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "Qwen GGUF tensors do not exactly cover the model."
+        ) from error
+    if (
+        len(expected) != TRANSFORMER_RAW_TENSOR_COUNT
+        or set(weight_map) != set(tensor_meta)
+        or observed != expected
+        or consumed != _gguf_tensor_names(gguf_path)
+    ):
+        raise LocalEditorError(
+            "unsupported_runtime", "Qwen GGUF tensors do not exactly cover the model."
+        )

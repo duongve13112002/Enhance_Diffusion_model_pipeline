@@ -226,9 +226,9 @@ def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() 
         registry.register(backend)
         return registry
 
-    with pytest.raises(ValueError, match="exact evidence-bound FLUX capability"):
+    with pytest.raises(ValueError, match="exact evidence-bound capability"):
         EditorManagedService(config, capabilities, registry_factory)
-    with pytest.raises(ValueError, match="exact evidence-bound FLUX capability"):
+    with pytest.raises(ValueError, match="exact evidence-bound capability"):
         EditorManagedService.for_concurrency_qualification(
             replace(config, reference_hard_limit=4),
             capabilities,

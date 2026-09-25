@@ -178,6 +178,7 @@ editor:
     text_encoder_artifact_manifest_path: null
     text_encoder_gguf_path: null
     weellm_revision: null
+    qwen_image: null
     local_files_only: true
     offline_only_startup: true
     mask_white_means_edit: true
@@ -244,8 +245,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
-      concurrency_evidence_path: ./runs/r2-wp5-sdxl-service/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 4bb62da88cd9bed4a64e8378ccf632ff5297093f0576d8bddcda2353a55c8373
+      concurrency_evidence_path: ./runs/r2-wp4-sdxl-service/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -277,6 +278,7 @@ editor:
       text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
       weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      qwen_image: null
       local_files_only: true
       offline_only_startup: true
       mask_white_means_edit: true
@@ -343,8 +345,117 @@ editor:
         server_header_enabled: false
         capability_evidence_path: ./runs/r2-wp5-flux-base-v2/flux2-qualification.json
         capability_evidence_sha256: 572886e4269078e1e222b6b851eef8bd24d1b50763b5804f538e0e6de053db6d
-        concurrency_evidence_path: ./runs/r2-wp5-flux-service-v2/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 8736df04d89e0b3bd1c375c4f7b444828a2fefc96994294de201d11d830c877c
+        concurrency_evidence_path: ./runs/r2-wp4-flux-service/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 3ecbb1538e722cd90358174aaeb9d1af55461f72ac52bd5bbe49dff203618c89
+    qwen-image:
+      backend: qwen_image_2_1
+      model_package_id: qwen-image-2.1-weellm-components-v1
+      model_family: qwen_image
+      model_variant: qwen_image_2_1
+      model_task: reference_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-int8-convrot-vae-f32
+      model_source_key_convention: diffusers_qwen21_comfy_qwen3vl
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      base_url: http://127.0.0.1:8102/v1
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: Qwen/Qwen-Image-2.1
+      artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-official-metadata-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+      model_snapshot_path: ./models/editors/qwen-image-2.1/official
+      transformer_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+      transformer_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+      transformer_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-transformer-q4-k-m-9413f0d899d055df39504a93561ca4671d11e3b6.json
+      transformer_gguf_path: ./models/editors/qwen-image-2.1/transformer/qwen-image-2.1-Q4_K_M.gguf
+      text_encoder_artifact_repository: null
+      text_encoder_artifact_revision: null
+      text_encoder_artifact_manifest_path: null
+      text_encoder_gguf_path: null
+      weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      qwen_image:
+        text_encoder_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+        text_encoder_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+        text_encoder_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-text-encoder-int8-convrot-9413f0d899d055df39504a93561ca4671d11e3b6.json
+        text_encoder_directory: ./models/editors/qwen-image-2.1/text_encoder
+        vae_artifact_repository: Qwen/Qwen-Image-2.1
+        vae_artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        vae_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+        vae_directory: ./models/editors/qwen-image-2.1/vae
+        condition_resolution: 1024
+        use_kv_cache: false
+        max_prompt_tokens: 2048
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      source_min_side: 256
+      source_max_side: 1024
+      source_max_pixels: 1048576
+      source_size_multiple: 32
+      inference_steps: 20
+      guidance_scale: null
+      strength: null
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: false
+      weellm_prefetch: true
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 6.0
+      weellm_vram_reserve_gb: 1.0
+      weellm_ram_budget_gb: 16.0
+      minimum_host_ram_gb: 4.0
+      minimum_device_vram_gb: 1.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      reference_evaluation_enabled: false
+      reference_hard_limit: 0
+      reference_soft_limit: 0
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 1
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      max_queue_depth: 16
+      max_batch_size: 2
+      max_concurrent_requests: 2
+      batch_window_milliseconds: 10
+      request_deadline_seconds: 600.0
+      worker_startup_timeout_seconds: 180.0
+      gpu_ids: [0]
+      gpu_count: 1
+      max_gpu_workers: 1
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      worker_max_frame_bytes: 134217728
+      worker_cpu_threads: 2
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      service:
+        service_id: qwen-image-editor
+        bind_host: 127.0.0.1
+        port: 8102
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        server_header_enabled: false
+        capability_evidence_path: ./runs/r2-wp4-qwen-base-v3/qwen21-qualification.json
+        capability_evidence_sha256: a6916ddd49ca5da7a0d4f145847c5c2c4d1c2e2d73df8c6cc26659cf9738ce60
+        concurrency_evidence_path: ./runs/r2-wp4-qwen-service-v3/qwen21-service-concurrency.json
+        concurrency_evidence_sha256: bd9aafd3cb5115ecf853823e12727cfe415435969d4f5ea6d9f3d98b7424bc3f
   services:
     flux2-klein:
       protocol: project_editor_v1
@@ -357,10 +468,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp5-flux-http-dev-v2/flux2-http-qualification.json
-      http_evidence_sha256: 662ea92fc618a078b693fcb597389f0c0dac2434a199ed8b69ed62ba65daa99e
+      http_evidence_path: ./runs/r2-wp4-flux-http-dev-v2/flux2-http-qualification.json
+      http_evidence_sha256: 7de53fc628412bb99b7a54aeae9a6294ed35c33b812012655ae51f01e2170251
       http_qualification:
-        output_directory: ./runs/r2-wp5-flux-http-dev-v2
+        output_directory: ./runs/r2-wp4-flux-http-dev-v2
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -375,6 +486,25 @@ editor:
       enabled: true
       production_eligible: true
       evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image:
+      protocol: project_editor_v1
+      backend: qwen_image_2_1
+      model_id: qwen-image-2.1-weellm-components-v1
+      base_url: http://127.0.0.1:8102/v1
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      reference_evaluation_enabled: false
+      http_evidence_path: ./runs/r2-wp4-qwen-http-dev-v2/qwen21-http-qualification.json
+      http_evidence_sha256: 4e9ab9a89cbba3a0367efe1b85eabb9c918778e439c01941c5f39a2494fb301c
+      http_qualification:
+        output_directory: ./runs/r2-wp4-qwen-http-dev-v2
+        startup_timeout_seconds: 240.0
+        readiness_poll_milliseconds: 200
+        teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
 requirement_planner:
   enabled: true
@@ -611,6 +741,14 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
     sdxl:
+      max_candidate_bytes: 33554432
+      max_image_pixels: 67108864
+      max_outside_support_change_ratio: 0.02
+      max_protected_change_ratio: 0.0
+      pixel_change_threshold: 0
+      fixed_canvas_width: null
+      fixed_canvas_height: null
+    qwen-image:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       max_outside_support_change_ratio: 0.02

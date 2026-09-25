@@ -122,6 +122,7 @@ editor:
     text_encoder_artifact_manifest_path: null
     text_encoder_gguf_path: null
     weellm_revision: null
+    qwen_image: null
     local_files_only: null
     offline_only_startup: null
     mask_white_means_edit: true

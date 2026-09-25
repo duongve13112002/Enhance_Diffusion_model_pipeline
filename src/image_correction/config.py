@@ -126,6 +126,50 @@ FLUX2_KLEIN_TEXT_ENCODER_PATH = (
 FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256 = (
     "f316b8133d3b08f9bfbd30647fbd44b51d3f104929544fbc649cff0a81cc97bd"
 )
+# Approved Qwen-Image-2.1 package (R2 WP4, N033): official metadata and F32 VAE from
+# the model owner, and the community Q4_K_M transformer GGUF plus int8 ConvRot Qwen3-VL
+# text encoder. These are immutable artifact identities, not deployment defaults.
+QWEN21_REPOSITORY = "Qwen/Qwen-Image-2.1"
+QWEN21_REVISION = "b3179ad355be050328e483a9dfdd9e60cd62adfa"
+QWEN21_COMPONENT_REPOSITORY = "abenzerps/Qwen-Image-2.1-Uncensored-GGUF"
+QWEN21_COMPONENT_REVISION = "9413f0d899d055df39504a93561ca4671d11e3b6"
+QWEN21_PACKAGE_ID = "qwen-image-2.1-weellm-components-v1"
+QWEN21_METADATA_MANIFEST_PATH = (
+    "./configs/artifacts/qwen-image-2.1-official-metadata-"
+    "b3179ad355be050328e483a9dfdd9e60cd62adfa.json"
+)
+QWEN21_METADATA_SNAPSHOT_PATH = "./models/editors/qwen-image-2.1/official"
+QWEN21_METADATA_MANIFEST_SHA256 = "c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949"
+QWEN21_TRANSFORMER_MANIFEST_PATH = (
+    "./configs/artifacts/qwen-image-2.1-transformer-q4-k-m-"
+    "9413f0d899d055df39504a93561ca4671d11e3b6.json"
+)
+QWEN21_TRANSFORMER_PATH = "./models/editors/qwen-image-2.1/transformer/qwen-image-2.1-Q4_K_M.gguf"
+QWEN21_TRANSFORMER_MANIFEST_SHA256 = (
+    "3bb746c00d6fb28449b468fbc69458be63f782ffd062a0e7eeb64dc8d913c7a1"
+)
+QWEN21_TEXT_ENCODER_MANIFEST_PATH = (
+    "./configs/artifacts/qwen-image-2.1-text-encoder-int8-convrot-"
+    "9413f0d899d055df39504a93561ca4671d11e3b6.json"
+)
+QWEN21_TEXT_ENCODER_DIRECTORY = "./models/editors/qwen-image-2.1/text_encoder"
+QWEN21_TEXT_ENCODER_FILENAME = "text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+QWEN21_TEXT_ENCODER_MANIFEST_SHA256 = (
+    "9373b0dffbc247b176016c5a2370f65d71526830bf5b81a473670df578b06492"
+)
+QWEN21_VAE_MANIFEST_PATH = (
+    "./configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json"
+)
+QWEN21_VAE_DIRECTORY = "./models/editors/qwen-image-2.1/vae"
+QWEN21_VAE_FILENAME = "vae/diffusion_pytorch_model.safetensors"
+QWEN21_VAE_MANIFEST_SHA256 = "2ba3cbc7415398a3332356e9d33375ce28ce26e75068ee32c207f74380cfbd48"
+# Artifact-bound: the pinned ``QwenImage21Rope`` builds 8,192 positive positions. Text
+# tokens plus max(height, width) of every latent image block must stay below it, or
+# the frame index silently wraps into the negative-position table.
+QWEN21_ROPE_POSITION_LIMIT = 8_192
+# Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
+# which include the SOURCE image, so at most nine ordered references.
+QWEN21_MAX_REFERENCE_IMAGES = 9
 # Artifact-bound WeeLLM Git commit (main on 2026-09-24, R2 WP1, N031).
 WEELLM_REVISION = "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
 # Parser-bound schema limits for any managed editor source canvas. They bound how
@@ -823,16 +867,86 @@ class GeminiEditorSettings(FrozenConfigModel):
         return self
 
 
+class QwenImageRouteSettings(FrozenConfigModel):
+    """Qwen-Image-2.1 component bindings and inference choices (every field explicit)."""
+
+    text_encoder_artifact_repository: str
+    text_encoder_artifact_revision: str
+    text_encoder_artifact_manifest_path: str
+    text_encoder_directory: str
+    vae_artifact_repository: str
+    vae_artifact_revision: str
+    vae_artifact_manifest_path: str
+    vae_directory: str
+    # Area side length the pipeline resizes every condition image to (its
+    # ``output_resolution``); larger values cost more tokens, VRAM and time.
+    condition_resolution: StrictInt = Field(ge=256, le=2_048)
+    # Prefix KV cache of text and condition tokens after the first step. Enabled and
+    # disabled runs are distinct but equally valid samples (pinned pipeline docstring).
+    use_kv_cache: StrictBool
+    # Instruction token budget checked before compute; the adapter also enforces the
+    # full RoPE position budget with the actual image geometry.
+    max_prompt_tokens: StrictInt = Field(ge=64, le=QWEN21_ROPE_POSITION_LIMIT)
+
+    @model_validator(mode="after")
+    def require_pinned_components(self) -> QwenImageRouteSettings:
+        if (
+            self.text_encoder_artifact_repository,
+            self.text_encoder_artifact_revision,
+            self.text_encoder_artifact_manifest_path,
+        ) != (
+            QWEN21_COMPONENT_REPOSITORY,
+            QWEN21_COMPONENT_REVISION,
+            QWEN21_TEXT_ENCODER_MANIFEST_PATH,
+        ) or (
+            self.vae_artifact_repository,
+            self.vae_artifact_revision,
+            self.vae_artifact_manifest_path,
+        ) != (QWEN21_REPOSITORY, QWEN21_REVISION, QWEN21_VAE_MANIFEST_PATH):
+            raise ValueError("Qwen-Image-2.1 route requires the approved component manifests")
+        if self.condition_resolution % 32:
+            raise ValueError("Qwen-Image-2.1 condition resolution must be a multiple of 32")
+        return self
+
+
+_QWEN21_PACKAGE_IDENTITY = (
+    QWEN21_PACKAGE_ID,
+    "qwen_image",
+    "qwen_image_2_1",
+    "reference_edit",
+    "architecture_components",
+    "gguf",
+    "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32",
+    "diffusers_qwen21_comfy_qwen3vl",
+    "implemented",
+)
+# Managed backends that run through the pinned WeeLLM streamer (artifact-bound).
+WEELLM_EDITOR_BACKENDS = frozenset({"flux2_klein_native_mask", "qwen_image_2_1"})
+
+
 class LocalEditorSettings(FrozenConfigModel):
-    backend: Literal["flux2_klein_native_mask", "sdxl_inpainting"] | None = None
-    model_package_id: Literal["flux2-klein-4b-distilled-native-mask-gguf-v1"] | None = None
-    model_family: Literal["flux2"] | None = None
-    model_variant: Literal["flux2_klein_4b_distilled"] | None = None
-    model_task: Literal["native_mask_edit"] | None = None
+    backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
+    model_package_id: (
+        Literal[
+            "flux2-klein-4b-distilled-native-mask-gguf-v1", "qwen-image-2.1-weellm-components-v1"
+        ]
+        | None
+    ) = None
+    model_family: Literal["flux2", "qwen_image"] | None = None
+    model_variant: Literal["flux2_klein_4b_distilled", "qwen_image_2_1"] | None = None
+    model_task: Literal["native_mask_edit", "reference_edit"] | None = None
     model_package_layout: Literal["architecture_components"] | None = None
     model_primary_format: Literal["gguf"] | None = None
-    model_quantization_profile: Literal["transformer-q4-k-m-text-encoder-q5-k-m"] | None = None
-    model_source_key_convention: Literal["bfl_flux2"] | None = None
+    model_quantization_profile: (
+        Literal[
+            "transformer-q4-k-m-text-encoder-q5-k-m",
+            "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32",
+        ]
+        | None
+    ) = None
+    model_source_key_convention: Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl"] | None = (
+        None
+    )
     model_package_support_status: Literal["implemented"] | None = None
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
     external_protocol: Literal["project_editor_v1"] | None = None
@@ -852,6 +966,8 @@ class LocalEditorSettings(FrozenConfigModel):
     text_encoder_artifact_manifest_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_PATH
     text_encoder_gguf_path: str | None = FLUX2_KLEIN_TEXT_ENCODER_PATH
     weellm_revision: str | None = WEELLM_REVISION
+    # Qwen-Image-2.1-only component and inference settings; null for every other backend.
+    qwen_image: QwenImageRouteSettings | None = None
     local_files_only: Literal[True] | None = True
     offline_only_startup: Literal[True] | None = True
     mask_white_means_edit: Literal[True] = True
@@ -976,6 +1092,49 @@ class LocalEditorSettings(FrozenConfigModel):
 
         return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
 
+    def _validate_qwen_image_binding(
+        self,
+        package_identity: tuple[object, ...],
+        local_artifacts: tuple[object, ...],
+    ) -> None:
+        """Require the exact Qwen-Image-2.1 package and no settings it cannot honour."""
+
+        if (
+            package_identity != _QWEN21_PACKAGE_IDENTITY
+            or local_artifacts[:3]
+            != (QWEN21_REPOSITORY, QWEN21_REVISION, QWEN21_METADATA_MANIFEST_PATH)
+            or self.model_snapshot_path is None
+            or (
+                self.transformer_artifact_repository,
+                self.transformer_artifact_revision,
+                self.transformer_artifact_manifest_path,
+            )
+            != (
+                QWEN21_COMPONENT_REPOSITORY,
+                QWEN21_COMPONENT_REVISION,
+                QWEN21_TRANSFORMER_MANIFEST_PATH,
+            )
+            or self.transformer_gguf_path is None
+            or PurePosixPath(self.transformer_gguf_path.replace("\\", "/")).name
+            != PurePosixPath(QWEN21_TRANSFORMER_PATH).name
+            or any(
+                value is not None
+                for value in (
+                    self.text_encoder_artifact_repository,
+                    self.text_encoder_artifact_revision,
+                    self.text_encoder_artifact_manifest_path,
+                    self.text_encoder_gguf_path,
+                )
+            )
+            or self.weellm_revision != WEELLM_REVISION
+            or self.qwen_image is None
+        ):
+            raise ValueError("Qwen-Image-2.1 editor requires the approved component package")
+        # The pinned pipeline has no strength and the adapter sends no negative prompt,
+        # so neither a guidance scale nor a strength can be honoured (N033).
+        if self.guidance_scale is not None or self.strength is not None:
+            raise ValueError("Qwen-Image-2.1 editor has no guidance or strength control")
+
     @model_validator(mode="after")
     def validate_deployment_and_limits(self) -> LocalEditorSettings:
         from image_correction.qwen_client import validate_base_url
@@ -989,13 +1148,20 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("editor reference soft limit exceeds hard limit")
         if self.reference_evaluation_enabled:
             if (
-                self.backend != "flux2_klein_native_mask"
+                self.backend not in WEELLM_EDITOR_BACKENDS
                 or self.deployment_mode != "managed_local"
                 or self.reference_hard_limit == 0
             ):
-                raise ValueError("FLUX references require managed FLUX with a hard limit")
-            if self.reference_hard_limit > 3:
+                raise ValueError(
+                    "editor references require a managed FLUX or Qwen-Image route with a hard limit"
+                )
+            if self.backend == "flux2_klein_native_mask" and self.reference_hard_limit > 3:
                 raise ValueError("reference_hard_limit exceeds provisional FLUX ceiling")
+            if (
+                self.backend == "qwen_image_2_1"
+                and self.reference_hard_limit > QWEN21_MAX_REFERENCE_IMAGES
+            ):
+                raise ValueError("reference_hard_limit exceeds the Qwen-Image-2.1 input ceiling")
         elif self.reference_hard_limit or self.reference_soft_limit:
             raise ValueError("reference limits require reference_evaluation_enabled")
         if self.max_batch_size is not None and self.max_batch_size > self.max_concurrent_requests:
@@ -1036,8 +1202,6 @@ class LocalEditorSettings(FrozenConfigModel):
             self.source_max_pixels,
             self.source_size_multiple,
             self.inference_steps,
-            self.guidance_scale,
-            self.strength,
             self.enable_model_cpu_offload,
             self.enable_vae_tiling,
             self.enable_vae_slicing,
@@ -1093,6 +1257,12 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("editor server shutdown cannot cover worker teardown")
             if self.service.capability_evidence_path is None:
                 raise ValueError("managed local editor requires capability evidence")
+            if self.backend != "qwen_image_2_1" and self.qwen_image is not None:
+                raise ValueError("Qwen-Image settings belong only to a Qwen-Image-2.1 editor")
+            if self.backend != "qwen_image_2_1" and (
+                self.guidance_scale is None or self.strength is None
+            ):
+                raise ValueError("managed local editor requires guidance and strength settings")
             if self.backend == "sdxl_inpainting":
                 if (
                     local_artifacts[:3]
@@ -1108,6 +1278,8 @@ class LocalEditorSettings(FrozenConfigModel):
                     raise ValueError("SDXL editor requires only its approved snapshot")
                 if any(value is not None for value in flux_execution):
                     raise ValueError("SDXL editor cannot claim WeeLLM execution settings")
+            elif self.backend == "qwen_image_2_1":
+                self._validate_qwen_image_binding(package_identity, local_artifacts)
             elif (
                 package_identity
                 != (
@@ -1145,15 +1317,13 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.weellm_revision != WEELLM_REVISION
             ):
                 raise ValueError("FLUX editor requires the approved GGUF artifact bundle")
-            if self.backend == "flux2_klein_native_mask" and any(
-                value is None for value in flux_execution
-            ):
-                raise ValueError("FLUX editor requires WeeLLM execution settings")
-            if self.backend == "flux2_klein_native_mask":
+            if self.backend in WEELLM_EDITOR_BACKENDS:
+                if any(value is None for value in flux_execution):
+                    raise ValueError("WeeLLM editor requires WeeLLM execution settings")
                 assert self.weellm_vram_budget_gb is not None
                 assert self.weellm_vram_reserve_gb is not None
                 if self.weellm_vram_budget_gb - self.weellm_vram_reserve_gb < 1:
-                    raise ValueError("FLUX editor VRAM reserve leaves no streaming capacity")
+                    raise ValueError("WeeLLM editor VRAM reserve leaves no streaming capacity")
             if self.backend == "flux2_klein_native_mask":
                 assert self.transformer_gguf_path is not None
                 assert self.text_encoder_gguf_path is not None
@@ -1173,6 +1343,16 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.enable_model_cpu_offload
             ):
                 raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
+            if self.backend == "qwen_image_2_1" and (
+                self.device != "cuda"
+                or self.dtype != "bfloat16"
+                or self.gpu_count == 0
+                or self.source_size_multiple != 32
+                or self.enable_model_cpu_offload
+            ):
+                raise ValueError(
+                    "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
+                )
             if any(value is None for value in local_execution):
                 raise ValueError("managed local editor requires local execution settings")
             if any(value is None for value in resource_execution):
@@ -1255,6 +1435,9 @@ class LocalEditorSettings(FrozenConfigModel):
                     *local_execution,
                     *flux_execution,
                     *resource_execution,
+                    self.guidance_scale,
+                    self.strength,
+                    self.qwen_image,
                 )
             ):
                 raise ValueError("external editor cannot claim local artifacts or execution")
@@ -1396,7 +1579,9 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     """One named editor route selected by the correction coordinator."""
 
     protocol: Literal["project_editor_v1", "gemini_interactions", "openai_images_edit"]
-    backend: Literal["sdxl_inpainting", "flux2_klein_native_mask", "gemini", "external"]
+    backend: Literal[
+        "sdxl_inpainting", "flux2_klein_native_mask", "qwen_image_2_1", "gemini", "external"
+    ]
     model_id: str = Field(min_length=1, max_length=128)
     base_url: str | None
     allow_remote_endpoint: StrictBool
@@ -1404,8 +1589,9 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     enabled: StrictBool
     production_eligible: StrictBool
     evaluation_only: StrictBool
-    # FLUX-only route controls. A FLUX route must declare each of them explicitly
-    # (``_FLUX_ROUTE_EXPLICIT_FIELDS``); every other route must leave them unset.
+    # Managed WeeLLM route controls (FLUX.2 Klein and Qwen-Image-2.1). Such a route must
+    # declare each of them explicitly (``_FLUX_ROUTE_EXPLICIT_FIELDS``); every other
+    # route must leave them unset.
     reference_evaluation_enabled: StrictBool = False
     http_evidence_path: str | None = None
     http_evidence_sha256: str | None = None
@@ -1441,27 +1627,29 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     def validate_route(self) -> EditorServiceSelectionSettings:
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only editor service cannot be production eligible")
-        if self.backend == "flux2_klein_native_mask":
+        if self.backend in WEELLM_EDITOR_BACKENDS:
             # WeeLLM is accepted as MIT (user decision, 2026-09-24); the route is a normal
             # managed route whose admission depends on current hash-bound evidence.
             if _FLUX_ROUTE_EXPLICIT_FIELDS.difference(self.model_fields_set):
-                raise ValueError("FLUX route must declare its reference and HTTP evidence settings")
+                raise ValueError(
+                    "WeeLLM route must declare its reference and HTTP evidence settings"
+                )
             if (
                 self.protocol != "project_editor_v1"
                 or self.allow_remote_endpoint
                 or self.service_api_key_file is not None
             ):
-                raise ValueError("FLUX route is a loopback managed project editor route")
+                raise ValueError("WeeLLM route is a loopback managed project editor route")
             if self.http_qualification is None:
-                raise ValueError("FLUX route requires HTTP qualification settings")
+                raise ValueError("WeeLLM route requires HTTP qualification settings")
         elif self.reference_evaluation_enabled:
-            raise ValueError("reference evaluation is only valid on a managed FLUX route")
+            raise ValueError("reference evaluation is only valid on a managed WeeLLM route")
         elif (
             self.http_evidence_path is not None
             or self.http_evidence_sha256 is not None
             or self.http_qualification is not None
         ):
-            raise ValueError("HTTP qualification evidence belongs only to a managed FLUX route")
+            raise ValueError("HTTP qualification evidence belongs only to a managed WeeLLM route")
         if (self.http_evidence_path is None) != (self.http_evidence_sha256 is None):
             raise ValueError("HTTP evidence path and hash must be paired")
         if (
@@ -1470,7 +1658,12 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
         ):
             raise ValueError("HTTP evidence hash is invalid")
         if self.protocol == "project_editor_v1":
-            if self.backend not in {"sdxl_inpainting", "flux2_klein_native_mask", "external"}:
+            if self.backend not in {
+                "sdxl_inpainting",
+                "flux2_klein_native_mask",
+                "qwen_image_2_1",
+                "external",
+            }:
                 raise ValueError("project editor service backend is invalid")
             if self.base_url is None:
                 raise ValueError("project editor service requires an endpoint")
@@ -2485,7 +2678,7 @@ class RuntimeSettings(FrozenConfigModel):
                 route.backend != local.backend
                 or (route.backend == "sdxl_inpainting" and route.model_id != SDXL_INPAINT_MODEL_ID)
                 or (
-                    route.backend == "flux2_klein_native_mask"
+                    route.backend in WEELLM_EDITOR_BACKENDS
                     and route.model_id != local.model_package_id
                 )
             ):
@@ -2493,10 +2686,10 @@ class RuntimeSettings(FrozenConfigModel):
                     "managed project editor route backend or model differs from binding"
                 )
             if (
-                route.backend == "flux2_klein_native_mask"
+                route.backend in WEELLM_EDITOR_BACKENDS
                 and route.reference_evaluation_enabled != local.reference_evaluation_enabled
             ):
-                raise ValueError("FLUX route reference setting differs from its local binding")
+                raise ValueError("WeeLLM route reference setting differs from its local binding")
             if route.base_url is None:
                 raise ValueError("project editor route endpoint is missing")
             endpoint = validate_base_url(
@@ -2523,6 +2716,14 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError(
                 "correction candidate stage must cover support, one editor worker startup plus "
                 "request deadline, and cleanup"
+            )
+        # R2 WP5 carry-over (a): the ordered routes run one after another inside one job,
+        # so the job budget must cover planning plus one candidate stage per route.
+        if service.job_timeout_seconds < (
+            service.planning_timeout_seconds + len(ordered) * service.candidate_timeout_seconds
+        ):
+            raise ValueError(
+                "correction job budget must cover planning plus every ordered candidate stage"
             )
         if correction.review.mode == "automatic" and any(
             not self.editor.services[service_id].production_eligible for service_id in ordered

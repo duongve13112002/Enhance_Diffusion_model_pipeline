@@ -45,6 +45,13 @@ from .local_editor import (
     SdxlDiffusersBackend,
 )
 from .paths import resolve_project_path, resolve_project_root
+from .qwen21_editor import (
+    QWEN21_BACKEND_ID,
+    QWEN21_FINITE_FAILURE_CODES,
+    QWEN21_PROMPT_TOO_LONG,
+    Qwen21BackendConfig,
+    Qwen21ReferenceEditBackend,
+)
 from .resource_envelope import validate_managed_cuda_environment
 from .sam3_process_ownership import (
     ProcessOwnershipError,
@@ -59,7 +66,7 @@ class EditorProcessConfig:
     """Trusted process settings; inference callers cannot alter them."""
 
     project_root: Path
-    backend: SdxlBackendConfig | Flux2BackendConfig
+    backend: SdxlBackendConfig | Flux2BackendConfig | Qwen21BackendConfig
     max_image_bytes: int
     max_request_body_bytes: int
     max_frame_bytes: int
@@ -247,18 +254,22 @@ class EditorProcessAdapter:
 
     def __init__(self, config: EditorProcessConfig) -> None:
         self.config = config
-        self.backend_id = (
-            FLUX2_BACKEND_ID if isinstance(config.backend, Flux2BackendConfig) else "sdxl_inpaint"
-        )
         # The child's own backend validator, never loaded here. Admission runs it in the
-        # parent so a deterministic request rejection (capability, geometry, references)
-        # is reported with its real code before a compute child is spawned, instead of
-        # surfacing from the child as a collapsed ``runtime_failed``.
-        self._admission: Flux2KleinNativeMaskBackend | SdxlDiffusersBackend = (
-            Flux2KleinNativeMaskBackend(config.backend)
-            if isinstance(config.backend, Flux2BackendConfig)
-            else SdxlDiffusersBackend(config.backend)
+        # parent so a deterministic request rejection (capability, geometry, references,
+        # prompt budget) is reported with its real code before a compute child is
+        # spawned, instead of surfacing from the child as a collapsed ``runtime_failed``.
+        self._admission: (
+            Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
         )
+        if isinstance(config.backend, Flux2BackendConfig):
+            self.backend_id = FLUX2_BACKEND_ID
+            self._admission = Flux2KleinNativeMaskBackend(config.backend)
+        elif isinstance(config.backend, Qwen21BackendConfig):
+            self.backend_id = QWEN21_BACKEND_ID
+            self._admission = Qwen21ReferenceEditBackend(config.backend)
+        else:
+            self.backend_id = "sdxl_inpaint"
+            self._admission = SdxlDiffusersBackend(config.backend)
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
@@ -288,8 +299,19 @@ class EditorProcessAdapter:
 
         return self.config.startup_timeout_seconds + self.config.request_timeout_seconds
 
+    def prepare_admission(self) -> None:
+        """Load CPU-only admission state before the first request; spawns no child."""
+
+        if isinstance(self._admission, Qwen21ReferenceEditBackend):
+            self._admission.prepare_admission()
+
     def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
-        self._admission.compatibility_key(request)
+        backend_key = self._admission.compatibility_key(request)
+        if isinstance(self._admission, Qwen21ReferenceEditBackend):
+            # One Qwen call shares its ordered condition images across every prompt,
+            # so the backend key (which binds the source and references) is kept.
+            assert isinstance(backend_key, BackendCompatibilityKey)
+            return backend_key
         size = request.source.descriptor.size
         return BackendCompatibilityKey(
             self.backend_id,
@@ -457,8 +479,10 @@ class EditorProcessAdapter:
                             "runtime_failed",
                             "deadline_exceeded",
                             "unsupported_runtime",
+                            QWEN21_PROMPT_TOO_LONG,
                         }
                         | FLUX2_FINITE_FAILURE_CODES
+                        | QWEN21_FINITE_FAILURE_CODES
                     ):
                         raise EditorWorkerProtocolError("editor worker error code is invalid")
                     reason = code
@@ -596,13 +620,13 @@ class EditorProcessAdapter:
             raise LocalEditorError("incompatible_batch", "Editor worker batch is incompatible.")
         for item in items:
             request = item.request
-            if request.native_mask is None:
+            images = [request.source.data, *(ref.image.data for ref in request.references)]
+            if request.native_mask is not None:
+                images.append(request.native_mask.image.data)
+            elif self.backend_id != QWEN21_BACKEND_ID:
                 raise LocalEditorError("unsupported", "Editor worker requires a native mask.")
-            total += len(request.source.data) + len(request.native_mask.image.data)
-            if (
-                len(request.source.data) > self.config.max_image_bytes
-                or len(request.native_mask.image.data) > self.config.max_image_bytes
-            ):
+            total += sum(len(data) for data in images)
+            if any(len(data) > self.config.max_image_bytes for data in images):
                 raise LocalEditorError("request_too_large", "Editor source exceeds its bound.")
         if total > self.config.max_request_body_bytes * len(items):
             raise LocalEditorError("request_too_large", "Editor batch exceeds its bound.")

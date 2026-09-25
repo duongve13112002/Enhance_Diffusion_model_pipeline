@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable, Hashable
 from contextlib import asynccontextmanager
 from dataclasses import asdict, dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from pydantic import ValidationError
@@ -41,6 +42,7 @@ from .editor_contracts import (
     EditorResultStatus,
     EditRequest,
     ImageRole,
+    MaskTransport,
     reference_input_manifest,
 )
 from .editor_process import EditorProcessAdapter, EditorProcessConfig
@@ -58,6 +60,17 @@ from .local_editor import (
     LocalEditorError,
     SdxlBackendConfig,
 )
+from .qwen21_artifacts import (
+    Qwen21PackageError,
+    Qwen21RuntimeBundle,
+    verify_qwen21_runtime_bundle,
+)
+from .qwen21_editor import (
+    QWEN21_BACKEND_ID,
+    QWEN21_FINITE_FAILURE_CODES,
+    QWEN21_PROVIDER_ID,
+    Qwen21BackendConfig,
+)
 from .references import EDITOR_INPUT_ROLES
 from .resource_envelope import (
     GIB_BYTES,
@@ -71,6 +84,26 @@ from .resources import run_non_abandonable_thread
 
 _BOUNDARY = re.compile(rb"[0-9A-Za-z'()+_,./:=?-]{1,70}")
 _MAX_METADATA_BYTES = 2 * 1024 * 1024
+# Evidence-bound capability ID prefixes minted by each backend's qualification or
+# route binding (protocol-bound), with the provider and the artifact-bound reference
+# ceiling of that backend: the service admits references only for these.
+_REFERENCE_CAPABILITY_PREFIXES = {
+    FLUX2_BACKEND_ID: ("flux2-references-", FLUX2_PROVIDER_ID, 3),
+    QWEN21_BACKEND_ID: ("qwen21-references-", QWEN21_PROVIDER_ID, 9),
+}
+_QUALIFICATION_BASE_PREFIXES = {
+    FLUX2_BACKEND_ID: "flux2-capacity-one-",
+    QWEN21_BACKEND_ID: "qwen21-capacity-one-",
+}
+# Managed backends whose service qualification binds the serving process and its
+# observed micro-batches in ``service-info`` (both run through pinned WeeLLM).
+_WEELLM_SERVICE_BACKENDS = frozenset({FLUX2_BACKEND_ID, QWEN21_BACKEND_ID})
+_WEELLM_SETTINGS_BACKENDS = frozenset({"flux2_klein_native_mask", "qwen_image_2_1"})
+_SETTINGS_BACKENDS = {
+    "flux2_klein_native_mask": FLUX2_BACKEND_ID,
+    "qwen_image_2_1": QWEN21_BACKEND_ID,
+    "sdxl_inpainting": "sdxl_inpaint",
+}
 
 
 class _EndpointAdmission:
@@ -204,31 +237,37 @@ class EditorManagedService:
         self.capabilities = capabilities
         if capabilities.max_reference_images > config.reference_hard_limit:
             raise ValueError("editor reference capability exceeds configured reference limit")
+        base_prefix = _QUALIFICATION_BASE_PREFIXES.get(capabilities.backend_id)
         qualification_base = (
             _concurrency_qualification
-            and capabilities.capability_id.startswith("flux2-capacity-one-")
+            and base_prefix is not None
+            and capabilities.capability_id.startswith(base_prefix)
             and capabilities.max_reference_images == 0
         )
+        reference_identity = _REFERENCE_CAPABILITY_PREFIXES.get(capabilities.backend_id)
         if config.reference_evaluation_enabled and (
-            capabilities.backend_id != FLUX2_BACKEND_ID
-            or capabilities.provider_id != FLUX2_PROVIDER_ID
-            or config.reference_hard_limit > 3
+            reference_identity is None
+            or capabilities.provider_id != reference_identity[1]
+            or config.reference_hard_limit > reference_identity[2]
             or not (
                 qualification_base
                 or (
-                    capabilities.capability_id.startswith("flux2-references-")
+                    capabilities.capability_id.startswith(reference_identity[0])
                     and capabilities.max_reference_images == config.reference_hard_limit
                 )
             )
         ):
-            raise ValueError("editor references require the exact evidence-bound FLUX capability")
+            raise ValueError("editor references require the exact evidence-bound capability")
         self.resource_envelope = resource_envelope
         self._concurrency_qualification = _concurrency_qualification
         if _concurrency_qualification:
             if (
                 capabilities.concurrency_mode.value != "capacity_one"
                 or capabilities.concurrency_evidence is not None
-                or capabilities.mask_execution_evidence is None
+                or (
+                    capabilities.mask_transport is MaskTransport.NATIVE_MASK
+                    and capabilities.mask_execution_evidence is None
+                )
                 or config.max_concurrent_requests != 2
                 or config.max_batch_size != 2
                 or config.worker_count != 1
@@ -238,7 +277,11 @@ class EditorManagedService:
             raise ValueError("editor service capacity exceeds capability evidence")
         self._registries = {slot: registry_factory(slot) for slot in range(config.worker_count)}
         for registry in self._registries.values():
-            registry.resolve(capabilities.backend_id)
+            backend = registry.resolve(capabilities.backend_id)
+            if isinstance(backend, EditorProcessAdapter):
+                # Admission state is loaded before any request, so the first concurrent
+                # callers are admitted within one batch window.
+                backend.prepare_admission()
         self._available_slots = list(self._registries)
         self._lock = threading.RLock()
         self._admission = threading.BoundedSemaphore(config.max_concurrent_requests)
@@ -405,13 +448,19 @@ class EditorManagedService:
             raise LocalEditorError("capability_mismatch", "Editor capability identity changed.")
         if request.source.descriptor.byte_count > self.config.max_image_bytes:
             raise LocalEditorError("request_too_large", "Editor source exceeds its bound.")
-        if request.native_mask is None:
-            raise LocalEditorError("unsupported", "Managed local editor requires a native mask.")
-        if request.native_mask.image.descriptor.byte_count > self.config.max_image_bytes:
-            raise LocalEditorError("request_too_large", "Editor mask exceeds its bound.")
+        instruction_only = self.capabilities.mask_transport is MaskTransport.NONE
+        if request.region_guide is not None or (request.native_mask is None) != instruction_only:
+            raise LocalEditorError(
+                "unsupported", "Editor request mask transport differs from its capability."
+            )
+        mask_bytes = 0
+        if request.native_mask is not None:
+            if request.native_mask.image.descriptor.byte_count > self.config.max_image_bytes:
+                raise LocalEditorError("request_too_large", "Editor mask exceeds its bound.")
+            mask_bytes = len(request.native_mask.image.data)
         if (
             len(request.source.data)
-            + len(request.native_mask.image.data)
+            + mask_bytes
             + sum(len(ref.image.data) for ref in request.references)
             > self.config.max_request_body_bytes
         ):
@@ -440,7 +489,10 @@ class EditorManagedService:
             > self.config.max_total_reference_pixels
         ):
             raise LocalEditorError("resource_limited", "Editor references exceed pixel budget.")
-        if request.source.descriptor.size != request.native_mask.image.descriptor.size:
+        if (
+            request.native_mask is not None
+            and request.source.descriptor.size != request.native_mask.image.descriptor.size
+        ):
             raise LocalEditorError("invalid_image", "Editor source and mask geometry differs.")
 
     def _process_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
@@ -557,21 +609,19 @@ def editor_service_from_settings(
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None or settings.backend is None:
         raise ValueError("managed local editor backend is not configured")
-    expected_backend = (
-        FLUX2_BACKEND_ID if settings.backend == "flux2_klein_native_mask" else "sdxl_inpaint"
-    )
+    expected_backend = _SETTINGS_BACKENDS[settings.backend]
     if capabilities.backend_id != expected_backend:
         raise LocalEditorError(
             "capability_mismatch", "Configured editor backend and capability identity differ."
         )
-    if settings.backend == "flux2_klein_native_mask" and (
+    if expected_backend in _WEELLM_SERVICE_BACKENDS and (
         capabilities.concurrency_mode.value == "capacity_one"
         or capabilities.concurrency_evidence is None
         or capabilities.max_concurrent_requests < 2
     ):
         raise LocalEditorError(
             "unsupported",
-            "FLUX service remains disabled until non-sequential concurrency is proven.",
+            "WeeLLM service remains disabled until non-sequential concurrency is proven.",
         )
     service_config = editor_service_config_from_settings(resolved, capabilities=capabilities)
     resource_envelope = editor_resource_envelope_from_settings(
@@ -643,6 +693,7 @@ def editor_resource_envelope_from_settings(
     assert settings.max_cpu_workers is not None
     if settings.device == "cuda":
         validate_managed_cuda_environment()
+    weellm = settings.backend in _WEELLM_SETTINGS_BACKENDS
     probe = (
         discover_resource_inventory
         if resource_inventory_probe is None
@@ -659,22 +710,106 @@ def editor_resource_envelope_from_settings(
         minimum_device_vram_gb=settings.minimum_device_vram_gb,
         maximum_ram_fraction=settings.maximum_ram_fraction,
         maximum_vram_fraction=settings.maximum_vram_fraction,
-        requested_host_ram_gb=(
-            settings.weellm_ram_budget_gb if settings.backend == "flux2_klein_native_mask" else None
-        ),
-        requested_device_vram_gb=(
-            settings.weellm_vram_budget_gb
-            if settings.backend == "flux2_klein_native_mask"
-            else None
-        ),
-        device_vram_reserve_gb=(
-            settings.weellm_vram_reserve_gb
-            if settings.backend == "flux2_klein_native_mask"
-            else None
-        ),
+        requested_host_ram_gb=(settings.weellm_ram_budget_gb if weellm else None),
+        requested_device_vram_gb=(settings.weellm_vram_budget_gb if weellm else None),
+        device_vram_reserve_gb=(settings.weellm_vram_reserve_gb if weellm else None),
         host_worker_count=(
             settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
         ),
+    )
+
+
+def qwen21_bundle_from_settings(paths: Any, settings: Any) -> Qwen21RuntimeBundle:
+    """Verify the configured Qwen-Image-2.1 components offline, before any process starts."""
+
+    qwen = settings.qwen_image
+    if (
+        settings.backend != "qwen_image_2_1"
+        or qwen is None
+        or settings.model_snapshot_path is None
+        or settings.transformer_gguf_path is None
+        or settings.artifact_manifest_path is None
+        or settings.transformer_artifact_manifest_path is None
+    ):
+        raise LocalEditorError("setup_required", "Qwen-Image-2.1 settings are incomplete.")
+    try:
+        return verify_qwen21_runtime_bundle(
+            paths,
+            metadata_manifest_path=settings.artifact_manifest_path,
+            official_snapshot_path=settings.model_snapshot_path,
+            transformer_manifest_path=settings.transformer_artifact_manifest_path,
+            transformer_gguf_path=settings.transformer_gguf_path,
+            text_encoder_manifest_path=qwen.text_encoder_artifact_manifest_path,
+            text_encoder_directory=qwen.text_encoder_directory,
+            vae_manifest_path=qwen.vae_artifact_manifest_path,
+            vae_directory=qwen.vae_directory,
+        )
+    except Qwen21PackageError as error:
+        raise LocalEditorError(
+            "setup_required", "Qwen-Image-2.1 artifacts are unavailable."
+        ) from error
+
+
+def qwen21_backend_config_from_settings(
+    root: Path,
+    bundle: Qwen21RuntimeBundle,
+    settings: Any,
+    *,
+    gpu_id: int | None,
+    effective_vram_budget_gb: float,
+    effective_ram_budget_gb: float,
+) -> Qwen21BackendConfig:
+    """Build the child backend settings; budgets are the admitted resource envelope."""
+
+    qwen = settings.qwen_image
+    if qwen is None or any(
+        getattr(settings, name) is None
+        for name in (
+            "device",
+            "dtype",
+            "source_min_side",
+            "source_max_side",
+            "source_max_pixels",
+            "source_size_multiple",
+            "enable_vae_tiling",
+            "enable_vae_slicing",
+            "weellm_prefetch",
+            "weellm_cache_to_ram",
+            "weellm_vram_reserve_gb",
+        )
+    ):
+        raise LocalEditorError("setup_required", "Qwen-Image-2.1 settings are incomplete.")
+    return Qwen21BackendConfig(
+        project_root=root,
+        official_snapshot_path=bundle.official_snapshot,
+        transformer_gguf_path=bundle.transformer_gguf,
+        text_encoder_path=bundle.text_encoder,
+        vae_path=bundle.vae,
+        device=settings.device,
+        dtype=settings.dtype,
+        gpu_id=gpu_id,
+        source_min_side=settings.source_min_side,
+        source_max_side=settings.source_max_side,
+        source_max_pixels=settings.source_max_pixels,
+        source_size_multiple=settings.source_size_multiple,
+        inference_steps=settings.inference_steps,
+        condition_resolution=qwen.condition_resolution,
+        use_kv_cache=qwen.use_kv_cache,
+        max_prompt_tokens=qwen.max_prompt_tokens,
+        max_output_bytes=settings.max_output_bytes,
+        enable_vae_tiling=settings.enable_vae_tiling,
+        enable_vae_slicing=settings.enable_vae_slicing,
+        prefetch=settings.weellm_prefetch,
+        cache_to_ram=settings.weellm_cache_to_ram,
+        vram_budget_gb=effective_vram_budget_gb,
+        vram_reserve_gb=settings.weellm_vram_reserve_gb,
+        ram_budget_gb=effective_ram_budget_gb,
+        max_prompt_characters=settings.max_prompt_characters,
+        reference_evaluation_enabled=settings.reference_evaluation_enabled,
+        reference_hard_limit=settings.reference_hard_limit,
+        reference_soft_limit=settings.reference_soft_limit,
+        reference_overflow_mode=settings.reference_overflow_mode,
+        max_total_reference_pixels=settings.max_total_reference_pixels,
     )
 
 
@@ -709,10 +844,13 @@ def _registry_factory_from_settings(
     assert settings.worker_startup_timeout_seconds is not None
     gpu_ids = settings.gpu_ids or (None,)
 
-    if settings.backend == "flux2_klein_native_mask":
+    if settings.backend in _WEELLM_SETTINGS_BACKENDS:
         assert resource_envelope.effective_device_vram_bytes is not None
         effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
         effective_ram_budget_gb = resource_envelope.per_worker_host_ram_bytes / GIB_BYTES
+    if settings.backend == "qwen_image_2_1":
+        qwen_bundle = qwen21_bundle_from_settings(paths, settings)
+    elif settings.backend == "flux2_klein_native_mask":
         configured_flux_paths = (
             settings.model_snapshot_path,
             settings.transformer_gguf_path,
@@ -745,13 +883,23 @@ def _registry_factory_from_settings(
             )
 
     def registry_factory(slot: int) -> EditorBackendRegistry:
-        if settings.backend == "flux2_klein_native_mask":
+        backend_config: SdxlBackendConfig | Flux2BackendConfig | Qwen21BackendConfig
+        if settings.backend == "qwen_image_2_1":
+            backend_config = qwen21_backend_config_from_settings(
+                paths.root,
+                qwen_bundle,
+                settings,
+                gpu_id=gpu_ids[slot],
+                effective_vram_budget_gb=effective_vram_budget_gb,
+                effective_ram_budget_gb=effective_ram_budget_gb,
+            )
+        elif settings.backend == "flux2_klein_native_mask":
             assert settings.weellm_prefetch is not None
             assert settings.weellm_cache_to_ram is not None
             assert settings.weellm_vram_budget_gb is not None
             assert settings.weellm_vram_reserve_gb is not None
             assert settings.weellm_ram_budget_gb is not None
-            backend_config: SdxlBackendConfig | Flux2BackendConfig = Flux2BackendConfig(
+            backend_config = Flux2BackendConfig(
                 project_root=paths.root,
                 component_snapshot_path=bundle.component_snapshot,
                 transformer_gguf_path=bundle.transformer_gguf,
@@ -816,7 +964,7 @@ def _registry_factory_from_settings(
             cpu_threads=settings.worker_cpu_threads,
             max_process_rss_bytes=(
                 resource_envelope.per_worker_host_ram_bytes
-                if settings.backend == FLUX2_BACKEND_ID
+                if settings.backend in _WEELLM_SETTINGS_BACKENDS
                 else None
             ),
         )
@@ -836,12 +984,12 @@ def create_editor_app(
 
     if service._concurrency_qualification:
         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
-    flux_backend = service.capabilities.backend_id == FLUX2_BACKEND_ID
+    flux_backend = service.capabilities.backend_id in _WEELLM_SERVICE_BACKENDS
     if flux_backend and (
         service.capabilities.provider_id != FLUX2_PROVIDER_ID
         or service.capabilities.supports_pixel_exact
     ):
-        raise ValueError("FLUX service requires its evidence-bound managed capability")
+        raise ValueError("WeeLLM service requires its evidence-bound managed capability")
 
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import JSONResponse
@@ -893,7 +1041,7 @@ def create_editor_app(
             "lifecycle": service.lifecycle_snapshot(),
         }
         if flux_backend:
-            # The loopback-only FLUX HTTP qualification binds the serving process and
+            # The loopback-only WeeLLM HTTP qualifications bind the serving process and
             # the observed microbatches; these fields are not exposed for other backends.
             result.update(
                 server_pid=os.getpid(),
@@ -915,7 +1063,9 @@ def create_editor_app(
         try:
             async with asyncio.timeout_at(deadline):
                 metadata, source, mask, references, content_types = await _read_editor_multipart(
-                    request, service.config
+                    request,
+                    service.config,
+                    mask_part=service.capabilities.mask_transport is not MaskTransport.NONE,
                 )
                 edit_request = _restore_request(metadata, source, mask, references)
                 version_headers = request.headers.getlist("x-editor-contract-version")
@@ -955,7 +1105,12 @@ def create_editor_app(
                 "runtime_failed": 500,
                 "cleanup_failed": 500,
                 "deadline_exceeded": 504,
-            }.get(error.code, 500 if error.code in FLUX2_FINITE_FAILURE_CODES else 422)
+            }.get(
+                error.code,
+                500
+                if error.code in FLUX2_FINITE_FAILURE_CODES | QWEN21_FINITE_FAILURE_CODES
+                else 422,
+            )
             return _error(JSONResponse, status, error.code)
         except (ValidationError, ValueError):
             return _error(JSONResponse, 422, "invalid_request")
@@ -970,8 +1125,10 @@ def create_editor_app(
 
 
 async def _read_editor_multipart(
-    request: Request, config: EditorServiceConfig
-) -> tuple[bytes, bytes, bytes, tuple[bytes, ...], dict[str, str]]:
+    request: Request, config: EditorServiceConfig, *, mask_part: bool = True
+) -> tuple[bytes, bytes, bytes | None, tuple[bytes, ...], dict[str, str]]:
+    """Read one bounded multipart request; ``mask_part`` follows the mask capability."""
+
     from python_multipart.multipart import MultipartParser, MultipartState, parse_options_header
 
     values = request.headers.getlist("content-type")
@@ -986,7 +1143,9 @@ async def _read_editor_multipart(
         or not _BOUNDARY.fullmatch(boundary)
     ):
         raise ValueError("editor multipart content type is invalid")
-    payloads = {"metadata": bytearray(), "source": bytearray(), "mask": bytearray()}
+    payloads = {"metadata": bytearray(), "source": bytearray()}
+    if mask_part:
+        payloads["mask"] = bytearray()
     payloads.update(
         {f"reference-{index}": bytearray() for index in range(config.reference_hard_limit)}
     )
@@ -1075,7 +1234,7 @@ async def _read_editor_multipart(
         if total > config.max_request_body_bytes or parser.write(chunk) != len(chunk):
             raise ValueError("editor multipart request exceeds its bound")
     parser.finalize()
-    required = {"metadata", "source", "mask"}
+    required = {"metadata", "source", "mask"} if mask_part else {"metadata", "source"}
     reference_names = sorted(
         (name for name in seen if name.startswith("reference-")),
         key=lambda value: int(value.removeprefix("reference-")),
@@ -1090,14 +1249,14 @@ async def _read_editor_multipart(
     return (
         bytes(payloads["metadata"]),
         bytes(payloads["source"]),
-        bytes(payloads["mask"]),
+        bytes(payloads["mask"]) if mask_part else None,
         tuple(bytes(payloads[name]) for name in reference_names),
         media,
     )
 
 
 def _restore_request(
-    metadata: bytes, source: bytes, mask: bytes, references: tuple[bytes, ...] = ()
+    metadata: bytes, source: bytes, mask: bytes | None, references: tuple[bytes, ...] = ()
 ) -> EditRequest:
     payload = json.loads(
         metadata, object_pairs_hook=_unique_object, parse_constant=_reject_constant
@@ -1106,9 +1265,14 @@ def _restore_request(
         raise ValueError("editor metadata is invalid")
     payload["source"]["data"] = source
     native = payload.get("native_mask")
-    if not isinstance(native, dict) or not isinstance(native.get("image"), dict):
-        raise ValueError("editor native mask metadata is invalid")
-    native["image"]["data"] = mask
+    if mask is None:
+        # An instruction-only capability receives no mask part and no mask metadata.
+        if native is not None or payload.get("region_guide") is not None:
+            raise ValueError("editor mask metadata has no mask part")
+    else:
+        if not isinstance(native, dict) or not isinstance(native.get("image"), dict):
+            raise ValueError("editor native mask metadata is invalid")
+        native["image"]["data"] = mask
     reference_metadata = payload.get("references", [])
     if not isinstance(reference_metadata, list) or len(reference_metadata) != len(references):
         raise ValueError("editor reference metadata and parts differ")
@@ -1124,12 +1288,12 @@ def _restore_request(
 def _validate_wire_roles(
     request: EditRequest, media: dict[str, str], *, max_image_pixels: int
 ) -> None:
-    assert request.native_mask is not None
     expected_media = {
         "metadata": "application/json",
         "source": request.source.descriptor.media_type.value,
-        "mask": request.native_mask.image.descriptor.media_type.value,
     }
+    if request.native_mask is not None:
+        expected_media["mask"] = request.native_mask.image.descriptor.media_type.value
     expected_media.update(
         {
             f"reference-{index}": reference.image.descriptor.media_type.value
@@ -1139,15 +1303,20 @@ def _validate_wire_roles(
     if (
         media != expected_media
         or request.source.descriptor.role is not ImageRole.SOURCE
-        or request.native_mask.image.descriptor.role is not ImageRole.NATIVE_MASK
-        or request.native_mask.image.descriptor.media_type.value != "image/png"
+        or (
+            request.native_mask is not None
+            and (
+                request.native_mask.image.descriptor.role is not ImageRole.NATIVE_MASK
+                or request.native_mask.image.descriptor.media_type.value != "image/png"
+            )
+        )
     ):
         raise ValueError("editor multipart roles are invalid")
     if hashlib.sha256(request.source.data).hexdigest() != request.source.descriptor.sha256:
         raise ValueError("editor source digest changed")
     for image in (
         request.source,
-        request.native_mask.image,
+        *(() if request.native_mask is None else (request.native_mask.image,)),
         *(reference.image for reference in request.references),
     ):
         validate_encoded_image_header(

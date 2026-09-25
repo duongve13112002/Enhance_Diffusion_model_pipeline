@@ -914,6 +914,69 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 - The operator must register a second route authorization when the job pauses in `awaiting_route_authorization`.
 - `configs/linux-h200.yaml` SDXL service evidence remains stale (`not_run`).
 
+## 2026-09-25: R2 WP4 Qwen-Image-2.1 WeeLLM editor route
+
+**Task:** [R2 WP4](tasks/R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md). Delegated Opus 5.5 implementer; nothing is committed or pushed. Research: [N033](docs/note/N033-qwen21-weellm-runtime-closure.md), updating N016 and N020.
+
+**Decisions:**
+- **Official F32 VAE:** the package uses the official `Qwen/Qwen-Image-2.1` VAE file at the pinned revision instead of the community BF16 VAE. The community file shares no tensor names with the official class and would need a structural remap plus 76 kernel squeezes (N020). Choosing the official file avoids a silent conversion and a precision downgrade.
+- **Closure before compute, bound into evidence:** `prove_qwen21_closure` meta-instantiates the pinned Diffusers/Transformers classes and requires exact name, shape and dtype coverage from the local files (297 transformer, 748 of 750 encoder with the two unused names fixed, 238 VAE; every `comfy_quant` marker parsed). The base qualification now records that closure, and its validator rejects any count that differs from the pinned package. At load time the adapter repeats the checks against the live WeeLLM seekers.
+- **No native mask claim:** the pinned `QwenImage21Pipeline.__call__` has no `mask_image` or `strength`, so the backend advertises only instruction/reference editing with `mask_transport=none`. A configured `guidance_scale` or `strength` is rejected. Outside-support preservation depends on WP11 `deterministic_composite`. Until then, strict correction verification is expected to reject most Qwen full-image regenerations, and those candidates are retained for review.
+- **Ready point:** the child writes the WP5 `ready` frame when `backend.load()` returns (streamed pipeline built, components verified, signature audited, finite guards installed), before the first denoising step. Inside the child, the tokenizer loads lazily during the batch's CPU-side validation, after `ready`; the parent's admission tokenizer is loaded at service construction (below).
+- **KV cache off on 8 GB:** diagnostics showed that the KV cache costs about 3 GB of VRAM per batch item. A two-item batch with it enabled peaked at 7,754 MiB of board memory. The dev route sets `use_kv_cache: false` and keeps `max_batch_size: 2`.
+- **References bounded by evidence:** the dev route has references disabled. The example profile enables exactly one ordered reference, which its own base, service and HTTP reports exercise. Durable correction refuses a reference-enabled Qwen route, as it does for FLUX (reference-rights gate).
+- **Budgets:** the WP5 carry-over (a) rule `job_timeout_seconds >= planning_timeout_seconds + len(ordered) x candidate_timeout_seconds` is enforced at load. With three ordered routes in dev (`[flux2-klein, sdxl, qwen-image]`), the dev profile uses candidate 1,100 s (support 300 + the Qwen end-to-end 180 + 600 + cleanup 20) and job 3,600 s (240 + 3 x 1,100 = 3,540). `max_edit_rounds` becomes 3, because the edit-round rule must cover every explicit candidate route. The C06 three-route example moves to 2,940 s.
+- **Acquisition deadlines (P2 closed):** package profile schema v2 requires HEAD, read-idle, whole-operation, lock, stale-lock, poll and teardown values. The whole acquisition runs in a parent-owned child that is killed at the operation deadline.
+- **Admission tokenizer loaded at service construction:** the first live service qualification (`runs/r2-wp4-qwen-service/`, failed, kept and bound nowhere) ran the two callers as two separate batches. Parent-side admission counts prompt tokens, and the tokenizer loaded lazily inside the first caller's admission. That load took 4.7 s on this machine, while a warm admission check takes 1-2 ms, so the second caller missed the 10 ms batch window. `EditorManagedService` now calls `EditorProcessAdapter.prepare_admission()` at construction. For Qwen this loads only the CPU tokenizer (no model, no child), and a lock makes concurrent loads happen once. This costs a few seconds at service startup and keeps a small tokenizer in the parent for the service lifetime. It is a no-op for FLUX and SDXL. The fix changed `qwen21_editor.py`, `editor_process.py` and `editor_service.py`, so the first Qwen base report (`runs/r2-wp4-qwen-base/`) is stale and was replaced by `runs/r2-wp4-qwen-base-v2/`.
+- **Eager bundle verification:** `qwen21_service_from_settings` verifies every component by size and SHA-256 before it builds the service, which takes about 12-17 s on this machine. The cost is accepted for managed serving; CPU tests replace that boundary with a labelled double.
+- **FLUX HTTP diagnostics (WP5 carry-over b):** a failed settle check now names each unmet idle condition.
+
+**Rejected alternatives:**
+- The community BF16 VAE, for the conversion and precision reasons above.
+- Diffusers pipeline-level GGUF loading: the pinned runtime supports GGUF only at component level.
+- Keeping the KV cache on with batch size 1: it halves service throughput and does not show two-request coalescing.
+- Widening `batch_window_milliseconds` to cover the 4.7 s cold tokenizer load: it would delay every batch and still depend on timing.
+- A native-mask claim based on the SGLang/vLLM-Omni `mask` fields: N030 found them unwired or no-op.
+
+**Evidence and tests:** all reports are listed with their SHA-256 values, timings and peaks in the [WP4 completion report](tasks/R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md#completion-report). Qwen dev: `runs/r2-wp4-qwen-{base-v2,service-v2,http-dev}/`. Qwen example: `runs/r2-wp4-qwen-{base-reference,service-reference,http-reference}/`. Superseded and bound nowhere: `runs/r2-wp4-qwen-base/` (stale after the admission fix) and `runs/r2-wp4-qwen-service/` (the failed attempt). Full suite: 2,940 passed, 17 skipped, 85.10% coverage; all static gates clean.
+
+**Consequences:**
+- The Qwen route is last in dev order and is reached only after FLUX and SDXL have both been tried.
+- The shared-file edits made the FLUX service/HTTP and SDXL service evidence stale, so they were re-qualified and rebound in this change set. The FLUX base, FLUX reference base and SDXL base reports were still current and were not rerun.
+- `configs/linux-h200.yaml` has no Qwen route. Linux live qualification remains `not_run`.
+
+## 2026-09-25: R2 WP4 independent-QA fixes (APPROVE WITH FIXES)
+
+**Task:** the QA batch in [R2 WP4](tasks/R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md#qa-fixes). Delegated Opus 5.5 implementer; nothing is committed or pushed. Research: [N033](docs/note/N033-qwen21-weellm-runtime-closure.md) (revised).
+
+**Decisions:**
+- **Admission tokenizer on `tokenizers` (P2-1):** the parent now loads `processor/tokenizer.json` with `tokenizers.Tokenizer.from_file` and wraps it in `_PinnedPromptTokenizer`, which exposes only the two calls admission uses and refuses `add_special_tokens=True`. Measured in a fresh interpreter: `AutoTokenizer` cost +678.7 MiB parent RSS, 4.53 s, imported Torch and Transformers and created `torchinductor_ADMIN` in TEMP; `tokenizers` costs +33.7 MiB, 0.46 s, imports neither and writes nothing to TEMP. Parity against the pinned `AutoTokenizer` is tested at the token-limit boundary, the RoPE frame boundary, the system-token drop (14) and literal special-token rejection. `tokenizers==0.23.2` is now pinned in `requirements-editor.txt` (already in both Windows locks). The served process tree peak RSS fell from 5,478,842,368 B to 4,756,717,568 B in the dev HTTP qualification.
+- **Qualification commands are project-local (P2-1):** the three Qwen qualification entry points run inside `qualification_environment`, which applies the route's `managed_runtime_environment`, resets `tempfile`'s cached directory and fails if `tempfile.gettempdir()` is outside the project root.
+- **Dev production order (P2-2), PM decision pending user confirmation:** option (b) was chosen. `qwen-image` is removed from dev `ordered_service_ids` but stays defined, enabled, `production_eligible: true`, bound to current evidence and servable. Option (a), flipping `production_eligible`/`evaluation_only`, was rejected for two reasons. The capability identity includes both flags, so flipping them changes the capability ID and stales the HTTP evidence, and reversing would need a re-qualification. And the coordinator still runs a listed evaluation-only route (it only refuses to accept it), so (a) would still spend about 6-7 minutes of GPU time per job. With two ordered routes, dev returns to `max_edit_rounds: 2`, candidate 900 s and job 2,400 s (margin 360 s). Reversal is configuration only: the four values in `tests/unit/test_qwen21_routes.py::_with_qwen_ordered`. The four ignored local evaluation profiles keep Qwen third, because they exist to evaluate it.
+- **Budget rule scope (P3-10):** the load-time job rule is documented as necessary but not sufficient, because it does not bound queue waits, resource-domain gate or lease waits, or teardown overlap. The C06 three-route example moves from 2,940 s (zero margin) to 3,000 s.
+- **Acquisition hardening (P3-1 to P3-5, P3-11):**
+  - `.tmp/qwen21-acquisition` is classified safety-bound (the mandated project `.tmp` root), with a source comment. Per-run directories are removed on success; a failed run keeps only its log. 36 leftover run directories that no process was using were deleted.
+  - `_reap` maps `TimeoutExpired` and `ProcessOwnershipError`/`OSError` to `Qwen21AcquisitionError("teardown_failed")`, and the job and process handles are still closed.
+  - A destination that has content but fails verification is reported as `invalid_local_artifact` ("present but corrupt or unverified"), not as missing.
+  - `lock_timeout_seconds >= stale_lock_seconds` is validated. Both package examples move `stale_lock_seconds` from 120 s to 30 s (lock timeout 60 s), so a retry after a killed child can reclaim its stale lock.
+  - `ensure_qwen21_metadata` is removed; component acquisition is child-only.
+  - Credentials load only with the explicit `qwen21-bootstrap --use-hf-token` flag and a token-authenticated profile. The flag without `--download`, or a flag/profile mismatch, fails with `credential_not_authorized`.
+- **Hash scope (P3-7):** `local_editor.py` and `runtime_pins.py` are added to the Qwen base implementation files.
+- **N033 references (P3-6):** the three N038 comments now point to N033. `config.py` is in the FLUX HTTP hash scope, but `cli.py` (the P3-11 flag) already forced the FLUX HTTP re-run, so the comment fix was applied rather than deferred.
+- **Deferred as instructed:** P3-8. `editor_service.py` and `editor_process.py` were not edited; the unchanged FLUX service hash confirms it.
+
+**Re-qualification:**
+- Qwen dev: `runs/r2-wp4-qwen-{base-v3,service-v3,http-dev-v2}/`.
+- Qwen example: `runs/r2-wp4-qwen-{base-reference-v2,service-reference-v2,http-reference-v3}/`.
+- FLUX HTTP dev, eval and reference: `runs/r2-wp4-flux-http-{dev,eval,reference}-v2/`. These re-runs were forced because `cli.py` and `config.py` are in `flux2_private_http.IMPLEMENTATION_FILES`.
+- Every other FLUX and SDXL report was checked offline against the current implementation hashes and is still current, so none was rerun.
+- The re-qualified Qwen candidates are byte-identical to the earlier runs for the same seeds and batch composition.
+- The first example HTTP attempt (`runs/r2-wp4-qwen-http-reference-v2/`, kept, bound nowhere) failed closed with "scheduler or idle cleanup differs: max_batch_size". Its two callers ran as two single-item batches: the candidate bytes differ from every batched run, and the reference case is identical. An immediate rerun passed. The 10 ms batch window over HTTP multipart admission is a timing race (one failure in five Qwen HTTP runs on this host); it is recorded as an open risk and not changed here, because the window is part of the qualified local configuration.
+
+**Consequences:**
+- Dev correction no longer reaches Qwen until the user confirms or reverses the PM decision.
+- The parent editor service no longer imports Torch for Qwen admission.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

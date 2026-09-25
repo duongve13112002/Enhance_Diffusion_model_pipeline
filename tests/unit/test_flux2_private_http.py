@@ -1653,8 +1653,16 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         assert not call_attempts
     assert (output / "http-failure.json").is_file()
     failure_record = json.loads((output / "http-failure.json").read_text(encoding="utf-8"))
-    if failure_stage == "scheduler":
-        assert failure_record["error_reason"] == "FLUX HTTP scheduler or idle cleanup differs"
+    named_conditions = {
+        "scheduler": "completed",
+        "resident_after": "model_resident",
+        "cleanup_after": "cleanup_verified",
+    }
+    if failure_stage in named_conditions:
+        # WP5 (b): the failure names the idle sub-condition that did not hold.
+        assert failure_record["error_reason"] == (
+            "FLUX HTTP scheduler or idle cleanup differs: " + named_conditions[failure_stage]
+        )
     if failure_stage == "sampler_failure":
         assert failure_record["error_reason"] is None
     assert not (output / module.REPORT_NAME).exists()
@@ -2242,3 +2250,28 @@ def test_settled_service_info_waits_for_bounded_idle_teardown(
     )
     assert last is stuck
     assert len(served) == 3
+
+
+def test_service_settle_failures_name_each_unmet_idle_condition() -> None:
+    import image_correction.flux2_private_http as module
+
+    settled = {
+        "concurrency": {"completed": 2, "active_batches": 0, "queue_depth": 0, "worker_count": 0},
+        "model_resident": False,
+        "lifecycle": {"cleanup_verified": True},
+    }
+    assert module.service_settle_failures(settled, 2) == ()
+    busy = {
+        "concurrency": {"completed": 1, "active_batches": 1, "queue_depth": 1, "worker_count": 1},
+        "model_resident": True,
+        "lifecycle": {"cleanup_verified": False},
+    }
+    assert module.service_settle_failures(busy, 2) == (
+        "completed",
+        "active_batches",
+        "queue_depth",
+        "worker_count",
+        "model_resident",
+        "cleanup_verified",
+    )
+    assert module.service_settle_failures({"concurrency": []}, 2) == ("service_info_shape",)

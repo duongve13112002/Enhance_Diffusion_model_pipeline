@@ -423,6 +423,8 @@ def test_disabled_correction_service_rejects_durable_runtime_composition() -> No
 
 def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
     payload = _profile_payload("configs/dev.yaml")
+    # R2 WP4 QA (PM decision, pending user confirmation): Qwen stays defined but out
+    # of the dev production order until WP11, so dev needs two edit rounds.
     assert list(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == [
         "flux2-klein",
         "sdxl",

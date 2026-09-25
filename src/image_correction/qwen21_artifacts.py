@@ -1,7 +1,7 @@
-"""Pinned Qwen-Image-2.1 package identity and bounded CPU tensor preflight.
+"""Pinned Qwen-Image-2.1 package identity, acquisition policy and tensor preflight.
 
-This module does not register an editor capability. Exact component conversion
-and runtime qualification must succeed before a Qwen editor is advertised.
+This module does not register an editor capability. The editor route is enabled
+only by ``qwen21_editor`` after exact component closure and runtime qualification.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import math
 import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
+from enum import StrEnum
 from itertools import pairwise
 from pathlib import Path
 
@@ -20,12 +21,17 @@ from .model_artifacts import (
     ArtifactBootstrapper,
     ArtifactFile,
     ArtifactManifest,
+    ArtifactManifestError,
     ArtifactRole,
     ArtifactSource,
+    ArtifactVerificationError,
     DownloadAuthentication,
     DownloadPolicy,
     HuggingFaceHubDownloader,
     VerifiedArtifactSet,
+    load_artifact_manifest,
+    relocate_artifact_manifest,
+    relocate_manifest_for_files,
 )
 from .paths import ProjectPaths
 from .secrets import SecretLoader
@@ -34,8 +40,6 @@ QWEN21_OFFICIAL_REPOSITORY = "Qwen/Qwen-Image-2.1"
 QWEN21_OFFICIAL_REVISION = "b3179ad355be050328e483a9dfdd9e60cd62adfa"
 QWEN21_COMPONENT_REPOSITORY = "abenzerps/Qwen-Image-2.1-Uncensored-GGUF"
 QWEN21_COMPONENT_REVISION = "9413f0d899d055df39504a93561ca4671d11e3b6"
-# Superseded and unused since R2 WP1 (N031); WP4 re-derives it from config.WEELLM_REVISION.
-QWEN21_WEELLM_REVISION = "d833211e8f307282db2147dc2c9a92bf4363bf5b"
 
 # Immutable approved artifact identities, verified against the pinned Hub
 # revisions on 2026-09-23. These are not deployment defaults.
@@ -150,6 +154,9 @@ _OFFICIAL_FILES: tuple[tuple[ArtifactRole, str, int, str], ...] = (
     ),
 )
 
+# The transformer and text encoder come from the community component repository.
+# The VAE is the official F32 Diffusers file (R2 WP4 selection over the community
+# BF16 copy, so the decoder runs from the model owner's exact weights).
 _COMPONENT_FILES: tuple[tuple[str, str, int, str], ...] = (
     (
         "transformer",
@@ -163,12 +170,12 @@ _COMPONENT_FILES: tuple[tuple[str, str, int, str], ...] = (
         9350798360,
         "8bfd0f6e12abf2d2d697ecc888e5e90b0d6741d6708f05799f53afa560452e8f",
     ),
-    (
-        "vae",
-        "vae/qwen_image_2.1_vae_bf16.safetensors",
-        675509688,
-        "bb21f7473051e1ac368515dd3f2e15cd44d7a11748ee8823e1ddca3e4876b7c9",
-    ),
+)
+
+_OFFICIAL_VAE_FILE: tuple[str, int, str] = (
+    "vae/diffusion_pytorch_model.safetensors",
+    1350989512,
+    "a07a1b7c4ee2966a1b3bdc37de9b4f983d56937e46619f709a80b6e490675417",
 )
 
 # Bounded parser invariants. No deployment or quality decision is encoded here.
@@ -189,6 +196,82 @@ class Qwen21PackageError(ValueError):
         self.code = code
 
 
+# Parser/protocol bounds for acquisition deadlines. ``huggingface_hub`` reads its
+# HEAD and read-idle timeouts as integer seconds from the environment at import.
+_ACQUISITION_INTEGER_BOUNDS = {
+    "head_timeout_seconds": (1, 600),
+    "read_idle_timeout_seconds": (1, 3_600),
+}
+_ACQUISITION_FLOAT_BOUNDS = {
+    "operation_deadline_seconds": (1.0, 86_400.0),
+    "lock_timeout_seconds": (0.0, 86_400.0),
+    "stale_lock_seconds": (1.0, 86_400.0),
+    "lock_poll_seconds": (0.01, 60.0),
+    "teardown_seconds": (0.1, 600.0),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Qwen21AcquisitionSettings:
+    """Explicit deadlines for one supervised acquisition child per manifest.
+
+    ``head_timeout_seconds`` and ``read_idle_timeout_seconds`` bound a single Hub
+    metadata request and a single stalled read. Neither bounds a whole transfer, so
+    the parent also enforces ``operation_deadline_seconds`` on the child's wall
+    clock and terminates the owned process tree when it expires.
+    """
+
+    head_timeout_seconds: int
+    read_idle_timeout_seconds: int
+    operation_deadline_seconds: float
+    lock_timeout_seconds: float
+    stale_lock_seconds: float
+    lock_poll_seconds: float
+    teardown_seconds: float
+
+    def __post_init__(self) -> None:
+        for name, (lower, upper) in _ACQUISITION_INTEGER_BOUNDS.items():
+            value = getattr(self, name)
+            if type(value) is not int or not lower <= value <= upper:
+                raise Qwen21PackageError("invalid_policy", f"Qwen acquisition {name} is invalid.")
+        for name, (lower_float, upper_float) in _ACQUISITION_FLOAT_BOUNDS.items():
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or not lower_float <= value <= upper_float
+            ):
+                raise Qwen21PackageError("invalid_policy", f"Qwen acquisition {name} is invalid.")
+        if self.lock_timeout_seconds >= self.operation_deadline_seconds:
+            raise Qwen21PackageError(
+                "invalid_policy", "Qwen acquisition lock wait must fit inside the deadline."
+            )
+        # A child killed at the deadline leaves its lock file behind. The lock heartbeat
+        # keeps a live holder fresh, so a lock untouched for ``stale_lock_seconds`` is
+        # dead; a retry must be able to wait that long, or it would time out on the
+        # dead lock instead of reclaiming it.
+        if self.lock_timeout_seconds < self.stale_lock_seconds:
+            raise Qwen21PackageError(
+                "invalid_policy",
+                "Qwen acquisition lock wait must cover the stale-lock age so a retry "
+                "after a terminated child can reclaim its lock.",
+            )
+        if self.read_idle_timeout_seconds >= self.operation_deadline_seconds:
+            raise Qwen21PackageError(
+                "invalid_policy", "Qwen acquisition read-idle timeout must fit the deadline."
+            )
+
+    @classmethod
+    def from_mapping(cls, raw: object) -> Qwen21AcquisitionSettings:
+        if not isinstance(raw, dict) or set(raw) != {
+            *_ACQUISITION_INTEGER_BOUNDS,
+            *_ACQUISITION_FLOAT_BOUNDS,
+        }:
+            raise ValueError("acquisition schema")
+        return cls(**raw)
+
+
 @dataclass(frozen=True, slots=True)
 class Qwen21PackageSettings:
     """Explicit storage and acquisition choices for the selected package."""
@@ -202,6 +285,7 @@ class Qwen21PackageSettings:
     download_missing: bool
     authentication: DownloadAuthentication
     token_path: str | None
+    acquisition: Qwen21AcquisitionSettings
 
     def __post_init__(self) -> None:
         destinations = (
@@ -238,6 +322,8 @@ class Qwen21PackageSettings:
                 raise Qwen21PackageError("invalid_policy", "Token path must be a project secret.")
         elif self.token_path is not None:
             raise Qwen21PackageError("invalid_policy", "Anonymous download cannot use a token.")
+        if not isinstance(self.acquisition, Qwen21AcquisitionSettings):
+            raise Qwen21PackageError("invalid_policy", "Qwen acquisition deadlines are missing.")
         DownloadPolicy(
             enabled=self.download_missing,
             authentication=self.authentication,
@@ -246,7 +332,7 @@ class Qwen21PackageSettings:
 
     @classmethod
     def from_file(cls, paths: ProjectPaths, configured_path: str | Path) -> Qwen21PackageSettings:
-        """Read a strict, bounded project-local package profile."""
+        """Read a strict, bounded project-local package profile (schema version 2)."""
 
         profile = paths.resolve(
             configured_path, approved_directories={"configs"}, require_exists=True
@@ -254,8 +340,9 @@ class Qwen21PackageSettings:
         if profile.stat().st_size > MAX_QWEN21_PROFILE_BYTES:
             raise Qwen21PackageError("invalid_profile", "Qwen package profile is too large.")
         try:
-            data = json.loads(profile.read_text(encoding="utf-8"))
+            data = json.loads(profile.read_text(encoding="utf-8"), object_pairs_hook=_unique_pairs)
             expected = {
+                "acquisition",
                 "schema_version",
                 "official_destination",
                 "transformer_destination",
@@ -270,7 +357,7 @@ class Qwen21PackageSettings:
                 not isinstance(data, dict)
                 or set(data) != expected
                 or type(data["schema_version"]) is not int
-                or data["schema_version"] != 1
+                or data["schema_version"] != 2
             ):
                 raise ValueError("profile schema")
             if any(
@@ -293,6 +380,7 @@ class Qwen21PackageSettings:
                 download_missing=data["download_missing"],
                 authentication=DownloadAuthentication(data["authentication"]),
                 token_path=data["token_path"],
+                acquisition=Qwen21AcquisitionSettings.from_mapping(data["acquisition"]),
             )
         except (OSError, UnicodeError, ValueError, TypeError, KeyError):
             raise Qwen21PackageError(
@@ -308,8 +396,17 @@ class Qwen21PackageSettings:
         )
 
 
+class Qwen21Component(StrEnum):
+    """One separately acquired and verified manifest of the selected package."""
+
+    OFFICIAL = "official"
+    TRANSFORMER = "transformer"
+    TEXT_ENCODER = "text_encoder"
+    VAE = "vae"
+
+
 def approved_qwen21_manifests(settings: Qwen21PackageSettings) -> tuple[ArtifactManifest, ...]:
-    """Return exact official metadata and three selected component manifests."""
+    """Return exact official metadata, transformer, text-encoder and VAE manifests."""
 
     official = ArtifactManifest(
         source=ArtifactSource.HUGGING_FACE,
@@ -321,55 +418,105 @@ def approved_qwen21_manifests(settings: Qwen21PackageSettings) -> tuple[Artifact
             for role, filename, size, sha256 in _OFFICIAL_FILES
         ),
     )
-    component_destinations = (
-        settings.transformer_destination,
-        settings.text_encoder_destination,
-        settings.vae_destination,
-    )
-    roles = (ArtifactRole.MODEL, ArtifactRole.MODEL, ArtifactRole.MODEL)
-    components = tuple(
+    transformer, text_encoder = (
         ArtifactManifest(
             source=ArtifactSource.HUGGING_FACE,
             repository=QWEN21_COMPONENT_REPOSITORY,
             revision=QWEN21_COMPONENT_REVISION,
             destination=_project_relative(settings.paths, destination),
-            files=(ArtifactFile(role, filename, sha256, size),),
+            files=(ArtifactFile(ArtifactRole.MODEL, filename, sha256, size),),
         )
-        for (_, filename, size, sha256), destination, role in zip(
-            _COMPONENT_FILES, component_destinations, roles, strict=True
+        for (_, filename, size, sha256), destination in zip(
+            _COMPONENT_FILES,
+            (settings.transformer_destination, settings.text_encoder_destination),
+            strict=True,
         )
     )
-    return (official, *components)
-
-
-def ensure_qwen21_metadata(settings: Qwen21PackageSettings) -> VerifiedArtifactSet:
-    """Verify local official metadata, or acquire it under explicit policy."""
-
-    manifest = approved_qwen21_manifests(settings)[0]
-    loader = (
-        SecretLoader(settings.paths)
-        if settings.authentication is DownloadAuthentication.TOKEN
-        else None
+    vae_filename, vae_size, vae_sha256 = _OFFICIAL_VAE_FILE
+    vae = ArtifactManifest(
+        source=ArtifactSource.HUGGING_FACE,
+        repository=QWEN21_OFFICIAL_REPOSITORY,
+        revision=QWEN21_OFFICIAL_REVISION,
+        destination=_project_relative(settings.paths, settings.vae_destination),
+        files=(ArtifactFile(ArtifactRole.MODEL, vae_filename, vae_sha256, vae_size),),
     )
-    bootstrapper = ArtifactBootstrapper(
-        paths=settings.paths,
-        downloader=HuggingFaceHubDownloader(),
-        policy=settings.policy,
-        secret_loader=loader,
-    )
-    return bootstrapper.ensure(manifest)
+    return (official, transformer, text_encoder, vae)
 
 
-def verify_qwen21_components(settings: Qwen21PackageSettings) -> tuple[VerifiedArtifactSet, ...]:
-    """Hash-check selected local components without initiating a large download."""
+def qwen21_component_manifest(
+    settings: Qwen21PackageSettings, component: Qwen21Component
+) -> ArtifactManifest:
+    """Return the one pinned manifest for ``component``."""
+
+    order = tuple(Qwen21Component)
+    return approved_qwen21_manifests(settings)[order.index(Qwen21Component(component))]
+
+
+def ensure_qwen21_component(
+    settings: Qwen21PackageSettings, component: Qwen21Component, *, use_hf_token: bool
+) -> VerifiedArtifactSet:
+    """Verify or acquire one manifest with the profile's lock policy.
+
+    This in-process call has no whole-operation deadline, so only the supervised
+    acquisition child (``qwen21_acquisition``) calls it; setup commands go through
+    ``acquire_qwen21_package``, which bounds that child by the operation deadline.
+    """
+
+    bootstrapper = qwen21_bootstrapper(settings, use_hf_token=use_hf_token)
+    return bootstrapper.ensure(qwen21_component_manifest(settings, component))
+
+
+def verify_qwen21_component(
+    settings: Qwen21PackageSettings, component: Qwen21Component
+) -> VerifiedArtifactSet:
+    """Hash-check one local manifest without any acquisition."""
 
     bootstrapper = ArtifactBootstrapper(
         paths=settings.paths,
         downloader=HuggingFaceHubDownloader(),
         policy=DownloadPolicy(),
     )
+    return bootstrapper.verify(qwen21_component_manifest(settings, component))
+
+
+def verify_qwen21_components(settings: Qwen21PackageSettings) -> tuple[VerifiedArtifactSet, ...]:
+    """Hash-check the transformer, text encoder and VAE without any acquisition."""
+
     return tuple(
-        bootstrapper.verify(manifest) for manifest in approved_qwen21_manifests(settings)[1:]
+        verify_qwen21_component(settings, component)
+        for component in (
+            Qwen21Component.TRANSFORMER,
+            Qwen21Component.TEXT_ENCODER,
+            Qwen21Component.VAE,
+        )
+    )
+
+
+def qwen21_bootstrapper(
+    settings: Qwen21PackageSettings, *, use_hf_token: bool
+) -> ArtifactBootstrapper:
+    """Build the bootstrapper that applies the profile's download and lock policy.
+
+    A credential is loaded only when the profile declares token authentication and
+    the command also passed the explicit ``--use-hf-token`` flag; either one alone
+    fails closed before any network or secret access.
+    """
+
+    token_profile = settings.authentication is DownloadAuthentication.TOKEN
+    if type(use_hf_token) is not bool or use_hf_token != token_profile:
+        raise Qwen21PackageError(
+            "credential_not_authorized",
+            "Qwen token use needs both a token-authentication profile and --use-hf-token.",
+        )
+    loader = SecretLoader(settings.paths) if use_hf_token else None
+    return ArtifactBootstrapper(
+        paths=settings.paths,
+        downloader=HuggingFaceHubDownloader(),
+        policy=settings.policy,
+        secret_loader=loader,
+        lock_timeout_seconds=float(settings.acquisition.lock_timeout_seconds),
+        stale_lock_seconds=float(settings.acquisition.stale_lock_seconds),
+        lock_poll_seconds=float(settings.acquisition.lock_poll_seconds),
     )
 
 
@@ -543,6 +690,52 @@ def read_safetensors_header(path: Path) -> dict[str, TensorHeader]:
         raise Qwen21PackageError("invalid_safetensors", "Safetensors header is invalid.") from None
 
 
+def read_safetensors_small_tensors(
+    path: Path, names: tuple[str, ...], *, max_bytes: int
+) -> dict[str, bytes]:
+    """Read the raw payload bytes of a few small, bounded tensors by header offset."""
+
+    if type(max_bytes) is not int or max_bytes < 1:
+        raise ValueError("max_bytes must be a positive integer")
+    size = path.stat().st_size
+    with path.open("rb") as stream:
+        prefix = stream.read(8)
+        if len(prefix) != 8:
+            raise Qwen21PackageError("invalid_safetensors", "Safetensors file is truncated.")
+        header_size = struct.unpack("<Q", prefix)[0]
+        if header_size < 2 or header_size > MAX_SAFETENSORS_HEADER_BYTES:
+            raise Qwen21PackageError("invalid_safetensors", "Safetensors header length is invalid.")
+        try:
+            raw = json.loads(stream.read(header_size), object_pairs_hook=_unique_pairs)
+        except (UnicodeError, ValueError):
+            raise Qwen21PackageError(
+                "invalid_safetensors", "Safetensors header is invalid."
+            ) from None
+        if not isinstance(raw, dict):
+            raise Qwen21PackageError("invalid_safetensors", "Safetensors header is invalid.")
+        payloads: dict[str, bytes] = {}
+        for name in names:
+            entry = raw.get(name)
+            offsets = entry.get("data_offsets") if isinstance(entry, dict) else None
+            if (
+                not isinstance(offsets, list)
+                or len(offsets) != 2
+                or any(type(value) is not int for value in offsets)
+                or not 0 <= offsets[0] < offsets[1]
+                or offsets[1] - offsets[0] > max_bytes
+                or 8 + header_size + offsets[1] > size
+            ):
+                raise Qwen21PackageError(
+                    "invalid_safetensors", f"Small tensor {name} is absent or too large."
+                )
+            stream.seek(8 + header_size + offsets[0])
+            payload = stream.read(offsets[1] - offsets[0])
+            if len(payload) != offsets[1] - offsets[0]:
+                raise Qwen21PackageError("invalid_safetensors", "Safetensors payload is truncated.")
+            payloads[name] = payload
+    return payloads
+
+
 def read_gguf_header(path: Path) -> dict[str, TensorHeader]:
     """Inspect a bounded GGUF tensor directory with the pinned reader API."""
 
@@ -594,3 +787,100 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
             raise ValueError("duplicate JSON key")
         result[key] = value
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class Qwen21RuntimeBundle:
+    """Hash-verified local files the Qwen-Image-2.1 runtime reads."""
+
+    official_snapshot: Path
+    transformer_gguf: Path
+    text_encoder: Path
+    vae: Path
+    manifest_sha256: tuple[str, str, str, str]
+
+
+class _OfflineDownloader:
+    def download(self, _request: object) -> Path:
+        raise AssertionError("Qwen runtime verification must not download artifacts")
+
+
+def verify_qwen21_runtime_bundle(
+    paths: ProjectPaths,
+    *,
+    metadata_manifest_path: str,
+    official_snapshot_path: str,
+    transformer_manifest_path: str,
+    transformer_gguf_path: str,
+    text_encoder_manifest_path: str,
+    text_encoder_directory: str,
+    vae_manifest_path: str,
+    vae_directory: str,
+) -> Qwen21RuntimeBundle:
+    """Verify the four checked-in manifests and their local files without network.
+
+    Each manifest must be byte-identical to its approved identity (manifest SHA-256)
+    before it is relocated to the configured project-local path; a configured path is
+    never trusted merely because it exists.
+    """
+
+    from .config import (
+        QWEN21_METADATA_MANIFEST_SHA256,
+        QWEN21_TEXT_ENCODER_MANIFEST_SHA256,
+        QWEN21_TRANSFORMER_MANIFEST_SHA256,
+        QWEN21_VAE_MANIFEST_SHA256,
+    )
+
+    try:
+        loaded = tuple(
+            load_artifact_manifest(paths, configured)
+            for configured in (
+                metadata_manifest_path,
+                transformer_manifest_path,
+                text_encoder_manifest_path,
+                vae_manifest_path,
+            )
+        )
+        expected = (
+            QWEN21_METADATA_MANIFEST_SHA256,
+            QWEN21_TRANSFORMER_MANIFEST_SHA256,
+            QWEN21_TEXT_ENCODER_MANIFEST_SHA256,
+            QWEN21_VAE_MANIFEST_SHA256,
+        )
+        if tuple(item.sha256 for item in loaded) != expected:
+            raise ArtifactManifestError("Qwen manifest is not the approved identity")
+        official, transformer, text_encoder, vae = loaded
+        manifests = (
+            relocate_artifact_manifest(paths, official, official_snapshot_path),
+            relocate_manifest_for_files(paths, transformer, (transformer_gguf_path,)),
+            relocate_artifact_manifest(paths, text_encoder, text_encoder_directory),
+            relocate_artifact_manifest(paths, vae, vae_directory),
+        )
+        for manifest in manifests:
+            destination = paths.resolve(manifest.destination, approved_directories={"models"})
+            for candidate in (destination, *destination.rglob("*")):
+                is_junction = getattr(candidate, "is_junction", lambda: False)
+                if candidate.is_symlink() or is_junction():
+                    raise ArtifactVerificationError("Qwen artifact set contains a link")
+        verifier = ArtifactBootstrapper(
+            paths, _OfflineDownloader(), policy=DownloadPolicy(enabled=False)
+        )
+        verified = tuple(verifier.verify(manifest) for manifest in manifests)
+    except (ArtifactManifestError, ArtifactVerificationError, OSError) as error:
+        raise Qwen21PackageError(
+            "setup_required", "Qwen-Image-2.1 artifact bundle is unavailable or invalid."
+        ) from error
+    if any(len(item.files) != 1 for item in verified[1:]):
+        raise Qwen21PackageError("setup_required", "Qwen component manifest is not one file.")
+    return Qwen21RuntimeBundle(
+        official_snapshot=verified[0].directory,
+        transformer_gguf=verified[1].files[0],
+        text_encoder=verified[2].files[0],
+        vae=verified[3].files[0],
+        manifest_sha256=(
+            verified[0].manifest_sha256,
+            verified[1].manifest_sha256,
+            verified[2].manifest_sha256,
+            verified[3].manifest_sha256,
+        ),
+    )

@@ -112,6 +112,13 @@ def _run_generation(
         SdxlBackendConfig,
         SdxlDiffusersBackend,
     )
+    from .qwen21_editor import (
+        QWEN21_BACKEND_ID,
+        QWEN21_FINITE_FAILURE_CODES,
+        QWEN21_PROMPT_TOO_LONG,
+        Qwen21BackendConfig,
+        Qwen21ReferenceEditBackend,
+    )
 
     registry = None
     frame_limit = 128 * 1024 * 1024
@@ -145,7 +152,7 @@ def _run_generation(
         raw_backend = launch["backend"]
         raw_backend["project_root"] = root
         backend_id = launch["backend_id"]
-        backend: SdxlBackendConfig | Flux2BackendConfig
+        backend: SdxlBackendConfig | Flux2BackendConfig | Qwen21BackendConfig
         if backend_id == FLUX2_BACKEND_ID:
             for name in (
                 "component_snapshot_path",
@@ -154,6 +161,15 @@ def _run_generation(
             ):
                 raw_backend[name] = Path(raw_backend[name])
             backend = Flux2BackendConfig(**raw_backend)
+        elif backend_id == QWEN21_BACKEND_ID:
+            for name in (
+                "official_snapshot_path",
+                "transformer_gguf_path",
+                "text_encoder_path",
+                "vae_path",
+            ):
+                raw_backend[name] = Path(raw_backend[name])
+            backend = Qwen21BackendConfig(**raw_backend)
         elif backend_id == "sdxl_inpaint":
             raw_backend["snapshot_path"] = Path(raw_backend["snapshot_path"])
             backend = SdxlBackendConfig(**raw_backend)
@@ -205,14 +221,19 @@ def _run_generation(
         torch.set_num_threads(config.cpu_threads)
         torch.set_num_interop_threads(config.cpu_threads)
         registry = EditorBackendRegistry()
-        backend_instance: Flux2KleinNativeMaskBackend | SdxlDiffusersBackend
+        backend_instance: (
+            Flux2KleinNativeMaskBackend | Qwen21ReferenceEditBackend | SdxlDiffusersBackend
+        )
         if isinstance(config.backend, Flux2BackendConfig):
             backend_instance = Flux2KleinNativeMaskBackend(config.backend)
+        elif isinstance(config.backend, Qwen21BackendConfig):
+            backend_instance = Qwen21ReferenceEditBackend(config.backend)
         else:
             backend_instance = SdxlDiffusersBackend(config.backend)
         registry.register(backend_instance)
-        # Import, pipeline load and device placement are complete: the parent's startup
-        # deadline ends here and its inference deadline begins.
+        # Import, pipeline load, component verification and device placement are
+        # complete, and no denoising step has run: the parent's startup deadline ends
+        # here and its inference deadline begins.
         backend_instance.load()
         write_frame(wire, envelope(generation, "ready"), frame_limit)
         results = registry.edit_batch(tuple(EditorWorkItem(request) for request in requests))
@@ -229,8 +250,10 @@ def _run_generation(
                 "unsupported_runtime",
                 "out_of_memory",
                 "deadline_exceeded",
+                QWEN21_PROMPT_TOO_LONG,
             }
             | FLUX2_FINITE_FAILURE_CODES
+            | QWEN21_FINITE_FAILURE_CODES
         ):
             code = "runtime_failed"
         with suppress(Exception):

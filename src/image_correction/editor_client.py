@@ -20,6 +20,7 @@ from .editor_contracts import (
     EditorResult,
     EditorResultStatus,
     EditRequest,
+    MaskTransport,
     reference_input_manifest,
 )
 from .image_headers import validate_encoded_image_header
@@ -40,6 +41,7 @@ _MAX_RESULT_METADATA_BYTES = 64 * 1024
 _REMOTE_ERROR_MESSAGES = {
     (422, "invalid_image"): "External editor rejected the source or mask geometry.",
     (422, "unsupported"): "External editor does not support this request.",
+    (422, "prompt_too_long"): "External editor instruction exceeds its token budget.",
     (429, "overloaded"): "External editor is overloaded.",
     (429, "resource_limited"): "External editor reached a resource limit.",
     (500, "runtime_failed"): "External editor runtime failed.",
@@ -58,6 +60,17 @@ _REMOTE_ERROR_MESSAGES = {
             "flux_non_finite_scheduler_scale_noise",
             "flux_non_finite_mask_blend",
             "flux_non_finite_decode",
+        )
+    },
+    **{
+        (500, code): "External Qwen-Image editor rejected non-finite intermediate values."
+        for code in (
+            "qwen_non_finite_prompt",
+            "qwen_non_finite_latent_init",
+            "qwen_non_finite_transformer",
+            "qwen_non_finite_scheduler_step",
+            "qwen_non_finite_denoise",
+            "qwen_non_finite_decode",
         )
     },
 }
@@ -249,7 +262,10 @@ class EditorExternalClient:
                 "request_too_large",
                 "External editor prompt exceeds its bound.",
             )
-        if request.native_mask is None or request.region_guide is not None:
+        # A native-mask capability requires its mask part; an instruction-only
+        # capability (mask_transport=none) sends none. Region guides are never sent.
+        instruction_only = request.capabilities.mask_transport is MaskTransport.NONE
+        if request.region_guide is not None or (request.native_mask is None) != instruction_only:
             raise EditorClientError("unsupported", "External local editor request is unsupported.")
         if (
             len(request.references) > self.config.reference_hard_limit
@@ -261,15 +277,14 @@ class EditorExternalClient:
                 "unsupported", "External editor reference contract is unsupported."
             )
         source = request.source.data
-        mask = request.native_mask.image.data
-        if (
+        mask = b"" if request.native_mask is None else request.native_mask.image.data
+        if request.native_mask is not None and (
             request.source.descriptor.size != request.native_mask.image.descriptor.size
             or request.native_mask.image.descriptor.media_type.value != "image/png"
         ):
             raise EditorClientError("invalid_image", "External editor mask geometry is invalid.")
-        if (
-            not 0 < len(source) <= self.config.max_image_bytes
-            or not 0 < len(mask) <= self.config.max_image_bytes
+        if not 0 < len(source) <= self.config.max_image_bytes or (
+            request.native_mask is not None and not 0 < len(mask) <= self.config.max_image_bytes
         ):
             raise EditorClientError("request_too_large", "External editor image exceeds its bound.")
         if (
@@ -284,7 +299,7 @@ class EditorExternalClient:
             )
         for image in (
             request.source,
-            request.native_mask.image,
+            *(() if request.native_mask is None else (request.native_mask.image,)),
             *(ref.image for ref in request.references),
         ):
             if len(image.data) > self.config.max_image_bytes:
@@ -330,9 +345,19 @@ class EditorExternalClient:
                     "source",
                     ("source.bin", source, request.source.descriptor.media_type.value),
                 ),
-                (
-                    "mask",
-                    ("mask.bin", mask, request.native_mask.image.descriptor.media_type.value),
+                *(
+                    ()
+                    if request.native_mask is None
+                    else (
+                        (
+                            "mask",
+                            (
+                                "mask.bin",
+                                mask,
+                                request.native_mask.image.descriptor.media_type.value,
+                            ),
+                        ),
+                    )
                 ),
                 *(
                     (
@@ -502,8 +527,8 @@ def _service_error(response: MultipartResponse) -> EditorClientError:
 def _request_metadata(request: EditRequest) -> bytes:
     payload = request.model_dump(mode="python")
     payload["source"].pop("data")
-    assert request.native_mask is not None
-    payload["native_mask"]["image"].pop("data")
+    if request.native_mask is not None:
+        payload["native_mask"]["image"].pop("data")
     for reference in payload["references"]:
         reference["image"].pop("data")
     return json.dumps(

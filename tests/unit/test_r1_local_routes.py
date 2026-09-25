@@ -125,7 +125,7 @@ def test_named_local_route_rejects_endpoint_backend_and_credential_mismatch() ->
 
     route["base_url"] = "http://127.0.0.1:8102/v1"
     route["backend"] = "flux2_klein_native_mask"
-    with pytest.raises(ValueError, match="FLUX route requires HTTP qualification settings"):
+    with pytest.raises(ValueError, match="WeeLLM route requires HTTP qualification settings"):
         RuntimeSettings.model_validate(payload)
 
     route["backend"] = "sdxl_inpainting"

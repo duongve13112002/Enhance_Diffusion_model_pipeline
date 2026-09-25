@@ -713,16 +713,22 @@ def run_flux_http_qualification(
             raise FluxHttpError("FLUX HTTP endpoint changed server ownership")
         scheduler = after_info["concurrency"]
         lifecycle = after_info["lifecycle"]
-        if (
-            scheduler["admitted"] != expected_requests
-            or scheduler["completed"] != expected_requests
-            or scheduler["rejected"] != 0
-            or scheduler["max_batch_size"] != 2
-            or scheduler["worker_count"] != 0
-            or after_info["model_resident"]
-            or not lifecycle["cleanup_verified"]
-        ):
-            raise FluxHttpError("FLUX HTTP scheduler or idle cleanup differs")
+        # WP5 (b): name each failed sub-condition of the final strict idle check.
+        failed = [
+            name
+            for name, passed in (
+                ("admitted", scheduler["admitted"] == expected_requests),
+                ("completed", scheduler["completed"] == expected_requests),
+                ("rejected", scheduler["rejected"] == 0),
+                ("max_batch_size", scheduler["max_batch_size"] == 2),
+                ("worker_count", scheduler["worker_count"] == 0),
+                ("model_resident", not after_info["model_resident"]),
+                ("cleanup_verified", bool(lifecycle["cleanup_verified"])),
+            )
+            if not passed
+        ]
+        if failed:
+            raise FluxHttpError("FLUX HTTP scheduler or idle cleanup differs: " + ", ".join(failed))
         batches = [
             ServiceBatchEvidence.model_validate(item)
             for item in after_info["recent_batches"]
@@ -967,19 +973,30 @@ def _service_info(base_url: str, timeout: float) -> dict[str, Any]:
     return result
 
 
-def _service_settled(info: dict[str, Any], expected_requests: int) -> bool:
+def service_settle_failures(info: dict[str, Any], expected_requests: int) -> tuple[str, ...]:
+    """Name every idle sub-condition that a service-info sample does not meet.
+
+    The names are fixed diagnostic labels (no request content). An empty tuple means
+    the served scheduler has drained and the idle model and workers were released.
+    """
+
     scheduler = info.get("concurrency")
     lifecycle = info.get("lifecycle")
-    return (
-        isinstance(scheduler, dict)
-        and isinstance(lifecycle, dict)
-        and scheduler.get("completed") == expected_requests
-        and scheduler.get("active_batches") == 0
-        and scheduler.get("queue_depth") == 0
-        and scheduler.get("worker_count") == 0
-        and info.get("model_resident") is False
-        and lifecycle.get("cleanup_verified") is True
+    if not isinstance(scheduler, dict) or not isinstance(lifecycle, dict):
+        return ("service_info_shape",)
+    checks = (
+        ("completed", scheduler.get("completed") == expected_requests),
+        ("active_batches", scheduler.get("active_batches") == 0),
+        ("queue_depth", scheduler.get("queue_depth") == 0),
+        ("worker_count", scheduler.get("worker_count") == 0),
+        ("model_resident", info.get("model_resident") is False),
+        ("cleanup_verified", lifecycle.get("cleanup_verified") is True),
     )
+    return tuple(name for name, passed in checks if not passed)
+
+
+def _service_settled(info: dict[str, Any], expected_requests: int) -> bool:
+    return not service_settle_failures(info, expected_requests)
 
 
 def _settled_service_info(

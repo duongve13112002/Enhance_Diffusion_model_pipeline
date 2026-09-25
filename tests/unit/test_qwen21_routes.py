@@ -1,0 +1,493 @@
+"""CPU contracts of the Qwen-Image-2.1 route: CLI commands, managed serving and routing."""
+
+from __future__ import annotations
+
+import json
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+
+import image_correction.cli as cli_module
+import image_correction.managed_service_server as server_module
+import image_correction.qwen21_qualification as q
+from image_correction.cli import main
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
+from image_correction.editor_service import (
+    qwen21_backend_config_from_settings,
+    qwen21_bundle_from_settings,
+)
+from image_correction.local_editor import LocalEditorError
+
+EXAMPLE = "configs/qwen-image-2-1.example.yaml"
+
+
+def _dev_payload(project_root: Path) -> dict[str, Any]:
+    return load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+
+
+def _with_qwen_ordered(payload: dict[str, Any]) -> dict[str, Any]:
+    """Re-add the Qwen route to dev production order with the budgets it needs.
+
+    This is the config-only reversal of the R2 WP4 QA decision (PM, pending user
+    confirmation) that keeps Qwen out of dev production correction until WP11.
+    """
+
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
+        "flux2-klein",
+        "sdxl",
+        "qwen-image",
+    ]
+    payload["execution"]["max_edit_rounds"] = 3
+    service = payload["correction"]["service"]
+    service["candidate_timeout_seconds"] = 1100.0
+    service["job_timeout_seconds"] = 3600.0
+    return payload
+
+
+def test_dev_profile_defines_qwen_outside_the_production_order(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    settings = resolved.settings
+    local = settings.editor.local_services["qwen-image"]
+    route = settings.editor.services["qwen-image"]
+    ordered = settings.correction.candidate_policy.ordered_service_ids
+    # Defined, enabled and servable for evaluation, but never spent by dev correction.
+    assert ordered == ("flux2-klein", "sdxl")
+    assert route.enabled and route.production_eligible and not route.evaluation_only
+    assert "qwen-image" in settings.correction.technical_verification
+    assert settings.execution.max_edit_rounds == len(ordered)
+    assert route.backend == local.backend == "qwen_image_2_1"
+    assert local.qwen_image is not None
+    assert local.qwen_image.use_kv_cache is False
+    assert local.qwen_image.condition_resolution == 1024
+    assert local.qwen_image.max_prompt_tokens == 2048
+    assert local.worker_startup_timeout_seconds == 180.0
+    assert local.request_deadline_seconds == 600.0
+    assert (local.max_batch_size, local.max_concurrent_requests) == (2, 2)
+    assert local.reference_evaluation_enabled is False
+    service = settings.correction.service
+    assert service.job_timeout_seconds > service.planning_timeout_seconds + len(ordered) * (
+        service.candidate_timeout_seconds
+    )
+    example = load_runtime_settings(EXAMPLE, project_root).settings
+    example_route = example.editor.services["qwen-image"]
+    assert example_route.evaluation_only and not example_route.production_eligible
+    assert example.editor.local is not None
+    assert example.editor.local.reference_hard_limit == 1
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value", "message"),
+    (
+        ("qwen_image", "condition_resolution", 1000, "condition"),
+        ("qwen_image", "max_prompt_tokens", 16, "prompt"),
+        ("local", "weellm_cache_to_ram", True, "cache"),
+        ("local", "guidance_scale", 4.0, "guidance"),
+    ),
+)
+def test_qwen_route_settings_reject_unsupported_values(
+    project_root: Path, section: str, field: str, value: object, message: str
+) -> None:
+    payload = _dev_payload(project_root)
+    local = payload["editor"]["local_services"]["qwen-image"]
+    target = local["qwen_image"] if section == "qwen_image" else local
+    target[field] = value
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
+    payload = _dev_payload(project_root)
+    local = payload["editor"]["local_services"]["qwen-image"]
+    local["qwen_image"]["use_kv_cache"] = True
+    local["qwen_image"]["condition_resolution"] = 768
+    local["qwen_image"]["max_prompt_tokens"] = 1024
+    local["inference_steps"] = 12
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    settings = resolved.settings.editor.local_services["qwen-image"]
+    bundle = SimpleNamespace(
+        official_snapshot=project_root / "models" / "editors" / "qwen-image-2.1" / "official",
+        transformer_gguf=Path("unused"),
+        text_encoder=Path("unused"),
+        vae=Path("unused"),
+    )
+    captured: dict[str, Any] = {}
+
+    class CaptureError(Exception):
+        pass
+
+    def capture(**values: Any) -> None:
+        captured.update(values)
+        raise CaptureError
+
+    import image_correction.editor_service as editor_service_module
+
+    original = editor_service_module.Qwen21BackendConfig
+    editor_service_module.Qwen21BackendConfig = capture  # type: ignore[assignment,misc]
+    try:
+        with pytest.raises(CaptureError):
+            qwen21_backend_config_from_settings(
+                project_root,
+                bundle,  # type: ignore[arg-type]
+                settings,
+                gpu_id=0,
+                effective_vram_budget_gb=5.5,
+                effective_ram_budget_gb=12.0,
+            )
+    finally:
+        editor_service_module.Qwen21BackendConfig = original  # type: ignore[misc]
+    assert captured["use_kv_cache"] is True
+    assert captured["condition_resolution"] == 768
+    assert captured["max_prompt_tokens"] == 1024
+    assert captured["inference_steps"] == 12
+    assert captured["vram_budget_gb"] == 5.5
+    assert captured["ram_budget_gb"] == 12.0
+
+
+def test_qwen_production_order_is_restorable_by_config_only(project_root: Path) -> None:
+    payload = _with_qwen_ordered(_dev_payload(project_root))
+    settings = RuntimeSettings.model_validate(payload)
+    assert settings.correction is not None
+    assert settings.correction.candidate_policy.ordered_service_ids[-1] == "qwen-image"
+    payload["execution"]["max_edit_rounds"] = 2
+    with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path) -> None:
+    payload = _with_qwen_ordered(_dev_payload(project_root))
+    service = payload["correction"]["service"]
+    service["job_timeout_seconds"] = (
+        service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"] - 1
+    )
+    with pytest.raises(ValueError, match="job budget must cover planning plus every ordered"):
+        RuntimeSettings.model_validate(payload)
+    service["job_timeout_seconds"] = (
+        service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"]
+    )
+    RuntimeSettings.model_validate(payload)
+    # Removing the Qwen route lowers the requirement (non-default override).
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["flux2-klein", "sdxl"]
+    payload["execution"]["max_edit_rounds"] = 2
+    service["job_timeout_seconds"] = (
+        service["planning_timeout_seconds"] + 2 * service["candidate_timeout_seconds"]
+    )
+    RuntimeSettings.model_validate(payload)
+
+
+def test_candidate_budget_must_cover_the_slowest_editor_route(project_root: Path) -> None:
+    payload = _dev_payload(project_root)
+    payload["editor"]["local_services"]["qwen-image"]["request_deadline_seconds"] = 900.0
+    # An unordered route does not raise the candidate budget.
+    RuntimeSettings.model_validate(payload)
+    _with_qwen_ordered(payload)
+    with pytest.raises(ValueError, match="candidate stage must cover support"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_bundle_helper_rejects_incomplete_settings(project_root: Path) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    flux = resolved.settings.editor.local_services["flux2-klein"]
+    with pytest.raises(LocalEditorError) as caught:
+        qwen21_bundle_from_settings(resolved.project_paths, flux)
+    assert caught.value.code == "setup_required"
+
+
+@pytest.mark.parametrize(
+    ("command", "extra"),
+    (
+        (
+            "qwen21-live-qualification",
+            [
+                "--source-image",
+                "runs/s.png",
+                "--prompt",
+                "p",
+                "--seed",
+                "1",
+                "--output-dir",
+                "runs/o",
+            ],
+        ),
+        (
+            "qwen21-service-qualification",
+            [
+                "--base-report",
+                "runs/b.json",
+                "--prompt-a",
+                "a",
+                "--prompt-b",
+                "b",
+                "--seed-a",
+                "1",
+                "--seed-b",
+                "2",
+                "--output-dir",
+                "runs/o",
+            ],
+        ),
+        ("qwen21-http-qualification", ["--prompt", "p", "--seed-a", "1", "--seed-b", "2"]),
+    ),
+)
+def test_qwen_live_commands_require_confirmation(
+    command: str,
+    extra: list[str],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "run_qwen21_live_qualification",
+        "run_qwen21_service_concurrency_qualification",
+        "run_qwen21_http_qualification",
+    ):
+        monkeypatch.setattr(cli_module, name, lambda *_a, **_k: pytest.fail("must not run"))
+    argv = [command, "--config", "configs/dev.yaml", "--route-id", "qwen-image", *extra]
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["status"] == "failed"
+
+
+def test_qwen_live_commands_bind_the_named_route(
+    project_root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    calls: list[tuple[str, object, dict[str, Any]]] = []
+
+    def recorder(name: str, result: object) -> Any:
+        def run(resolved: object, *args: object, **kwargs: Any) -> object:
+            calls.append((name, resolved, {"args": args, **kwargs}))
+            return result
+
+        return run
+
+    monkeypatch.setattr(
+        cli_module,
+        "run_qwen21_live_qualification",
+        recorder("base", SimpleNamespace(evidence_type="gpu_live", cases=(1,))),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "run_qwen21_service_concurrency_qualification",
+        recorder("service", SimpleNamespace(evidence_type="gpu_live")),
+    )
+    monkeypatch.setattr(
+        cli_module,
+        "run_qwen21_http_qualification",
+        recorder(
+            "http", SimpleNamespace(evidence_type="http_gpu_live", exercised_reference_count=0)
+        ),
+    )
+    common = ["--project-root", str(project_root), "--config", "configs/dev.yaml"]
+    common += ["--route-id", "qwen-image", "--confirm-live"]
+    assert (
+        main(
+            [
+                "qwen21-live-qualification",
+                *common,
+                "--source-image",
+                "runs/s.png",
+                "--prompt",
+                "Paint it blue.",
+                "--seed",
+                "7",
+                "--output-dir",
+                "runs/o",
+            ]
+        )
+        == 0
+    )
+    base_payload = json.loads(capsys.readouterr().out)
+    assert base_payload["prompt_too_long_rejected"] is True
+    assert base_payload["service_concurrency_proven"] is False
+    assert (
+        main(
+            [
+                "qwen21-service-qualification",
+                *common,
+                "--base-report",
+                "runs/b.json",
+                "--prompt-a",
+                "a",
+                "--prompt-b",
+                "b",
+                "--seed-a",
+                "1",
+                "--seed-b",
+                "2",
+                "--output-dir",
+                "runs/o2",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["service_microbatch_observed"] is True
+    assert (
+        main(
+            [
+                "qwen21-http-qualification",
+                *common,
+                "--prompt",
+                "p",
+                "--seed-a",
+                "1",
+                "--seed-b",
+                "2",
+            ]
+        )
+        == 0
+    )
+    assert json.loads(capsys.readouterr().out)["pixel_exact_supported"] is False
+    base_call, service_call, http_call = calls
+    assert base_call[1].settings.editor.local.backend == "qwen_image_2_1"
+    assert base_call[2]["seed"] == 7
+    assert service_call[2]["seeds"] == (1, 2)
+    assert http_call[2]["route_id"] == "qwen-image"
+    wrong = ["qwen21-live-qualification", *common]
+    wrong[wrong.index("qwen-image")] = "flux2-klein"
+    wrong += [
+        "--source-image",
+        "runs/s.png",
+        "--prompt",
+        "p",
+        "--seed",
+        "1",
+        "--output-dir",
+        "runs/o",
+    ]
+    assert main(wrong) == 2
+    capsys.readouterr()
+    assert len(calls) == 3
+
+
+def test_editor_bootstrap_verifies_qwen_offline_and_refuses_download(
+    project_root: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    verified: list[object] = []
+    monkeypatch.setattr(
+        cli_module,
+        "qwen21_bundle_from_settings",
+        lambda _paths, local: verified.append(local) or object(),
+    )
+    argv = ["editor-bootstrap", "--project-root", str(project_root), "--config", EXAMPLE]
+    assert main(argv) == 0
+    assert json.loads(capsys.readouterr().out)["artifact_verified"] is True
+    assert len(verified) == 1
+
+    def missing(_paths: object, _local: object) -> object:
+        raise LocalEditorError("setup_required", "missing")
+
+    monkeypatch.setattr(cli_module, "qwen21_bundle_from_settings", missing)
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "editor_artifact_verification"
+
+
+def _service_double(events: list[object]) -> Any:
+    class Service:
+        config = SimpleNamespace(max_concurrent_requests=2, shutdown_timeout_seconds=4)
+
+        def close(self, *, timeout_seconds: float) -> None:
+            events.append(("closed", timeout_seconds))
+
+    return Service()
+
+
+def test_serve_editor_builds_the_qwen_route_from_its_binding(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = load_runtime_settings("configs/dev.yaml", project_root)
+    events: list[object] = []
+    monkeypatch.setattr(server_module, "managed_runtime_environment", lambda *_a: nullcontext())
+    monkeypatch.setattr(
+        q,
+        "qwen21_service_from_settings",
+        lambda _resolved, route_id: events.append(("route", route_id)) or _service_double(events),
+    )
+    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+
+    def runner(_app: FastAPI, **kwargs: Any) -> None:
+        events.append(("port", kwargs["port"]))
+
+    server_module.serve_editor_service(resolved, service_id="qwen-image-editor", run_server=runner)
+    assert events == [("route", "qwen-image"), ("port", 8102), ("closed", 4)]
+
+
+def test_serve_editor_refuses_qwen_without_current_evidence(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The profile binds current evidence; a digest that no longer matches must refuse
+    # before any bundle verification, model load or server start.
+    payload = _dev_payload(project_root)
+    service = payload["editor"]["local_services"]["qwen-image"]["service"]
+    service["capability_evidence_sha256"] = "0" * 64
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    monkeypatch.setattr(server_module, "managed_runtime_environment", lambda *_a: nullcontext())
+    with pytest.raises(server_module.ManagedServiceServerError, match="Qwen-Image route evidence"):
+        server_module.serve_editor_service(
+            resolved, service_id="qwen-image-editor", run_server=lambda *_a, **_k: None
+        )
+
+
+def test_reference_route_requires_http_evidence_except_the_owned_child(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = load_runtime_settings(EXAMPLE, project_root)
+    events: list[object] = []
+    monkeypatch.setattr(server_module, "managed_runtime_environment", lambda *_a: nullcontext())
+    monkeypatch.setattr(q, "load_qwen21_route_binding", lambda *_a: events.append("binding"))
+
+    def stale(*_args: object) -> None:
+        raise q.Qwen21QualificationError("stale")
+
+    monkeypatch.setattr(q, "validate_qwen21_http_report", stale)
+    monkeypatch.setattr(
+        q,
+        "qwen21_service_from_settings",
+        lambda *_a: events.append("service") or _service_double(events),
+    )
+    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+    with pytest.raises(server_module.ManagedServiceServerError, match="route evidence is invalid"):
+        server_module.serve_editor_service(
+            resolved, service_id="qwen-image-editor", run_server=lambda *_a, **_k: None
+        )
+    assert "service" not in events
+    server_module.serve_editor_service(
+        resolved,
+        service_id="qwen-image-editor",
+        run_server=lambda *_a, **_k: None,
+        http_qualification_child=True,
+    )
+    assert events[-2:] == ["service", ("closed", 4)]
+
+
+def test_reference_enabled_qwen_route_is_refused_for_correction(project_root: Path) -> None:
+    from image_correction.correction_production import (
+        CorrectionProductionError,
+        _load_route_capabilities,
+    )
+
+    payload = _dev_payload(project_root)
+    payload["editor"]["local_services"]["qwen-image"].update(
+        reference_evaluation_enabled=True,
+        reference_hard_limit=1,
+        reference_soft_limit=1,
+        max_total_reference_pixels=1_048_576,
+        worker_max_frame_bytes=268_435_456,
+    )
+    route = payload["editor"]["services"]["qwen-image"]
+    route.update(
+        reference_evaluation_enabled=True,
+        production_eligible=False,
+        evaluation_only=True,
+    )
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    with pytest.raises(CorrectionProductionError, match="reference inputs are not approved"):
+        _load_route_capabilities(resolved, "qwen-image")

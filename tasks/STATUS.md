@@ -1,5 +1,70 @@
 # Implementation Status
 
+## 2026-09-25 R2 WP4 released after QA re-check (APPROVE)
+
+- **State:** WP4 is `DONE` once CI passes for this change set. The independent QA re-check (a separate Opus 5.5 agent, agent review under user delegation) verified every fix. Gates: 2,964 passed, 17 skipped, 85.67%. Tokenizer parity: 0 differences over 310 prompts and 360 chat templates. Every bound report hash is current.
+- **Awaiting user confirmation (PM decision):** Qwen stays out of the dev production order until WP11 `deterministic_composite` exists. Full-image regeneration would otherwise spend 6-13 GPU minutes per job on candidates that strict verification rejects. Reverting it is configuration only.
+- **Open items:**
+  - **P2-A:** the Qwen HTTP micro-batch race failed 1 of 5 runs. The 10 ms `batch_window_milliseconds` is shorter than the HTTP arrival gap. FLUX has the same exposure.
+    - Fix: record per-caller admission timestamps and the gap in the service and HTTP reports, then size the window from that measurement (for example 250 ms).
+    - Cost: re-qualify the Qwen service and HTTP runs for dev and the example, plus Qwen base if `qwen21_qualification.py` changes.
+    - Batch it with P3-A.
+  - **P3-A:** a literal `<|image_pad|>` in user text surfaces as `unsupported_runtime` instead of an input rejection. Batch it with P2-A.
+  - **P3-B:** the `model_artifacts.py` lock heartbeat stops on a transient `OSError`. With a 30 s stale age, a concurrent bootstrap could take over the lock. Fix it separately; no evidence cost.
+  - **P3-8:** the `editor_service.py:92` literal `9` should use `QWEN21_MAX_REFERENCE_IMAGES`. Fix it with the next package that edits `editor_service.py`, because the edit re-qualifies FLUX and SDXL.
+- **Next:** apply the approved prompt-audit diff (separate commit), then WP6.
+
+## 2026-09-25 R2 WP4 QA fixes applied (independent QA: APPROVE WITH FIXES)
+
+- **State:** `REVIEWING`. Delegated Opus 5.5 implementer; nothing is committed or pushed. Details: [WP4 QA fixes](R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md#qa-fixes).
+- **Done:**
+  - **P2-1:** the parent admission tokenizer uses `tokenizers.Tokenizer.from_file(processor/tokenizer.json)`. Parent RSS +33.7 MiB instead of +678.7 MiB; Torch and Transformers are no longer imported. Parity with the pinned AutoTokenizer is tested at the prompt-limit and RoPE boundaries. Qualification commands run under the managed project-local temp and cache roots.
+  - **P2-2 (PM decision pending user confirmation):** Qwen stays defined, enabled, production-eligible and evidence-bound in dev, but is out of `ordered_service_ids`. Dev uses 2 rounds, 900 s candidate and 2,400 s job. Reversal is configuration only.
+  - **P2-3 and P3-1 to P3-11:** as listed in the task file. P3-8 was deferred and P3-12 accepted, as instructed.
+- **Live re-qualification** (GPU back to 0 MiB after every run):
+  - Qwen dev: base, service and HTTP.
+  - Qwen example: base, service and HTTP.
+  - FLUX HTTP dev, eval and reference, forced by the `cli.py` and `config.py` edits.
+  - The other FLUX and SDXL reports were verified current offline and were not rerun.
+  - One example HTTP attempt failed closed (two single-item batches, a timing race with the 10 ms window). It is kept and bound nowhere; the rerun passed.
+- **Gates:**
+  - Full suite: 2,964 passed, 17 skipped, 85.68% coverage.
+  - Ruff, format, flake8, strict mypy (124 files), compileall, `cmp AGENTS.md CLAUDE.md`, `pip check` and the CRLF check are clean.
+  - Doctor is ok on all 18 runtime profiles.
+  - Production capabilities load for every ordered route except two expected refusals: the FLUX reference example (by design) and `linux-h200.yaml` SDXL (no Linux evidence on this host).
+- **Open items:**
+  - The user decision on P2-2.
+  - The HTTP micro-batch timing race.
+  - WP11 composite.
+  - Linux/H200 `not_run`.
+- **Next:** PM review of the QA fixes, then WP6.
+
+## 2026-09-25 R2 WP4 implemented: Qwen-Image-2.1 WeeLLM editor route
+
+- **State:** `REVIEWING`. Delegated Opus 5.5 implementer under user delegation; nothing is committed or pushed. Task record: [R2 WP4](R2_WP4_QWEN_IMAGE_21_BACKEND_TASK.md).
+- **Done:**
+  - **Backend:** `qwen_image_2_1` behind `project_editor_v1`, instruction/reference editing only (the pinned pipeline has no mask or strength).
+    - Pinned components are hash-verified, with the official F32 VAE, and the closure is proven before compute.
+    - Schema-v2 acquisition deadlines run in a parent-owned child, and `qwen21-bootstrap` verifies the package.
+    - The WP5 `ready` frame, a `prompt_too_long` token/RoPE check and references bounded by evidence.
+  - **Profiles:** the dev route is third (`[flux2-klein, sdxl, qwen-image]`), with `max_edit_rounds` 3, candidate 1,100 s and job 3,600 s. The four local evaluation profiles match. The new `configs/qwen-image-2-1.example.yaml` has one ordered reference.
+  - **WP5 carry-over:** (a) the job-budget load rule; (b) FLUX HTTP settle diagnostics.
+- **Live evidence** (Windows RTX 5070 Laptop 8 GB, GPU back to 0 MiB after every run):
+  - **Qwen dev:** 1024x1024, 20 steps. Base: startup 10.9 s, inference 193.1 s, board peak 3,782 MiB. Service: two callers in one batch, 338.5 s inference. HTTP: 419.7 s for the two-caller batch including cold start.
+  - **Qwen example:** base, service and HTTP, each with one ordered reference.
+  - **Re-qualified and rebound:** FLUX service, reference service and HTTP dev/eval/reference; SDXL service.
+- **Defect found and fixed during live work:** the first Qwen service qualification ran the two callers as separate batches. A 4.7 s lazy tokenizer load inside the first caller's admission kept the second caller out of the 10 ms batch window. The managed service now loads the admission tokenizer at construction. The first base report became stale and was replaced by `-v2`.
+- **Gates:**
+  - Full suite: 2,940 passed, 17 skipped, 85.10% coverage.
+  - Ruff, format, flake8, strict mypy, compileall, `cmp AGENTS.md CLAUDE.md` and `pip check` are clean.
+  - Doctor is ok on all 18 profiles, and production capabilities load for every ordered route.
+- **Open items:**
+  - **Correction acceptance:** Qwen output is a full regeneration, so strict outside-support verification will usually reject it until WP11.
+  - **PM decisions:** whether Qwen stays `production_eligible` in dev; whether `.tmp/qwen21-acquisition` should be configurable.
+  - **Not run:** Linux/H200.
+  - **Coverage:** the margin over the 85% gate is small.
+- **Next:** independent QA of WP4, then WP6.
+
 ## 2026-09-25 R2 WP5 QA fixes, PM durable E2E and release
 
 - **State:** WP5 is `DONE` once the CI for this change set passes. Independent QA was an agent review under user delegation (a separate Opus 5.5 agent). Verdict: approve with fixes, no blocker. The PM applied the fixes. Details are in [R2 WP5](R2_WP5_STARTUP_DEADLINES_TASK.md).

@@ -80,6 +80,7 @@ from image_correction.private_flux_evaluation import (
 )
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
+from image_correction.qwen21_editor import QWEN21_BACKEND_ID, QWEN21_MODEL_ID
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -702,10 +703,33 @@ def _load_route_capabilities(
                 "FLUX route evidence is unavailable or stale"
             ) from error
         expected_model_id = FLUX2_MODEL_ID
+    elif backend == "qwen_image_2_1":
+        if not isinstance(route_resolved, ResolvedRuntimeSettings):
+            raise CorrectionProductionError("Qwen-Image requires exact resolved route settings")
+        if selected.reference_evaluation_enabled:
+            # Reference rights and transfer policy remain an open gate (docs/editors.md).
+            raise CorrectionProductionError(
+                "Qwen-Image reference inputs are not approved for correction routing"
+            )
+        from .qwen21_qualification import (
+            Qwen21QualificationError,
+            load_qwen21_route_binding,
+            validate_qwen21_http_report,
+        )
+
+        try:
+            qwen_binding = load_qwen21_route_binding(route_resolved, service_id)
+            validate_qwen21_http_report(route_resolved, qwen_binding)
+            capabilities = qwen_binding.capabilities
+        except Qwen21QualificationError as error:
+            raise CorrectionProductionError(
+                "Qwen-Image route evidence is unavailable or stale"
+            ) from error
+        expected_model_id = QWEN21_MODEL_ID
     if backend == "external":
         capabilities = _load_external_route_capabilities(resolved, service_id)
         expected_model_id = selected.model_id
-    elif backend != "flux2_klein_native_mask":
+    elif backend not in {"flux2_klein_native_mask", "qwen_image_2_1"}:
         if local.service is None or selected.model_id != SDXL_INPAINT_MODEL_ID:
             raise CorrectionProductionError("SDXL route capability evidence is unavailable")
         try:
@@ -718,6 +742,7 @@ def _load_route_capabilities(
     expected_backend = {
         "sdxl_inpainting": "sdxl_inpaint",
         "flux2_klein_native_mask": FLUX2_BACKEND_ID,
+        "qwen_image_2_1": QWEN21_BACKEND_ID,
     }.get(backend)
     if isinstance(resolved, ResolvedRuntimeSettings) and (
         capabilities.model_id != expected_model_id

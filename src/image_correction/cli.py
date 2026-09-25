@@ -43,6 +43,7 @@ from .editor_artifacts import (
     bootstrap_sdxl_inpaint_snapshot,
     verify_sdxl_inpaint_snapshot,
 )
+from .editor_service import qwen21_bundle_from_settings
 from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
 from .embedding_live_smoke import (
     EmbeddingLiveSmokeError,
@@ -66,6 +67,7 @@ from .knowledge_runtime import (
 )
 from .knowledge_server import TrustedGatewayIntegrationRequiredError, serve_curator_service
 from .llama_build import LlamaBuildConfig, LlamaBuildError, LlamaSourceBuilder
+from .local_editor import LocalEditorError
 from .managed_service_server import (
     ManagedServiceServerError,
     managed_runtime_environment,
@@ -92,6 +94,15 @@ from .model_artifacts import (
     load_artifact_manifest,
     relocate_artifact_manifest,
     relocate_manifest_for_files,
+)
+from .paths import ProjectPaths
+from .qwen21_acquisition import Qwen21AcquisitionError, acquire_qwen21_package
+from .qwen21_artifacts import Qwen21Component, Qwen21PackageError, Qwen21PackageSettings
+from .qwen21_qualification import (
+    Qwen21QualificationError,
+    run_qwen21_http_qualification,
+    run_qwen21_live_qualification,
+    run_qwen21_service_concurrency_qualification,
 )
 from .qwen_embedding_artifacts import (
     QwenEmbeddingArtifactError,
@@ -267,6 +278,31 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Load the configured Hugging Face token only for an authorized FLUX download",
     )
 
+    qwen21_bootstrap = subparsers.add_parser(
+        "qwen21-bootstrap",
+        help="Verify the pinned Qwen-Image-2.1 package; acquire missing parts only on request",
+    )
+    qwen21_bootstrap.add_argument("--project-root", type=Path, default=Path.cwd())
+    qwen21_bootstrap.add_argument(
+        "--profile", type=Path, default=Path("configs/qwen21-package.example.json")
+    )
+    qwen21_bootstrap.add_argument(
+        "--download",
+        action="store_true",
+        help="Acquire missing pinned manifests when the profile also permits it",
+    )
+    qwen21_bootstrap.add_argument(
+        "--use-hf-token",
+        action="store_true",
+        help="Load the profile's Hugging Face token only for an authorized Qwen download",
+    )
+    qwen21_bootstrap.add_argument(
+        "--component",
+        action="append",
+        choices=[item.value for item in Qwen21Component],
+        help="Limit the run to these components (repeatable); default is all four",
+    )
+
     editor_smoke = subparsers.add_parser(
         "editor-live-smoke",
         help="Run a confirmed manifest-bound local-editor live smoke",
@@ -319,6 +355,49 @@ def _build_parser() -> argparse.ArgumentParser:
     flux2_http.add_argument("--seed-a", type=int, required=True)
     flux2_http.add_argument("--seed-b", type=int, required=True)
     flux2_http.add_argument("--confirm-live", action="store_true")
+
+    qwen21_live = subparsers.add_parser(
+        "qwen21-live-qualification",
+        help="Run the bounded Qwen-Image-2.1 reference-edit GPU qualification (base evidence)",
+    )
+    qwen21_live.add_argument("--project-root", type=Path, default=Path.cwd())
+    qwen21_live.add_argument("--config", type=Path, required=True)
+    qwen21_live.add_argument("--route-id", required=True)
+    qwen21_live.add_argument("--source-image", type=Path, required=True)
+    qwen21_live.add_argument("--prompt", required=True)
+    qwen21_live.add_argument("--seed", type=int, required=True)
+    qwen21_live.add_argument("--reference-image", type=Path, action="append", default=[])
+    qwen21_live.add_argument("--reference-prompt")
+    qwen21_live.add_argument("--output-dir", type=Path, required=True)
+    qwen21_live.add_argument("--confirm-live", action="store_true")
+
+    qwen21_service = subparsers.add_parser(
+        "qwen21-service-qualification",
+        help="Run the bounded two-request Qwen-Image-2.1 service-concurrency GPU qualification",
+    )
+    qwen21_service.add_argument("--project-root", type=Path, default=Path.cwd())
+    qwen21_service.add_argument("--config", type=Path, required=True)
+    qwen21_service.add_argument("--route-id", required=True)
+    qwen21_service.add_argument("--base-report", type=Path, required=True)
+    qwen21_service.add_argument("--prompt-a", required=True)
+    qwen21_service.add_argument("--prompt-b", required=True)
+    qwen21_service.add_argument("--seed-a", type=int, required=True)
+    qwen21_service.add_argument("--seed-b", type=int, required=True)
+    qwen21_service.add_argument("--output-dir", type=Path, required=True)
+    qwen21_service.add_argument("--confirm-live", action="store_true")
+
+    qwen21_http = subparsers.add_parser(
+        "qwen21-http-qualification",
+        help="Run the bounded two-caller HTTP qualification for a managed Qwen-Image route",
+    )
+    qwen21_http.add_argument("--project-root", type=Path, default=Path.cwd())
+    qwen21_http.add_argument("--config", type=Path, required=True)
+    qwen21_http.add_argument("--route-id", required=True)
+    qwen21_http.add_argument("--prompt", required=True)
+    qwen21_http.add_argument("--reference-prompt")
+    qwen21_http.add_argument("--seed-a", type=int, required=True)
+    qwen21_http.add_argument("--seed-b", type=int, required=True)
+    qwen21_http.add_argument("--confirm-live", action="store_true")
 
     verify_replay = subparsers.add_parser(
         "verify-replay",
@@ -882,7 +961,12 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
-        if local.backend == "flux2_klein_native_mask":
+        if local.backend == "qwen_image_2_1":
+            # Offline verification only: acquisition is the separate qwen21-bootstrap.
+            if args.download or args.use_hf_token:
+                raise ConfigurationError("Qwen-Image components are acquired by qwen21-bootstrap")
+            qwen21_bundle_from_settings(resolved.project_paths, local)
+        elif local.backend == "flux2_klein_native_mask":
             assert local.model_snapshot_path is not None
             assert local.transformer_gguf_path is not None
             assert local.text_encoder_gguf_path is not None
@@ -931,6 +1015,7 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
         ArtifactBootstrapError,
         ConfigurationError,
         Flux2ArtifactError,
+        LocalEditorError,
         OSError,
         SdxlArtifactError,
         ValueError,
@@ -944,6 +1029,53 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                 "artifact_verified": True,
                 "artifact_acquisition_permitted": bool(args.download),
                 "runtime_offline_only": True,
+                "model_loaded": False,
+                "credential_mode": (
+                    "token" if args.use_hf_token else "anonymous" if args.download else "not_used"
+                ),
+                "secrets_exposed": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _qwen21_bootstrap(args: argparse.Namespace) -> int:
+    """Verify, and on explicit request acquire, the pinned Qwen-Image-2.1 package."""
+
+    try:
+        paths = ProjectPaths(args.project_root)
+        settings = Qwen21PackageSettings.from_file(paths, args.profile)
+        components = tuple(
+            Qwen21Component(item) for item in (args.component or [c.value for c in Qwen21Component])
+        )
+        outcomes = acquire_qwen21_package(
+            settings,
+            args.profile,
+            allow_download=bool(args.download),
+            use_hf_token=bool(args.use_hf_token),
+            components=components,
+        )
+    except Qwen21AcquisitionError as error:
+        print(json.dumps({"status": "failed", "reason": error.code, "detail": str(error)}))
+        return 2
+    except (Qwen21PackageError, ValueError, OSError):
+        print(json.dumps({"status": "failed", "reason": "qwen21_package_profile"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "ok",
+                "components": [
+                    {
+                        "component": item.component.value,
+                        "status": item.status,
+                        "manifest_sha256": item.manifest_sha256,
+                        "elapsed_seconds": round(item.elapsed_seconds, 3),
+                    }
+                    for item in outcomes
+                ],
                 "model_loaded": False,
                 "credential_mode": (
                     "token" if args.use_hf_token else "anonymous" if args.download else "not_used"
@@ -1009,21 +1141,18 @@ def _editor_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _flux_route_settings(args: argparse.Namespace) -> ResolvedRuntimeSettings:
-    """Resolve the profile with ``editor.local`` bound to the selected managed FLUX route."""
+def _flux_route_settings(
+    args: argparse.Namespace, backend: str = "flux2_klein_native_mask"
+) -> ResolvedRuntimeSettings:
+    """Resolve the profile with ``editor.local`` bound to the selected managed route."""
 
     resolved = load_runtime_settings(args.config, args.project_root)
     _require_project_environment(resolved)
     editor = resolved.settings.editor
     route = editor.services.get(args.route_id)
     local = editor.local_for_route(args.route_id)
-    if (
-        route is None
-        or local is None
-        or route.backend != "flux2_klein_native_mask"
-        or local.backend != "flux2_klein_native_mask"
-    ):
-        raise ConfigurationError("selected route is not a managed FLUX route")
+    if route is None or local is None or route.backend != backend or local.backend != backend:
+        raise ConfigurationError("selected route is not the requested managed WeeLLM route")
     route_settings = resolved.settings.model_copy(
         update={"editor": editor.model_copy(update={"local": local})}
     )
@@ -1103,6 +1232,103 @@ def _flux2_http_qualification(args: argparse.Namespace) -> int:
         )
     except (ConfigurationError, FluxHttpError, OSError, ValueError):
         print(json.dumps({"status": "failed", "reason": "flux2_http_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_type": report.evidence_type,
+                "two_http_callers_observed": True,
+                "exercised_reference_count": report.exercised_reference_count,
+                "pixel_exact_supported": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _qwen21_live_qualification(args: argparse.Namespace) -> int:
+    """Run the bounded Qwen base GPU qualification; capability needs the service report too."""
+
+    try:
+        if not args.confirm_live:
+            raise ConfigurationError("Qwen-Image live qualification requires --confirm-live")
+        resolved = _flux_route_settings(args, "qwen_image_2_1")
+        report = run_qwen21_live_qualification(
+            resolved,
+            args.source_image,
+            args.output_dir,
+            prompt=args.prompt,
+            seed=args.seed,
+            reference_images=tuple(args.reference_image),
+            reference_prompt=args.reference_prompt,
+        )
+    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "qwen21_live_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_type": report.evidence_type,
+                "case_count": len(report.cases),
+                "prompt_too_long_rejected": True,
+                "service_concurrency_proven": False,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _qwen21_service_qualification(args: argparse.Namespace) -> int:
+    """Run the bounded two-request Qwen service qualification against a current base."""
+
+    try:
+        if not args.confirm_live:
+            raise ConfigurationError("Qwen-Image service qualification requires --confirm-live")
+        resolved = _flux_route_settings(args, "qwen_image_2_1")
+        report = run_qwen21_service_concurrency_qualification(
+            resolved,
+            args.base_report,
+            args.output_dir,
+            prompts=(args.prompt_a, args.prompt_b),
+            seeds=(args.seed_a, args.seed_b),
+        )
+    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "qwen21_service_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_type": report.evidence_type,
+                "service_microbatch_observed": True,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _qwen21_http_qualification(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_live:
+            raise ConfigurationError("Qwen-Image HTTP qualification requires --confirm-live")
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        report = run_qwen21_http_qualification(
+            resolved,
+            config_path=args.config,
+            route_id=args.route_id,
+            prompt=args.prompt,
+            reference_prompt=args.reference_prompt,
+            seed_a=args.seed_a,
+            seed_b=args.seed_b,
+        )
+    except (ConfigurationError, Qwen21QualificationError, OSError, ValueError, KeyError):
+        print(json.dumps({"status": "failed", "reason": "qwen21_http_qualification"}))
         return 2
     print(
         json.dumps(
@@ -1346,6 +1572,8 @@ def main(
         return _sam3_serve(args)
     if args.command == "editor-bootstrap":
         return _editor_bootstrap(args)
+    if args.command == "qwen21-bootstrap":
+        return _qwen21_bootstrap(args)
     if args.command == "editor-live-smoke":
         return _editor_live_smoke(args)
     if args.command == "editor-serve":
@@ -1356,6 +1584,12 @@ def main(
         return _flux2_service_qualification(args)
     if args.command == "flux2-http-qualification":
         return _flux2_http_qualification(args)
+    if args.command == "qwen21-live-qualification":
+        return _qwen21_live_qualification(args)
+    if args.command == "qwen21-service-qualification":
+        return _qwen21_service_qualification(args)
+    if args.command == "qwen21-http-qualification":
+        return _qwen21_http_qualification(args)
     if args.command == "verify-replay":
         return _verify_replay(args)
     if args.command == "knowledge-serve":

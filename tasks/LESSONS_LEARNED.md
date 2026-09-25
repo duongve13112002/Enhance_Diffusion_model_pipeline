@@ -151,3 +151,33 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** in R2 WP5, `ruff format --check` flagged `flux2_smoke.py` after all FLUX live runs had finished. Git warned that CRLF would become LF. Normalizing the file changed the implementation hash, so seven FLUX reports had to be regenerated.
 - **Root cause:** a scratch edit used `Path.write_text()` without an explicit LF `newline` argument. On Windows that translates each LF to CRLF, and FLUX evidence hashes the raw source bytes.
 - **Prevention:** edit source with the Edit tool, or pass an explicit LF `newline` argument (or write bytes). Run `ruff format --check` and a CRLF check on every hash-scoped file before any live qualification, not only at the final gate.
+
+### Unbounded wait loops outlive the agent that started them
+
+- **Symptom:** hours after R2 WP2 was committed, a background `until grep -q "^EXIT=" runs/r2-wp2-sdxl-requal/concurrency-stdout.log; do sleep 5; done` loop was still running. The user found it in the process list.
+- **Root cause:** the loop waited for an `EXIT=` marker that the command never wrote; the run itself had passed and exited. The loop had no deadline and no process-exit check, and the agent ended without stopping it.
+- **Prevention:** give every wait loop an iteration or time bound, and make it also end when the watched process exits, not only on a log marker. Before handoff, list the shell and Python processes you started (for example with `Get-CimInstance Win32_Process`) and stop any that are left.
+
+### Generated patch scripts break on nested quoting and escapes
+
+- **Symptom:** in R2 WP4, several scratch patch scripts failed before they changed anything. Bash heredocs with embedded quotes stopped with "unexpected EOF", and a Python patch that itself wrote Python source turned a `"\n"` escape into a real line break, so the generated script had an unterminated string literal. Each failure cost another round trip.
+- **Root cause:** the code went through two quoting layers (shell, then a Python string that contains Python source), and the escapes were written for only one of them.
+- **Prevention:** write patch scripts with the Write tool instead of a shell heredoc. Inside a generator, keep escapes in raw or triple-quoted blocks, and check that the generated file compiles before running it. Make each replacement assert its match count, so a failed patch cannot pass silently.
+
+### A unit test must not trigger full model-bundle verification
+
+- **Symptom:** in R2 WP4, a CPU contract test that built the Qwen managed service ran for minutes, because service construction hashes the verified 15.3 GB Qwen bundle. The test also left `models/editors/test-q21-*` fixture directories behind when an assertion failed before cleanup.
+- **Root cause:** `qwen21_service_from_settings` eagerly verifies every component by size and SHA-256 (about 12-17 s per full pass on this machine, more on a cold cache), and the test did not replace that boundary.
+- **Prevention:** in CPU tests, replace bundle verification and backend-config construction with labelled test doubles, and assert only the arguments they receive. Create fixture directories inside `try`/`finally` or a fixture with teardown. After the suite, check that `runs/` and `models/editors/` contain no leftover test directories.
+
+### An eagerly loaded helper can make a light parent process heavy
+
+- **Symptom:** independent QA of R2 WP4 found that the Qwen editor service parent, which only counts prompt tokens for admission, held about 0.7 GB more RSS than needed. Loading its tokenizer with `transformers.AutoTokenizer` imported Torch and Transformers into the long-lived parent (+678.7 MiB, 4.5 s) and created `torchinductor_ADMIN` in TEMP.
+- **Root cause:** the fix for a lazy-load batching defect moved the tokenizer load to service construction without measuring what that load imports or keeps resident. The convenient high-level loader pulled in the full model stack for a job the Rust `tokenizers` library does alone (+33.7 MiB, 0.46 s, no Torch).
+- **Prevention:** before adding state that lives in a parent or service process, measure its RSS delta, load time, imported modules and TEMP/cache writes in a fresh interpreter, and record the numbers in the Configuration audit. Prefer the smallest library that implements the needed function, and prove parity against the reference implementation with boundary tests.
+
+### A 10 ms batch window is shorter than the gap between HTTP callers
+
+- **Symptom:** the R2 WP4 Qwen HTTP qualification, which requires two HTTP callers to share one micro-batch, passed in only four of five runs. The failing run reported `max_batch_size`.
+- **Root cause:** the callers leave a client barrier together, but multipart parsing, digest checks and admission on one uvicorn worker come after the barrier. The resulting arrival gap can exceed the 10 ms `batch_window_milliseconds`.
+- **Prevention:** size the batch window from the arrival gap measured under the real transport, and record that gap in the evidence. Do not rerun a qualification until it passes.

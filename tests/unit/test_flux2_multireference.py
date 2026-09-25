@@ -754,7 +754,7 @@ def test_reference_capacity_rejects_second_caller_without_queueing() -> None:
 def test_reference_service_rejects_non_flux_capability() -> None:
     service = _wire_service()
     try:
-        with pytest.raises(ValueError, match="exact evidence-bound FLUX capability"):
+        with pytest.raises(ValueError, match="exact evidence-bound capability"):
             EditorManagedService(
                 service.config,
                 sdxl_capabilities(),
