@@ -144,7 +144,8 @@ def test_managed_service_validates_every_request_boundary_before_admission() -> 
             with pytest.raises(LocalEditorError) as error:
                 managed._validate_request(changed)
             assert error.value.code == code
-        for timeout in (True, 0, 3):
+        # Admission accepts up to startup (2) plus inference (2) seconds.
+        for timeout in (True, 0, 4.5):
             with pytest.raises(ValueError, match="remaining timeout"):
                 managed.edit(request, timeout_seconds=timeout)  # type: ignore[arg-type]
         assert not managed.model_resident
@@ -187,6 +188,7 @@ def cleanup_fail_service(observer: Callable[[object], None] | None = None) -> Ed
             max_concurrent_requests=2,
             batch_window_seconds=0,
             request_deadline_seconds=2,
+            worker_startup_timeout_seconds=2.0,
             worker_count=1,
         ),
         capabilities(),
@@ -224,6 +226,7 @@ def test_service_construction_rejects_unproven_capacity_and_bad_qualification() 
         max_concurrent_requests=2,
         batch_window_seconds=0,
         request_deadline_seconds=1,
+        worker_startup_timeout_seconds=2.0,
         worker_count=1,
     )
     capacity_one = _capacity_one()

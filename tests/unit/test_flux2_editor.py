@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import ast
 import email.message
+import importlib
 import importlib.metadata
 import json
+import struct
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -158,6 +160,16 @@ def test_weellm_provenance_accepts_the_mit_metadata_without_a_license_file() -> 
         (None, ()),
         ("GPL-3.0", ()),
         ("Proprietary", ("License :: Other/Proprietary License",)),
+        # WP3 QA item 3: a conflicting License field is rejected even beside the
+        # accepted MIT classifier, and so is a second, conflicting license classifier.
+        ("GPL-3.0", ("License :: OSI Approved :: MIT License",)),
+        (
+            "MIT",
+            (
+                "License :: OSI Approved :: MIT License",
+                "License :: OSI Approved :: Apache Software License",
+            ),
+        ),
     ),
 )
 def test_weellm_provenance_rejects_any_other_declared_license(
@@ -471,6 +483,53 @@ def test_flux2_gguf_split_shapes_divide_the_fused_first_dimension() -> None:
                 "y": ("t", (4, 4), 0, 1, None, "fused"),
             }
         )
+
+
+def test_flux2_gguf_key_map_consumes_each_raw_slice_pair_exactly_once() -> None:
+    """WP3 QA item 2a: set-based grouping hid duplicated slices and double mappings."""
+
+    with pytest.raises(ValueError, match="more than once"):
+        _flux2_gguf_mapped_shapes(
+            {
+                "a.q": ("t", (12, 4), 0, 1, (0, 3), "fused"),
+                "a.q_copy": ("t", (12, 4), 0, 1, (0, 3), "fused"),
+                "a.k": ("t", (12, 4), 0, 1, (1, 3), "fused"),
+                "a.v": ("t", (12, 4), 0, 1, (2, 3), "fused"),
+            }
+        )
+    with pytest.raises(ValueError, match="more than once"):
+        _flux2_gguf_mapped_shapes(
+            {
+                "b": ("t", (5,), 0, 1, None, "plain"),
+                "b_alias": ("t", (5,), 0, 1, None, "plain"),
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "error",
+    [IndexError("index"), KeyError("key"), struct.error("struct"), NotImplementedError("qtype")],
+)
+def test_gguf_header_parser_errors_are_unsupported_runtime(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
+    """WP3 QA item 2b: a corrupt header never escapes as a raw parser exception."""
+
+    class RaisingReader:
+        def __init__(self, _path: str) -> None:
+            raise error
+
+    real_import = importlib.import_module
+    monkeypatch.setattr(
+        flux2_editor_module.importlib,
+        "import_module",
+        lambda name: (
+            SimpleNamespace(GGUFReader=RaisingReader) if name == "gguf" else real_import(name)
+        ),
+    )
+    with pytest.raises(LocalEditorError, match="header") as caught:
+        _gguf_tensor_names(project_tmp / "corrupt.gguf")
+    assert caught.value.code == "unsupported_runtime"
 
 
 def test_gguf_tensor_names_reads_a_real_header(project_tmp: Path) -> None:

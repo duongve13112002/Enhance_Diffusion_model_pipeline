@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import os
 import subprocess
 import sys
@@ -16,7 +17,7 @@ import pytest
 
 import image_correction.sam3_process as process_module
 import image_correction.sam3_smoke as smoke_module
-from image_correction.concurrency import ServiceDeadlineError
+from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from image_correction.sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
 from image_correction.sam3_contracts import SamQuery, SamRequest, SamWorkItem
 from image_correction.sam3_process import (
@@ -78,6 +79,7 @@ class FixtureAdapter(Sam3ProcessAdapter):
                 max_image_bytes=1024 * 1024,
                 max_frame_bytes=1024 * 1024,
                 max_response_bytes=1024 * 1024,
+                startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
                 request_timeout_seconds=2.0,
                 shutdown_seconds=0.1,
                 kill_seconds=0.5,
@@ -228,6 +230,99 @@ def test_fatal_generation_is_reaped_and_next_generation_recovers(
         adapter.unload()
 
 
+def test_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root, "hang_startup")
+    adapter.config = replace(
+        adapter.config,
+        startup_timeout_seconds=0.6,
+        request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+    )
+    try:
+        with pytest.raises(WorkerStartupTimeoutError) as raised:
+            adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert raised.value.code == "startup_timed_out"
+        snapshot = adapter.snapshot()
+        assert snapshot.exit_reason == "startup_timed_out"
+        assert snapshot.termination_escalated
+        assert snapshot.last_startup_seconds is None and snapshot.last_inference_seconds is None
+        assert_reaped(adapter)
+        adapter.mode = "normal"
+        adapter.config = replace(adapter.config, startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
+        adapter.process_batch((item(2, timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_inference_budget_after_ready_is_deadline_exceeded_not_startup(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root, "hang")
+    adapter.config = replace(
+        adapter.config,
+        startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+        request_timeout_seconds=0.5,
+    )
+    try:
+        with pytest.raises(ServiceDeadlineError) as raised:
+            adapter.process_batch((item(),))
+        assert not isinstance(raised.value, WorkerStartupTimeoutError)
+        snapshot = adapter.snapshot()
+        assert snapshot.exit_reason == "deadline_exceeded"
+        assert snapshot.last_startup_seconds is not None
+        assert snapshot.last_inference_seconds is None
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_caller_deadline_during_startup_is_deadline_exceeded(project_root: Path) -> None:
+    adapter = FixtureAdapter(project_root, "hang_startup")
+    adapter.config = replace(adapter.config, startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
+    try:
+        with pytest.raises(ServiceDeadlineError) as raised:
+            adapter.process_batch((item(timeout=0.5),))
+        assert not isinstance(raised.value, WorkerStartupTimeoutError)
+        assert adapter.snapshot().exit_reason == "deadline_exceeded"
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_result_without_ready_frame_is_a_protocol_error(project_root: Path) -> None:
+    adapter = FixtureAdapter(project_root, "result_without_ready")
+    adapter.config = replace(adapter.config, startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS)
+    try:
+        with pytest.raises(WorkerProtocolError, match="readiness"):
+            adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_completed_batch_records_separate_startup_and_inference_durations(
+    project_root: Path,
+) -> None:
+    adapter = FixtureAdapter(project_root)
+    adapter.config = replace(
+        adapter.config,
+        startup_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+        request_timeout_seconds=CI_CHILD_DEADLINE_SECONDS,
+    )
+    assert adapter.end_to_end_timeout_seconds == 2 * CI_CHILD_DEADLINE_SECONDS
+    try:
+        adapter.process_batch((item(timeout=CI_CHILD_DEADLINE_SECONDS),))
+        snapshot = adapter.snapshot()
+        assert snapshot.last_startup_seconds is not None and snapshot.last_startup_seconds > 0
+        assert snapshot.last_inference_seconds is not None
+        assert snapshot.last_inference_seconds >= 0
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
 def test_hung_unload_after_result_is_escalated_and_reaped(project_root: Path) -> None:
     adapter = FixtureAdapter(project_root, "hang_after_response")
     try:
@@ -305,6 +400,7 @@ def test_service_short_deadline_cannot_kill_valid_sibling_and_drain_is_reaped(
             max_concurrent_requests=2,
             batch_window_seconds=0.05,
             request_deadline_seconds=2.0,
+            worker_startup_timeout_seconds=2.0,
         ),
         lambda _: adapter,
     )
@@ -411,6 +507,7 @@ def test_close_prevents_launch_after_slot_admission_race(project_root: Path) -> 
             max_concurrent_requests=2,
             batch_window_seconds=0,
             request_deadline_seconds=2.0,
+            worker_startup_timeout_seconds=2.0,
         ),
         lambda _: adapter,
     )
@@ -447,6 +544,7 @@ def test_close_kills_active_hung_child_and_joins_scheduler(project_root: Path) -
             max_concurrent_requests=2,
             batch_window_seconds=0,
             request_deadline_seconds=2.0,
+            worker_startup_timeout_seconds=2.0,
         ),
         lambda _: adapter,
     )
@@ -513,6 +611,9 @@ def test_fixed_production_command_binds_root_venv_and_no_user_metadata(project_r
     assert command[0] == str(project_python(project_root))
     assert command[1:3] == ["-m", "image_correction.sam3_worker"]
     assert "request_id" not in " ".join(command)
+    launch = json.loads(command[command.index("--launch") + 1])
+    assert launch["startup_timeout_seconds"] == adapter.config.startup_timeout_seconds
+    assert launch["request_timeout_seconds"] == adapter.config.request_timeout_seconds == 2.0
     checked = subprocess.run(
         [
             command[0],

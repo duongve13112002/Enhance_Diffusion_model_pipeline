@@ -94,6 +94,7 @@ segmentation:
   max_concurrent_requests: 16
   batch_window_milliseconds: 10
   request_deadline_seconds: 120.0
+  worker_startup_timeout_seconds: 180.0
   gpu_ids: [0]
   gpu_count: 1
   max_gpu_workers: 1
@@ -208,6 +209,7 @@ editor:
     max_concurrent_requests: 16
     batch_window_milliseconds: 10
     request_deadline_seconds: 300.0
+    worker_startup_timeout_seconds: 180.0
     gpu_ids: [0]
     gpu_count: 1
     max_gpu_workers: 1
@@ -445,7 +447,7 @@ correction:
     request_timeout_seconds: 300.0
     max_concurrent_jobs: 16
     max_queue_jobs: 128
-    job_timeout_seconds: 3600.0
+    job_timeout_seconds: 4800.0
     planning_timeout_seconds: 600.0
     reference_timeout_seconds: 300.0
     support_timeout_seconds: 600.0

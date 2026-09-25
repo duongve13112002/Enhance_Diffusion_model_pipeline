@@ -1229,7 +1229,10 @@ def test_input_gpu_and_process_identity_probes_fail_closed(
         capabilities=capabilities(),
     )
     client = module._client_config(binding, local)
-    assert client.timeout_seconds == local.request_deadline_seconds
+    # The wire client waits for a cold worker start plus inference.
+    assert client.timeout_seconds == (
+        local.request_deadline_seconds + local.worker_startup_timeout_seconds
+    )
     capacity_digest, transport_digest = module._wire_config_digests(resolved, binding)
     assert len(capacity_digest) == len(transport_digest) == 64
 
@@ -2072,6 +2075,21 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         with pytest.raises(ValueError):
             module._validate_reference_case(
                 resolved, binding, local, project_tmp, case.model_copy(update=update)
+            )
+    # WP3 QA item 6: a repeated reference digest, or the source itself as a reference,
+    # would overstate the number of distinct references the route exercised.
+    first = case.reference_sha256s[0]
+    for duplicated in (
+        (first, first, case.reference_sha256s[2]),
+        (binding.source_sha256, *case.reference_sha256s[1:]),
+    ):
+        with pytest.raises(ValueError, match="identity changed"):
+            module._validate_reference_case(
+                resolved,
+                binding,
+                local,
+                project_tmp,
+                case.model_copy(update={"reference_sha256s": duplicated}),
             )
 
 

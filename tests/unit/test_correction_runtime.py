@@ -647,7 +647,7 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["store"]["artifact_root"] = f"./{relative}/configured-artifacts"
     payload["correction"]["store"]["busy_timeout_ms"] = 777
     payload["correction"]["service"]["max_queue_jobs"] = 3
-    payload["correction"]["service"]["support_timeout_seconds"] = 179.0
+    payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     payload["correction"]["service"]["request_timeout_seconds"] = 111.0
     payload["correction"]["service"]["reference_timeout_seconds"] = 77.0
     payload["correction"]["technical_verification"]["sdxl"]["pixel_change_threshold"] = 7
@@ -676,7 +676,7 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert job_store.database_path.name == "configured.sqlite3"
     assert runtime.max_queue_jobs == 3
     assert candidate.max_queue_jobs == 3
-    assert candidate.support_timeout_seconds == 179.0
+    assert candidate.support_timeout_seconds == 320.0
     assert api.request_timeout_seconds == 111.0
     assert runtime.reference_timeout_seconds == 77.0
     assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds

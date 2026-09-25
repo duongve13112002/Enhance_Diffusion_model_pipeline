@@ -126,6 +126,12 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Root cause:** FLUX was qualified only at 512x512, and its configured envelope caps sources at 1,048,576 pixels. The correction service did not know the route envelope, so a deterministic pre-compute rejection looked like a runtime failure.
 - **Prevention:** before making a route the default, run a durable E2E at the upstream generator's real output geometry. Preflight each route's configured envelope before the call, so an out-of-envelope source advances to the next route as a proven pre-call rejection.
 
+### Trace the argument type before claiming an upstream library limit
+
+- **Symptom:** R2 WP5 first declared a 1 MP FLUX ceiling "artifact-bound" from reading the pinned pipeline's `1024 * 1024` pre-resize. A live diagnostic then returned 1536x1024 unchanged.
+- **Root cause:** the adapter passes lists, and `VaeImageProcessor.resize` returns a list unchanged. The source reading stopped at the branch condition and did not follow the argument type into the callee.
+- **Prevention:** before encoding an upstream limit as a constant, follow the exact argument types your adapter passes through every callee, then confirm the claim with one bounded live call. Label a source-only inference as such until that call runs. See [N032](../docs/note/N032-flux-klein-source-geometry.md).
+
 ## Platform and lifecycle
 
 ### Windows child processes must join the Job object atomically
@@ -139,3 +145,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** the first `POST /v1/segment` returned 504 after 120 s; later requests took 12-29 s.
 - **Root cause:** about 100 s of cold library import before a 2.5 s weight load (cold OS cache, on-access scanning likely); not the model loader.
 - **Prevention:** bound worker startup separately from inference (R2 WP5); check worker log timestamps before blaming the loader. See [N028](../docs/note/N028-sam3-cold-start-deadline.md).
+
+### Python `write_text` on Windows writes CRLF and stales byte-hashed evidence
+
+- **Symptom:** in R2 WP5, `ruff format --check` flagged `flux2_smoke.py` after all FLUX live runs had finished. Git warned that CRLF would become LF. Normalizing the file changed the implementation hash, so seven FLUX reports had to be regenerated.
+- **Root cause:** a scratch edit used `Path.write_text()` without an explicit LF `newline` argument. On Windows that translates each LF to CRLF, and FLUX evidence hashes the raw source bytes.
+- **Prevention:** edit source with the Edit tool, or pass an explicit LF `newline` argument (or write bytes). Run `ruff format --check` and a CRLF check on every hash-scoped file before any live qualification, not only at the final gate.

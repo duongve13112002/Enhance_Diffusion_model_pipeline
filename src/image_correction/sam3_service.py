@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import math
 import re
 import threading
 import time
@@ -22,6 +23,7 @@ from .concurrency import (
     ConcurrentBatchScheduler,
     ServiceBusyError,
     ServiceDeadlineError,
+    WorkerStartupTimeoutError,
 )
 from .image_headers import validate_encoded_image_header
 from .sam3_adapter import Sam3AdapterError, sam3_adapter_config_from_settings
@@ -91,6 +93,8 @@ class Sam3ServiceConfig:
     max_concurrent_requests: int
     batch_window_seconds: float
     request_deadline_seconds: float
+    # Spawn-to-ready budget of one transient worker; callers get startup plus inference.
+    worker_startup_timeout_seconds: float
     max_image_pixels: int = 16_777_216
     worker_count: int = 1
     shutdown_timeout_seconds: float = 5.0
@@ -121,8 +125,21 @@ class Sam3ServiceConfig:
             raise ValueError("SAM 3 batch window must be in [0, 1]")
         if not 0 < self.request_deadline_seconds <= 3_600:
             raise ValueError("SAM 3 request deadline must be in (0, 3600]")
+        if (
+            isinstance(self.worker_startup_timeout_seconds, bool)
+            or not isinstance(self.worker_startup_timeout_seconds, (int, float))
+            or not math.isfinite(self.worker_startup_timeout_seconds)
+            or not 0 < self.worker_startup_timeout_seconds <= 3_600
+        ):
+            raise ValueError("SAM 3 worker startup timeout must be in (0, 3600]")
         if not 0 < self.shutdown_timeout_seconds <= 120:
             raise ValueError("SAM 3 shutdown timeout is invalid")
+
+    @property
+    def end_to_end_deadline_seconds(self) -> float:
+        """Return the longest caller budget: one worker startup plus inference."""
+
+        return self.request_deadline_seconds + self.worker_startup_timeout_seconds
 
 
 class Sam3ManagedService:
@@ -169,12 +186,12 @@ class Sam3ManagedService:
         if not self._admission.acquire(blocking=False):
             raise ServiceBusyError("SAM 3 concurrent request limit is exhausted")
         try:
-            requested_timeout = self.config.request_deadline_seconds
+            requested_timeout = self.config.end_to_end_deadline_seconds
             if timeout_seconds is not None:
                 if (
                     isinstance(timeout_seconds, bool)
                     or not isinstance(timeout_seconds, (int, float))
-                    or not 0 < timeout_seconds <= self.config.request_deadline_seconds
+                    or not 0 < timeout_seconds <= requested_timeout
                 ):
                     raise ValueError("SAM 3 remaining request timeout is invalid")
                 requested_timeout = float(timeout_seconds)
@@ -397,6 +414,7 @@ def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
     assert settings.max_cpu_workers is not None
     assert settings.worker_shutdown_seconds is not None
     assert settings.worker_kill_seconds is not None
+    assert settings.worker_startup_timeout_seconds is not None
     worker_count = (
         settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
     )
@@ -410,6 +428,7 @@ def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
         max_concurrent_requests=settings.max_concurrent_requests,
         batch_window_seconds=settings.batch_window_milliseconds / 1_000,
         request_deadline_seconds=settings.request_deadline_seconds,
+        worker_startup_timeout_seconds=settings.worker_startup_timeout_seconds,
         max_image_pixels=settings.max_image_pixels,
         worker_count=worker_count,
         shutdown_timeout_seconds=(settings.worker_shutdown_seconds + settings.worker_kill_seconds),
@@ -434,6 +453,7 @@ def sam3_service_from_settings(resolved: object) -> Sam3ManagedService:
                 max_image_bytes=settings.max_image_bytes,
                 max_frame_bytes=settings.worker_max_frame_bytes,
                 max_response_bytes=settings.worker_max_response_bytes,
+                startup_timeout_seconds=settings.worker_startup_timeout_seconds,
                 request_timeout_seconds=settings.request_deadline_seconds,
                 shutdown_seconds=settings.worker_shutdown_seconds,
                 kill_seconds=settings.worker_kill_seconds,
@@ -535,6 +555,8 @@ def create_sam3_app(
                 "max_queue_size": service.config.max_queue_size,
                 "max_batch_size": service.config.max_batch_size,
                 "max_concurrent_requests": service.config.max_concurrent_requests,
+                "request_deadline_seconds": service.config.request_deadline_seconds,
+                "worker_startup_timeout_seconds": service.config.worker_startup_timeout_seconds,
                 "active_endpoint_requests": request_admission.active,
                 "worker_count": service.config.worker_count,
             },
@@ -544,7 +566,7 @@ def create_sam3_app(
     @app.post("/v1/segment")
     async def segment(request: Request) -> Any:
         started_at = time.monotonic()
-        endpoint_deadline = started_at + service.config.request_deadline_seconds
+        endpoint_deadline = started_at + service.config.end_to_end_deadline_seconds
         authorize(request)
         if not request_admission.acquire():
             return _wire_error(JSONResponse, 429, "overloaded", "SAM 3 service is busy.")
@@ -581,6 +603,13 @@ def create_sam3_app(
             return _wire_error(JSONResponse, error.status_code, error.code, str(error))
         except ServiceBusyError:
             return _wire_error(JSONResponse, 429, "overloaded", "SAM 3 service is busy.")
+        except WorkerStartupTimeoutError:
+            return _wire_error(
+                JSONResponse,
+                504,
+                "startup_timed_out",
+                "SAM 3 worker did not become ready within its startup budget.",
+            )
         except ServiceDeadlineError:
             return _wire_error(
                 JSONResponse, 504, "deadline_exceeded", "SAM 3 request exceeded its deadline."

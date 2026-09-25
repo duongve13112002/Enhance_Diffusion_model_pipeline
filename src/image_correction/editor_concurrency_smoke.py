@@ -141,6 +141,9 @@ class ServiceWorkerCleanupEvidence(_EvidenceModel):
     cleanup_verified: Literal[True]
     healthy: Literal[True]
     io_worker_alive: Literal[False]
+    # Last child generation of this slot: spawn to ready, then ready to result.
+    last_startup_seconds: StrictFloat | None = Field(ge=0)
+    last_inference_seconds: StrictFloat | None = Field(ge=0)
 
     @model_validator(mode="after")
     def validate_reaped_generations(self) -> Self:
@@ -844,6 +847,8 @@ def _build_report(
             cleanup_verified=item["cleanup_verified"],
             healthy=item["healthy"],
             io_worker_alive=item["io_worker_alive"],
+            last_startup_seconds=item.get("last_startup_seconds"),
+            last_inference_seconds=item.get("last_inference_seconds"),
         )
         for item in lifecycle["workers"]
     )

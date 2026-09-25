@@ -378,7 +378,7 @@ def test_compatible_pair_uses_shared_request_bound_for_cold_start_without_sleep(
             return False
 
     service = _FakeService()
-    service.config = SimpleNamespace(request_deadline_seconds=service_deadline)
+    service.config = SimpleNamespace(end_to_end_deadline_seconds=service_deadline)
     service._concurrent = SimpleNamespace(wait=lambda **_: None)
     data = _png("white")
     source = SamWorkItem(

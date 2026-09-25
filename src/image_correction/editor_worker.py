@@ -127,6 +127,7 @@ def _run_generation(
             "max_frame_bytes",
             "max_output_bytes",
             "max_batch_size",
+            "startup_timeout_seconds",
             "request_timeout_seconds",
             "shutdown_seconds",
             "kill_seconds",
@@ -166,6 +167,7 @@ def _run_generation(
             max_frame_bytes=launch["max_frame_bytes"],
             max_output_bytes=launch["max_output_bytes"],
             max_batch_size=launch["max_batch_size"],
+            startup_timeout_seconds=launch["startup_timeout_seconds"],
             request_timeout_seconds=launch["request_timeout_seconds"],
             shutdown_seconds=launch["shutdown_seconds"],
             kill_seconds=launch["kill_seconds"],
@@ -203,10 +205,16 @@ def _run_generation(
         torch.set_num_threads(config.cpu_threads)
         torch.set_num_interop_threads(config.cpu_threads)
         registry = EditorBackendRegistry()
+        backend_instance: Flux2KleinNativeMaskBackend | SdxlDiffusersBackend
         if isinstance(config.backend, Flux2BackendConfig):
-            registry.register(Flux2KleinNativeMaskBackend(config.backend))
+            backend_instance = Flux2KleinNativeMaskBackend(config.backend)
         else:
-            registry.register(SdxlDiffusersBackend(config.backend))
+            backend_instance = SdxlDiffusersBackend(config.backend)
+        registry.register(backend_instance)
+        # Import, pipeline load and device placement are complete: the parent's startup
+        # deadline ends here and its inference deadline begins.
+        backend_instance.load()
+        write_frame(wire, envelope(generation, "ready"), frame_limit)
         results = registry.edit_batch(tuple(EditorWorkItem(request) for request in requests))
         write_frame(wire, result_payload(results, generation), frame_limit)
         return 0

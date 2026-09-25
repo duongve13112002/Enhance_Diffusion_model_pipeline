@@ -129,6 +129,7 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
         "max_frame_bytes": 1_000_000,
         "max_output_bytes": 1_000,
         "max_batch_size": 2,
+        "startup_timeout_seconds": 1.0,
         "request_timeout_seconds": 1.0,
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
@@ -482,6 +483,10 @@ def test_external_client_rejects_request_and_candidate_image_tampering() -> None
         ({"batch_window_seconds": 1.1}, "batch window"),
         ({"request_deadline_seconds": 0}, "deadline"),
         ({"request_deadline_seconds": 3_601}, "deadline"),
+        ({"worker_startup_timeout_seconds": 0.0}, "startup deadline"),
+        ({"worker_startup_timeout_seconds": float("nan")}, "startup deadline"),
+        ({"worker_startup_timeout_seconds": True}, "startup deadline"),
+        ({"request_deadline_seconds": 3_000, "worker_startup_timeout_seconds": 700.0}, "3600"),
     ],
 )
 def test_editor_service_config_rejects_incoherent_capacity(
@@ -498,6 +503,7 @@ def test_editor_service_config_rejects_incoherent_capacity(
         "batch_window_seconds": 0,
         "request_deadline_seconds": 1,
         "worker_count": 2,
+        "worker_startup_timeout_seconds": 1.0,
     }
     values.update(updates)
     with pytest.raises(ValueError, match=message):
@@ -843,13 +849,18 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
         "max_frame_bytes": 1_000_000,
         "max_output_bytes": 1_000,
         "max_batch_size": 2,
+        "startup_timeout_seconds": 1.0,
         "request_timeout_seconds": 1.0,
         "shutdown_seconds": 1.0,
         "kill_seconds": 1.0,
         "cpu_threads": 1,
         "max_process_rss_bytes": None,
     }
-    state = {"oom": False, "unloads": 0, "registers": 0}
+    state = {"oom": False, "unloads": 0, "registers": 0, "loads": 0}
+
+    class FakeBackend:
+        def load(self) -> None:
+            state["loads"] += 1
 
     class FakeRegistry:
         def register(self, _: object) -> None:
@@ -866,7 +877,7 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
     monkeypatch.setattr(worker_module.sys, "prefix", str(project_tmp / ".venv"))
     monkeypatch.setattr(worker_module.sys, "base_prefix", str(project_tmp / "base"))
     monkeypatch.setattr(local_module, "EditorBackendRegistry", FakeRegistry)
-    monkeypatch.setattr(local_module, "SdxlDiffusersBackend", lambda _: object())
+    monkeypatch.setattr(local_module, "SdxlDiffusersBackend", lambda _: FakeBackend())
     monkeypatch.setattr(torch, "set_num_threads", lambda _: None)
     monkeypatch.setattr(torch, "set_num_interop_threads", lambda _: None)
 
@@ -875,6 +886,12 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
     output = io.BytesIO()
     assert _run_generation(json.dumps(launch), 5, source, output) == 0
     output.seek(0)
+    # Readiness is framed after the backend load and before the batch result.
+    assert read_frame(output, 1_000_000) == {
+        "version": "editor-worker-1",
+        "generation": 5,
+        "kind": "ready",
+    }
     result = parse_results(read_frame(output, 1_000_000), 5, (request,), max_output_bytes=1_000)
     assert result[0].status.value == "failed"
 
@@ -883,8 +900,9 @@ def test_worker_generation_success_and_oom_are_framed_and_cleanup_bound(
     output = io.BytesIO()
     assert _run_generation(json.dumps(launch), 6, source, output) == 1
     output.seek(0)
+    assert read_frame(output, 1_000_000)["kind"] == "ready"
     assert read_frame(output, 1_000_000)["code"] == "out_of_memory"
-    assert state == {"oom": True, "unloads": 2, "registers": 2}
+    assert state == {"oom": True, "unloads": 2, "registers": 2, "loads": 2}
 
 
 @pytest.mark.parametrize(

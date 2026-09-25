@@ -222,7 +222,7 @@ class Sam3ExternalClient:
         if 300 <= response.status_code < 400:
             raise Sam3ClientError("redirect_rejected", "External SAM 3 redirect was rejected.")
         if response.status_code != 200:
-            raise Sam3ClientError("service_failed", "External SAM 3 service rejected the request.")
+            raise _service_error(response)
         if not response.content_type.casefold().split(";", 1)[0].strip() == "application/json":
             raise Sam3ClientError("invalid_content_type", "External SAM 3 response was not JSON.")
         if not response.body or len(response.body) > self.config.max_response_bytes:
@@ -322,7 +322,7 @@ def sam3_client_config_from_settings(
     return Sam3ExternalClientConfig(
         base_url=settings.base_url,
         authorization_value=authorization_value,
-        timeout_seconds=settings.request_deadline_seconds,
+        timeout_seconds=settings.end_to_end_deadline_seconds,
         max_image_bytes=settings.max_image_bytes,
         max_image_pixels=settings.max_image_pixels,
         max_request_body_bytes=settings.max_request_body_bytes,
@@ -386,6 +386,38 @@ def _image_media(data: bytes) -> tuple[str, str]:
     raise Sam3ClientError(
         "invalid_image", "External SAM 3 image could not be decoded or its format is unsupported."
     )
+
+
+# Structured service errors the client reports with their own code (protocol-bound);
+# every other non-200 response stays the generic ``service_failed``.
+_MAX_ERROR_RESPONSE_BYTES = 4 * 1024
+_REMOTE_ERROR_MESSAGES = {
+    (504, "startup_timed_out"): "External SAM 3 worker did not become ready in time.",
+    (504, "deadline_exceeded"): "External SAM 3 deadline was exceeded.",
+}
+
+
+def _service_error(response: MultipartResponse) -> Sam3ClientError:
+    fallback = Sam3ClientError("service_failed", "External SAM 3 service rejected the request.")
+    if (
+        not 0 < len(response.body) <= _MAX_ERROR_RESPONSE_BYTES
+        or response.content_type.casefold().split(";", 1)[0].strip() != "application/json"
+    ):
+        return fallback
+    try:
+        payload = _parse_json_object(response.body)
+    except Sam3ClientError:
+        return fallback
+    error = payload.get("error")
+    if set(payload) != {"error"} or not isinstance(error, Mapping):
+        return fallback
+    code = error.get("code")
+    if not isinstance(code, str):
+        return fallback
+    message = _REMOTE_ERROR_MESSAGES.get((response.status_code, code))
+    if message is None or error.get("retryable") is not False:
+        return fallback
+    return Sam3ClientError(code, message)
 
 
 def _parse_json_object(body: bytes) -> Mapping[str, Any]:

@@ -19,7 +19,11 @@ import pytest
 from PIL import Image, ImageFile
 
 import image_correction.sam3_service as service_module
-from image_correction.concurrency import ServiceBusyError, ServiceDeadlineError
+from image_correction.concurrency import (
+    ServiceBusyError,
+    ServiceDeadlineError,
+    WorkerStartupTimeoutError,
+)
 from image_correction.sam3_adapter import Sam3AdapterError
 from image_correction.sam3_client import (
     MultipartPart,
@@ -115,6 +119,7 @@ def managed_service(adapter: FakeAdapter) -> Sam3ManagedService:
             max_concurrent_requests=2,
             batch_window_seconds=0.05,
             request_deadline_seconds=2.0,
+            worker_startup_timeout_seconds=2.0,
         ),
         lambda _: adapter,
         provenance=PROVENANCE,
@@ -456,6 +461,7 @@ async def test_chunked_overflow_stops_receiving_at_total_bound() -> None:
             max_concurrent_requests=2,
             batch_window_seconds=0.01,
             request_deadline_seconds=2.0,
+            worker_startup_timeout_seconds=2.0,
         ),
         lambda _: FakeAdapter(),
         provenance=PROVENANCE,
@@ -725,6 +731,8 @@ def _single_admission_service(adapter: FakeAdapter, deadline: float) -> Sam3Mana
             max_concurrent_requests=1,
             batch_window_seconds=0.01,
             request_deadline_seconds=deadline,
+            # Negligible startup share: the endpoint budget (startup + inference) ~= deadline.
+            worker_startup_timeout_seconds=0.001,
         ),
         lambda _: adapter,
         provenance=PROVENANCE,
@@ -883,6 +891,55 @@ async def test_inference_receives_only_remaining_endpoint_budget(
     assert result.status_code == 200
     assert len(observed) == 1
     assert 0 < observed[0] < 0.2
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (WorkerStartupTimeoutError("test-owned cold start"), "startup_timed_out"),
+        (ServiceDeadlineError("test-owned inference deadline"), "deadline_exceeded"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_endpoint_reports_worker_startup_timeout_separately(
+    error: ServiceDeadlineError, code: str
+) -> None:
+    service = Sam3ManagedService(
+        Sam3ServiceConfig(
+            max_image_bytes=1_000_000,
+            max_request_body_bytes=1_100_000,
+            max_queries_per_request=4,
+            max_query_bytes=128,
+            max_queue_size=2,
+            max_batch_size=1,
+            max_concurrent_requests=1,
+            batch_window_seconds=0.01,
+            request_deadline_seconds=3.0,
+            worker_startup_timeout_seconds=4.0,
+        ),
+        lambda _: FakeAdapter(),
+        provenance=PROVENANCE,
+    )
+    observed: list[float] = []
+
+    def failing_segment(item: SamWorkItem, *, timeout_seconds: float | None = None) -> SamResponse:
+        assert timeout_seconds is not None
+        observed.append(timeout_seconds)
+        raise error
+
+    service.segment = failing_segment  # type: ignore[method-assign]
+    app = create_sam3_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://sam.example:443"
+    ) as client:
+        # The caller's own request budget exceeds the service's end-to-end budget.
+        slow_caller = request(14).model_copy(update={"timeout_seconds": 10.0})
+        result = await client.post("/v1/segment", files=multipart(slow_caller))
+    service.close()
+    assert result.status_code == 504
+    assert result.json()["error"]["code"] == code
+    # The endpoint budget covers startup plus inference.
+    assert 3.0 < observed[0] <= 7.0
 
 
 @pytest.mark.asyncio

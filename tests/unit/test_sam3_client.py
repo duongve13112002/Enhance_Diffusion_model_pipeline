@@ -256,6 +256,36 @@ def test_external_client_rejects_service_status_content_type_and_empty_body(
     assert captured.value.code == expected_code
 
 
+def _structured_error(status: int, code: object, *, retryable: object = False) -> MultipartResponse:
+    body = json.dumps(
+        {"error": {"code": code, "message": "remote-private-detail", "retryable": retryable}}
+    ).encode()
+    return MultipartResponse(status, "application/json; charset=utf-8", body)
+
+
+@pytest.mark.parametrize(
+    ("response", "expected_code"),
+    [
+        (_structured_error(504, "startup_timed_out"), "startup_timed_out"),
+        (_structured_error(504, "deadline_exceeded"), "deadline_exceeded"),
+        # Anything outside the allowlist, or malformed, stays the generic failure.
+        (_structured_error(500, "startup_timed_out"), "service_failed"),
+        (_structured_error(504, "private_code"), "service_failed"),
+        (_structured_error(504, 7), "service_failed"),
+        (_structured_error(504, "startup_timed_out", retryable=True), "service_failed"),
+        (MultipartResponse(504, "text/plain", b"startup_timed_out"), "service_failed"),
+        (MultipartResponse(504, "application/json", b"x" * 5_000), "service_failed"),
+    ],
+)
+def test_external_client_reports_only_allowlisted_deadline_codes(
+    response: MultipartResponse, expected_code: str
+) -> None:
+    with pytest.raises(Sam3ClientError) as captured:
+        Sam3ExternalClient(config(), transport=FakeTransport(response)).segment(work_item())
+    assert captured.value.code == expected_code
+    assert "remote-private-detail" not in str(captured.value)
+
+
 def test_external_client_rejects_oversized_response_before_json_parsing() -> None:
     bounded = Sam3ExternalClientConfig(
         base_url="https://sam.example:443/v1",

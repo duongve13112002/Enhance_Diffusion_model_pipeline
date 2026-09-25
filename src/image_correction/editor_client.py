@@ -45,6 +45,7 @@ _REMOTE_ERROR_MESSAGES = {
     (500, "runtime_failed"): "External editor runtime failed.",
     (503, "setup_required"): "External editor setup is incomplete.",
     (504, "deadline_exceeded"): "External editor deadline was exceeded.",
+    (504, "startup_timed_out"): "External editor worker did not start before its deadline.",
     (507, "out_of_memory"): "External editor ran out of memory.",
     **{
         (500, code): "External FLUX editor rejected non-finite intermediate values."
@@ -440,7 +441,7 @@ def editor_client_config_from_settings(
     return EditorExternalClientConfig(
         base_url=settings.base_url,
         authorization_value=authorization_value,
-        timeout_seconds=settings.request_deadline_seconds,
+        timeout_seconds=settings.end_to_end_deadline_seconds,
         max_image_bytes=settings.max_image_bytes,
         max_image_pixels=settings.max_image_pixels,
         max_request_body_bytes=settings.max_request_body_bytes,

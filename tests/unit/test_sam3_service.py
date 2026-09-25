@@ -100,6 +100,7 @@ def config() -> Sam3ServiceConfig:
         max_concurrent_requests=2,
         batch_window_seconds=0.05,
         request_deadline_seconds=2.0,
+        worker_startup_timeout_seconds=2.0,
     )
 
 
@@ -231,6 +232,7 @@ def test_payload_limits_fail_before_adapter_creation() -> None:
             max_concurrent_requests=bounded.max_concurrent_requests,
             batch_window_seconds=bounded.batch_window_seconds,
             request_deadline_seconds=bounded.request_deadline_seconds,
+            worker_startup_timeout_seconds=2.0,
         ),
         factory,
     )
@@ -288,6 +290,7 @@ def test_close_aggregates_failure_but_retries_all_retained_slots() -> None:
             max_concurrent_requests=service_config.max_concurrent_requests,
             batch_window_seconds=service_config.batch_window_seconds,
             request_deadline_seconds=service_config.request_deadline_seconds,
+            worker_startup_timeout_seconds=2.0,
             worker_count=2,
         ),
         lambda _: FakeAdapter(),

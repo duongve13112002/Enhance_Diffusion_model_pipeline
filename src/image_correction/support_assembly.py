@@ -194,8 +194,9 @@ class SupportAssemblyRequest:
     evidence: SupportAssemblyEvidence | None
     expected_sam_provenance: SamProvenance | None
     max_image_pixels: int
+    # Set by the caller from ``correction.service.support_timeout_seconds``; no source default.
+    sam_timeout_seconds: float
     editor_seed: int | None = None
-    sam_timeout_seconds: float = 120.0
     deadline_monotonic: float | None = None
 
     def __post_init__(self) -> None:
@@ -442,7 +443,11 @@ def _resolve_regions(
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "support_deadline_expired")
         try:
             response = sam_executor.segment(work_item, timeout_seconds=float(remaining))
-        except Exception:
+        except Exception as error:
+            # A cold worker that missed its startup budget is reported separately from
+            # an inference failure or deadline, so operators can tell them apart.
+            if getattr(error, "code", None) == "startup_timed_out":
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_startup_timed_out")
             return _SupportFailure(SupportStatus.NEEDS_REVIEW, "sam_execution_failed")
         response_problem = _validate_sam_response(work_item, response)
         if response_problem is not None:

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import re
 import threading
@@ -24,6 +25,7 @@ from .concurrency import (
     ConcurrentBatchScheduler,
     ServiceBusyError,
     ServiceDeadlineError,
+    WorkerStartupTimeoutError,
 )
 from .config import (
     FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH,
@@ -123,6 +125,8 @@ class EditorServiceConfig:
     batch_window_seconds: float
     request_deadline_seconds: float
     worker_count: int
+    # Spawn-to-ready budget of each transient compute child (no source default).
+    worker_startup_timeout_seconds: float
     shutdown_timeout_seconds: float = 5.0
     reference_evaluation_enabled: bool = False
     reference_hard_limit: int = 0
@@ -151,8 +155,16 @@ class EditorServiceConfig:
             raise ValueError("editor worker count exceeds concurrent admission")
         if not 0 <= self.batch_window_seconds <= 1:
             raise ValueError("editor batch window is invalid")
-        if not 0 < self.request_deadline_seconds <= 3_600:
-            raise ValueError("editor request deadline is invalid")
+        for deadline_value in (self.request_deadline_seconds, self.worker_startup_timeout_seconds):
+            if (
+                isinstance(deadline_value, bool)
+                or not isinstance(deadline_value, (int, float))
+                or not math.isfinite(deadline_value)
+                or not 0 < deadline_value <= 3_600
+            ):
+                raise ValueError("editor request or worker startup deadline is invalid")
+        if self.end_to_end_deadline_seconds > 3_600:
+            raise ValueError("editor startup plus inference deadline exceeds 3600 seconds")
         if not 0 < self.shutdown_timeout_seconds <= 120:
             raise ValueError("editor shutdown timeout is invalid")
         if (
@@ -167,6 +179,12 @@ class EditorServiceConfig:
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("editor reference evaluation settings are invalid")
+
+    @property
+    def end_to_end_deadline_seconds(self) -> float:
+        """Return the caller-facing budget: worker startup plus inference."""
+
+        return self.worker_startup_timeout_seconds + self.request_deadline_seconds
 
 
 class EditorManagedService:
@@ -277,7 +295,7 @@ class EditorManagedService:
                 self._reference_admission.release()
 
         try:
-            timeout = self.config.request_deadline_seconds
+            timeout = self.config.end_to_end_deadline_seconds
             if timeout_seconds is not None:
                 if (
                     isinstance(timeout_seconds, bool)
@@ -496,6 +514,7 @@ def editor_service_config_from_settings(
     assert settings.batch_window_milliseconds is not None
     assert settings.worker_shutdown_seconds is not None
     assert settings.worker_kill_seconds is not None
+    assert settings.worker_startup_timeout_seconds is not None
     worker_count = (
         settings.max_gpu_workers if settings.device == "cuda" else settings.max_cpu_workers
     )
@@ -510,6 +529,7 @@ def editor_service_config_from_settings(
         batch_window_seconds=settings.batch_window_milliseconds / 1_000,
         request_deadline_seconds=settings.request_deadline_seconds,
         worker_count=worker_count,
+        worker_startup_timeout_seconds=settings.worker_startup_timeout_seconds,
         shutdown_timeout_seconds=(settings.worker_shutdown_seconds + settings.worker_kill_seconds),
         reference_evaluation_enabled=settings.reference_evaluation_enabled,
         reference_hard_limit=settings.reference_hard_limit,
@@ -686,6 +706,7 @@ def _registry_factory_from_settings(
     assert settings.enable_model_cpu_offload is not None
     assert settings.enable_vae_tiling is not None
     assert settings.enable_vae_slicing is not None
+    assert settings.worker_startup_timeout_seconds is not None
     gpu_ids = settings.gpu_ids or (None,)
 
     if settings.backend == "flux2_klein_native_mask":
@@ -788,6 +809,7 @@ def _registry_factory_from_settings(
             max_frame_bytes=settings.worker_max_frame_bytes,
             max_output_bytes=settings.max_output_bytes,
             max_batch_size=settings.max_batch_size,
+            startup_timeout_seconds=settings.worker_startup_timeout_seconds,
             request_timeout_seconds=settings.request_deadline_seconds,
             shutdown_seconds=settings.worker_shutdown_seconds,
             kill_seconds=settings.worker_kill_seconds,
@@ -886,7 +908,7 @@ def create_editor_app(
 
     @app.post("/v1/edit")
     async def edit(request: Request) -> Any:
-        deadline = asyncio.get_running_loop().time() + service.config.request_deadline_seconds
+        deadline = asyncio.get_running_loop().time() + service.config.end_to_end_deadline_seconds
         authorize(request)
         if not endpoint_admission.acquire():
             return _error(JSONResponse, 429, "overloaded")
@@ -921,6 +943,8 @@ def create_editor_app(
             return response
         except ServiceBusyError:
             return _error(JSONResponse, 429, "overloaded")
+        except WorkerStartupTimeoutError:
+            return _error(JSONResponse, 504, "startup_timed_out")
         except ServiceDeadlineError:
             return _error(JSONResponse, 504, "deadline_exceeded")
         except LocalEditorError as error:

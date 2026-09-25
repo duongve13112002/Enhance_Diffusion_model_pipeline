@@ -351,7 +351,7 @@ def _client_config(
     return EditorExternalClientConfig(
         base_url=binding.base_url,
         authorization_value=None,
-        timeout_seconds=local.request_deadline_seconds,
+        timeout_seconds=local.end_to_end_deadline_seconds,
         max_image_bytes=local.max_image_bytes,
         max_image_pixels=local.max_image_pixels,
         max_request_body_bytes=local.max_request_body_bytes,
@@ -702,7 +702,7 @@ def run_flux_http_qualification(
         after_info = _settled_service_info(
             binding.base_url,
             expected_requests,
-            request_timeout=local.request_deadline_seconds,
+            request_timeout=local.end_to_end_deadline_seconds,
             settle_seconds=route.http_qualification.teardown_timeout_seconds,
             poll_seconds=route.http_qualification.readiness_poll_milliseconds / 1_000,
         )
@@ -1044,15 +1044,17 @@ def _exercise_http_callers(
                 ),
             }
         )
-        before_wrong = _service_info(binding.base_url, local.request_deadline_seconds)
-        _require_wrong_capability_rejection(binding.base_url, wrong, local.request_deadline_seconds)
-        after_wrong = _service_info(binding.base_url, local.request_deadline_seconds)
+        before_wrong = _service_info(binding.base_url, local.end_to_end_deadline_seconds)
+        _require_wrong_capability_rejection(
+            binding.base_url, wrong, local.end_to_end_deadline_seconds
+        )
+        after_wrong = _service_info(binding.base_url, local.end_to_end_deadline_seconds)
         if after_wrong["concurrency"] != before_wrong["concurrency"]:
             raise FluxHttpError("wrong capability changed scheduler admission")
 
         def call(request_id: str) -> None:
             try:
-                barrier.wait(timeout=local.request_deadline_seconds)
+                barrier.wait(timeout=local.end_to_end_deadline_seconds)
                 started = time.monotonic()
                 reply = client.edit(requests[request_id])
                 ended = time.monotonic()
@@ -1071,7 +1073,7 @@ def _exercise_http_callers(
             thread.start()
         deadline = (
             time.monotonic()
-            + local.request_deadline_seconds
+            + local.end_to_end_deadline_seconds
             + local.batch_window_milliseconds / 1_000
         )
         try:
@@ -1091,7 +1093,7 @@ def _exercise_http_callers(
                     float(local.worker_shutdown_seconds + local.worker_kill_seconds),
                 )
                 for thread in threads:
-                    thread.join(timeout=local.request_deadline_seconds)
+                    thread.join(timeout=local.end_to_end_deadline_seconds)
                 if any(thread.is_alive() for thread in threads):
                     raise FluxHttpError("FLUX HTTP caller cleanup is unverified")
         if errors or len(result) != 2:
@@ -1265,7 +1267,7 @@ def _exercise_reference_request(
 
     thread = threading.Thread(target=call, daemon=False)
     thread.start()
-    deadline = time.monotonic() + local.request_deadline_seconds
+    deadline = time.monotonic() + local.end_to_end_deadline_seconds
     try:
         while thread.is_alive():
             if time.monotonic() >= deadline or process.poll() is not None:
@@ -1279,7 +1281,7 @@ def _exercise_reference_request(
             _stop_owned(
                 process, job, float(local.worker_shutdown_seconds + local.worker_kill_seconds)
             )
-            thread.join(timeout=local.request_deadline_seconds)
+            thread.join(timeout=local.end_to_end_deadline_seconds)
             if thread.is_alive():
                 raise FluxHttpError("FLUX HTTP reference caller cleanup is unverified")
     if errors or len(outcome) != 1:
@@ -1335,6 +1337,10 @@ def _validate_reference_case(
         case.source_sha256 != binding.source_sha256
         or case.mask_sha256 != binding.batch_a_mask_sha256
         or len(case.reference_sha256s) != local.reference_hard_limit
+        # Each ordered reference must be a distinct image; a repeated digest would
+        # overstate the number of references the route actually exercised.
+        or len(set(case.reference_sha256s)) != len(case.reference_sha256s)
+        or binding.source_sha256 in case.reference_sha256s
         or (case.width, case.height) != (binding.source_width, binding.source_height)
         or case.byte_count > local.max_output_bytes
     ):

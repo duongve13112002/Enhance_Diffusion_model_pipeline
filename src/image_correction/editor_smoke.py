@@ -563,7 +563,8 @@ def run_sdxl_editor_live_smoke(
         source_sha256=_sha256(execution_source),
         masks=masks,
         prompt="Improve local texture and color while preserving all unmasked source pixels.",
-        timeout_seconds=float(local.request_deadline_seconds),
+        # The one-call child imports, loads and edits: bound it by startup plus inference.
+        timeout_seconds=float(local.end_to_end_deadline_seconds),
     )
     runner = runner_factory(plan, process_config)
     process_evidence: QualificationProcessEvidence | None = None
@@ -828,6 +829,7 @@ def _process_config(root: Path, backend: SdxlBackendConfig, settings: Any) -> Ed
         max_frame_bytes=settings.worker_max_frame_bytes,
         max_output_bytes=settings.max_output_bytes,
         max_batch_size=settings.max_batch_size,
+        startup_timeout_seconds=settings.worker_startup_timeout_seconds,
         request_timeout_seconds=settings.request_deadline_seconds,
         shutdown_seconds=settings.worker_shutdown_seconds,
         kill_seconds=settings.worker_kill_seconds,

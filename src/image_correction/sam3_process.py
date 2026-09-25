@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
-from .concurrency import ServiceDeadlineError
+from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .paths import resolve_project_path, resolve_project_root
 from .sam3_adapter import Sam3AdapterConfig, Sam3AdapterError
 from .sam3_contracts import SamResponse, SamWorkItem
@@ -45,10 +45,12 @@ class Sam3ProcessConfig:
 
     project_root: Path
     adapter: Sam3AdapterConfig
+    # Spawn-to-ready budget; ``request_timeout_seconds`` then bounds ready-to-result.
+    startup_timeout_seconds: float
+    request_timeout_seconds: float
     max_image_bytes: int = 16 * 1024 * 1024
     max_frame_bytes: int = 128 * 1024 * 1024
     max_response_bytes: int | None = None
-    request_timeout_seconds: float = 120.0
     shutdown_seconds: float = 2.0
     kill_seconds: float = 2.0
     cpu_threads: int = 1
@@ -70,7 +72,12 @@ class Sam3ProcessConfig:
             or not 1 <= self.max_image_bytes <= self.max_frame_bytes
         ):
             raise ValueError("worker image limit must fit the frame budget")
-        for value in (self.request_timeout_seconds, self.shutdown_seconds, self.kill_seconds):
+        for value in (
+            self.startup_timeout_seconds,
+            self.request_timeout_seconds,
+            self.shutdown_seconds,
+            self.kill_seconds,
+        ):
             if type(value) not in {float, int} or not math.isfinite(value) or not 0 < value <= 3600:
                 raise ValueError("worker time budgets must be finite and positive")
         if type(self.cpu_threads) is not int or not 1 <= self.cpu_threads <= 256:
@@ -93,6 +100,14 @@ class Sam3ProcessSnapshot:
     exit_code: int | None
     termination_escalated: bool
     io_worker_alive: bool
+    last_startup_seconds: float | None
+    last_inference_seconds: float | None
+
+    @property
+    def end_to_end_seconds(self) -> float | None:
+        if self.last_startup_seconds is None or self.last_inference_seconds is None:
+            return None
+        return self.last_startup_seconds + self.last_inference_seconds
 
 
 def project_worker_environment(config: Sam3ProcessConfig) -> dict[str, str]:
@@ -212,10 +227,18 @@ class Sam3ProcessAdapter:
         self._exit_reason: str | None = None
         self._escalated = False
         self._ownership = "not_started"
+        self._last_startup_seconds: float | None = None
+        self._last_inference_seconds: float | None = None
 
     @property
     def loaded(self) -> bool:
         return self.snapshot().compute_child_alive
+
+    @property
+    def end_to_end_timeout_seconds(self) -> float:
+        """Return the longest batch budget: worker startup plus inference."""
+
+        return self.config.startup_timeout_seconds + self.config.request_timeout_seconds
 
     def _owned_process_id(self) -> int | None:
         """Private resource sampling only; public lifecycle evidence omits PIDs."""
@@ -253,6 +276,8 @@ class Sam3ProcessAdapter:
                 exit_code=self._exit_code,
                 termination_escalated=self._escalated,
                 io_worker_alive=self._io_thread is not None and self._io_thread.is_alive(),
+                last_startup_seconds=self._last_startup_seconds,
+                last_inference_seconds=self._last_inference_seconds,
             )
 
     def _command(self, generation: int) -> list[str]:
@@ -267,6 +292,8 @@ class Sam3ProcessAdapter:
             "max_frame_bytes": self.config.max_frame_bytes,
             "max_response_bytes": self.response_budget_bytes,
             "cpu_threads": self.config.cpu_threads,
+            "startup_timeout_seconds": self.config.startup_timeout_seconds,
+            "request_timeout_seconds": self.config.request_timeout_seconds,
         }
         return [
             str(project_python(self.config.project_root)),
@@ -301,6 +328,8 @@ class Sam3ProcessAdapter:
                 self.config.project_root, log_directory / f"worker-{uuid4().hex}.log"
             )
             self._generation += 1
+            self._last_startup_seconds = None
+            self._last_inference_seconds = None
             self._reaped = False
             self._cleanup_verified = False
             self._exit_code = None
@@ -348,17 +377,16 @@ class Sam3ProcessAdapter:
         now = time.monotonic()
         if not items:
             raise WorkerProtocolError("worker batch is empty")
+        budget = self.end_to_end_timeout_seconds
         deadlines = []
         for item in items:
             deadline = item.deadline_monotonic
             if deadline is None:
-                deadline = now + min(
-                    item.request.timeout_seconds, self.config.request_timeout_seconds
-                )
+                deadline = now + min(item.request.timeout_seconds, budget)
             if (
                 type(deadline) not in {float, int}
                 or not math.isfinite(deadline)
-                or deadline > now + self.config.request_timeout_seconds + 0.01
+                or deadline > now + budget + 0.01
             ):
                 raise ValueError("internal SAM execution deadline is invalid")
             deadlines.append(deadline)
@@ -367,9 +395,13 @@ class Sam3ProcessAdapter:
             raise ServiceDeadlineError("SAM 3 batch expired before worker startup")
         with self._batch_lock:
             process = self._start()
+            spawned_at = time.monotonic()
             reason = "completed"
             graceful = False
+            ready = threading.Event()
             completed = threading.Event()
+            progressed = threading.Event()
+            ready_at: list[float] = []
             received: list[dict[str, Any]] = []
             failures: list[BaseException] = []
 
@@ -386,16 +418,24 @@ class Sam3ProcessAdapter:
                             raise WorkerProtocolError("worker input pipe closed")
                         remaining = remaining[written:]
                     process.stdin.close()
-                    received.append(
-                        read_frame(cast(BinaryIO, process.stdout), self.config.max_frame_bytes)
-                    )
+                    stdout = cast(BinaryIO, process.stdout)
+                    first = read_frame(stdout, self.config.max_frame_bytes)
+                    if first.get("kind") == "ready":
+                        check_envelope(first, self._generation, "ready", set())
+                        ready_at.append(time.monotonic())
+                        ready.set()
+                        progressed.set()
+                        first = read_frame(stdout, self.config.max_frame_bytes)
+                    received.append(first)
                     completed.set()
+                    progressed.set()
                     if process.stdout.read(1):
                         raise WorkerProtocolError("worker emitted trailing data after its frame")
                 except BaseException as error:
                     failures.append(error)
                 finally:
                     completed.set()
+                    progressed.set()
 
             try:
                 with self._state_lock:
@@ -403,11 +443,31 @@ class Sam3ProcessAdapter:
                         target=exchange, name="sam3-worker-ipc", daemon=False
                     )
                     self._io_thread.start()
-                if not completed.wait(max(0.0, deadline - time.monotonic())):
+                # Spawn to ready: bounded by the startup budget and the caller deadline.
+                startup_limit = spawned_at + self.config.startup_timeout_seconds
+                if not progressed.wait(max(0.0, min(startup_limit, deadline) - time.monotonic())):
+                    if startup_limit <= deadline:
+                        reason = "startup_timed_out"
+                        raise WorkerStartupTimeoutError(
+                            "SAM 3 compute worker did not become ready within its startup budget"
+                        )
                     reason = "deadline_exceeded"
                     raise ServiceDeadlineError(
-                        "SAM 3 compute worker exceeded the shared batch deadline"
+                        "SAM 3 compute worker exceeded the shared batch deadline during startup"
                     )
+                if ready.is_set():
+                    with self._state_lock:
+                        self._last_startup_seconds = ready_at[0] - spawned_at
+                    # Ready to result: bounded by the inference budget and the caller deadline.
+                    inference_limit = ready_at[0] + self.config.request_timeout_seconds
+                    if not completed.wait(
+                        max(0.0, min(inference_limit, deadline) - time.monotonic())
+                    ):
+                        reason = "deadline_exceeded"
+                        raise ServiceDeadlineError(
+                            "SAM 3 compute worker exceeded the shared batch deadline"
+                        )
+                completed.wait()
                 if failures:
                     raise WorkerProtocolError("SAM 3 worker IPC failed") from failures[0]
                 payload = received[0]
@@ -418,7 +478,11 @@ class Sam3ProcessAdapter:
                         raise WorkerProtocolError("SAM 3 worker error code is invalid")
                     reason = code
                     raise Sam3AdapterError(code, "SAM 3 compute worker failed.")
+                if not ready.is_set():
+                    raise WorkerProtocolError("SAM 3 worker returned a result before readiness")
                 responses = parse_responses(payload, self._generation, items)
+                with self._state_lock:
+                    self._last_inference_seconds = time.monotonic() - ready_at[0]
                 graceful = True
                 return responses
             except BaseException:

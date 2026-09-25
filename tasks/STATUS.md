@@ -1,5 +1,54 @@
 # Implementation Status
 
+## 2026-09-25 R2 WP5 QA fixes, PM durable E2E and release
+
+- **State:** WP5 is `DONE` once the CI for this change set passes. Independent QA was an agent review under user delegation (a separate Opus 5.5 agent). Verdict: approve with fixes, no blocker. The PM applied the fixes. Details are in [R2 WP5](R2_WP5_STARTUP_DEADLINES_TASK.md).
+- **Fixes:**
+  - External SAM and editor examples use 300 s and 480 s remote end-to-end request budgets.
+  - `Sam3ProcessConfig.request_timeout_seconds` is required and carried in the worker launch.
+  - New test: the editor RAM watchdog during startup yields `resource_limited`.
+  - `job_timeout_seconds` is 2,400 s in dev/evaluation profiles and 4,800 s in linux-h200.
+- **Open items:**
+  - The load-time rule job ≥ planning + ordered routes × candidate is deferred, and so are the FLUX HTTP scheduler/idle sub-condition diagnostics. Both land at the next FLUX re-qualification, because `config.py` and `flux2_private_http.py` are evidence-hashed.
+- **PM durable E2E (FLUX 1536x1024, no cloud):**
+  - tags-mug: the handle was recolored red but rejected by `outside_support_changes` (ratio 0.982 from the VAE round trip). This is the WP11 target.
+  - C06: good relighting, but a false `mandatory_visual_failure` from the Qwen3.5-2B verifier. It was left in `awaiting_candidate_review`; this is WP8 evidence.
+  - Services stopped; GPU at 0 MiB.
+- **Gates:**
+  - Full suite: 2,828 passed, 17 skipped, 85.46% branch coverage. One stale assertion failed first: `test_correction_request_timeout_is_explicit_and_bounded` hardcoded the old 1,200 s job budget. It now reads the profile value, and the file re-ran with 150 passed.
+  - Ruff, format, Flake8, strict mypy, compileall and `cmp AGENTS.md CLAUDE.md` are clean.
+  - Doctor is ok on the eight changed tracked profiles, and all 17 profiles load.
+- **Next:** WP4 (Qwen-Image-2.1 WeeLLM backend).
+
+## 2026-09-25 R2 WP5 implemented: worker startup deadlines, FLUX at 1536x1024
+
+- **State:** `REVIEWING`. Delegated Opus 5.5 agent; nothing is committed or pushed. Task record: [R2 WP5](R2_WP5_STARTUP_DEADLINES_TASK.md).
+- **Done:**
+  - SAM and every managed editor worker (SDXL, FLUX) send `ready` after load. Startup overruns report `startup_timed_out` (HTTP 504), separate from inference `deadline_exceeded`.
+  - Clients, endpoints, admission and support stages use startup + request, validated at load.
+  - Profiles: startup 180 s, support 300 s, candidate 900 s.
+  - WP3 QA items 2a, 2b, 3 and 6 are fixed, with negative tests.
+- **FLUX geometry:**
+  - The 1 MP literal is removed. The pinned pre-resize does not apply to the adapter's list inputs ([N032](../docs/note/N032-flux-klein-source-geometry.md)). Profiles are now bounded by their base evidence.
+  - FLUX was re-qualified at 1536x1024: about 50 s per single call and 83 s per two-item batch, 6,110 MiB board peak. Seven FLUX profiles admit 1,572,864 pixels.
+  - The reference example keeps 1024x1024 with its own base.
+- **Evidence (rebound in 10 profiles):**
+  - FLUX: base `572886e4…`, reference base `51ebc37c…`, service `8736df04…`, reference service `0f565bfb…`, HTTP dev `662ea92f…`, eval `90628044…`, reference `ed60f0c4…`.
+  - SDXL: base `e49234b8…`, service `4bb62da8…`.
+  - SAM smoke: `e6818bd0…`.
+  - Startup/inference timings: SAM 8.3-9.5 / 1.5-2.7 s, SDXL 7.9 / 24.6 s, FLUX 14.3 / 75.9 s.
+- **Gates:**
+  - Static gates are clean.
+  - Full suite: 2,828 passed, 17 skipped, 85.47% coverage. The `runs/` count is unchanged (135).
+  - The three known flakes passed in the full run and alone.
+  - Doctor is ok for all profiles, and every ordered route loads its capabilities (reference-example FLUX is refused by design).
+  - GPU returned to 0 MiB.
+- **Open:**
+  - One FLUX eval HTTP run failed the scheduler/idle check and passed on retry; the cause is undiagnosed.
+  - The cold SAM start was not reproduced.
+  - Linux/H200 is `not_run`.
+  - The PM runs the durable C06/tags-mug E2E with FLUX.
+
 ## 2026-09-25 R2 WP3 PM E2E defect fixed: FLUX geometry rejection now advances to SDXL
 
 - **State:** `REVIEWING`. Delegated Opus 5.5 agent; nothing is committed or pushed.

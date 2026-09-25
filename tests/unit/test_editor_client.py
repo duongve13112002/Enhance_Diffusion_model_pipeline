@@ -191,6 +191,8 @@ def test_external_settings_map_output_to_raw_and_derive_wire_capacity() -> None:
         external_protocol="project_editor_v1",
         base_url="https://editor.example:443/v1",
         request_deadline_seconds=30.0,
+        # External routes have no managed worker start: the budget is inference only.
+        end_to_end_deadline_seconds=30.0,
         max_image_bytes=16_777_216,
         max_image_pixels=16_777_216,
         max_request_body_bytes=67_108_864,
@@ -206,6 +208,7 @@ def test_external_settings_map_output_to_raw_and_derive_wire_capacity() -> None:
     mapped = editor_client_config_from_settings(resolved, authorization_value="Bearer service-test")
 
     assert mapped.max_candidate_bytes == max_output_bytes
+    assert mapped.timeout_seconds == 30.0
     assert mapped.max_response_bytes == editor_response_body_limit(max_output_bytes)
     assert mapped.max_response_bytes > mapped.max_candidate_bytes
 
@@ -240,6 +243,7 @@ def test_external_client_rejects_redirect_error_and_malformed_responses(
         (500, "flux_non_finite_transformer"),
         (503, "setup_required"),
         (504, "deadline_exceeded"),
+        (504, "startup_timed_out"),
         (507, "out_of_memory"),
     ],
 )

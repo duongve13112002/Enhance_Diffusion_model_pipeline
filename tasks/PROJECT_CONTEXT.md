@@ -14,7 +14,14 @@
 - **WP2 done:** SDXL and SAM 3 have fresh `gpu_live` evidence on the new stack. Profiles are rebound; linux-h200 has a fail-closed placeholder.
 - **WP3 done:** FLUX.2 Klein is the default managed route, first in dev profiles, with fresh evidence. The QA blocker (Gemini reference results rejected) is fixed, and four hardening items move to WP5.
 - **WP3 E2E defect fixed:** there is now an editor preflight and worker diagnostics. FLUX cannot edit 1536x1024 yet (hard 1 MP ceiling), and SDXL still fails tags-mug.
-- **Next:** WP5, which covers startup deadlines, the WP3 QA hardening and an evidence-bound FLUX geometry ceiling with 1536x1024 qualification. Then the PM durable E2E with FLUX.
+- **WP5 done:**
+  - Worker startup deadlines, an evidence-bound FLUX geometry of 1536x1024 (N032), and the WP3 QA hardening.
+  - QA approved with fixes, applied by the PM.
+  - Deferred to the next FLUX re-qualification: the job-budget load rule and FLUX HTTP diagnostics.
+- **PM durable E2E with FLUX:**
+  - tags-mug was rejected for VAE-round-trip drift outside the support region; WP11 addresses this.
+  - C06 was a good edit, but the Qwen 2B verifier gave a false failure; this is evidence for WP8.
+- **Next:** WP4 (Qwen-Image-2.1 WeeLLM backend; it must declare `worker_startup_timeout_seconds`).
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

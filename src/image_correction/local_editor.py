@@ -265,6 +265,11 @@ class SdxlDiffusersBackend:
     def loaded(self) -> bool:
         return self._pipeline is not None
 
+    def load(self) -> None:
+        """Load the pipeline now, so a worker can report readiness before inference."""
+
+        self._load()
+
     def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
         self._validate_request(request)
         return BackendCompatibilityKey(

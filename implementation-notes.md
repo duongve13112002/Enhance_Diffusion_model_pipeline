@@ -1,5 +1,43 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-25: R2 WP5 QA fixes and PM decisions
+
+- **External deadline semantics (decision):**
+  - An external SAM or editor route has a `null` startup deadline, so its `request_deadline_seconds` is the whole remote end-to-end budget.
+  - The examples now include the remote cold start: SAM 300 s, editor 480 s.
+  - The alternative was a separate remote-startup field. It was rejected because the client cannot observe the remote service's phases.
+- **Job budget (decision and deviation):**
+  - Profiles raise `job_timeout_seconds` so that a second ordered fallback route can run after a first route fails.
+  - The matching load-time rule is deferred, not dropped. Adding it to `config.py` would stale the bound FLUX HTTP evidence, so it lands with the next FLUX re-qualification.
+  - Until then a profile can still under-budget the job. The job then ends with its existing timeout, which is visible and not silent.
+- **Hidden default removed:** `Sam3ProcessConfig.request_timeout_seconds` no longer defaults to 120 s. The worker launch key set now includes it.
+- **E2E evidence:** the FLUX tags-mug rejection is VAE drift outside the support region, not an editor error, and it motivates WP11. The C06 false failure is a Qwen3.5-2B verifier limitation and is recorded for WP8. Neither is a quality claim.
+
+
+## 2026-09-25: R2 WP5 worker startup deadlines and FLUX at 1536x1024
+
+Delegated Opus 5.5 implementer; not committed. Task record: [R2 WP5](tasks/R2_WP5_STARTUP_DEADLINES_TASK.md).
+
+- **Startup deadline (user decision on [N028](docs/note/N028-sam3-cold-start-deadline.md), option A):**
+  - SAM and every managed editor child send a `ready` frame after import, model load and device placement.
+  - The parent bounds spawn-to-ready by `worker_startup_timeout_seconds` and ready-to-result by the request deadline, both inside the caller's absolute deadline.
+  - `startup_timed_out` (HTTP 504, `WorkerStartupTimeoutError`, support reason `sam_startup_timed_out`) is distinct from `deadline_exceeded`.
+  - Clients, endpoints, admission and qualification clients use the derived `end_to_end_deadline_seconds`.
+  - Load-time validation enforces the SAM 600 s wire bound, the 3,600 s editor bound, and the support and candidate stage coverage.
+  - Profiles moved from 180 to 300 s support and from 600 to 900 s candidate stages.
+- **Decision, removed hidden default:** `SupportAssemblyRequest.sam_timeout_seconds` no longer defaults to 120 s. Callers must pass it.
+- **Deviation, FLUX ceiling:** the brief assumed a hard 1 MP limit. Pinned-source reading first suggested the limit was artifact-bound, but a live diagnostic disproved it: the pipeline's pre-resize is a no-op for the adapter's list inputs ([N032](docs/note/N032-flux-klein-source-geometry.md)).
+  - The literal is replaced by parser-bound schema limits (8,192 per side, 67,108,864 pixels) plus the evidence-bound rule: a profile may not exceed its base report's exercised geometry, and qualification refuses a source below the profile limits.
+  - FLUX was re-qualified at 1536x1024. The development and local evaluation routes now admit 1,572,864 pixels.
+- **Decision, reference example:** it keeps 1024 / 1,048,576 with its own 1024x1024 base report. Its unchanged 3,145,728-pixel aggregate reference limit cannot hold three 1536x1024 references, and that load was not exercised. Raising it is left to the PM.
+- **WP3 QA items:**
+  - The GGUF key map counts each (raw, slice) pair once.
+  - Extra GGUF header exceptions map to `unsupported_runtime`.
+  - A conflicting WeeLLM `License` is rejected.
+  - Reference digests must be distinct and must differ from the source.
+- **Risk:**
+  - One FLUX eval HTTP qualification at 1536x1024 failed its scheduler/idle check (`runs/r2-wp5-flux-http-eval-v2/http-failure.json`); the retry passed. The record does not say which condition failed. A non-coalesced two-caller batch at larger upload sizes is suspected but not proven.
+  - SAM live timing was warm (8-9.5 s startup). The cold 100 s case was not reproduced.
 
 ## 2026-09-25: independent services across clusters (WP12) and runtime research follow-up
 

@@ -88,6 +88,7 @@ def test_named_local_routes_bind_distinct_endpoints_and_transport_limits(monkeyp
         ("max_output_bytes", 8_388_608, "max_candidate_bytes"),
         ("max_prompt_characters", 8_192, "max_prompt_characters"),
         ("request_deadline_seconds", 35.0, "timeout_seconds"),
+        ("worker_startup_timeout_seconds", 45.0, "timeout_seconds"),
         ("max_concurrent_requests", 3, "max_concurrent_requests"),
     ],
 )
@@ -105,8 +106,12 @@ def test_named_route_transport_overrides_reach_client(
     client = _editor_client(
         SimpleNamespace(settings=settings), "sdxl-second", timeout_seconds=900.0
     )
+    expected = override
+    if client_field == "timeout_seconds":
+        # A managed route's client covers a cold worker start plus inference.
+        expected = second["request_deadline_seconds"] + second["worker_startup_timeout_seconds"]
     try:
-        assert getattr(client.config, client_field) == override
+        assert getattr(client.config, client_field) == expected
     finally:
         client.close()
 

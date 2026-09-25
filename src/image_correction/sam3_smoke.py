@@ -211,7 +211,7 @@ def run_sam3_live_smoke(
         _load_case(
             fixture_root,
             case,
-            segmentation.request_deadline_seconds,
+            segmentation.end_to_end_deadline_seconds,
             segmentation.max_image_pixels,
         )
         for case in SAM3_SMOKE_CASES
@@ -240,6 +240,7 @@ def run_sam3_live_smoke(
             elapsed = time.monotonic() - started
             _validate_response(item, response)
             query_result = response.results[0]
+            startup_seconds, inference_seconds = _last_worker_phases(service)
             summaries.append(
                 {
                     "case": case.name,
@@ -253,6 +254,8 @@ def run_sam3_live_smoke(
                         case.expected, query_result.status, len(query_result.candidates)
                     ),
                     "elapsed_seconds": round(elapsed, 6),
+                    "worker_startup_seconds": startup_seconds,
+                    "worker_inference_seconds": inference_seconds,
                 }
             )
             samples.append(
@@ -383,6 +386,22 @@ def run_sam3_live_smoke(
     )
 
 
+def _last_worker_phases(service: Sam3SmokeService) -> tuple[float | None, float | None]:
+    """Return the most recent worker's spawn-to-ready and ready-to-result durations."""
+
+    workers = service.lifecycle_snapshot().get("workers")
+    if not isinstance(workers, list) or not workers:
+        return None, None
+    worker = workers[0]
+    if not isinstance(worker, dict):
+        return None, None
+    phases = (worker.get("last_startup_seconds"), worker.get("last_inference_seconds"))
+    return (
+        round(phases[0], 6) if isinstance(phases[0], float) else None,
+        round(phases[1], 6) if isinstance(phases[1], float) else None,
+    )
+
+
 def _load_case(
     fixture_root: Path,
     case: Sam3SmokeCase,
@@ -419,7 +438,7 @@ def _run_compatible_pair(
 ) -> tuple[list[dict[str, object]], float]:
     configured_deadline = getattr(
         getattr(service, "config", None),
-        "request_deadline_seconds",
+        "end_to_end_deadline_seconds",
         source.request.timeout_seconds,
     )
     request_deadline_seconds = min(source.request.timeout_seconds, configured_deadline)

@@ -155,6 +155,7 @@ def test_two_independent_callers_enter_actual_managed_service_batch() -> None:
         max_concurrent_requests=2,
         batch_window_seconds=0.02,
         request_deadline_seconds=1.0,
+        worker_startup_timeout_seconds=2.0,
         worker_count=1,
         shutdown_timeout_seconds=1.0,
     )
@@ -210,6 +211,7 @@ def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() 
         max_concurrent_requests=2,
         batch_window_seconds=0.02,
         request_deadline_seconds=1.0,
+        worker_startup_timeout_seconds=2.0,
         worker_count=1,
         shutdown_timeout_seconds=1.0,
         reference_evaluation_enabled=True,
@@ -359,6 +361,20 @@ def test_flux_report_rejects_sequential_callers() -> None:
             "service_closed": True,
             "cleanup_verified": True,
             "resource_returned": True,
+            "workers": [
+                {
+                    "slot": 0,
+                    "generation": 1,
+                    "generations_reaped": 1,
+                    "compute_child_alive": False,
+                    "compute_child_reaped": True,
+                    "cleanup_verified": True,
+                    "healthy": True,
+                    "io_worker_alive": False,
+                    "last_startup_seconds": 0.25,
+                    "last_inference_seconds": 0.5,
+                }
+            ],
         },
         "cloud_called": False,
         "credential_loaded": False,
@@ -376,13 +392,14 @@ def test_flux_report_rejects_sequential_callers() -> None:
 
 def test_flux_service_timeouts_are_derived_from_profile_values() -> None:
     local = SimpleNamespace(
-        request_deadline_seconds=10.0,
+        # Startup (7) plus inference (10): callers may wait for a cold worker start.
+        end_to_end_deadline_seconds=17.0,
         worker_shutdown_seconds=2.0,
         worker_kill_seconds=3.0,
         batch_window_milliseconds=25,
     )
 
-    assert _qualification_timeouts(local) == (15.025, 5.0)
+    assert _qualification_timeouts(local) == (22.025, 5.0)
     local.worker_kill_seconds = 0
     with pytest.raises(Flux2ServiceConcurrencyError, match="timeout settings"):
         _qualification_timeouts(local)
@@ -526,6 +543,8 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
         max_batch_size=2,
         max_gpu_workers=1,
         request_deadline_seconds=1.0,
+        worker_startup_timeout_seconds=2.0,
+        end_to_end_deadline_seconds=3.0,
         worker_shutdown_seconds=0.5,
         worker_kill_seconds=0.5,
         batch_window_milliseconds=20,
@@ -602,7 +621,24 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
             self._closed = True
 
         def lifecycle_snapshot(self) -> dict[str, object]:
-            return {"healthy": True, "cleanup_verified": True}
+            return {
+                "healthy": True,
+                "cleanup_verified": True,
+                "workers": [
+                    {
+                        "slot": 0,
+                        "generation": 1,
+                        "generations_reaped": 1,
+                        "compute_child_alive": False,
+                        "compute_child_reaped": True,
+                        "cleanup_verified": True,
+                        "healthy": True,
+                        "io_worker_alive": False,
+                        "last_startup_seconds": 0.25,
+                        "last_inference_seconds": 0.5,
+                    }
+                ],
+            }
 
     def factory(_resolved: object, capabilities: object, observer: object) -> Service:
         return Service(capabilities, observer)

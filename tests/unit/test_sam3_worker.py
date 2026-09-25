@@ -69,6 +69,8 @@ def launch_config(root: Path) -> dict[str, object]:
         "max_frame_bytes": 4096,
         "max_response_bytes": 4096,
         "cpu_threads": 2,
+        "startup_timeout_seconds": 30.0,
+        "request_timeout_seconds": 45.0,
     }
 
 
@@ -77,9 +79,12 @@ class FakeAdapter:
         self,
         failure: Exception | None = None,
         responses: tuple[SamResponse, ...] | None = None,
+        load_failure: Exception | None = None,
     ) -> None:
         self.failure = failure
         self.responses = responses
+        self.load_failure = load_failure
+        self.loads = 0
         self.closed = 0
         self.items: tuple[SamWorkItem, ...] = ()
 
@@ -107,8 +112,23 @@ class FakeAdapter:
             for item in items
         )
 
+    def load(self) -> None:
+        self.loads += 1
+        if self.load_failure is not None:
+            raise self.load_failure
+
     def unload(self) -> None:
         self.closed += 1
+
+
+def read_ready(output: io.BytesIO, generation: int) -> None:
+    """Consume the readiness frame that precedes every post-load result or error."""
+
+    assert read_frame(output, 4096) == {
+        "version": "sam3-worker-1",
+        "generation": generation,
+        "kind": "ready",
+    }
 
 
 def install_doubles(monkeypatch: pytest.MonkeyPatch, adapter: FakeAdapter) -> list[tuple[str, int]]:
@@ -131,8 +151,9 @@ def test_child_validates_frame_binds_runtime_returns_result_and_unloads(
     assert worker._run_generation(json.dumps(launch_config(project_root)), 4, source, output) == 0
     assert calls == [("intra", 2), ("inter", 2)]
     assert adapter.items == (work_item(),)
-    assert adapter.closed == 1
+    assert adapter.closed == 1 and adapter.loads == 1
     output.seek(0)
+    read_ready(output, 4)
     assert parse_responses(read_frame(output, 4096), 4, (work_item(),))[0].request_id == "request"
 
 
@@ -190,6 +211,7 @@ def test_child_applies_response_budget_before_writing_its_frame(
 
     assert worker._run_generation(json.dumps(config), 1, source, output) == 0
     output.seek(0)
+    read_ready(output, 1)
     payload = read_frame(output, 4096)
     assert len(encode_frame(payload, 512)) - 4 <= 512
     response = parse_responses(payload, 1, (work_item(),))[0]
@@ -216,9 +238,25 @@ def test_child_failure_is_redacted_and_still_unloads(
     assert worker._run_generation(json.dumps(launch_config(project_root)), 1, source, output) == 1
     assert adapter.closed == 1
     output.seek(0)
+    read_ready(output, 1)
     payload = read_frame(output, 4096)
     assert payload["code"] == code
     assert "private test detail" not in repr(payload)
+
+
+def test_child_load_failure_reports_error_without_readiness(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FakeAdapter(load_failure=Sam3AdapterError("setup_required", "private test detail"))
+    install_doubles(monkeypatch, adapter)
+    source = io.BytesIO(encode_frame(batch_payload((work_item(),), 1), 4096))
+    output = io.BytesIO()
+    assert worker._run_generation(json.dumps(launch_config(project_root)), 1, source, output) == 1
+    assert adapter.closed == 1 and not adapter.items
+    output.seek(0)
+    payload = read_frame(output, 4096)
+    assert payload["kind"] == "error" and payload["code"] == "setup_required"
+    assert output.read() == b""
 
 
 @pytest.mark.parametrize(

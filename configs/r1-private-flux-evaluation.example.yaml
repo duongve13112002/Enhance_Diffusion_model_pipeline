@@ -103,6 +103,7 @@ segmentation:
   max_concurrent_requests: 2
   batch_window_milliseconds: 10
   request_deadline_seconds: 120.0
+  worker_startup_timeout_seconds: 180.0
   gpu_ids: [0]
   gpu_count: 1
   max_gpu_workers: 1
@@ -217,6 +218,7 @@ editor:
     max_concurrent_requests: 2
     batch_window_milliseconds: 10
     request_deadline_seconds: 300.0
+    worker_startup_timeout_seconds: 180.0
     gpu_ids: [0]
     gpu_count: 1
     max_gpu_workers: 1
@@ -240,10 +242,10 @@ editor:
       access_log_enabled: true
       proxy_headers_enabled: false
       server_header_enabled: false
-      capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
-      capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
-      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-v2/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 9466a2b5117fd83b7f204387ac955264ac2903e48ec5aa949107b9101450011e
+      capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
+      capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
+      concurrency_evidence_path: ./runs/r2-wp5-sdxl-service/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 4bb62da88cd9bed4a64e8378ccf632ff5297093f0576d8bddcda2353a55c8373
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -281,7 +283,7 @@ editor:
       device: cuda
       dtype: bfloat16
       source_min_side: 64
-      source_max_side: 1536
+      source_max_side: 1024
       source_max_pixels: 1048576
       source_size_multiple: 16
       inference_steps: 4
@@ -315,6 +317,7 @@ editor:
       max_concurrent_requests: 2
       batch_window_milliseconds: 10
       request_deadline_seconds: 300.0
+      worker_startup_timeout_seconds: 180.0
       gpu_ids: [0]
       gpu_count: 1
       max_gpu_workers: 1
@@ -338,10 +341,10 @@ editor:
         access_log_enabled: true
         proxy_headers_enabled: false
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-wp3-flux-base/flux2-qualification.json
-        capability_evidence_sha256: d4d9df778b5d6d2aa7fa87a8463dba14a4f005635939ae7b0f5fcf2e6bfcd82f
-        concurrency_evidence_path: ./runs/r2-wp3-flux-service-reference-v2/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 88b94930d4da01aae56beed90a18d982811a39ff2f926637ef08af5cad7f8e2c
+        capability_evidence_path: ./runs/r2-wp5-flux-base-reference-v2/flux2-qualification.json
+        capability_evidence_sha256: 51ebc37cd4483061666c7cb7329719395b652ff28de7fde01aa0dd02a25eb2da
+        concurrency_evidence_path: ./runs/r2-wp5-flux-service-reference-v2/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 0f565bfb70ea587f06e45d5807c3bc22811cff1361ccd24692054c46d138a760
   services:
     sdxl:
       protocol: project_editor_v1
@@ -365,10 +368,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: true
-      http_evidence_path: ./runs/r2-wp3-flux-http-reference-v2/flux2-http-qualification.json
-      http_evidence_sha256: 3bfde157b5d2a9491e5f881fff0dda122327b224b71e32ef8aae62e6125a2380
+      http_evidence_path: ./runs/r2-wp5-flux-http-reference-v2/flux2-http-qualification.json
+      http_evidence_sha256: ed60f0c4901fafcda71fccc438d16de6dcde956859f0a19ea67518fdb5a5a2f6
       http_qualification:
-        output_directory: ./runs/r2-wp3-flux-http-reference-v2
+        output_directory: ./runs/r2-wp5-flux-http-reference-v2
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -579,11 +582,11 @@ correction:
     request_timeout_seconds: 120.0
     max_concurrent_jobs: 2
     max_queue_jobs: 16
-    job_timeout_seconds: 1200.0
+    job_timeout_seconds: 2400.0
     planning_timeout_seconds: 240.0
     reference_timeout_seconds: 120.0
-    support_timeout_seconds: 180.0
-    candidate_timeout_seconds: 600.0
+    support_timeout_seconds: 300.0
+    candidate_timeout_seconds: 900.0
     cleanup_timeout_seconds: 20.0
   store:
     database_path: ./data/correction/jobs.sqlite3

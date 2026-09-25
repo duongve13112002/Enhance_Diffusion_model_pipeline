@@ -11,6 +11,7 @@ import io
 import json
 import math
 import os
+import struct
 import time
 from collections.abc import Callable, Hashable, Sequence
 from dataclasses import dataclass, field
@@ -20,7 +21,12 @@ from typing import Any, Literal
 
 from PIL import Image
 
-from .config import FLUX2_KLEIN_REVISION, WEELLM_REVISION
+from .config import (
+    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
+    EDITOR_SOURCE_MAX_SIDE_LIMIT,
+    FLUX2_KLEIN_REVISION,
+    WEELLM_REVISION,
+)
 from .contracts import ImageSize
 from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
@@ -182,7 +188,8 @@ class Flux2BackendConfig:
             or self.source_min_side > self.source_max_side
             or smallest > self.source_max_side
             or self.source_max_pixels < smallest**2
-            or self.source_max_pixels > 1_048_576
+            or self.source_max_side > EDITOR_SOURCE_MAX_SIDE_LIMIT
+            or self.source_max_pixels > EDITOR_SOURCE_MAX_PIXELS_LIMIT
             or self.inference_steps > 100
             or self.max_output_bytes > 64 << 20
             or self.max_prompt_characters < 1_024
@@ -265,6 +272,11 @@ class Flux2KleinNativeMaskBackend:
     @property
     def loaded(self) -> bool:
         return self._pipeline is not None
+
+    def load(self) -> None:
+        """Load the pipeline now, so a worker can report readiness before inference."""
+
+        self._load()
 
     def compatibility_key(self, request: EditRequest) -> Hashable:
         self._validate_request(request)
@@ -811,6 +823,9 @@ def _flux2_gguf_mapped_shapes(
 
     shapes: dict[str, tuple[int, ...]] = {}
     groups: dict[str, set[tuple[int, int] | None]] = {}
+    # Every (raw tensor, slice) pair may be consumed exactly once: a duplicated split
+    # index, or one raw tensor mapped to two model keys, is not an exact cover.
+    pairs: set[tuple[str, tuple[int, int] | None]] = set()
     for name, meta in tensor_meta.items():
         _qtype, shape, _offset, _size, slice_info, original = meta
         dims = [int(value) for value in shape]
@@ -821,6 +836,10 @@ def _flux2_gguf_mapped_shapes(
             dims[0] //= total
             slice_info = (index, total)
         shapes[str(name)] = tuple(dims)
+        pair = (str(original), slice_info)
+        if pair in pairs:
+            raise ValueError("raw GGUF tensor slice is mapped more than once")
+        pairs.add(pair)
         groups.setdefault(str(original), set()).add(slice_info)
     for parts in groups.values():
         if parts == {None}:
@@ -842,7 +861,17 @@ def _gguf_tensor_names(path: Path) -> frozenset[str]:
     try:
         reader = importlib.import_module("gguf").GGUFReader(str(path))
         names = [str(tensor.name) for tensor in reader.tensors]
-    except (ImportError, AttributeError, OSError, ValueError) as error:
+    except (
+        ImportError,
+        AttributeError,
+        OSError,
+        ValueError,
+        IndexError,
+        KeyError,
+        struct.error,
+        NotImplementedError,
+    ) as error:
+        # A truncated or corrupt header surfaces as any of these from the gguf reader.
         raise LocalEditorError(
             "unsupported_runtime", "FLUX GGUF header could not be inspected."
         ) from error
@@ -872,10 +901,17 @@ def _verify_weellm_provenance(distribution: importlib.metadata.Distribution) -> 
         raise LocalEditorError("unsupported_runtime", "WeeLLM revision is not approved.")
     metadata = distribution.metadata
     declared = str(metadata.get("License") or "").strip()
-    classifiers = metadata.get_all("Classifier") or []
+    classifiers = [str(item).strip() for item in metadata.get_all("Classifier") or []]
+    license_classifiers = {item for item in classifiers if item.startswith("License ::")}
+    # A declared License field or license classifier that names anything other than
+    # MIT conflicts with the accepted license, even when an MIT classifier is present.
     if (
-        declared != _ACCEPTED_WEELLM_LICENSE
-        and _ACCEPTED_WEELLM_LICENSE_CLASSIFIER not in classifiers
+        (declared and declared != _ACCEPTED_WEELLM_LICENSE)
+        or license_classifiers - {_ACCEPTED_WEELLM_LICENSE_CLASSIFIER}
+        or (
+            declared != _ACCEPTED_WEELLM_LICENSE
+            and _ACCEPTED_WEELLM_LICENSE_CLASSIFIER not in license_classifiers
+        )
     ):
         raise LocalEditorError(
             "unsupported_runtime", "WeeLLM package metadata does not declare the accepted license."

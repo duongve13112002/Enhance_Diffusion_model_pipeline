@@ -64,7 +64,7 @@ def _resolved(project_root: Path):
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
-    payload["correction"]["service"]["support_timeout_seconds"] = 179.0
+    payload["correction"]["service"]["support_timeout_seconds"] = 320.0
     payload["correction"]["service"]["max_image_pixels"] = 1_024
     payload["correction"]["service"]["development_actor_id"] = "actor-1"
     # Operator review is exercised on the SDXL route; dev.yaml orders FLUX first (R2 WP3).
@@ -225,7 +225,7 @@ async def test_operator_review_registers_only_current_exact_evidence(
         stored = registry.resolve(decision.authorization_id, actor_id=decision.actor_id)
         assert stored is not None
         assert stored.support_request.editor_seed == 1729
-        assert stored.support_request.sam_timeout_seconds == 179.0
+        assert stored.support_request.sam_timeout_seconds == 320.0
         assert stored.support_request.max_image_pixels == 1_024
         assert stored.support_request.source_bytes == source
         assert stored.support_request.evidence is not None

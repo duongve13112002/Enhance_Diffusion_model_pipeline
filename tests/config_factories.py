@@ -38,6 +38,7 @@ def managed_segmentation_settings() -> SegmentationSettings:
     """Build the formerly implicit SAM service profile for bounded unit tests."""
 
     return SegmentationSettings(
+        worker_startup_timeout_seconds=180.0,
         service=ManagedServiceApiSettings(
             service_id="sam3",
             bind_host="127.0.0.1",
@@ -50,5 +51,5 @@ def managed_segmentation_settings() -> SegmentationSettings:
             access_log_enabled=True,
             proxy_headers_enabled=False,
             server_header_enabled=False,
-        )
+        ),
     )

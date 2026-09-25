@@ -25,6 +25,7 @@ from .editor_concurrency_smoke import (
     ServiceBatchEvidence,
     ServiceCallerEvidence,
     ServiceCandidateEvidence,
+    ServiceWorkerCleanupEvidence,
     _request,
 )
 from .editor_contracts import (
@@ -86,6 +87,7 @@ class Flux2ServiceResourceEvidence(_Model):
     service_closed: Literal[True]
     cleanup_verified: Literal[True]
     resource_returned: Literal[True]
+    workers: tuple[ServiceWorkerCleanupEvidence, ...] = Field(min_length=1, max_length=32)
 
 
 class Flux2ServiceReport(_Model):
@@ -502,7 +504,8 @@ def _run_callers(
 def _qualification_timeouts(local: object) -> tuple[float, float]:
     """Derive caller and close bounds from the selected service profile only."""
 
-    request = getattr(local, "request_deadline_seconds", None)
+    # Callers may wait for a cold worker start plus inference.
+    request = getattr(local, "end_to_end_deadline_seconds", None)
     shutdown = getattr(local, "worker_shutdown_seconds", None)
     kill = getattr(local, "worker_kill_seconds", None)
     window_milliseconds = getattr(local, "batch_window_milliseconds", None)
@@ -614,6 +617,21 @@ def _build_report(
             service_closed=True,
             cleanup_verified=True,
             resource_returned=True,
+            workers=tuple(
+                ServiceWorkerCleanupEvidence(
+                    slot=item["slot"],
+                    generation=item["generation"],
+                    generations_reaped=item["generations_reaped"],
+                    compute_child_alive=item["compute_child_alive"],
+                    compute_child_reaped=item["compute_child_reaped"],
+                    cleanup_verified=item["cleanup_verified"],
+                    healthy=item["healthy"],
+                    io_worker_alive=item["io_worker_alive"],
+                    last_startup_seconds=item.get("last_startup_seconds"),
+                    last_inference_seconds=item.get("last_inference_seconds"),
+                )
+                for item in lifecycle.get("workers", ())
+            ),
         ),
         cloud_called=False,
         credential_loaded=False,

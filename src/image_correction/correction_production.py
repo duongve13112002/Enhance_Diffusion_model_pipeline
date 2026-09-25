@@ -796,7 +796,7 @@ def _editor_client(
         EditorExternalClientConfig(
             base_url=selected.base_url,
             authorization_value=_authorization_value(resolved, selected.service_api_key_file),
-            timeout_seconds=min(local.request_deadline_seconds, timeout_seconds),
+            timeout_seconds=min(local.end_to_end_deadline_seconds, timeout_seconds),
             max_image_bytes=local.max_image_bytes,
             max_image_pixels=local.max_image_pixels,
             max_request_body_bytes=local.max_request_body_bytes,
@@ -822,7 +822,7 @@ def _sam_client(resolved: ResolvedRuntimeSettings) -> Sam3ExternalClient:
                 resolved,
                 segmentation.service_api_key_file,
             ),
-            timeout_seconds=segmentation.request_deadline_seconds,
+            timeout_seconds=segmentation.end_to_end_deadline_seconds,
             max_image_bytes=segmentation.max_image_bytes,
             max_image_pixels=segmentation.max_image_pixels,
             max_request_body_bytes=segmentation.max_request_body_bytes,

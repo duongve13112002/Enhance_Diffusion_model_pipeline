@@ -13,6 +13,7 @@ from PIL import Image
 
 import image_correction.support_assembly as assembly_module
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from image_correction.contracts import CorrectionPolicy
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
@@ -345,6 +346,7 @@ def _request(
         evidence=active_evidence,
         expected_sam_provenance=_sam_provenance(),
         max_image_pixels=64,
+        sam_timeout_seconds=120.0,
         editor_seed=editor_seed,
     )
 
@@ -693,6 +695,32 @@ def test_detector_box_may_differ_from_mask_bounds_but_mask_digest_may_not() -> N
     )
     assert rejected.support_reason_code == "sam_candidate_invalid"
     assert rejected.edit_request is None
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (WorkerStartupTimeoutError("test-owned cold start"), "sam_startup_timed_out"),
+        (ServiceDeadlineError("test-owned inference deadline"), "sam_execution_failed"),
+        (RuntimeError("test-owned runtime failure"), "sam_execution_failed"),
+    ],
+)
+def test_sam_worker_startup_timeout_has_its_own_support_reason(
+    error: Exception, reason: str
+) -> None:
+    class FailingSamExecutor(SamExecutor):
+        def segment(self, work_item, *, timeout_seconds: float):  # type: ignore[no-untyped-def]
+            self.calls += 1
+            raise error
+
+    executor = FailingSamExecutor((_mask((1, 1, 5, 6)),))
+    work = assemble_correction_pipeline_input(
+        _approved(_request(), SamExecutor((_mask((1, 1, 5, 6)),))), sam_executor=executor
+    )
+    assert executor.calls == 1
+    assert work.support_status is SupportStatus.NEEDS_REVIEW
+    assert work.support_reason_code == reason
+    assert work.edit_request is None
 
 
 def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> None:

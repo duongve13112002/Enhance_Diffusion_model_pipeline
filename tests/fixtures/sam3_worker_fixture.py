@@ -14,6 +14,11 @@ from image_correction.sam3_process_ownership import establish_linux_parent_death
 from image_correction.sam3_worker_protocol import encode_frame, envelope, parse_batch, read_frame
 
 
+def _write_ready(generation: int) -> None:
+    sys.stdout.buffer.write(encode_frame(envelope(generation, "ready"), 1024 * 1024))
+    sys.stdout.buffer.flush()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", required=True)
@@ -63,11 +68,16 @@ def main() -> None:
         )
         sys.stdout.buffer.flush()
         return
-    if arguments.mode == "hang":
+    if arguments.mode in {"hang", "hang_startup"}:
+        if arguments.mode == "hang":
+            # Readiness precedes the hang: the inference deadline, not startup, applies.
+            _write_ready(arguments.generation)
         if sys.platform == "linux":
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
         while True:
             time.sleep(1)
+    if arguments.mode != "result_without_ready":
+        _write_ready(arguments.generation)
     if arguments.mode == "slow":
         time.sleep(0.25)
     responses = [

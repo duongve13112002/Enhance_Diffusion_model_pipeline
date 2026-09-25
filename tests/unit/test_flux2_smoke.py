@@ -28,7 +28,9 @@ def _resource_probe(_timeout: float, _include_gpus: bool) -> ResourceInventory:
     )
 
 
-def _backend(project_tmp: Path) -> Flux2BackendConfig:
+def _backend(
+    project_tmp: Path, *, source_max_side: int = 1024, source_max_pixels: int = 1_048_576
+) -> Flux2BackendConfig:
     root = project_tmp / "root"
     for relative in ("models/components", "models/transformer.gguf", "models/text.gguf"):
         target = root / relative
@@ -46,8 +48,8 @@ def _backend(project_tmp: Path) -> Flux2BackendConfig:
         dtype="bfloat16",
         gpu_id=0,
         source_min_side=64,
-        source_max_side=1024,
-        source_max_pixels=1_048_576,
+        source_max_side=source_max_side,
+        source_max_pixels=source_max_pixels,
         source_size_multiple=16,
         inference_steps=4,
         guidance_scale=8.0,
@@ -156,12 +158,16 @@ def _valid_evidence(
     )
 
 
-def _resolved(root: Path) -> object:
+def _resolved(root: Path, *, source_max_side: int = 64, source_max_pixels: int = 4_096) -> object:
     local = SimpleNamespace(
         deployment_mode="managed_local",
         backend="flux2_klein_native_mask",
         device="cuda",
         request_deadline_seconds=2.0,
+        worker_startup_timeout_seconds=3.0,
+        end_to_end_deadline_seconds=5.0,
+        source_max_side=source_max_side,
+        source_max_pixels=source_max_pixels,
         max_prompt_characters=256,
         model_snapshot_path="models/components",
         transformer_gguf_path="models/transformer.gguf",
@@ -193,7 +199,8 @@ def _prepare_private_run(
     source = runs / "input.png"
     source.write_bytes(_png(64, 64))
     output = runs / "private-output"
-    backend = _backend(project_tmp)
+    # The 64x64 fixture source is exactly the profile's largest admitted geometry.
+    backend = _backend(project_tmp, source_max_side=64, source_max_pixels=4_096)
     for path in (
         backend.component_snapshot_path,
         backend.transformer_gguf_path,
@@ -210,14 +217,35 @@ def _prepare_private_run(
     return _resolved(root), source, output, backend
 
 
-def test_flux_profile_accepts_512_and_rejects_larger_cpu_fixture(project_tmp: Path) -> None:
+def test_flux_qualification_source_must_exercise_the_profile_geometry(
+    project_tmp: Path,
+) -> None:
     backend = _backend(project_tmp)
+    _, width, height = smoke._normalize_source(_png(1024, 1024), backend)
+    assert (width, height) == (1024, 1024)
 
-    _, width, height = smoke._normalize_source(_png(512, 512), backend)
+    smaller = _backend(project_tmp, source_max_side=512, source_max_pixels=262_144)
+    assert smoke._normalize_source(_png(512, 512), smaller)[1:] == (512, 512)
+    with pytest.raises(smoke.Flux2QualificationError, match="within the profile geometry"):
+        smoke._normalize_source(_png(528, 512), smaller)
+    # A source below the profile ceiling would leave the admitted geometry unexercised.
+    with pytest.raises(smoke.Flux2QualificationError, match="must reach the profile"):
+        smoke._normalize_source(_png(512, 256), smaller)
+    with pytest.raises(smoke.Flux2QualificationError, match="must reach the profile"):
+        smoke._normalize_source(_png(512, 512), backend)
 
-    assert (width, height) == (512, 512)
-    with pytest.raises(smoke.Flux2QualificationError, match="no larger than 512px"):
-        smoke._normalize_source(_png(528, 512), backend)
+
+def test_flux_backend_geometry_is_bounded_by_the_schema_not_a_1mp_literal(
+    project_tmp: Path,
+) -> None:
+    # R2 WP5 (N032): the list-of-PIL call path keeps 1536x1024 at its own geometry, so
+    # the adapter admits it; the qualified envelope is enforced by the base evidence.
+    admitted = _backend(project_tmp, source_max_side=1536, source_max_pixels=1_572_864)
+    assert (admitted.source_max_side, admitted.source_max_pixels) == (1536, 1_572_864)
+    with pytest.raises(ValueError, match="geometry"):
+        _backend(project_tmp, source_max_side=8_208, source_max_pixels=1_572_864)
+    with pytest.raises(ValueError, match="geometry"):
+        _backend(project_tmp, source_max_side=8_192, source_max_pixels=67_108_865)
 
 
 def test_flux_launch_scopes_each_transient_child_to_one_pipeline_call(
@@ -410,6 +438,12 @@ def test_flux_report_never_claims_production_or_pixel_exact() -> None:
     payload["after_gpu"]["memory_used_mib"] = 100
     with pytest.raises(ValueError, match="VRAM"):
         smoke.Flux2QualificationReport.model_validate(payload)
+    payload = report.model_dump(mode="python")
+    payload["source_width"] = payload["source_height"] = 8_208
+    for case in payload["cases"]:
+        case["width"] = case["height"] = 8_208
+    with pytest.raises(ValueError, match="less than or equal to 8192"):
+        smoke.Flux2QualificationReport.model_validate(payload)
 
 
 def test_qualification_signature_has_no_retired_license_acknowledgement() -> None:
@@ -474,6 +508,15 @@ def test_flux_run_writes_and_revalidates_private_evidence(
     assert report.service_concurrency_proven is False
     assert closed == [True]
     assert smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
+
+    # A profile limit above the exercised geometry is rejected even with current hashes.
+    local = resolved.settings.editor.local  # type: ignore[attr-defined]
+    for field, larger in (("source_max_side", 80), ("source_max_pixels", 4_097)):
+        original = getattr(local, field)
+        setattr(local, field, larger)
+        with pytest.raises(smoke.Flux2QualificationError, match="exceeds the qualified base"):
+            smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
+        setattr(local, field, original)
 
     (output / "candidate-full.png").write_bytes(_png(64, 64))
     with pytest.raises(smoke.Flux2QualificationError, match="raw candidate evidence changed"):
@@ -771,6 +814,7 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
         max_request_body_bytes=20_000,
         worker_max_frame_bytes=100_000,
         request_deadline_seconds=2.0,
+        worker_startup_timeout_seconds=7.0,
         worker_shutdown_seconds=0.5,
         worker_kill_seconds=0.5,
         worker_cpu_threads=1,
@@ -787,6 +831,8 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
     assert configured.reference_evaluation_enabled is False
     assert configured.max_prompt_characters == 1_024
     assert process.max_process_rss_bytes == int(4.0 * (1 << 30))
+    assert process.startup_timeout_seconds == 7.0
+    assert process.request_timeout_seconds == 2.0
     settings.gpu_ids = ()
     with pytest.raises(smoke.Flux2QualificationError, match="settings are incomplete"):
         smoke._backend_config(backend.project_root, bundle, settings)

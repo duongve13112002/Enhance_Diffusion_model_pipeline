@@ -33,6 +33,7 @@ from pydantic import (
 )
 
 from .config import (
+    EDITOR_SOURCE_MAX_SIDE_LIMIT,
     FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
     FLUX2_KLEIN_REVISION,
     FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256,
@@ -79,7 +80,9 @@ from .sam3_process_ownership import (
 _REPORT = "flux2-qualification.json"
 _FAILURE = "flux2-qualification-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
-_MAX_EVALUATION_SIDE = 512
+# Parser bound for report geometry (the editor schema limit). The qualified envelope
+# is the report's own exercised geometry, enforced against the profile at load.
+_MAX_REPORT_SIDE = EDITOR_SOURCE_MAX_SIDE_LIMIT
 _VRAM_RETURN_TOLERANCE_MIB = 64
 _CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
 _CASE_GROUPS = (("full",), ("partial",), ("empty",), ("batch_a", "batch_b"))
@@ -112,8 +115,8 @@ class Flux2CaseEvidence(_Model):
     mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     output_file: str = Field(pattern=r"^candidate-[a-z_]+\.png$")
-    width: StrictInt = Field(ge=1, le=_MAX_EVALUATION_SIDE)
-    height: StrictInt = Field(ge=1, le=_MAX_EVALUATION_SIDE)
+    width: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
+    height: StrictInt = Field(ge=1, le=_MAX_REPORT_SIDE)
     elapsed_seconds: StrictFloat = Field(ge=0, le=3_600)
     mean_absolute_error: StrictFloat = Field(ge=0, le=255)
     inside_mask_mae: StrictFloat | None = Field(default=None, ge=0, le=255)
@@ -200,8 +203,8 @@ class Flux2QualificationReport(_Model):
     resource_envelope: ResourceEnvelopeEvidence
     source_file: Literal["source.png"]
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    source_width: StrictInt = Field(ge=16, le=_MAX_EVALUATION_SIDE)
-    source_height: StrictInt = Field(ge=16, le=_MAX_EVALUATION_SIDE)
+    source_width: StrictInt = Field(ge=16, le=_MAX_REPORT_SIDE)
+    source_height: StrictInt = Field(ge=16, le=_MAX_REPORT_SIDE)
     mask_convention: Literal["white pixels identify editable source pixels"]
     pixel_exact_supported: Literal[False]
     references_supported: Literal[False]
@@ -595,7 +598,8 @@ def run_flux2_live_qualification(
         masks=masks,
         prompt=prompt.strip(),
         backend=backend,
-        timeout_seconds=float(local.request_deadline_seconds),
+        # The one-call child imports, loads and edits: bound it by startup plus inference.
+        timeout_seconds=float(local.end_to_end_deadline_seconds),
     )
     runner = runner_factory(plan, process)
     evidence: Flux2QualificationProcessEvidence | None = None
@@ -715,6 +719,14 @@ def validate_flux2_qualification_report(
         or report.config_sha256 != _config_sha256(backend)
     ):
         raise Flux2QualificationError("FLUX report is stale")
+    if (
+        local.source_max_side > max(report.source_width, report.source_height)
+        or local.source_max_pixels > report.source_width * report.source_height
+    ):
+        # A profile may admit only geometry that its base qualification exercised.
+        raise Flux2QualificationError(
+            "FLUX profile source geometry exceeds the qualified base evidence"
+        )
     source = resolve_project_path(
         paths.root,
         path.parent / report.source_file,
@@ -862,6 +874,7 @@ def _process_config(
         max_frame_bytes=cast(int, raw.worker_max_frame_bytes),
         max_output_bytes=cast(int, raw.max_output_bytes),
         max_batch_size=2,
+        startup_timeout_seconds=cast(float, raw.worker_startup_timeout_seconds),
         request_timeout_seconds=cast(float, raw.request_deadline_seconds),
         shutdown_seconds=cast(float, raw.worker_shutdown_seconds),
         kill_seconds=cast(float, raw.worker_kill_seconds),
@@ -880,13 +893,19 @@ def _normalize_source(data: bytes, config: Flux2BackendConfig) -> tuple[bytes, i
     width, height = image.size
     if (
         min(width, height) < config.source_min_side
-        or max(width, height) > min(config.source_max_side, _MAX_EVALUATION_SIDE)
-        or width * height > min(config.source_max_pixels, _MAX_EVALUATION_SIDE**2)
+        or max(width, height) > config.source_max_side
+        or width * height > config.source_max_pixels
         or width % config.source_size_multiple
         or height % config.source_size_multiple
     ):
         raise Flux2QualificationError(
-            "FLUX qualification requires a 16-aligned source no larger than 512px"
+            "FLUX qualification requires a 16-aligned source within the profile geometry"
+        )
+    # Evidence-bound ceiling (N032): the base report must exercise the largest geometry
+    # the profile admits, so a smaller source is rejected before any GPU work.
+    if max(width, height) < config.source_max_side or width * height < config.source_max_pixels:
+        raise Flux2QualificationError(
+            "FLUX qualification source must reach the profile source_max_side and source_max_pixels"
         )
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=False)

@@ -426,6 +426,7 @@ def test_flux_service_has_two_caller_raw_candidates_and_unloads(
         max_concurrent_requests=2,
         batch_window_seconds=0.1,
         request_deadline_seconds=3,
+        worker_startup_timeout_seconds=2.0,
         worker_count=1,
     )
     monkeypatch.setattr(

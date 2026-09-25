@@ -128,6 +128,21 @@ FLUX2_KLEIN_TEXT_ENCODER_MANIFEST_SHA256 = (
 )
 # Artifact-bound WeeLLM Git commit (main on 2026-09-24, R2 WP1, N031).
 WEELLM_REVISION = "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
+# Parser-bound schema limits for any managed editor source canvas. They bound how
+# large a configured envelope or qualification report may be parsed; they are not a
+# qualified capability. A FLUX route is further bounded by its base qualification
+# evidence (``flux2_smoke.validate_flux2_qualification_report``). R2 WP5 measured that
+# the pinned Diffusers FLUX.2 Klein inpaint pipeline keeps a list-of-PIL source at its
+# own geometry (its 1024 * 1024 pre-resize branch only applies to a single image), so
+# no 1 MP artifact ceiling applies to the adapter's call path (N032).
+EDITOR_SOURCE_MAX_SIDE_LIMIT = 8_192
+EDITOR_SOURCE_MAX_PIXELS_LIMIT = 67_108_864
+# Protocol-bound: ``SamRequest.timeout_seconds`` accepts at most 600 seconds, so a
+# SAM worker startup budget plus its inference deadline must fit that wire bound.
+SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS = 600.0
+# Bound for one editor startup plus inference budget; the external editor client and
+# the process adapters accept at most 3600 seconds (protocol-bound).
+EDITOR_END_TO_END_LIMIT_SECONDS = 3_600.0
 
 
 class ConfigurationError(ValueError):
@@ -550,6 +565,9 @@ class SegmentationSettings(FrozenConfigModel):
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=128)
     batch_window_milliseconds: StrictInt = Field(default=10, ge=0, le=1_000)
     request_deadline_seconds: StrictFloat = Field(default=120.0, gt=0, le=3_600)
+    # Spawn-to-ready budget of one transient SAM worker. No source default: a managed
+    # profile must declare it, and an external profile must leave it null.
+    worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=600)
     gpu_ids: tuple[StrictInt, ...] | None = (0,)
     gpu_count: StrictInt | None = Field(default=1, ge=0)
     max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
@@ -587,7 +605,12 @@ class SegmentationSettings(FrozenConfigModel):
             raise ValueError("segmentation unload-when-idle invariant has the wrong value")
         return value
 
-    @field_validator("worker_shutdown_seconds", "worker_kill_seconds", mode="before")
+    @field_validator(
+        "worker_shutdown_seconds",
+        "worker_kill_seconds",
+        "worker_startup_timeout_seconds",
+        mode="before",
+    )
     @classmethod
     def require_finite_worker_timeouts(cls, value: object) -> object:
         if value is None:
@@ -595,6 +618,12 @@ class SegmentationSettings(FrozenConfigModel):
         if isinstance(value, bool) or not isinstance(value, float) or not math.isfinite(value):
             raise ValueError("segmentation worker timeout must be a finite float")
         return value
+
+    @property
+    def end_to_end_deadline_seconds(self) -> float:
+        """Return the caller budget: worker startup plus inference when managed."""
+
+        return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
 
     @model_validator(mode="after")
     def validate_deployment_and_limits(self) -> SegmentationSettings:
@@ -604,6 +633,11 @@ class SegmentationSettings(FrozenConfigModel):
             self.base_url,
             allow_remote_endpoint=self.allow_remote_endpoint,
         )
+        if self.end_to_end_deadline_seconds > SAM3_REQUEST_TIMEOUT_LIMIT_SECONDS:
+            raise ValueError(
+                "segmentation worker startup plus request deadline exceeds the 600 s "
+                "SAM request contract"
+            )
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("segmentation request body budget cannot be smaller than image budget")
         if self.max_batch_size > self.max_concurrent_requests:
@@ -654,6 +688,7 @@ class SegmentationSettings(FrozenConfigModel):
             self.worker_max_frame_bytes,
             self.worker_max_response_bytes,
             self.worker_cpu_threads,
+            self.worker_startup_timeout_seconds,
         )
         if self.deployment_mode == "managed_local":
             if self.allow_remote_endpoint or self.service_api_key_file is not None:
@@ -823,8 +858,10 @@ class LocalEditorSettings(FrozenConfigModel):
     device: Literal["cpu", "cuda"] | None = "cuda"
     dtype: Literal["float32", "float16", "bfloat16"] | None = None
     source_min_side: StrictInt | None = Field(default=64, ge=8, le=8_192)
-    source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=8_192)
-    source_max_pixels: StrictInt | None = Field(default=1_048_576, ge=64, le=67_108_864)
+    source_max_side: StrictInt | None = Field(default=1_536, ge=8, le=EDITOR_SOURCE_MAX_SIDE_LIMIT)
+    source_max_pixels: StrictInt | None = Field(
+        default=1_048_576, ge=64, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT
+    )
     source_size_multiple: StrictInt | None = Field(default=16, ge=1, le=128)
     inference_steps: StrictInt | None = Field(default=4, ge=1, le=100)
     guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, le=30)
@@ -857,6 +894,9 @@ class LocalEditorSettings(FrozenConfigModel):
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=32)
     batch_window_milliseconds: StrictInt | None = Field(default=10, ge=0, le=1_000)
     request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, le=3_600)
+    # Spawn-to-ready budget of one transient editor worker for this route. Every
+    # profile declares it (``require_explicit_profile``); external routes use null.
+    worker_startup_timeout_seconds: StrictFloat | None = Field(default=None, gt=0, le=1_800)
     gpu_ids: tuple[StrictInt, ...] | None = (0,)
     gpu_count: StrictInt | None = Field(default=1, ge=0)
     max_gpu_workers: StrictInt | None = Field(default=1, ge=0)
@@ -923,11 +963,26 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("resource fraction must be finite")
         return value
 
+    @field_validator("worker_startup_timeout_seconds", "request_deadline_seconds")
+    @classmethod
+    def require_finite_editor_deadline(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("editor deadline must be finite")
+        return value
+
+    @property
+    def end_to_end_deadline_seconds(self) -> float:
+        """Return the caller budget: worker startup plus inference when managed."""
+
+        return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
+
     @model_validator(mode="after")
     def validate_deployment_and_limits(self) -> LocalEditorSettings:
         from image_correction.qwen_client import validate_base_url
 
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
+        if self.end_to_end_deadline_seconds > EDITOR_END_TO_END_LIMIT_SECONDS:
+            raise ValueError("editor worker startup plus request deadline exceeds 3600 s")
         if self.max_request_body_bytes < self.max_image_bytes:
             raise ValueError("editor request budget cannot be smaller than one image")
         if self.reference_soft_limit > self.reference_hard_limit:
@@ -992,6 +1047,7 @@ class LocalEditorSettings(FrozenConfigModel):
             self.max_cpu_workers,
             self.worker_shutdown_seconds,
             self.worker_kill_seconds,
+            self.worker_startup_timeout_seconds,
             self.worker_max_frame_bytes,
             self.worker_cpu_threads,
             self.max_queue_depth,
@@ -1114,7 +1170,6 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.dtype != "bfloat16"
                 or self.gpu_count == 0
                 or self.source_size_multiple != 16
-                or self.source_max_pixels > 1_048_576
                 or self.enable_model_cpu_offload
             ):
                 raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
@@ -2451,6 +2506,24 @@ class RuntimeSettings(FrozenConfigModel):
             if endpoint in route_endpoints:
                 raise ValueError("project editor routes cannot share one endpoint")
             route_endpoints.add(endpoint)
+        service = correction.service
+        if service.support_timeout_seconds < self.segmentation.end_to_end_deadline_seconds:
+            raise ValueError(
+                "correction support stage must cover SAM worker startup plus its request deadline"
+            )
+        editor_budgets = [
+            local.end_to_end_deadline_seconds
+            for service_id in ordered
+            if self.editor.services[service_id].protocol == "project_editor_v1"
+            and (local := self.editor.local_for_route(service_id)) is not None
+        ]
+        if editor_budgets and service.candidate_timeout_seconds < (
+            service.support_timeout_seconds + max(editor_budgets) + service.cleanup_timeout_seconds
+        ):
+            raise ValueError(
+                "correction candidate stage must cover support, one editor worker startup plus "
+                "request deadline, and cleanup"
+            )
         if correction.review.mode == "automatic" and any(
             not self.editor.services[service_id].production_eligible for service_id in ordered
         ):

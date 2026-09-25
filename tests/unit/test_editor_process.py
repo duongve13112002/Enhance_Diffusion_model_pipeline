@@ -14,7 +14,7 @@ from test_flux2_editor import flux_capabilities
 from test_local_editor import backend_config, make_request, png
 
 import image_correction.editor_process as process_module
-from image_correction.concurrency import ServiceDeadlineError
+from image_correction.concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from image_correction.editor_process import (
     EditorProcessAdapter,
     EditorProcessConfig,
@@ -47,7 +47,7 @@ if mode == 'crash':
 if mode == 'malformed':
     sys.stdout.buffer.write(b'\x00\x00\x00\x02[]')
     raise SystemExit(0)
-if mode == 'hang':
+if mode == 'hang_startup':
     time.sleep(10)
     raise SystemExit(0)
 payload = read_frame(sys.stdin.buffer, limit)
@@ -61,6 +61,11 @@ if mode == 'oom':
     error = envelope(generation, 'error', code='out_of_memory')
     write_frame(sys.stdout.buffer, error, limit)
     raise SystemExit(1)
+if mode != 'result_without_ready':
+    write_frame(sys.stdout.buffer, envelope(generation, 'ready'), limit)
+if mode == 'hang':
+    time.sleep(10)
+    raise SystemExit(0)
 results = [
     EditorResult(
         request_id=item.request_id,
@@ -94,6 +99,7 @@ class FixtureProcess(EditorProcessAdapter):
                 max_frame_bytes=1_048_576,
                 max_output_bytes=100_000,
                 max_batch_size=2,
+                startup_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS,
                 request_timeout_seconds=5.0,
                 shutdown_seconds=0.1,
                 kill_seconds=0.5,
@@ -215,6 +221,7 @@ def test_process_config_reserves_entire_base64_result_batch(project_root: Path) 
         "max_request_body_bytes": 2_000_000,
         "max_output_bytes": output_bound,
         "max_batch_size": batch_size,
+        "startup_timeout_seconds": 5.0,
         "request_timeout_seconds": 1.0,
         "shutdown_seconds": 0.1,
         "kill_seconds": 0.5,
@@ -249,6 +256,7 @@ def test_flux_process_launch_serializes_backend_identity_and_all_local_paths(
             max_frame_bytes=4_194_304,
             max_output_bytes=1_000_000,
             max_batch_size=2,
+            startup_timeout_seconds=5.0,
             request_timeout_seconds=5.0,
             shutdown_seconds=0.1,
             kill_seconds=0.5,
@@ -276,6 +284,7 @@ def test_process_ram_budget_is_explicit_and_bounded(project_root: Path) -> None:
         "max_frame_bytes": 1_048_576,
         "max_output_bytes": 100_000,
         "max_batch_size": 2,
+        "startup_timeout_seconds": 5.0,
         "request_timeout_seconds": 5.0,
         "shutdown_seconds": 0.1,
         "kill_seconds": 0.5,
@@ -301,6 +310,7 @@ def test_process_ram_watchdog_enforces_the_configured_tree_limit(
         max_frame_bytes=1_048_576,
         max_output_bytes=100_000,
         max_batch_size=2,
+        startup_timeout_seconds=5.0,
         request_timeout_seconds=5.0,
         shutdown_seconds=0.1,
         kill_seconds=0.5,
@@ -355,6 +365,122 @@ def test_crash_corrupt_oom_and_hang_are_reaped_then_recover(
         assert_reaped(adapter)
     finally:
         adapter.unload()
+
+
+def test_editor_startup_budget_expiry_is_startup_timed_out_and_child_is_reaped(
+    project_root: Path,
+) -> None:
+    adapter = FixtureProcess(project_root, "hang_startup")
+    adapter.config = replace(adapter.config, startup_timeout_seconds=0.6)
+    try:
+        with pytest.raises(WorkerStartupTimeoutError) as raised:
+            adapter.edit_batch((work(),))
+        assert raised.value.code == "startup_timed_out"
+        snapshot = adapter.snapshot()
+        assert snapshot.exit_reason == "startup_timed_out"
+        assert snapshot.termination_escalated
+        assert snapshot.last_startup_seconds is None and snapshot.last_inference_seconds is None
+        assert_reaped(adapter)
+        adapter.mode = "normal"
+        adapter.config = replace(
+            adapter.config, startup_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+        )
+        adapter.edit_batch((work(2),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_ram_watchdog_during_startup_is_resource_limited_and_child_is_reaped(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapter = FixtureProcess(project_root, "hang_startup")
+    adapter.config = replace(
+        adapter.config, startup_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS
+    )
+    checks: list[float] = []
+
+    def exceed_budget() -> int:
+        checks.append(time.monotonic())
+        raise LocalEditorError("resource_limited", "test-owned RAM budget breach")
+
+    monkeypatch.setattr(adapter, "_enforce_process_memory", exceed_budget)
+    started = time.monotonic()
+    try:
+        with pytest.raises(LocalEditorError) as raised:
+            adapter.edit_batch((work(),))
+        assert raised.value.code == "resource_limited"
+        assert not isinstance(raised.value, WorkerStartupTimeoutError)
+        # The watchdog fires while the child is still loading, well before the startup budget.
+        assert checks and time.monotonic() - started < CI_NORMAL_CHILD_DEADLINE_SECONDS
+        snapshot = adapter.snapshot()
+        assert snapshot.exit_reason == "resource_limited"
+        assert snapshot.last_startup_seconds is None
+        assert_reaped(adapter)
+    finally:
+        monkeypatch.undo()
+        adapter.unload()
+
+
+def test_editor_inference_budget_after_ready_is_deadline_exceeded(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "hang")
+    adapter.config = replace(adapter.config, request_timeout_seconds=0.5)
+    try:
+        with pytest.raises(ServiceDeadlineError) as raised:
+            adapter.edit_batch((work(),))
+        assert not isinstance(raised.value, WorkerStartupTimeoutError)
+        snapshot = adapter.snapshot()
+        assert snapshot.exit_reason == "deadline_exceeded"
+        assert snapshot.last_startup_seconds is not None
+        assert snapshot.last_inference_seconds is None
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_caller_deadline_during_startup_is_deadline_exceeded(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "hang_startup")
+    try:
+        with pytest.raises(ServiceDeadlineError) as raised:
+            adapter.edit_batch((work(deadline=time.monotonic() + 0.5),))
+        assert not isinstance(raised.value, WorkerStartupTimeoutError)
+        assert adapter.snapshot().exit_reason == "deadline_exceeded"
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_result_without_ready_frame_is_a_protocol_error(project_root: Path) -> None:
+    adapter = FixtureProcess(project_root, "result_without_ready")
+    try:
+        with pytest.raises(EditorWorkerProtocolError, match="readiness"):
+            adapter.edit_batch((work(),))
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_completed_batch_records_startup_and_inference_durations(
+    project_root: Path,
+) -> None:
+    adapter = FixtureProcess(project_root)
+    assert adapter.end_to_end_timeout_seconds == CI_NORMAL_CHILD_DEADLINE_SECONDS + 5.0
+    try:
+        adapter.edit_batch((work(),))
+        snapshot = adapter.snapshot()
+        assert snapshot.last_startup_seconds is not None and snapshot.last_startup_seconds > 0
+        assert snapshot.last_inference_seconds is not None
+        assert snapshot.last_inference_seconds >= 0
+        assert_reaped(adapter)
+    finally:
+        adapter.unload()
+
+
+def test_editor_process_config_rejects_invalid_startup_budget(project_root: Path) -> None:
+    config = FixtureProcess(project_root).config
+    for invalid in (0.0, -1.0, float("inf"), float("nan"), 3_601.0, True):
+        with pytest.raises(ValueError, match="time limits"):
+            replace(config, startup_timeout_seconds=invalid)
 
 
 def test_worker_environment_is_offline_project_local_and_credential_free(
@@ -445,6 +571,7 @@ def test_flux_adapter_admission_uses_the_backend_validator_without_loading(
             max_frame_bytes=4_194_304,
             max_output_bytes=1_000_000,
             max_batch_size=2,
+            startup_timeout_seconds=5.0,
             request_timeout_seconds=5.0,
             shutdown_seconds=0.1,
             kill_seconds=0.5,

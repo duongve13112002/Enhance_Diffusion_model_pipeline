@@ -22,6 +22,16 @@ class ServiceDeadlineError(TimeoutError):
         self.work_continues = work_continues
 
 
+class WorkerStartupTimeoutError(ServiceDeadlineError):
+    """A transient compute worker did not become ready within its startup budget.
+
+    It remains a deadline error for generic cleanup paths, but services report it
+    with the distinct wire code ``startup_timed_out`` instead of ``deadline_exceeded``.
+    """
+
+    code = "startup_timed_out"
+
+
 @dataclass(frozen=True, slots=True)
 class ConcurrencySnapshot:
     """Non-sensitive scheduling evidence suitable for health and test reports."""

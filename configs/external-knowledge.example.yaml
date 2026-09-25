@@ -1,5 +1,6 @@
 schema_version: "0.5"
 segmentation:
+  worker_startup_timeout_seconds: 180.0
   service:
     service_id: sam3
     bind_host: 127.0.0.1

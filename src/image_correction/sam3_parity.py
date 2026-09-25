@@ -122,7 +122,7 @@ def run_sam3_parity(
     output.mkdir(parents=True, exist_ok=True)
     evidence_path = output / EVIDENCE_FILENAME
     item = _load_fixture(
-        fixture_path, segmentation.request_deadline_seconds, segmentation.max_image_bytes
+        fixture_path, segmentation.end_to_end_deadline_seconds, segmentation.max_image_bytes
     )
     base_config = sam3_adapter_config_from_settings(resolved)
     cached_config = replace(base_config, reuse_vision_features=True)

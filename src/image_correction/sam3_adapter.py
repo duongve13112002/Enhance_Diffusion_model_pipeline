@@ -171,6 +171,11 @@ class Sam3Adapter:
 
         return self._model is not None
 
+    def load(self) -> None:
+        """Load the model and processor now, so a worker can report readiness first."""
+
+        self._ensure_loaded()
+
     def process_batch(self, work_items: Sequence[SamWorkItem]) -> tuple[SamResponse, ...]:
         """Run one true backend batch while computing each source vision encoding once."""
 

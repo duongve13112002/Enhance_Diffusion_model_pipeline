@@ -280,7 +280,7 @@ def test_flux_editor_profile_selects_exact_project_local_bundle(project_root: Pa
     assert resolved.settings.editor.local.model_source_key_convention == "bfl_flux2"
     assert resolved.settings.editor.local.model_package_support_status == "implemented"
     assert resolved.settings.editor.local.source_size_multiple == 16
-    assert resolved.settings.editor.local.source_max_pixels == 1_048_576
+    assert resolved.settings.editor.local.source_max_pixels == 1_572_864
     assert resolved.settings.editor.local.weellm_vram_budget_gb == 6.0
     assert resolved.settings.editor.local.weellm_vram_reserve_gb == 1.0
     assert resolved.settings.editor.local.weellm_ram_budget_gb == 16.0
@@ -1304,7 +1304,8 @@ def test_correction_request_timeout_is_explicit_and_bounded() -> None:
         RuntimeSettings.model_validate(payload)
 
     payload = _profile_payload("configs/dev.yaml")
-    payload["correction"]["service"]["request_timeout_seconds"] = 1200.0
+    service = payload["correction"]["service"]
+    service["request_timeout_seconds"] = service["job_timeout_seconds"]
     with pytest.raises(ValueError, match="smaller than the job deadline"):
         RuntimeSettings.model_validate(payload)
 
@@ -1398,3 +1399,107 @@ def test_every_tracked_planner_profile_declares_the_language_neutral_settings() 
         assert planner["include_source_image"] is False, path
         assert planner["max_atomic_excerpt_units"] == 4, path
         assert planner["audit_protocol"] == "observation_first_v1", path
+
+
+def test_sam_worker_startup_deadline_is_a_validated_non_default_override(
+    project_root: Path,
+) -> None:
+    from image_correction.sam3_service import sam3_service_config_from_settings
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["segmentation"]["worker_startup_timeout_seconds"] = 45.0
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    segmentation = resolved.settings.segmentation
+    assert segmentation.end_to_end_deadline_seconds == 165.0
+    service = sam3_service_config_from_settings(resolved)
+    assert service.worker_startup_timeout_seconds == 45.0
+    assert service.end_to_end_deadline_seconds == 165.0
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (None, "local execution settings"),
+        (0.0, "greater than 0"),
+        (float("inf"), "finite"),
+        (True, "finite"),
+        (120, "finite"),
+        (481.0, "600 s SAM request contract"),
+    ],
+)
+def test_managed_sam_worker_startup_deadline_rejects_missing_or_invalid_values(
+    value: object, message: str
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["segmentation"]["worker_startup_timeout_seconds"] = value
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_external_sam_rejects_a_worker_startup_deadline() -> None:
+    payload = yaml.safe_load(
+        (Path(__file__).resolve().parents[2] / "configs/external-sam3.example.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert payload["segmentation"]["worker_startup_timeout_seconds"] is None
+    payload["segmentation"]["worker_startup_timeout_seconds"] = 30.0
+    with pytest.raises(ValueError, match="cannot claim local execution settings"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_editor_worker_startup_deadline_is_a_validated_non_default_override(
+    project_root: Path,
+) -> None:
+    from image_correction.editor_service import editor_service_config_from_settings
+
+    payload = _profile_payload("configs/dev.yaml")
+    payload["editor"]["local"]["worker_startup_timeout_seconds"] = 45.0
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    local = resolved.settings.editor.local
+    assert local is not None
+    assert local.end_to_end_deadline_seconds == local.request_deadline_seconds + 45.0
+    service = editor_service_config_from_settings(resolved)
+    assert service.worker_startup_timeout_seconds == 45.0
+    assert service.end_to_end_deadline_seconds == local.end_to_end_deadline_seconds
+
+
+@pytest.mark.parametrize(
+    ("value", "message"),
+    [
+        (None, "worker_startup_timeout_seconds|local execution|explicit"),
+        (0.0, "greater than 0"),
+        (float("nan"), "finite|less than or equal to 1800"),
+        (1_801.0, "less than or equal to 1800"),
+    ],
+)
+def test_managed_editor_worker_startup_deadline_rejects_missing_or_invalid_values(
+    value: object, message: str
+) -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["editor"]["local"]["worker_startup_timeout_seconds"] = value
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_editor_startup_plus_request_deadline_is_bounded() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["editor"]["local"]["request_deadline_seconds"] = 3_000.0
+    payload["editor"]["local"]["worker_startup_timeout_seconds"] = 700.0
+    with pytest.raises(ValueError, match="3600"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_correction_support_stage_must_cover_sam_startup_plus_request() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    payload["correction"]["service"]["support_timeout_seconds"] = 299.0
+    with pytest.raises(ValueError, match="support stage must cover SAM worker startup"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_correction_candidate_stage_must_cover_a_cold_editor_start() -> None:
+    payload = _profile_payload("configs/dev.yaml")
+    service = payload["correction"]["service"]
+    service["candidate_timeout_seconds"] = service["support_timeout_seconds"] + 400.0
+    with pytest.raises(ValueError, match="candidate stage must cover support"):
+        RuntimeSettings.model_validate(payload)

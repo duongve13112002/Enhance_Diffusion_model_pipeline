@@ -9,7 +9,11 @@ import pytest
 from test_flux2_editor import flux_capabilities
 from test_local_editor import capabilities, completed_result, failed_result, make_request
 
-from image_correction.concurrency import ServiceBusyError, ServiceDeadlineError
+from image_correction.concurrency import (
+    ServiceBusyError,
+    ServiceDeadlineError,
+    WorkerStartupTimeoutError,
+)
 from image_correction.editor_client import _request_metadata
 from image_correction.editor_contracts import (
     ConcurrencyMode,
@@ -89,6 +93,7 @@ def service(
     batch_window_seconds: float = 0.03,
     max_output_bytes: int = 1_000_000,
     request_deadline_seconds: float = 2,
+    worker_startup_timeout_seconds: float = 2.0,
 ) -> EditorManagedService:
     def factory(slot: int) -> EditorBackendRegistry:
         registry = EditorBackendRegistry()
@@ -106,6 +111,7 @@ def service(
             max_concurrent_requests=max(2, worker_count * 2),
             batch_window_seconds=batch_window_seconds,
             request_deadline_seconds=request_deadline_seconds,
+            worker_startup_timeout_seconds=worker_startup_timeout_seconds,
             worker_count=worker_count,
         ),
         capabilities(max_concurrent_requests=max(2, worker_count * 2)),
@@ -176,6 +182,7 @@ def test_qualification_only_authority_is_not_asgi_exposable() -> None:
             max_concurrent_requests=2,
             batch_window_seconds=0.03,
             request_deadline_seconds=2,
+            worker_startup_timeout_seconds=2.0,
             worker_count=1,
         ),
         _capacity_one(),
@@ -226,6 +233,7 @@ def test_active_timeout_keeps_admission_until_the_batch_really_drains() -> None:
             max_concurrent_requests=2,
             batch_window_seconds=0.01,
             request_deadline_seconds=2,
+            worker_startup_timeout_seconds=2.0,
             worker_count=1,
         ),
         base,
@@ -421,6 +429,7 @@ async def test_asgi_deadline_covers_slow_request_stream_and_releases_admission()
         state,
         batch_window_seconds=0,
         request_deadline_seconds=0.05,
+        worker_startup_timeout_seconds=0.01,
     )
     app = create_editor_app(managed, authorization_value="Bearer service-test")
     request = make_request(active_capabilities=managed.capabilities)
@@ -467,6 +476,53 @@ async def test_asgi_deadline_covers_slow_request_stream_and_releases_admission()
                 headers={"Authorization": "Bearer service-test"},
             )
             assert info.json()["active_endpoint_requests"] == 0
+    finally:
+        managed.close()
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (WorkerStartupTimeoutError("test-owned cold start"), "startup_timed_out"),
+        (ServiceDeadlineError("test-owned inference deadline"), "deadline_exceeded"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_asgi_reports_worker_startup_timeout_separately_from_deadline(
+    error: ServiceDeadlineError, code: str
+) -> None:
+    state = tracker()
+    managed = service(1, state, request_deadline_seconds=3.0, worker_startup_timeout_seconds=4.0)
+    observed: list[float] = []
+
+    def failing_edit(_request: object, *, timeout_seconds: float | None = None) -> None:
+        assert timeout_seconds is not None
+        observed.append(timeout_seconds)
+        raise error
+
+    managed.edit = failing_edit  # type: ignore[method-assign]
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
+    request = make_request("request-startup", active_capabilities=managed.capabilities)
+    assert request.native_mask is not None
+    transport = httpx.ASGITransport(app=app)
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/edit",
+                headers={"Authorization": "Bearer service-test"},
+                files=(
+                    (
+                        "metadata",
+                        ("request.json", _request_metadata(request), "application/json"),
+                    ),
+                    ("source", ("source.png", request.source.data, "image/png")),
+                    ("mask", ("mask.png", request.native_mask.image.data, "image/png")),
+                ),
+            )
+        assert response.status_code == 504
+        assert response.json()["error"]["code"] == code
+        # The endpoint budget is startup plus inference, not inference alone.
+        assert 3.0 < observed[0] <= 7.0
     finally:
         managed.close()
 

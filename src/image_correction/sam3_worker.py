@@ -54,6 +54,8 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             "max_frame_bytes",
             "max_response_bytes",
             "cpu_threads",
+            "startup_timeout_seconds",
+            "request_timeout_seconds",
         }:
             raise ValueError("invalid trusted worker launch")
         root = Path(launch["project_root"]).resolve(strict=True)
@@ -77,6 +79,8 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             max_frame_bytes=launch["max_frame_bytes"],
             max_response_bytes=launch["max_response_bytes"],
             cpu_threads=launch["cpu_threads"],
+            startup_timeout_seconds=launch["startup_timeout_seconds"],
+            request_timeout_seconds=launch["request_timeout_seconds"],
         )
         frame_limit = config.max_frame_bytes
         # Windows job assignment precedes this frame. EOF here exits before Torch.
@@ -87,6 +91,10 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
         torch.set_num_threads(config.cpu_threads)
         torch.set_num_interop_threads(config.cpu_threads)
         adapter = Sam3Adapter(config.adapter)
+        # Import, weight load and device placement are complete: the parent's startup
+        # deadline ends here and its inference deadline begins.
+        adapter.load()
+        write_frame(wire, envelope(generation, "ready"), frame_limit)
         response_budget = config.max_response_bytes
         if response_budget is None:
             raise RuntimeError("worker response budget was not normalized")

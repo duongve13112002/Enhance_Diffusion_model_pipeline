@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, cast
 from uuid import uuid4
 
-from .concurrency import ServiceDeadlineError
+from .concurrency import ServiceDeadlineError, WorkerStartupTimeoutError
 from .editor_contracts import EditorResult, EditRequest
 from .editor_worker_protocol import (
     MAX_BATCH_ITEMS,
@@ -65,6 +65,8 @@ class EditorProcessConfig:
     max_frame_bytes: int
     max_output_bytes: int
     max_batch_size: int
+    # Spawn-to-ready budget; ``request_timeout_seconds`` then bounds ready-to-result.
+    startup_timeout_seconds: float
     request_timeout_seconds: float
     shutdown_seconds: float
     kill_seconds: float
@@ -100,7 +102,12 @@ class EditorProcessConfig:
             raise ValueError("editor result batch exceeds frame capacity")
         if self.backend.max_output_bytes != self.max_output_bytes:
             raise ValueError("editor backend and process output bounds differ")
-        for time_value in (self.request_timeout_seconds, self.shutdown_seconds, self.kill_seconds):
+        for time_value in (
+            self.startup_timeout_seconds,
+            self.request_timeout_seconds,
+            self.shutdown_seconds,
+            self.kill_seconds,
+        ):
             if (
                 isinstance(time_value, bool)
                 or not isinstance(time_value, (int, float))
@@ -130,6 +137,8 @@ class EditorProcessSnapshot:
     exit_code: int | None
     termination_escalated: bool
     io_worker_alive: bool
+    last_startup_seconds: float | None
+    last_inference_seconds: float | None
 
 
 def project_editor_python(root: Path) -> Path:
@@ -266,10 +275,18 @@ class EditorProcessAdapter:
         self._exit_reason: str | None = None
         self._escalated = False
         self._ownership = "not_started"
+        self._last_startup_seconds: float | None = None
+        self._last_inference_seconds: float | None = None
 
     @property
     def loaded(self) -> bool:
         return self.snapshot().compute_child_alive
+
+    @property
+    def end_to_end_timeout_seconds(self) -> float:
+        """Return the longest batch budget: worker startup plus inference."""
+
+        return self.config.startup_timeout_seconds + self.config.request_timeout_seconds
 
     def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
         self._admission.compatibility_key(request)
@@ -298,6 +315,8 @@ class EditorProcessAdapter:
                 exit_code=self._exit_code,
                 termination_escalated=self._escalated,
                 io_worker_alive=self._io_thread is not None and self._io_thread.is_alive(),
+                last_startup_seconds=self._last_startup_seconds,
+                last_inference_seconds=self._last_inference_seconds,
             )
 
     def _owned_process_ids(self) -> tuple[int, ...]:
@@ -325,18 +344,21 @@ class EditorProcessAdapter:
         items = tuple(work_items)
         self._validate_batch(items)
         now = time.monotonic()
+        budget = self.end_to_end_timeout_seconds
         deadlines = [
-            item.deadline_monotonic
-            if item.deadline_monotonic is not None
-            else now + self.config.request_timeout_seconds
+            item.deadline_monotonic if item.deadline_monotonic is not None else now + budget
             for item in items
         ]
         deadline = max(deadlines)
-        if deadline <= now or deadline > now + self.config.request_timeout_seconds + 0.01:
+        if deadline <= now or deadline > now + budget + 0.01:
             raise ServiceDeadlineError("editor batch deadline is invalid or expired")
         with self._batch_lock:
             process = self._start()
+            spawned_at = time.monotonic()
+            ready = threading.Event()
             completed = threading.Event()
+            progressed = threading.Event()
+            ready_at: list[float] = []
             received: list[dict[str, Any]] = []
             failures: list[BaseException] = []
             graceful = False
@@ -356,16 +378,41 @@ class EditorProcessAdapter:
                             raise EditorWorkerProtocolError("editor worker input pipe closed")
                         remaining = remaining[written:]
                     process.stdin.close()
-                    received.append(
-                        read_frame(cast(BinaryIO, process.stdout), self.config.max_frame_bytes)
-                    )
+                    stdout = cast(BinaryIO, process.stdout)
+                    first = read_frame(stdout, self.config.max_frame_bytes)
+                    if first.get("kind") == "ready":
+                        check_envelope(first, self._generation, "ready", set())
+                        ready_at.append(time.monotonic())
+                        ready.set()
+                        progressed.set()
+                        first = read_frame(stdout, self.config.max_frame_bytes)
+                    received.append(first)
                     completed.set()
+                    progressed.set()
                     if process.stdout.read(1):
                         raise EditorWorkerProtocolError("editor worker emitted trailing data")
                 except BaseException as error:
                     failures.append(error)
                 finally:
                     completed.set()
+                    progressed.set()
+
+            def wait_for(event: threading.Event, limit: float) -> bool:
+                """Wait for ``event`` until ``limit`` while enforcing the child RAM budget."""
+
+                nonlocal reason
+                while not event.is_set():
+                    remaining_seconds = limit - time.monotonic()
+                    if remaining_seconds <= 0:
+                        return False
+                    event.wait(min(0.2, remaining_seconds))
+                    if not event.is_set():
+                        try:
+                            self._enforce_process_memory()
+                        except LocalEditorError:
+                            reason = "resource_limited"
+                            raise
+                return True
 
             try:
                 with self._state_lock:
@@ -373,20 +420,29 @@ class EditorProcessAdapter:
                         target=exchange, name="editor-worker-ipc", daemon=False
                     )
                     self._io_thread.start()
-                while not completed.is_set():
-                    remaining_seconds = deadline - time.monotonic()
-                    if remaining_seconds <= 0:
+                # Spawn to ready: bounded by the startup budget and the caller deadline.
+                startup_limit = spawned_at + self.config.startup_timeout_seconds
+                if not wait_for(progressed, min(startup_limit, deadline)):
+                    if startup_limit <= deadline:
+                        reason = "startup_timed_out"
+                        raise WorkerStartupTimeoutError(
+                            "editor compute child did not become ready within its startup budget"
+                        )
+                    reason = "deadline_exceeded"
+                    raise ServiceDeadlineError(
+                        "editor compute child exceeded its batch deadline during startup"
+                    )
+                if ready.is_set():
+                    with self._state_lock:
+                        self._last_startup_seconds = ready_at[0] - spawned_at
+                    # Ready to result: bounded by the inference budget and the caller deadline.
+                    inference_limit = ready_at[0] + self.config.request_timeout_seconds
+                    if not wait_for(completed, min(inference_limit, deadline)):
                         reason = "deadline_exceeded"
                         raise ServiceDeadlineError(
                             "editor compute child exceeded its batch deadline"
                         )
-                    completed.wait(min(0.2, remaining_seconds))
-                    if not completed.is_set():
-                        try:
-                            self._enforce_process_memory()
-                        except LocalEditorError:
-                            reason = "resource_limited"
-                            raise
+                completed.wait()
                 if failures:
                     raise EditorWorkerProtocolError("editor worker IPC failed") from failures[0]
                 payload = received[0]
@@ -407,12 +463,18 @@ class EditorProcessAdapter:
                         raise EditorWorkerProtocolError("editor worker error code is invalid")
                     reason = code
                     raise LocalEditorError(code, "Editor compute child failed.")
+                if not ready.is_set():
+                    raise EditorWorkerProtocolError(
+                        "editor worker returned a result before readiness"
+                    )
                 results = parse_results(
                     payload,
                     self._generation,
                     tuple(item.request for item in items),
                     max_output_bytes=self.config.max_output_bytes,
                 )
+                with self._state_lock:
+                    self._last_inference_seconds = time.monotonic() - ready_at[0]
                 graceful = True
                 return results
             except BaseException:
@@ -445,6 +507,7 @@ class EditorProcessAdapter:
             "max_frame_bytes": self.config.max_frame_bytes,
             "max_output_bytes": self.config.max_output_bytes,
             "max_batch_size": self.config.max_batch_size,
+            "startup_timeout_seconds": self.config.startup_timeout_seconds,
             "request_timeout_seconds": self.config.request_timeout_seconds,
             "shutdown_seconds": self.config.shutdown_seconds,
             "kill_seconds": self.config.kill_seconds,
@@ -478,6 +541,8 @@ class EditorProcessAdapter:
                 self.config.project_root, log_directory / f"worker-{uuid4().hex}.log"
             )
             self._generation += 1
+            self._last_startup_seconds = None
+            self._last_inference_seconds = None
             self._reaped = False
             self._cleanup_verified = False
             self._exit_code = None
