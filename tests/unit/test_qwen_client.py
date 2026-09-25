@@ -39,7 +39,9 @@ from image_correction.qwen_client import (
 )
 from image_correction.secrets import SecretLoader
 from image_correction.vlm_prompts import ImageManifestEntry, VlmPromptRenderer
+from image_correction.vlm_runtime import UnsupportedRuntimeSettingError
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.config_factories import vlm_request_parameters
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"test-image"
 
@@ -172,22 +174,21 @@ def test_client_factories_cover_managed_and_external_profiles_without_eager_secr
     from image_correction.config import load_runtime_settings
 
     managed = load_runtime_settings("configs/dev.yaml", project_root)
-    config = qwen_client_config_from_settings(managed)
+    config = qwen_client_config_from_settings(managed, stage="base")
     assert config.base_url == "http://127.0.0.1:8080/v1"
     assert config.max_output_tokens == managed.settings.vision.max_output_tokens
     assert config.structured_output == "json_schema"
-    assert config.sampling_temperature == 0.0
-    assert config.sampling_top_p == 0.95
-    assert config.sampling_top_k == 40
-    assert config.sampling_min_p == 0.05
-    assert config.sampling_presence_penalty == 0.0
+    assert config.runtime == "llama_cpp"
+    assert config.stage_role == "base"
+    assert config.request == vlm_request_parameters()
 
     external = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
-    external_config = qwen_client_config_from_settings(external)
+    external_config = qwen_client_config_from_settings(external, stage="audit")
     assert external_config.structured_output == "json_schema"
-    assert external_config.sampling_top_k is None
-    assert external_config.sampling_min_p is None
-    client = qwen_client_from_settings(external)
+    assert external_config.stage_role == "audit"
+    assert external_config.request.top_k is None
+    assert external_config.request.min_p is None
+    client = qwen_client_from_settings(external, stage="verification")
     client.close()
 
 
@@ -224,7 +225,7 @@ def test_managed_client_session_uses_exact_leased_replica_endpoint(project_root:
         pool=Pool(),  # type: ignore[arg-type]
         client_context_builder=build_client,
     )
-    with clients.session() as session:
+    with clients.session(stage="base") as session:
         assert session.base_url == Supervisor.base_url
         assert session.client is not None
 
@@ -268,6 +269,7 @@ def test_official_transport_sends_json_schema_and_closes(
             sampling_top_k=23,
             sampling_min_p=0.11,
             sampling_presence_penalty=0.4,
+            max_output_tokens=10,
         ),
         None,
     )
@@ -294,8 +296,19 @@ def test_official_transport_sends_json_schema_and_closes(
     assert all(call["temperature"] == 0.35 for call in calls)
     assert all(call["top_p"] == 0.72 for call in calls)
     assert all(call["presence_penalty"] == 0.4 for call in calls)
-    assert all(call["extra_body"] == {"top_k": 23, "min_p": 0.11} for call in calls)
+    assert all(call["frequency_penalty"] == 0.0 for call in calls)
+    assert all(
+        call["extra_body"]
+        == {
+            "chat_template_kwargs": {"enable_thinking": False},
+            "top_k": 23,
+            "min_p": 0.11,
+            "repeat_penalty": 1.0,
+        }
+        for call in calls
+    )
     assert all(call["max_tokens"] == 10 for call in calls)
+    assert all("seed" not in call and "stop" not in call for call in calls)
 
 
 @pytest.mark.parametrize("mode", ["json_schema", "json_object"])
@@ -334,6 +347,7 @@ def test_installed_sync_sdk_serializes_selected_response_format_without_network(
             base_url="http://127.0.0.1:8080/v1",
             expected_model="qwen-local",
             structured_output=mode,
+            max_output_tokens=10,
         ),
         None,
     )
@@ -370,6 +384,9 @@ def test_installed_sync_sdk_serializes_selected_response_format_without_network(
     assert response.choices[0].message.content == '{"ok":true}'
     assert seen[0]["messages"] == messages
     assert seen[0]["max_tokens"] == 10
+    assert seen[0]["chat_template_kwargs"] == {"enable_thinking": False}
+    assert seen[0]["repeat_penalty"] == 1.0
+    assert seen[0]["frequency_penalty"] == 0.0
     assert seen[0]["response_format"]["type"] == mode
     if mode == "json_schema":
         assert seen[0]["response_format"]["json_schema"]["schema"]["properties"] == {
@@ -427,6 +444,7 @@ async def test_official_async_transport_uses_lazy_credential_and_closes(
             sampling_temperature=0.25,
             sampling_top_p=0.82,
             sampling_presence_penalty=-0.3,
+            max_output_tokens=10,
         ),
         credential,
     )
@@ -449,7 +467,11 @@ async def test_official_async_transport_uses_lazy_credential_and_closes(
     assert calls[0]["temperature"] == 0.25
     assert calls[0]["top_p"] == 0.82
     assert calls[0]["presence_penalty"] == -0.3
-    assert calls[0]["extra_body"] is None
+    assert calls[0]["max_tokens"] == 10
+    assert calls[0]["extra_body"] == {
+        "chat_template_kwargs": {"enable_thinking": False},
+        "repeat_penalty": 1.0,
+    }
 
 
 @pytest.mark.asyncio
@@ -489,6 +511,7 @@ async def test_installed_async_sdk_serializes_selected_response_format_without_n
             base_url="http://127.0.0.1:8080/v1",
             expected_model="qwen-local",
             structured_output=mode,
+            max_output_tokens=10,
         ),
         None,
     )
@@ -552,6 +575,7 @@ async def test_official_async_managed_transport_forwards_sampler_extensions(
             sampling_top_k=13,
             sampling_min_p=0.2,
             sampling_presence_penalty=0.5,
+            max_output_tokens=17,
         ),
         None,
     )
@@ -568,11 +592,16 @@ async def test_official_async_managed_transport_forwards_sampler_extensions(
     assert calls[0]["temperature"] == 0.6
     assert calls[0]["top_p"] == 0.7
     assert calls[0]["presence_penalty"] == 0.5
-    assert calls[0]["extra_body"] == {"top_k": 13, "min_p": 0.2}
+    assert calls[0]["extra_body"] == {
+        "chat_template_kwargs": {"enable_thinking": False},
+        "top_k": 13,
+        "min_p": 0.2,
+        "repeat_penalty": 1.0,
+    }
     assert calls[0]["max_tokens"] == 17
 
 
-def test_direct_qwen_client_config_requires_explicit_sampling() -> None:
+def test_direct_qwen_client_config_requires_explicit_request_settings() -> None:
     with pytest.raises(TypeError):
         RuntimeQwenClientConfig(  # type: ignore[call-arg]
             base_url="http://127.0.0.1:8080/v1", expected_model="qwen-local"
@@ -581,16 +610,17 @@ def test_direct_qwen_client_config_requires_explicit_sampling() -> None:
         RuntimeQwenClientConfig(  # type: ignore[call-arg]
             base_url="http://127.0.0.1:8080/v1",
             expected_model="qwen-local",
-            sampling_temperature=0.0,
-            sampling_top_p=0.95,
-            sampling_top_k=40,
-            sampling_min_p=0.05,
-            sampling_presence_penalty=0.0,
+            structured_output="json_schema",
+            runtime="llama_cpp",
+            stage_role="base",
         )
     for override in (
         {"structured_output": "capability_checked"},
         {"structured_output": None},
         {"structured_output": []},
+        {"runtime": "ollama"},
+        {"stage_role": "judge"},
+        {"request": {"temperature": 0.0}},
         {"sampling_temperature": True},
         {"sampling_top_p": 0.0},
         {"sampling_top_k": -1},
@@ -608,14 +638,14 @@ def test_direct_qwen_client_config_requires_explicit_sampling() -> None:
         expected_model="qwen-local",
         sampling_top_k=0,
     )
-    assert disabled_top_k.sampler_extensions() == {"top_k": 0, "min_p": 0.05}
-    with pytest.raises(ValueError, match="external Qwen sampler"):
+    assert disabled_top_k.request_fields().extra_body["top_k"] == 0
+    with pytest.raises(UnsupportedRuntimeSettingError, match="top_k"):
         QwenClientConfig(
             base_url="https://qwen.internal.example:8443/v1",
             expected_model="qwen-local",
             allow_remote_endpoint=True,
-            sampling_top_k=40,
-            sampling_min_p=0.05,
+            runtime="sglang",
+            sampling_top_k=0,
         )
 
 
@@ -1178,6 +1208,7 @@ async def test_async_managed_pool_reserves_cleanup_and_releases_lease(
     clients = AsyncManagedQwenClientPool(
         resolved,
         pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
         client_context_builder=build,
     )
     deadline = asyncio.get_running_loop().time() + 1.0
@@ -1223,6 +1254,7 @@ async def test_async_managed_pool_cancels_startup_and_waits_for_cleanup(
     clients = AsyncManagedQwenClientPool(
         resolved,
         pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
     )
 
     async def acquire() -> None:
@@ -1277,6 +1309,7 @@ async def test_async_managed_pool_bounds_client_close_before_lease_release(
     clients = AsyncManagedQwenClientPool(
         resolved,
         pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
         client_context_builder=build,
     )
     started = asyncio.get_running_loop().time()
@@ -1307,7 +1340,11 @@ async def test_async_managed_pool_rejects_invalid_deadline_contracts_before_leas
             raise AssertionError("invalid deadline must fail before pool lease")
             yield  # pragma: no cover
 
-    clients = AsyncManagedQwenClientPool(resolved, pool=Pool())  # type: ignore[arg-type]
+    clients = AsyncManagedQwenClientPool(
+        resolved,
+        pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
+    )
     now = asyncio.get_running_loop().time()
     cases = (
         (True, now + 0.2, "finite"),
@@ -1330,7 +1367,7 @@ async def test_async_settings_factories_keep_credentials_lazy_and_build_managed_
     from image_correction.config import load_runtime_settings
 
     external = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
-    client = async_qwen_client_from_settings(external)
+    client = async_qwen_client_from_settings(external, stage="planner")
     try:
         assert isinstance(client, AsyncQwenClient)
     finally:
@@ -1345,6 +1382,7 @@ async def test_async_settings_factories_keep_credentials_lazy_and_build_managed_
     clients = async_managed_qwen_client_pool_from_settings(
         managed,
         pool=pool,  # type: ignore[arg-type]
+        stage="planner",
     )
 
     assert clients.cleanup_reserve_seconds == 0.05

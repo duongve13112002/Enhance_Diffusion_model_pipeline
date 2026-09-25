@@ -17,6 +17,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -38,11 +39,13 @@ from image_correction.qwen_service import (
     QwenSupervisorPool,
     managed_qwen_supervisor_pool,
 )
+from image_correction.vlm_evidence import CompletionUsageRecord
 from image_correction.vlm_prompts import (
     ImageManifestEntry,
     RenderedVlmPrompt,
     VlmPromptRenderer,
 )
+from image_correction.vlm_runtime import VlmStageRole, runtime_adapter
 
 
 class _WindowsProcessMemoryCounters(ctypes.Structure):
@@ -196,10 +199,12 @@ def run_qwen_concurrency_smoke(
     startup_started = time.perf_counter()
     startup_to_both_leases_seconds: float | None = None
 
+    run_token = _run_token()
+
     def invoke(index: int, attachment: LocalImageAttachment) -> None:
-        owner_run_id = f"qwen-concurrency-smoke-{index + 1}"
+        owner_run_id = f"qwen-concurrency-smoke-{run_token}-{index + 1}"
         try:
-            with clients.session() as session:
+            with clients.session(stage="base") as session:
                 lease_barrier.wait(timeout=startup_wait)
                 if not request_gate.wait(timeout=request_wait):
                     raise QwenLiveSmokeError("Qwen concurrency request gate did not open")
@@ -213,13 +218,15 @@ def run_qwen_concurrency_smoke(
                     expected_schema=QwenConcurrencyObservation.model_json_schema(),
                 )
                 ended = time.perf_counter()
-                raw = tuple(
+                raw: tuple[dict[str, object], ...] = tuple(
                     {
                         "stage": item.stage,
                         "sha256": item.sha256,
                         "utf8_bytes": item.utf8_bytes,
                         "model": item.model,
                         "finish_reason": item.finish_reason,
+                        "usage": _usage_json(item.usage),
+                        "evidence_write_failed": item.evidence_write_failed,
                     }
                     for item in validated.raw_responses
                 )
@@ -387,11 +394,12 @@ def run_qwen_image_dependence_smoke(
     resource_samples: list[dict[str, object]] = [
         _resource_sample(None, resolved.settings.execution.gpu_ids)
     ]
+    run_token = _run_token()
     startup_started = time.monotonic()
     startup_seconds = 0.0
     service_pid: int | None = None
     try:
-        with clients.session() as session:
+        with clients.session(stage="base") as session:
             startup_seconds = time.monotonic() - startup_started
             service_pid = session.supervisor.owned_pid
             resource_samples.append(
@@ -403,7 +411,7 @@ def run_qwen_image_dependence_smoke(
                 result = session.client.request_validated(
                     prompt=prompt,
                     images=(attachment,),
-                    owner_run_id=f"qwen-smoke-{index}",
+                    owner_run_id=f"qwen-smoke-{run_token}-{index}",
                     validator=VisionSmokeObservation.model_validate,
                     expected_schema=VisionSmokeObservation.model_json_schema(),
                 )
@@ -419,6 +427,8 @@ def run_qwen_image_dependence_smoke(
                         "utf8_bytes": item.utf8_bytes,
                         "model": item.model,
                         "finish_reason": item.finish_reason,
+                        "usage": _usage_json(item.usage),
+                        "evidence_write_failed": item.evidence_write_failed,
                         "content": item.content,
                     }
                     for item in result.raw_responses
@@ -440,6 +450,8 @@ def run_qwen_image_dependence_smoke(
                         "utf8_bytes": item.utf8_bytes,
                         "model": item.model,
                         "finish_reason": item.finish_reason,
+                        "usage": _usage_json(item.usage),
+                        "evidence_write_failed": item.evidence_write_failed,
                         "content": item.content,
                     }
                     for item in error.raw_responses
@@ -465,7 +477,10 @@ def run_qwen_image_dependence_smoke(
         "test": "qwen_image_dependence",
         "passed": passed,
         "profile": resolved.settings.profile,
+        "runtime": vision.runtime,
+        "runtime_release": vision.runtime_release,
         "runtime_revision": vision.runtime_revision,
+        "request_settings": _request_settings_json(resolved, "base"),
         "model_revision": vision.artifact_revision,
         "device": vision.server_device,
         "service_pid": service_pid,
@@ -514,7 +529,7 @@ def run_qwen_audit_smoke(
     config_policy = resolved.settings.policy
     execution = resolved.settings.execution
     request = CorrectionRequest(
-        request_id="qwen-audit-smoke",
+        request_id=f"qwen-audit-smoke-{_run_token()}",
         original_prompt=original_prompt,
         source_image_id=source.manifest.image_id,
         source_sha256=source.manifest.sha256,
@@ -548,7 +563,7 @@ def run_qwen_audit_smoke(
     clients = ManagedQwenClientPool(resolved, pool=pool)
     samples = [_resource_sample(None, execution.gpu_ids)]
     try:
-        with clients.session() as session:
+        with clients.session(stage="audit") as session:
             audit = QwenAuditService(
                 paths=resolved.project_paths,
                 renderer=VlmPromptRenderer(resolved.project_paths.root),
@@ -589,6 +604,8 @@ def run_qwen_audit_smoke(
         "test": "qwen_audit_plan",
         "passed": passed,
         "profile": resolved.settings.profile,
+        "runtime": resolved.settings.require_vision().runtime,
+        "request_settings": _request_settings_json(resolved, "audit"),
         "service_stopped": _pool_stopped(pool),
         "plan": result.plan.model_dump(mode="json"),
         "prompt_templates": [
@@ -625,6 +642,41 @@ def run_qwen_audit_smoke(
         requirement_count=len(result.plan.requirements),
         service_stopped=_pool_stopped(pool),
     )
+
+
+def _run_token() -> str:
+    """Return a per-invocation token so repeated smokes never share an owner ID."""
+
+    return uuid4().hex[:12]
+
+
+def _usage_json(usage: CompletionUsageRecord | None) -> dict[str, object] | None:
+    """Return token counts and reasoning hashes; reasoning text is never included."""
+
+    if usage is None:
+        return None
+    return {
+        "prompt_tokens": usage.prompt_tokens,
+        "completion_tokens": usage.completion_tokens,
+        "reasoning_tokens": usage.reasoning_tokens,
+        "reasoning_tokens_source": usage.reasoning_tokens_source,
+        "reasoning_present": usage.reasoning_present,
+        "reasoning_utf8_bytes": usage.reasoning_utf8_bytes,
+        "reasoning_sha256": usage.reasoning_sha256,
+    }
+
+
+def _request_settings_json(
+    resolved: ResolvedRuntimeSettings, stage: VlmStageRole
+) -> dict[str, object]:
+    """Return the exact per-runtime wire fields this smoke stage sent."""
+
+    vision = resolved.settings.require_vision()
+    parameters = vision.request_parameters(stage)
+    return {
+        "stage_role": stage,
+        "wire_fields": runtime_adapter(vision.runtime).request_fields(parameters).wire_payload(),
+    }
 
 
 def _image_attachment(

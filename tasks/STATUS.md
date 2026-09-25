@@ -112,9 +112,47 @@ These are user-confirmed requirements, answered in chat.
   - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
   - WP10 follows WP11, because both edit `config.py`.
 
-## 2026-09-25 R2 WP11 done: deterministic composite
+## 2026-09-26 R2 WP10 done: provider-aware VLM runtime settings
 
 - **State:** `DONE` once pushed and CI passes.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`) using the brief [R2 WP10](R2_WP10_VLM_RUNTIME_SETTINGS_TASK.md).
+  - Independent Opus QA (`opus-qa-high`, an agent review under user delegation): first APPROVE WITH FIXES (one P2, six P3), then APPROVE after the fixes.
+- **Result:**
+  - `vision.runtime` selects `llama_cpp`, `vllm` or `sglang`. A runtime adapter maps each setting only to the field names that runtime documents (N030 A.3, re-verified by QA against the pinned sources). Unsupported settings fail at profile load.
+  - New settings: per-request thinking and budget, seed, penalties and stop sequences, and `vision.stage_overrides` for the planner, audit and verifier.
+  - Reasoning text is separated from the answer and never parsed as it.
+  - `vision.reasoning_evidence` records per-call counts. Reasoning text is persisted only behind a flag (off everywhere).
+  - Test-only vLLM and SGLang chat mocks are unreachable from runtime code.
+  - New example profiles: `configs/vlm-{llamacpp,vllm,sglang}.example.yaml`.
+- **Gates:** 3,354 passed, 17 skipped, 1 xfailed; coverage 86.16%. ruff, format, flake8, mypy (128 files), compileall, cmp, diff-check and LF are clean.
+- **Live (`gpu_live`):** managed llama.cpp b10883 re-qualified with thinking off, plus a bounded thinking-on probe (1,024-token budget per stage):
+  - Wall time: 18.8 s with thinking off, 30.2 s with thinking on.
+  - Output: valid JSON in every call.
+  - GPU: 0 MiB before and after.
+  - Manifest: v2 at `runs/r2-wp10-live/evidence-manifest.json`, with 40 digests recomputed by QA.
+  - vLLM and SGLang live are `not_run`; the checklist is in `docs/qwen-vlm.md`.
+- **Evidence staled:** the FLUX and Qwen-Image-2.1 HTTP evidence (already stale, re-qualified in WP12) and every whole-settings hash (reviewed authorizations were already stale after WP11 and fail closed).
+- **PM decisions pending user review:**
+  1. Per-call evidence uses `on_write_failure: fail`, `retention_seconds: 604800` and `max_records: 10000` in every profile. Switching production to non-fatal is configuration only, but QA P3-3 must be fixed first (below).
+  2. Thinking on llama.cpp or vLLM requires a positive budget below the output cap.
+  3. A mismatched or unexpected reasoning field fails the call.
+  4. External vLLM and SGLang profiles keep the approved GGUF identity, which may not be servable there; serving another format needs a user decision.
+  5. The runtime version pin is a declared identity.
+  6. Seed is bounded to 0..2^31-1, with at most 4 stop sequences of 1-64 characters.
+  7. The new tracked driver `scripts/wp10_vlm_live_requalification.py` is accepted by the PM. It is a new file, not an edit to an existing script.
+  8. Superseded phase-1 evidence was moved, not deleted, to `runs/r2-wp10-live/superseded/phase1-20260926/`.
+- **Open QA P3 items (scheduled for WP12-A0; they touch hashed files, so the VLM live re-run happens in WP12-B):**
+  - **P3-1:** the driver reads the edit request with `pickle.loads`; use JSON instead.
+  - **P3-2:** a `ValueError` from `os.path.commonpath` across drives escapes pruning; catch it.
+  - **P3-3:** rename `record_in_result`, or carry the flag into the job result, before any profile selects it.
+  - **P3-4:** the driver uses private internals; add public seams.
+  - **P3-5:** pruning scans the whole directory on every write; document the shared-directory behaviour.
+
+## 2026-09-25 R2 WP11 done: deterministic composite
+
+- **State:** `DONE`.
+  - Pushed as `724c2c6`. CI run `36163750871` passed on Ubuntu and Windows.
+  - WP10 was dispatched on 2026-09-26 and is done (see the WP10 section above).
   - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`).
   - Independent Opus QA (agent review under user delegation): first APPROVE WITH FIXES (P2-1 16-bit truncation plus eight P3 items), then APPROVE after the fixes.
   - The QA re-check covered adversarial colour-chunk probes and a survey of 174 real images for false refusals.

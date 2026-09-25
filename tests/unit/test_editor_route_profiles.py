@@ -43,6 +43,9 @@ _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
     "configs/r1-gemini-planner-e2e.example.yaml": ("sdxl",),
     "configs/r1-private-flux-evaluation.example.yaml": ("flux2-klein", "sdxl"),
     "configs/r1-white-mug-e2e.example.yaml": ("sdxl",),
+    "configs/vlm-llamacpp.example.yaml": None,
+    "configs/vlm-sglang.example.yaml": None,
+    "configs/vlm-vllm.example.yaml": None,
 }
 
 # Route ID -> expected backend, across every profile above that defines a

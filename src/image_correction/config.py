@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Literal
+from typing import Literal, cast
 from urllib.parse import urlsplit
 
 import yaml
@@ -27,6 +27,21 @@ from pydantic import (
 from .deterministic_composite import MAX_INNER_FEATHER_PX, MAX_PNG_COMPRESS_LEVEL
 from .openai_transport_safety import validate_openai_model_identifier
 from .paths import ProjectPathError, ProjectPaths
+from .vlm_evidence import (
+    MAX_EVIDENCE_RECORDS,
+    MAX_RETENTION_SECONDS,
+    EvidenceWriteFailurePolicy,
+)
+from .vlm_runtime import (
+    MAX_SEED,
+    MAX_TOP_K,
+    VLM_STAGE_ROLES,
+    VlmRequestParameters,
+    VlmRuntime,
+    VlmStageRole,
+    runtime_adapter,
+    validate_stop_sequences,
+)
 
 MAX_CONFIG_BYTES = 262_144
 MAX_QWEN_GPU_DEVICES = 16
@@ -268,9 +283,115 @@ class ModelSetupSettings(FrozenConfigModel):
         return self
 
 
+def _reject_whitespace_stop(value: object) -> object:
+    """Refuse stop sequences the whitespace-stripping config model would alter silently."""
+
+    if isinstance(value, (list, tuple)) and any(
+        not isinstance(item, str) or item != item.strip() for item in value
+    ):
+        raise ValueError("stop sequences must be strings without surrounding whitespace")
+    return value
+
+
+_NON_NULLABLE_STAGE_OVERRIDES = frozenset(
+    {
+        "thinking",
+        "max_output_tokens",
+        "sampling_temperature",
+        "sampling_top_p",
+        "sampling_presence_penalty",
+        "sampling_frequency_penalty",
+        "sampling_stop",
+    }
+)
+
+
+class VisionStageOverrides(FrozenConfigModel):
+    """Per-stage request overrides; only keys present in the profile replace ``vision``.
+
+    Limited to sampling, thinking and output-token fields (R2 WP10). An explicit
+    ``null`` on an optional field means "do not send it for this stage".
+    """
+
+    thinking: StrictBool | None = None
+    thinking_budget_tokens: StrictInt | None = Field(default=None, ge=1, le=65_536)
+    max_output_tokens: StrictInt | None = Field(default=None, ge=1, le=65_536)
+    sampling_temperature: StrictFloat | None = Field(default=None, ge=0.0, le=2.0)
+    sampling_top_p: StrictFloat | None = Field(default=None, gt=0.0, le=1.0)
+    sampling_top_k: StrictInt | None = Field(default=None, ge=0, le=MAX_TOP_K)
+    sampling_min_p: StrictFloat | None = Field(default=None, ge=0.0, le=1.0)
+    sampling_presence_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
+    sampling_frequency_penalty: StrictFloat | None = Field(default=None, ge=-2.0, le=2.0)
+    sampling_repetition_penalty: StrictFloat | None = Field(default=None, gt=0.0, le=2.0)
+    sampling_seed: StrictInt | None = Field(default=None, ge=0, le=MAX_SEED)
+    sampling_stop: tuple[str, ...] | None = None
+
+    @field_validator("sampling_stop", mode="before")
+    @classmethod
+    def reject_stripped_stop(cls, value: object) -> object:
+        return _reject_whitespace_stop(value)
+
+    @field_validator("sampling_stop")
+    @classmethod
+    def validate_stop(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        return None if value is None else validate_stop_sequences(value)
+
+    @model_validator(mode="after")
+    def validate_override_keys(self) -> VisionStageOverrides:
+        if not self.model_fields_set:
+            raise ValueError("an empty vision stage override must be written as null")
+        for name in self.model_fields_set & _NON_NULLABLE_STAGE_OVERRIDES:
+            if getattr(self, name) is None:
+                raise ValueError(f"vision stage override {name} cannot be null")
+        return self
+
+
+class VisionStageOverrideSet(FrozenConfigModel):
+    """Explicit override slot for each VLM stage; ``null`` inherits ``vision`` fully."""
+
+    planner: VisionStageOverrides | None
+    audit: VisionStageOverrides | None
+    verification: VisionStageOverrides | None
+
+
+class VisionReasoningEvidenceSettings(FrozenConfigModel):
+    """Evaluation evidence for separated reasoning (user decision 17).
+
+    Token counts are always written; reasoning text only when explicitly enabled. The
+    directory must stay under the ignored ``runs/`` tree and never feeds a contract.
+    """
+
+    persist_reasoning_text: StrictBool
+    output_directory: str = Field(min_length=1, max_length=512)
+    # ``fail`` rejects a completion whose record cannot be written; ``record_in_result``
+    # keeps the completion and marks it (R2 WP10 QA P2-1, PM decision pending review).
+    on_write_failure: EvidenceWriteFailurePolicy
+    # Oldest-first pruning bounds inside ``output_directory`` only.
+    retention_seconds: StrictInt = Field(ge=1, le=MAX_RETENTION_SECONDS)
+    max_records: StrictInt = Field(ge=1, le=MAX_EVIDENCE_RECORDS)
+
+    @field_validator("output_directory")
+    @classmethod
+    def validate_output_directory(cls, value: str) -> str:
+        normalized = PurePosixPath(value.replace("\\", "/"))
+        parts = normalized.parts
+        if parts and parts[0] == ".":
+            parts = parts[1:]
+        if (
+            normalized.is_absolute()
+            or len(parts) < 2
+            or parts[0] != "runs"
+            or any(part in {"", ".", ".."} for part in parts)
+        ):
+            raise ValueError("reasoning evidence directory must be a subdirectory of runs/")
+        return value
+
+
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
+    # Chat runtime identity; its request fields come only from the N030 adapter table.
+    runtime: VlmRuntime
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
     base_url: str = "http://127.0.0.1:8080/v1"
     allow_remote_endpoint: StrictBool = False
@@ -303,16 +424,28 @@ class VisionSettings(FrozenConfigModel):
         "./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe"
     )
     placement: Literal["cpu", "cuda"] | None = "cuda"
-    thinking: StrictBool | None
-    reasoning_budget_tokens: StrictInt | None = Field(ge=0, le=65_536)
+    # Managed llama.cpp launch defaults (``--reasoning``/``--reasoning-budget``). They
+    # only apply to a request that omits its own thinking fields, which this client
+    # never does; they are kept distinct from the per-request ``thinking`` below.
+    server_reasoning: StrictBool | None
+    server_reasoning_budget_tokens: StrictInt | None = Field(ge=0, le=65_536)
+    # Per-request settings, mapped by the runtime adapter (``vlm_runtime.py``).
+    thinking: StrictBool
+    thinking_budget_tokens: StrictInt | None = Field(ge=1, le=65_536)
     structured_output: Literal["json_schema", "json_object"]
     context_size: StrictInt | None = Field(default=16_384, ge=1_024, le=262_144)
     max_output_tokens: StrictInt = Field(ge=1, le=65_536)
     sampling_temperature: StrictFloat = Field(ge=0.0, le=2.0)
     sampling_top_p: StrictFloat = Field(gt=0.0, le=1.0)
-    sampling_top_k: StrictInt | None = Field(ge=0, le=65_536)
+    sampling_top_k: StrictInt | None = Field(ge=0, le=MAX_TOP_K)
     sampling_min_p: StrictFloat | None = Field(ge=0.0, le=1.0)
     sampling_presence_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
+    sampling_frequency_penalty: StrictFloat = Field(ge=-2.0, le=2.0)
+    sampling_repetition_penalty: StrictFloat | None = Field(gt=0.0, le=2.0)
+    sampling_seed: StrictInt | None = Field(ge=0, le=MAX_SEED)
+    sampling_stop: tuple[str, ...]
+    stage_overrides: VisionStageOverrideSet
+    reasoning_evidence: VisionReasoningEvidenceSettings
     max_response_bytes: StrictInt = Field(default=1_048_576, ge=1, le=16_777_216)
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=536_870_912)
@@ -358,6 +491,45 @@ class VisionSettings(FrozenConfigModel):
             raise ValueError("vision runtime invariant has the wrong exact value")
         return value
 
+    @field_validator("sampling_stop", mode="before")
+    @classmethod
+    def reject_stripped_stop(cls, value: object) -> object:
+        return _reject_whitespace_stop(value)
+
+    @field_validator("sampling_stop")
+    @classmethod
+    def validate_stop(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        return validate_stop_sequences(value)
+
+    def request_parameters(self, stage: VlmStageRole) -> VlmRequestParameters:
+        """Return the effective request settings for one stage (overrides over base)."""
+
+        override: VisionStageOverrides | None = (
+            None if stage == "base" else getattr(self.stage_overrides, stage)
+        )
+
+        def pick[T](name: str, base: T) -> T:
+            if override is not None and name in override.model_fields_set:
+                return cast(T, getattr(override, name))
+            return base
+
+        return VlmRequestParameters(
+            thinking=pick("thinking", self.thinking),
+            thinking_budget_tokens=pick("thinking_budget_tokens", self.thinking_budget_tokens),
+            max_output_tokens=pick("max_output_tokens", self.max_output_tokens),
+            temperature=pick("sampling_temperature", self.sampling_temperature),
+            top_p=pick("sampling_top_p", self.sampling_top_p),
+            top_k=pick("sampling_top_k", self.sampling_top_k),
+            min_p=pick("sampling_min_p", self.sampling_min_p),
+            presence_penalty=pick("sampling_presence_penalty", self.sampling_presence_penalty),
+            frequency_penalty=pick("sampling_frequency_penalty", self.sampling_frequency_penalty),
+            repetition_penalty=pick(
+                "sampling_repetition_penalty", self.sampling_repetition_penalty
+            ),
+            seed=pick("sampling_seed", self.sampling_seed),
+            stop=pick("sampling_stop", self.sampling_stop),
+        )
+
     @model_validator(mode="after")
     def validate_deployment_and_artifacts(self) -> VisionSettings:
         from image_correction.qwen_client import validate_base_url
@@ -366,23 +538,38 @@ class VisionSettings(FrozenConfigModel):
             self.base_url,
             allow_remote_endpoint=self.allow_remote_endpoint,
         )
+        adapter = runtime_adapter(self.runtime)
+        if self.runtime_release is None or self.runtime_revision is None:
+            raise ValueError("vision runtime requires a pinned release and revision")
+        adapter.validate_pin(self.runtime_release, self.runtime_revision)
+        stage_max_output_tokens: list[int] = []
+        for stage in VLM_STAGE_ROLES:
+            try:
+                parameters = self.request_parameters(stage)
+                adapter.validate(parameters)
+            except ValueError as error:
+                raise ValueError(f"vision {stage} request settings are invalid: {error}") from None
+            if self.deployment_mode == "managed_local" and (
+                parameters.top_k is None or parameters.min_p is None
+            ):
+                # The managed baseline always states top-k and min-p; a stage cannot
+                # hand them back to an unpinned server default (R2 WP10 QA P3-3).
+                raise ValueError(
+                    f"managed Qwen {stage} settings require explicit top-k and min-p values"
+                )
+            stage_max_output_tokens.append(parameters.max_output_tokens)
         if self.deployment_mode == "managed_local":
-            if self.thinking is None or self.reasoning_budget_tokens is None:
-                raise ValueError("managed Qwen requires an explicit reasoning mode and budget")
-            if self.sampling_top_k is None or self.sampling_min_p is None:
-                raise ValueError("managed Qwen requires explicit top-k and min-p values")
-            if self.thinking:
-                if not 0 < self.reasoning_budget_tokens < self.max_output_tokens:
+            if self.runtime != "llama_cpp":
+                raise ValueError("managed-local vision deployment supports only llama.cpp")
+            if self.server_reasoning is None or self.server_reasoning_budget_tokens is None:
+                raise ValueError("managed Qwen requires an explicit launch reasoning default")
+            if self.server_reasoning:
+                if not 0 < self.server_reasoning_budget_tokens < self.max_output_tokens:
                     raise ValueError("thinking requires a bounded positive reasoning budget")
-            elif self.reasoning_budget_tokens != 0:
+            elif self.server_reasoning_budget_tokens != 0:
                 raise ValueError("non-thinking Qwen requires a zero reasoning budget")
-        elif (
-            self.thinking is not None
-            or self.reasoning_budget_tokens is not None
-            or self.sampling_top_k is not None
-            or self.sampling_min_p is not None
-        ):
-            raise ValueError("external Qwen reasoning and sampler extensions are unqualified")
+        elif self.server_reasoning is not None or self.server_reasoning_budget_tokens is not None:
+            raise ValueError("external vision deployment cannot set server launch defaults")
         if self.deployment_mode == "external":
             if not self.allow_remote_endpoint:
                 raise ValueError("external vision deployment requires remote endpoint approval")
@@ -400,8 +587,6 @@ class VisionSettings(FrozenConfigModel):
             self.artifact_manifest_path,
             self.gguf_model_path,
             self.mmproj_path,
-            self.runtime_release,
-            self.runtime_revision,
             self.runtime_executable_path,
             self.runtime_os,
             self.runtime_architecture,
@@ -422,7 +607,7 @@ class VisionSettings(FrozenConfigModel):
             and self.context_size is not None
             and self.server_parallel_slots is not None
             and self.image_max_tokens is not None
-            and self.max_output_tokens + self.image_max_tokens
+            and max(stage_max_output_tokens) + self.image_max_tokens
             >= self.context_size // self.server_parallel_slots
         ):
             raise ValueError("Qwen output and image budgets must fit below per-slot context")
@@ -3160,6 +3345,11 @@ def resolve_runtime_settings(
                 configured,
                 approved_directories={"models"},
             )
+    if settings.vision is not None:
+        components["vision_reasoning_evidence"] = project_paths.resolve(
+            settings.vision.reasoning_evidence.output_directory,
+            approved_directories={"runs"},
+        )
     if settings.vision is not None and settings.vision.runtime_executable_path is not None:
         components["vision_runtime_executable"] = project_paths.resolve(
             settings.vision.runtime_executable_path,
@@ -3369,14 +3559,23 @@ def load_runtime_settings(
         )
     if isinstance(vision_profile, dict):
         required_inference_fields = {
+            "runtime",
             "structured_output",
+            "server_reasoning",
+            "server_reasoning_budget_tokens",
             "thinking",
-            "reasoning_budget_tokens",
+            "thinking_budget_tokens",
             "sampling_temperature",
             "sampling_top_p",
             "sampling_top_k",
             "sampling_min_p",
             "sampling_presence_penalty",
+            "sampling_frequency_penalty",
+            "sampling_repetition_penalty",
+            "sampling_seed",
+            "sampling_stop",
+            "stage_overrides",
+            "reasoning_evidence",
             "max_output_tokens",
         }
         if required_inference_fields.difference(vision_profile):

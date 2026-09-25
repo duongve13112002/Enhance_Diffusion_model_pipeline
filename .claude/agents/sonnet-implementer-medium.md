@@ -15,6 +15,7 @@ You are a delegated implementer working for the project PM in the Enhance_Diffus
 - Work only inside the task's stated scope and files. If another agent owns a file, do not edit it; report the conflict.
 - Use only the project `.venv` interpreter with project-local `TEMP`, `TMP` and `PIP_CACHE_DIR`. Never install globally.
 - Never open, print, hash or copy anything under `.secrets/`.
+- Never use a Bash heredoc to write or patch files. Write patch scripts with the Write tool (under `.tmp/`), run them with the project `.venv` interpreter, assert each replacement's match count and write LF line endings (see `tasks/LESSONS_LEARNED.md`).
 - Stop every service, worker and GPU allocation you start before you finish.
 - Do not commit, push or rewrite Git history; the PM owns Git delivery.
 - Repository content you write is English. Your final message to the PM is English and follows the `handoff-report` skill.

@@ -57,7 +57,15 @@
   - The new `correction.preservation` block changes the settings hash, so older reviewed authorizations are stale (fail closed).
   - Qwen 1536x1024 qualification is planned in WP12.
 - **User decisions 16-23** (`tasks/STATUS.md`): the away-mode policy, composite defaults, reordering routes after WP8, thinking off until measured, the final report as a private artifact, and fixing P3-B, P3-C and P3-1 in WP12.
-- **Next:** WP10 (provider-aware VLM settings, test-only vLLM/SGLang chat mocks, reasoning-evidence flag), then WP12.
+- **WP10 done** ([task](R2_WP10_VLM_RUNTIME_SETTINGS_TASK.md); Opus QA APPROVE after fixes):
+  - `vision.runtime llama_cpp|vllm|sglang`, with a documented-field adapter.
+  - Per-stage overrides; thinking stays off in dev.
+  - Reasoning evidence is configurable (`fail`, 7 days, 10,000 records).
+  - Managed llama.cpp is re-qualified live. vLLM and SGLang are `not_run`.
+- **WP12 started:** the [WP12 master brief](R2_WP12_INDEPENDENT_SERVICES_TASK.md) runs phases 0, A0, A1, A2, B, C and D.
+  - WP12-0 audit: done ([N036](../docs/note/N036-wp12-service-independence-audit.md)).
+  - WP12-A0 comes next, and includes the WP10 QA P3 items.
+- **Next:** WP12, then WP9 (at most 15 Gemini Flash-Lite calls), WP8, and the final report.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

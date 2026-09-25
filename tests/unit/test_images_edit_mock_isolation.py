@@ -1,4 +1,7 @@
-"""The loopback Images Edit mocks stay test-only and no tracked profile can reach them (R2 WP7)."""
+"""The loopback Images Edit and VLM chat mocks stay test-only; no tracked profile reaches them.
+
+R2 WP7 added the Images Edit mocks; R2 WP10 added the vLLM and SGLang chat mocks.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +16,14 @@ from image_correction.external_openai_services import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
-MOCK_MARKERS = ("images_edit_mocks", "tests.support", "tests/support", "ImagesEditMockServer")
+MOCK_MARKERS = (
+    "images_edit_mocks",
+    "vlm_chat_mocks",
+    "tests.support",
+    "tests/support",
+    "ImagesEditMockServer",
+    "ChatCompletionsMockServer",
+)
 ZERO_DIGEST = "0" * 64
 
 
@@ -55,6 +65,27 @@ def test_tracked_images_profiles_point_at_remote_https_placeholders_only() -> No
         assert ".example" in images.base_url, path.name
         assert "127.0.0.1" not in images.base_url and "localhost" not in images.base_url
         assert images.capability_evidence_sha256 == ZERO_DIGEST, path.name
+
+
+def test_tracked_vlm_profiles_are_managed_loopback_or_remote_https_placeholders() -> None:
+    external_runtimes = {}
+    for path in sorted((ROOT / "configs").glob("*.yaml")):
+        vision = load_runtime_settings(path, ROOT).settings.vision
+        if vision is None:
+            continue
+        if vision.deployment_mode == "managed_local":
+            assert vision.runtime == "llama_cpp", path.name
+            continue
+        assert vision.base_url.startswith("https://"), path.name
+        assert ".example" in vision.base_url, path.name
+        assert "127.0.0.1" not in vision.base_url and "localhost" not in vision.base_url
+        external_runtimes[path.name] = vision.runtime
+    assert external_runtimes == {
+        "external-qwen.example.yaml": "llama_cpp",
+        "vlm-llamacpp.example.yaml": "llama_cpp",
+        "vlm-sglang.example.yaml": "sglang",
+        "vlm-vllm.example.yaml": "vllm",
+    }
 
 
 @pytest.mark.parametrize(

@@ -47,9 +47,11 @@ from image_correction.qwen_client import (
     QwenClientConfig,
     qwen_client_config_from_settings,
     validate_loopback_base_url,
+    vlm_evidence_sink_from_settings,
 )
 from image_correction.qwen_service import QwenSupervisorPool, managed_qwen_supervisor_pool
 from image_correction.references import ReferenceRole
+from image_correction.vlm_evidence import VlmCompletionEvidenceSink
 from image_correction.vlm_prompts import VlmPromptRenderer
 
 EVALUATION_RUNNER_VERSION: Literal["sprint4-evaluation-1"] = "sprint4-evaluation-1"
@@ -245,10 +247,12 @@ class _ManagedSuiteAudit:
         paths: ProjectPaths,
         renderer: VlmPromptRenderer,
         client_config: QwenClientConfig,
+        evidence_sink: VlmCompletionEvidenceSink,
     ) -> None:
         self._paths = paths
         self._renderer = renderer
         self._client_config = client_config
+        self._evidence_sink = evidence_sink
 
     def __call__(
         self,
@@ -262,6 +266,7 @@ class _ManagedSuiteAudit:
             client_context=lambda: QwenClient(
                 project_root=self._paths.root,
                 config=client_config,
+                evidence_sink=self._evidence_sink,
             ),
             # Sprint 4 replays the full-plan protocol recorded in its evidence.
             protocol="full_audit_plan_v06",
@@ -302,7 +307,11 @@ def managed_sprint4_evaluation_runner(
         audit_case=_ManagedSuiteAudit(
             paths=paths,
             renderer=selected_renderer,
-            client_config=qwen_client_config_from_settings(resolved),  # type: ignore[arg-type]
+            client_config=qwen_client_config_from_settings(
+                resolved,  # type: ignore[arg-type]
+                stage="audit",
+            ),
+            evidence_sink=vlm_evidence_sink_from_settings(resolved),  # type: ignore[arg-type]
         ),
     )
 

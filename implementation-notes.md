@@ -1178,6 +1178,94 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 
 **Gates (CPU only):** 3,238 passed, 17 skipped and 1 xfailed (the known deadline-rounding defect), with 86.03% coverage. ruff, `ruff format --check`, flake8, bare mypy (126 files), compileall, `cmp AGENTS.md CLAUDE.md`, `git diff --check` and `doctor` are clean. The `runs/` count is unchanged at 161. No live run was repeated.
 
+## 2026-09-26: R2 WP10 provider-aware VLM runtime settings
+
+**Task:** [tasks/R2_WP10_VLM_RUNTIME_SETTINGS_TASK.md](tasks/R2_WP10_VLM_RUNTIME_SETTINGS_TASK.md). Implementer: Claude Opus 5.5 (`opus-implementer-high`). Research basis: N030 Part A plus the new Addendum D.
+
+**What changed:**
+- `src/image_correction/vlm_runtime.py` (new) owns the neutral `VlmRequestParameters` and one `VlmRuntimeAdapter` per runtime. Each adapter maps settings only to N030 field names for its researched pin, refuses undocumented fields before sending, and reads reasoning and usage from that runtime's own fields.
+- `src/image_correction/vlm_evidence.py` (new) writes one metadata record per completion under `vision.reasoning_evidence.output_directory` (below `runs/`), plus the reasoning text only when `persist_reasoning_text` is true.
+- `config.py` adds `vision.runtime`, the per-request thinking, budget, penalty, seed and stop fields, `stage_overrides` and `reasoning_evidence`. It renames the managed launch controls to `server_reasoning`/`server_reasoning_budget_tokens`, requires a researched pin in every mode, limits managed-local to llama.cpp, and checks the context guard against the largest stage output cap.
+- `qwen_client.py` binds a client to one stage (`stage_role` plus `request`), sends `chat_template_kwargs.enable_thinking` on every request, and keeps reasoning apart from the answer. Empty content, a foreign reasoning field and reasoning returned while thinking is off all fail closed. It records evidence before any answer check and rejects the completion if that write fails.
+- The callers now pass explicit stages: requirement planner (`planner`), audits (`audit`), visual verifier (`verification`), smoke image/concurrency (`base`), Sprint 4 (`audit`).
+- All 14 tracked vision profiles and the four ignored local ones were updated, plus three new `configs/vlm-*.example.yaml`. Test-only `tests/support/vlm_chat_mocks.py` emulates vLLM and SGLang chat completions.
+
+**Decisions not fixed by the brief (PM decision pending user review):**
+1. **Budget required when thinking on llama.cpp and vLLM.** Omitting it would fall back to the llama.cpp server default or to unlimited on vLLM.
+2. **Evidence metadata is always written; the write-failure policy is configurable** (superseded by the QA round below). The brief requires token counts to be recorded always. Every tracked profile sets `on_write_failure: fail`.
+3. **Reasoning-field mismatches fail.** A vLLM-shaped `reasoning` field on llama.cpp or SGLang (or the reverse) fails as `runtime_response_mismatch`, and reasoning returned while thinking is off fails as `unexpected_reasoning_output`.
+4. **External vLLM and SGLang profiles keep the approved GGUF 2-bit identity.** Serving another weight format needs a user decision.
+5. **External runtimes also require the exact pin**, as the declared server identity. Nothing can verify it remotely.
+6. **Stage overrides live under `vision.stage_overrides`** rather than in `requirement_planner`, so one validator covers the planner, audit and verifier.
+7. **Seed is limited to 0..2^31-1** (deterministic on all three runtimes). There are at most four stop sequences of 1-64 characters, and whitespace-padded stops are rejected because the config model strips whitespace.
+
+**Rejected alternatives:**
+- One shared set of field names (N030 shows three different sets).
+- Silently dropping a field a runtime does not document (all three accept unknown JSON without an error).
+- Parsing reasoning text when content is empty.
+- Turning thinking on in any tracked profile (user decision 21).
+
+**Evidence:**
+- **Tests.** `tests/unit/test_vlm_runtime.py` covers exact payloads per runtime and stage, startup failures, stage-override semantics, reasoning separation, usage parsing and the evidence sink. `tests/unit/test_vlm_chat_mock_contract.py` (`mock_contract`) runs the real OpenAI SDK against the vLLM and SGLang mocks. The isolation test now also covers the chat mocks and the VLM profiles.
+- **`gpu_live` requalification on 2026-09-26.** Managed llama.cpp b10883 on the RTX 5070 with thinking off, under `runs/r2-wp10-live/`: image-dependence smoke (startup 2.8 s, 3.4/0.7 s calls), audit smoke (pass), concurrency smoke (overlap 3.9 s of 3.9 s wall), and one planner, audit and verifier pass through the production seams on the stored tags-mug request and WP11 SDXL final: planner complete, audit `awaiting_review`, verifier `reject`, 20.1 s. Peak board VRAM was 2,190-2,340 MiB and returned to 0 MiB.
+- **Bounded thinking-on probe** (ignored local profile, budget 1,024 per stage). A request-level `enable_thinking: true` overrides the dev launch `--reasoning off`. All four calls returned separated reasoning and valid JSON: planner complete with the same ledger digest, audit `needs_review` (`observation_unresolved`) and verifier `reject`. It took 31.4 s and 117-1,159 completion tokens per call. llama.cpp reports no reasoning-token counter.
+- `runs/r2-wp10-live/evidence-manifest.json` binds this evidence to the implementation and profile digests.
+- vLLM and SGLang live: `not_run`.
+
+**Stale evidence:**
+- **Implementation-hash lists.** `config.py`, `qwen_client.py` and `qwen_smoke.py` changed, and all three are in `flux2_private_http.IMPLEMENTATION_FILES`; `config.py` is also in `qwen21_qualification.HTTP_IMPLEMENTATION_FILES`. Both reports were already stale and still need WP12 re-qualification. No other implementation-hash list (`embedding_live_smoke`, editor smoke/concurrency, Qwen21 base/service) contains a changed file.
+- **Full-settings hashes.** Every vision profile changed, so `runtime_config_sha256`, `runtime_settings_sha256` and the Gemini and embedding config digests change for those profiles. Reviewed authorizations and R1 manifests were already stale after WP11 P3-7 and still fail closed; the embedding report's digest is informational.
+- **Qwen VLM live evidence.** Older Qwen VLM live evidence (Sprint 2/3 smokes) is historical; the WP10 runs above are the current managed evidence.
+
+**Risks:**
+- The 2B 2-bit quality limits in `docs/qwen-vlm.md` are unchanged.
+- The thinking-on probe is one run, not a quality or latency qualification.
+- The vLLM and SGLang mocks emulate only N030-recorded behavior.
+- The external pin is declarative.
+- The concurrency smoke evidence does not yet echo `runtime`/`request_settings` (image and audit smokes do).
+
+### R2 WP10 QA fixes (APPROVE WITH FIXES round, 2026-09-26)
+
+**What changed:**
+- **P2-1 evidence policy and retention.** `vision.reasoning_evidence` now requires `on_write_failure` (`fail` or `record_in_result`), `retention_seconds` (1..31,536,000) and `max_records` (1..1,000,000). There are no defaults.
+  - `record_in_result` keeps the completion and sets `OwnedRawResponse.evidence_write_failed`. It logs `vlm_evidence_write_failed` with stage role, runtime, completion tokens and a reasoning-present flag, never text.
+  - After each write the sink prunes its own records oldest-first beyond `max_records` or older than `retention_seconds`, together with their `.reasoning.txt`. It also removes aged orphan text files and idle owner directories.
+  - Pruning matches only the names the sink creates (owner `<fragment>-<12 hex>`, record `<stage fragment>-<16 hex>-<12 hex>`). It uses `scandir` without following links, skips symlinks and junctions (`os.path.isjunction`), and checks `realpath` containment before each unlink. A pruning error is logged and never fails the completion.
+  - Every tracked, example and local profile sets `fail`, `604800` (equal to `correction.store.retention_seconds` where present) and `10000`.
+- **P3-1.** `AsyncQwenClient` runs response normalization, and with it the evidence lock, write, fsync and prune, through `resources.run_non_abandonable_thread` whenever a sink exists. The loop keeps running, and cancellation waits for the write.
+- **P3-2.** A reported reasoning count of `0` next to non-empty reasoning is recorded as `null` with the new source `runtime_usage_inconsistent`, on any runtime. A missing count stays `not_reported_by_runtime`.
+- **P3-3.** In `managed_local`, a stage override that sets `sampling_top_k` or `sampling_min_p` to `null` fails at profile load. The same override remains valid on external runtimes.
+- **P3-4.**
+  - Each smoke invocation adds a 12-hex run token to its owner IDs (`qwen-smoke-<token>-<n>`, `qwen-concurrency-smoke-<token>-<n>`, `qwen-audit-smoke-<token>`), and the smoke evidence echoes `evidence_write_failed` per response.
+  - The live driver moved to the tracked `scripts/wp10_vlm_live_requalification.py`, which has three subcommands:
+    - `profile` writes an ignored per-run profile with its own evidence directory;
+    - `stages` (requires `--confirm-live`) rebinds the stored request and edit IDs with `-wp10-<token>`;
+    - `manifest` binds every evidence file plus every per-call record and reasoning-text file by path and SHA-256.
+- **P3-5 and P3-6.**
+  - New tests cover a profile load with `persist_reasoning_text: true` and a non-default `output_directory` reaching `vlm_evidence_sink_from_settings`.
+  - `docs/qwen-vlm.md` gained a vLLM/SGLang live qualification checklist.
+
+**Decisions (PM decision pending user review):**
+- The async offload applies only when a sink is configured. Without a sink, normalization stays inline, because it does no I/O.
+- Superseded phase-1 WP10 evidence was moved, not deleted, to `runs/r2-wp10-live/superseded/phase1-20260926/`. That covers `runs/vlm-evidence/` and the earlier run outputs, driver and manifest.
+- The stage driver rebinds `request_id` so each run owns its identifiers. As a result, the planner ledger digest differs from the stored run: it now binds the new request ID. The audit-plan digest is unchanged.
+
+**Evidence:**
+- **CPU.** New and changed tests cover each fix:
+  - `test_vlm_runtime.py`:
+    - evidence policy: profile-load overrides, invalid values, missing fields, both write-failure policies;
+    - pruning: by count, by age with orphans, and with foreign files, links, junctions and a linked root;
+    - P3-2 counts, P3-3 overrides and the async loop-not-blocked test.
+  - `test_wp10_requalification_script.py`: the driver helpers.
+- **`gpu_live` rerun on 2026-09-26.** Managed llama.cpp b10883 on the RTX 5070, one heavy model at a time, under per-run labels in `runs/r2-wp10-live/`:
+  - image smoke: 10 s;
+  - audit smoke: 10 s, `unchanged`;
+  - concurrency smoke: 9 s, overlap 3.72 of 3.79 s;
+  - stages, thinking off: 18.8 s; gate `awaiting_review`; verifier `reject`;
+  - bounded thinking-on probe: 30.2 s; reasoning in all 4 calls; gate `needs_review`; verifier `reject`.
+
+  Peak board memory was 2,190-2,340 MiB, and the board read 0 MiB before and after every run. `runs/r2-wp10-live/evidence-manifest.json` (schema v2) binds 13 per-call records.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

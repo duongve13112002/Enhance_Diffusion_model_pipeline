@@ -230,3 +230,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** the first WP11 SDXL pipeline run finished on the GPU, but its outputs were lost. `model_dump_json` failed on a raw `StrictBytes` field before any file was written.
 - **Root cause:** the summary JSON was written before the image bytes, with a serializer that cannot encode raw bytes.
 - **Prevention:** write expensive artifacts (images) first, then dump the metadata in Python mode with an explicit bytes encoder (hash or base64). A metadata failure must never discard GPU output.
+
+### Research-note identifiers and defaults must be re-checked against pinned source
+
+- **Symptom:** during R2 WP10, two N030 facts turned out to be wrong.
+  - N030 recorded the SGLang v0.5.20 tag object (`d158602f...`) as its commit; the tagged commit is `94602c9c...`.
+  - N030 recorded llama.cpp's `repeat_penalty` default as 1.1; the pinned source uses 1.0 (off).
+- **Root cause:** an annotated tag's object id was copied as the commit, and a remembered upstream default was quoted without reading the pinned source.
+- **Prevention:** resolve annotated tags with `^{commit}` (for example `git rev-parse <tag>^{commit}`) before recording a revision. Quote runtime defaults only from the pinned source file and line, and record that citation in the note.
+
+### Brief-level process rules do not stop recurring agent mistakes
+
+- **Symptom:** the WP10 implementer used a Bash heredoc to patch `config.py`, even though the brief and a lessons entry forbid it. This is the third recurrence of "Generated patch scripts break on nested quoting".
+- **Root cause:** the rule lived only in task briefs and in this file, which an agent may read after it has already chosen a tool habit.
+- **Prevention:** a process rule that recurs goes into every `.claude/agents/*.md` definition, so it is loaded at agent start. The heredoc rule was added there on 2026-09-26.
+- **Follow-up (same day):** in its fix round, the same implementer ran three one-line `sed -i` edits through Bash. The files stayed LF-clean, but in-place shell edits bypass match-count assertions. The rule covers every shell in-place edit, not only heredocs: use Edit or an asserted Write-tool script.

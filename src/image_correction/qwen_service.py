@@ -654,8 +654,8 @@ def managed_qwen_server_config(resolved: object) -> QwenServerConfig:
         or vision.shutdown_timeout_seconds is None
         or vision.readiness_poll_interval_seconds is None
         or vision.readiness_probe_timeout_seconds is None
-        or vision.thinking is None
-        or vision.reasoning_budget_tokens is None
+        or vision.server_reasoning is None
+        or vision.server_reasoning_budget_tokens is None
     ):
         raise ValueError("managed Qwen server settings are incomplete")
     if expected_os == "windows" and executable.suffix.casefold() != ".exe":
@@ -750,8 +750,9 @@ def _managed_qwen_base_config(resolved: object) -> QwenServerConfig:
         executable_path=executable,
         model_path=model,
         mmproj_path=mmproj,
-        thinking=vision.thinking,
-        reasoning_budget_tokens=vision.reasoning_budget_tokens,
+        # Launch defaults only; each request sends its own stage thinking fields.
+        thinking=vision.server_reasoning,
+        reasoning_budget_tokens=vision.server_reasoning_budget_tokens,
         host="127.0.0.1",
         port=parsed.port,
         model_alias=vision.model_alias,

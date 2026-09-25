@@ -7,6 +7,7 @@ import base64
 import hashlib
 import ipaddress
 import json
+import logging
 import math
 import re
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
@@ -26,11 +27,27 @@ from pydantic import ValidationError
 
 from image_correction.immutables import deep_thaw
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
+from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
+from image_correction.vlm_evidence import (
+    CompletionUsageRecord,
+    VlmCompletionEvidenceSink,
+    VlmEvidenceError,
+)
 from image_correction.vlm_prompts import (
     ImageManifestEntry,
     RenderedVlmPrompt,
     VlmPromptRenderer,
+)
+from image_correction.vlm_runtime import (
+    MAX_OUTPUT_TOKENS_LIMIT,
+    VLM_STAGE_ROLES,
+    RuntimeRequestFields,
+    VlmRequestParameters,
+    VlmRuntime,
+    VlmRuntimeAdapter,
+    VlmStageRole,
+    runtime_adapter,
 )
 
 if TYPE_CHECKING:
@@ -38,6 +55,7 @@ if TYPE_CHECKING:
     from image_correction.qwen_service import QwenServerSupervisor, QwenSupervisorPool
 
 
+_LOGGER = logging.getLogger(__name__)
 _OWNER_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 _KNOWN_SCHEMA_LOCATION_PARTS = frozenset(
     {
@@ -169,18 +187,15 @@ class ProjectSecretCredentialProvider:
 
 @dataclass(frozen=True, slots=True)
 class QwenClientConfig:
-    """Finite request and payload bounds for one explicit local endpoint."""
+    """Finite request and payload bounds for one explicit endpoint and stage."""
 
     base_url: str
     expected_model: str
     structured_output: Literal["json_schema", "json_object"]
-    sampling_temperature: float
-    sampling_top_p: float
-    sampling_top_k: int | None
-    sampling_min_p: float | None
-    sampling_presence_penalty: float
+    runtime: VlmRuntime
+    stage_role: VlmStageRole
+    request: VlmRequestParameters
     timeout_seconds: float = 60.0
-    max_output_tokens: int = 4_096
     max_response_bytes: int = 1_048_576
     max_image_bytes: int = 16_777_216
     max_total_image_bytes: int = 67_108_864
@@ -210,8 +225,13 @@ class QwenClientConfig:
             or self.timeout_seconds > 3_600
         ):
             raise ValueError("timeout_seconds must be finite and in (0, 3600]")
+        if not isinstance(self.request, VlmRequestParameters):
+            raise ValueError("request must be validated VLM request parameters")
+        if self.stage_role not in VLM_STAGE_ROLES:
+            raise ValueError("stage_role is not a supported VLM stage")
+        # Refuses an unknown runtime and any setting the runtime does not document.
+        runtime_adapter(self.runtime).validate(self.request)
         integer_bounds = {
-            "max_output_tokens": (self.max_output_tokens, 1, 65_536),
             "max_response_bytes": (self.max_response_bytes, 1, 16_777_216),
             "max_image_bytes": (self.max_image_bytes, 1, 134_217_728),
             "max_total_image_bytes": (self.max_total_image_bytes, 1, 536_870_912),
@@ -227,42 +247,21 @@ class QwenClientConfig:
             )
         if not isinstance(self.allow_remote_endpoint, bool):
             raise ValueError("allow_remote_endpoint must be a boolean")
-        for name, sample_value, minimum, maximum, minimum_inclusive in (
-            ("sampling_temperature", self.sampling_temperature, 0.0, 2.0, True),
-            ("sampling_top_p", self.sampling_top_p, 0.0, 1.0, False),
-            ("sampling_presence_penalty", self.sampling_presence_penalty, -2.0, 2.0, True),
-        ):
-            if (
-                type(sample_value) is not float
-                or not math.isfinite(sample_value)
-                or sample_value > maximum
-                or (sample_value < minimum if minimum_inclusive else sample_value <= minimum)
-            ):
-                raise ValueError(f"{name} is outside its finite supported range")
-        if self.sampling_top_k is not None and (
-            type(self.sampling_top_k) is not int or not 0 <= self.sampling_top_k <= 65_536
-        ):
-            raise ValueError("sampling_top_k is outside its finite supported range")
-        if self.sampling_min_p is not None and (
-            type(self.sampling_min_p) is not float
-            or not math.isfinite(self.sampling_min_p)
-            or not 0.0 <= self.sampling_min_p <= 1.0
-        ):
-            raise ValueError("sampling_min_p is outside its finite supported range")
-        if (self.sampling_top_k is None) != (self.sampling_min_p is None):
-            raise ValueError("top-k and min-p sampler extensions must be paired")
-        if self.allow_remote_endpoint and (
-            self.sampling_top_k is not None or self.sampling_min_p is not None
-        ):
-            raise ValueError("external Qwen sampler extensions are unqualified")
 
-    def sampler_extensions(self) -> dict[str, int | float] | None:
-        """Return only locally qualified llama.cpp sampling extension fields."""
+    @property
+    def max_output_tokens(self) -> int:
+        """Return this stage's completion budget, which includes reasoning tokens."""
 
-        if self.sampling_top_k is None and self.sampling_min_p is None:
-            return None
-        assert self.sampling_top_k is not None and self.sampling_min_p is not None
-        return {"top_k": self.sampling_top_k, "min_p": self.sampling_min_p}
+        return self.request.max_output_tokens
+
+    @property
+    def adapter(self) -> VlmRuntimeAdapter:
+        return runtime_adapter(self.runtime)
+
+    def request_fields(self) -> RuntimeRequestFields:
+        """Return this stage's exact documented request fields for the runtime."""
+
+        return self.adapter.request_fields(self.request)
 
 
 _SCHEMA_REPAIR_ENVELOPE_SCHEMA: dict[str, Any] = {
@@ -299,6 +298,16 @@ def _configured_response_format(
             "schema": dict(response_schema),
         },
     }
+
+
+def _stage_request_fields(config: QwenClientConfig, max_output_tokens: int) -> RuntimeRequestFields:
+    """Return the configured stage fields; a mismatched budget is a caller defect."""
+
+    if max_output_tokens != config.request.max_output_tokens:
+        raise QwenClientError(
+            "request_budget_mismatch", "Qwen request budget differs from its stage settings."
+        )
+    return config.request_fields()
 
 
 @dataclass(frozen=True, slots=True)
@@ -361,6 +370,11 @@ class OwnedRawResponse:
     response_id: str | None
     model: str
     finish_reason: str
+    # Token counts and reasoning hashes only; reasoning text never enters this object.
+    usage: CompletionUsageRecord | None = None
+    # True only under ``on_write_failure: record_in_result`` when the evidence record
+    # could not be written; the completion itself was kept.
+    evidence_write_failed: bool = False
 
     def __repr__(self) -> str:
         return (
@@ -411,18 +425,16 @@ class _OfficialOpenAITransport:
         response_schema: Mapping[str, Any] | None,
     ) -> Any:
         response_format = _configured_response_format(self._config, response_schema)
+        fields = _stage_request_fields(self._config, max_output_tokens)
         return self._client.chat.completions.create(
             messages=messages,
             model=model,
             timeout=timeout_seconds,
-            max_tokens=max_output_tokens,
-            temperature=self._config.sampling_temperature,
-            top_p=self._config.sampling_top_p,
-            presence_penalty=self._config.sampling_presence_penalty,
             n=1,
             stream=False,
             response_format=response_format,
-            extra_body=self._config.sampler_extensions(),
+            **fields.sdk_arguments,
+            extra_body=dict(fields.extra_body),
         )
 
     def close(self) -> None:
@@ -470,19 +482,17 @@ class _OfficialAsyncOpenAITransport:
         from openai import APITimeoutError
 
         response_format = _configured_response_format(self._config, response_schema)
+        fields = _stage_request_fields(self._config, max_output_tokens)
         try:
             return await self._client.chat.completions.create(
                 messages=messages,
                 model=model,
                 timeout=timeout_seconds,
-                max_tokens=max_output_tokens,
-                temperature=self._config.sampling_temperature,
-                top_p=self._config.sampling_top_p,
-                presence_penalty=self._config.sampling_presence_penalty,
                 n=1,
                 stream=False,
                 response_format=response_format,
-                extra_body=self._config.sampler_extensions(),
+                **fields.sdk_arguments,
+                extra_body=dict(fields.extra_body),
             )
         except APITimeoutError as error:
             raise TimeoutError from error
@@ -501,9 +511,11 @@ class QwenClient:
         config: QwenClientConfig,
         transport: CompletionTransport | None = None,
         credential_provider: CredentialProvider | None = None,
+        evidence_sink: VlmCompletionEvidenceSink | None = None,
     ) -> None:
         self._root = resolve_project_root(project_root)
         self._config = config
+        self._evidence_sink = evidence_sink
         self._transport = transport or _OfficialOpenAITransport(config, credential_provider)
 
     def close(self) -> None:
@@ -773,6 +785,7 @@ class QwenClient:
             response,
             owner_run_id=owner_run_id,
             stage=stage,
+            evidence_sink=self._evidence_sink,
         )
 
 
@@ -786,9 +799,11 @@ class AsyncQwenClient:
         config: QwenClientConfig,
         transport: AsyncCompletionTransport | None = None,
         credential_provider: CredentialProvider | None = None,
+        evidence_sink: VlmCompletionEvidenceSink | None = None,
     ) -> None:
         self._root = resolve_project_root(project_root)
         self._config = config
+        self._evidence_sink = evidence_sink
         self._async_transport = transport or _OfficialAsyncOpenAITransport(
             config, credential_provider
         )
@@ -868,11 +883,23 @@ class AsyncQwenClient:
             raise
         except Exception as error:
             raise QwenClientError("service_unavailable", "Qwen endpoint is unavailable.") from error
-        return _normalize_completion_response(
+        if self._evidence_sink is None:
+            return _normalize_completion_response(
+                self._config,
+                response,
+                owner_run_id=owner_run_id,
+                stage=stage,
+                evidence_sink=None,
+            )
+        # The evidence record takes a lock, writes, fsyncs and prunes; run it off the
+        # event loop and let cancellation wait for the write instead of abandoning it.
+        return await run_non_abandonable_thread(
+            _normalize_completion_response,
             self._config,
             response,
             owner_run_id=owner_run_id,
             stage=stage,
+            evidence_sink=self._evidence_sink,
         )
 
 
@@ -911,7 +938,9 @@ def _normalize_completion_response(
     *,
     owner_run_id: str,
     stage: str,
+    evidence_sink: VlmCompletionEvidenceSink | None,
 ) -> OwnedRawResponse:
+    adapter = config.adapter
     response_model = _field(response, "model")
     choices = _field(response, "choices")
     if not isinstance(choices, (list, tuple)) or len(choices) != 1:
@@ -919,29 +948,100 @@ def _normalize_completion_response(
     choice = choices[0]
     finish_reason = _field(choice, "finish_reason")
     message = _field(choice, "message")
+    # Only ``content`` can ever be parsed as the answer. Reasoning is read from the
+    # runtime's own documented field and kept apart, so it can never replace an empty
+    # or invalid answer.
     content = _field(message, "content")
+    reasoning = _field(message, adapter.reasoning_output_field)
+    foreign_reasoning = any(
+        _field(message, name) not in (None, "") for name in adapter.foreign_reasoning_output_fields
+    )
     if not isinstance(response_model, str) or not 1 <= len(response_model) <= 256:
         raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid model data.")
     if not isinstance(finish_reason, str) or not 1 <= len(finish_reason) <= 64:
         raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid finish data.")
-    if not isinstance(content, str) or not content:
-        raise QwenClientError("invalid_completion", "Qwen endpoint returned no text content.")
-    byte_count = len(content.encode("utf-8"))
+    if content is not None and not isinstance(content, str):
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid text content.")
+    if reasoning is not None and not isinstance(reasoning, str):
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid reasoning.")
+    answer = content or ""
+    reasoning_text = reasoning or None
+    byte_count = len(answer.encode("utf-8"))
     if byte_count > config.max_response_bytes:
         raise QwenClientError("response_too_large", "Qwen response exceeded its budget.")
+    reasoning_bytes = b"" if reasoning_text is None else reasoning_text.encode("utf-8")
+    if len(reasoning_bytes) > config.max_response_bytes:
+        raise QwenClientError("response_too_large", "Qwen reasoning exceeded its budget.")
+    usage = _usage_record(adapter, _field(response, "usage"), reasoning_bytes)
+    answer_sha256 = hashlib.sha256(answer.encode("utf-8")).hexdigest()
+    evidence_write_failed = False
+    if evidence_sink is not None:
+        # Recorded before any answer check, so a thinking stage that spent its whole
+        # budget on reasoning still leaves its token counts behind.
+        try:
+            evidence_sink.record(
+                owner_run_id=owner_run_id,
+                stage=stage,
+                stage_role=config.stage_role,
+                runtime=config.runtime,
+                request=config.request,
+                model=response_model,
+                finish_reason=finish_reason,
+                content_sha256=answer_sha256,
+                content_utf8_bytes=byte_count,
+                usage=usage,
+                reasoning_text=reasoning_text,
+            )
+        except VlmEvidenceError as error:
+            if evidence_sink.on_write_failure == "fail":
+                raise QwenClientError(
+                    "evidence_write_failed",
+                    "Qwen completion evidence could not be recorded.",
+                ) from error
+            evidence_write_failed = True
+            # Counts only; never owner identifiers, content or reasoning text.
+            _LOGGER.warning(
+                "vlm_evidence_write_failed stage_role=%s runtime=%s completion_tokens=%s "
+                "reasoning_present=%s",
+                config.stage_role,
+                config.runtime,
+                usage.completion_tokens,
+                usage.reasoning_present,
+            )
+    if not answer:
+        # Reasoning text is never promoted to the answer, even when it holds JSON.
+        if finish_reason == "length":
+            raise QwenClientError(
+                "truncated_response", "Qwen endpoint response was truncated before an answer."
+            )
+        raise QwenClientError("invalid_completion", "Qwen endpoint returned no text content.")
     response_id = _field(response, "id")
     if response_id is not None and not isinstance(response_id, str):
         response_id = None
     owned = OwnedRawResponse(
         owner_run_id=owner_run_id,
         stage=stage,
-        content=content,
-        sha256=hashlib.sha256(content.encode("utf-8")).hexdigest(),
+        content=answer,
+        sha256=answer_sha256,
         utf8_bytes=byte_count,
         response_id=response_id,
         model=response_model,
         finish_reason=finish_reason,
+        usage=usage,
+        evidence_write_failed=evidence_write_failed,
     )
+    if foreign_reasoning:
+        raise QwenClientError(
+            "runtime_response_mismatch",
+            "Qwen endpoint returned a reasoning field of a different runtime.",
+            raw_responses=(owned,),
+        )
+    if reasoning_text is not None and not config.request.thinking:
+        raise QwenClientError(
+            "unexpected_reasoning_output",
+            "Qwen endpoint returned reasoning although thinking was disabled.",
+            raw_responses=(owned,),
+        )
     if response_model != config.expected_model:
         raise QwenClientError(
             "model_mismatch",
@@ -963,25 +1063,61 @@ def _normalize_completion_response(
     return owned
 
 
+def _usage_record(
+    adapter: VlmRuntimeAdapter,
+    usage: Any,
+    reasoning_bytes: bytes,
+) -> CompletionUsageRecord:
+    """Read bounded token counts; an invalid documented counter is a response error."""
+
+    def count(name: str) -> int | None:
+        value = None if usage is None else _field(usage, name)
+        if value is None:
+            return None
+        if type(value) is not int or not 0 <= value <= 16 * MAX_OUTPUT_TOKENS_LIMIT:
+            raise QwenClientError("invalid_completion", "Qwen endpoint returned invalid usage.")
+        return value
+
+    prompt_tokens = count("prompt_tokens")
+    completion_tokens = count("completion_tokens")
+    try:
+        reasoning_tokens, source = adapter.reasoning_tokens(usage)
+    except ValueError as error:
+        raise QwenClientError(
+            "invalid_completion", "Qwen endpoint returned invalid usage."
+        ) from error
+    if reasoning_bytes and reasoning_tokens == 0:
+        # A zero counter next to non-empty reasoning is not a measurement (R2 WP10 QA
+        # P3-2); keep it out of token statistics instead of recording 0.
+        reasoning_tokens, source = None, "runtime_usage_inconsistent"
+    return CompletionUsageRecord(
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        reasoning_tokens=reasoning_tokens,
+        reasoning_tokens_source=source,
+        reasoning_present=bool(reasoning_bytes),
+        reasoning_utf8_bytes=len(reasoning_bytes),
+        reasoning_sha256=hashlib.sha256(reasoning_bytes).hexdigest() if reasoning_bytes else None,
+    )
+
+
 def qwen_client_config_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
+    stage: VlmStageRole,
     base_url: str | None = None,
 ) -> QwenClientConfig:
-    """Build the transport contract shared by managed and external deployments."""
+    """Build one stage's transport contract for managed and external deployments."""
 
     vision = resolved.settings.require_vision()
     return QwenClientConfig(
         base_url=vision.base_url if base_url is None else base_url,
         expected_model=vision.model_alias,
         structured_output=vision.structured_output,
-        sampling_temperature=vision.sampling_temperature,
-        sampling_top_p=vision.sampling_top_p,
-        sampling_top_k=vision.sampling_top_k,
-        sampling_min_p=vision.sampling_min_p,
-        sampling_presence_penalty=vision.sampling_presence_penalty,
+        runtime=vision.runtime,
+        stage_role=stage,
+        request=vision.request_parameters(stage),
         timeout_seconds=vision.request_timeout_seconds,
-        max_output_tokens=vision.max_output_tokens,
         max_response_bytes=vision.max_response_bytes,
         max_image_bytes=vision.max_image_bytes,
         max_total_image_bytes=vision.max_total_image_bytes,
@@ -990,7 +1126,30 @@ def qwen_client_config_from_settings(
     )
 
 
-def qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> QwenClient:
+def vlm_evidence_sink_from_settings(
+    resolved: ResolvedRuntimeSettings,
+) -> VlmCompletionEvidenceSink:
+    """Build the usage recorder with its configured text, failure and retention policy."""
+
+    vision = resolved.settings.require_vision()
+    directory = resolved.component_paths.get("vision_reasoning_evidence")
+    if not isinstance(directory, Path):
+        raise ValueError("VLM reasoning evidence directory is not resolved")
+    evidence = vision.reasoning_evidence
+    return VlmCompletionEvidenceSink(
+        directory,
+        persist_reasoning_text=evidence.persist_reasoning_text,
+        on_write_failure=evidence.on_write_failure,
+        retention_seconds=evidence.retention_seconds,
+        max_records=evidence.max_records,
+    )
+
+
+def qwen_client_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    stage: VlmStageRole,
+) -> QwenClient:
     """Create one client without reading an external credential before SDK use."""
 
     credential_provider: CredentialProvider | None = None
@@ -1005,8 +1164,9 @@ def qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> QwenClient:
         )
     return QwenClient(
         project_root=resolved.project_paths.root,
-        config=qwen_client_config_from_settings(resolved),
+        config=qwen_client_config_from_settings(resolved, stage=stage),
         credential_provider=credential_provider,
+        evidence_sink=vlm_evidence_sink_from_settings(resolved),
     )
 
 
@@ -1050,6 +1210,7 @@ class ManagedQwenClientPool:
             pool = managed_qwen_supervisor_pool(resolved)
         self._resolved = resolved
         self._pool = pool
+        self._evidence_sink = vlm_evidence_sink_from_settings(resolved)
         self._client_context_builder = client_context_builder or self._default_client_context
 
     @property
@@ -1063,26 +1224,41 @@ class ManagedQwenClientPool:
         return QwenClient(
             project_root=self._resolved.project_paths.root,
             config=config,
+            evidence_sink=self._evidence_sink,
         )
 
     @contextmanager
-    def session(self) -> Iterator[ManagedQwenClientSession]:
-        """Yield a client whose URL is derived only from its selected replica."""
+    def session(self, *, stage: VlmStageRole) -> Iterator[ManagedQwenClientSession]:
+        """Yield a stage client whose URL is derived only from its selected replica."""
 
         with self._pool.lease() as supervisor:
             config = qwen_client_config_from_settings(
                 self._resolved,
+                stage=stage,
                 base_url=supervisor.base_url,
             )
             with self._client_context_builder(config) as client:
                 yield ManagedQwenClientSession(supervisor=supervisor, client=client)
 
     @contextmanager
-    def lease(self) -> Iterator[QwenClient]:
+    def lease(self, *, stage: VlmStageRole) -> Iterator[QwenClient]:
         """Expose the coupled client context expected by Qwen consumers."""
 
-        with self.session() as session:
+        with self.session(stage=stage) as session:
             yield session.client
+
+    def lease_factory(
+        self, stage: VlmStageRole
+    ) -> Callable[[], AbstractContextManager[QwenClient]]:
+        """Return a zero-argument lease context bound to one stage's request settings."""
+
+        if stage not in VLM_STAGE_ROLES:
+            raise ValueError("stage is not a supported VLM stage")
+
+        def factory() -> AbstractContextManager[QwenClient]:
+            return self.lease(stage=stage)
+
+        return factory
 
     def stop(self) -> None:
         """Close the pool after proving that it has no active leases."""
@@ -1098,12 +1274,17 @@ class AsyncManagedQwenClientPool:
         resolved: ResolvedRuntimeSettings,
         *,
         pool: QwenSupervisorPool,
+        stage: VlmStageRole,
         client_context_builder: AsyncManagedClientContextBuilder | None = None,
     ) -> None:
         if resolved.settings.require_vision().deployment_mode != "managed_local":
             raise ValueError("managed Qwen clients require managed-local deployment")
+        if stage not in VLM_STAGE_ROLES:
+            raise ValueError("stage is not a supported VLM stage")
         self._resolved = resolved
         self._pool = pool
+        self._stage: VlmStageRole = stage
+        self._evidence_sink = vlm_evidence_sink_from_settings(resolved)
         self._client_context_builder = client_context_builder or self._default_client_context
         self._cleanup_tasks: set[asyncio.Task[None]] = set()
 
@@ -1120,6 +1301,7 @@ class AsyncManagedQwenClientPool:
         return AsyncQwenClient(
             project_root=self._resolved.project_paths.root,
             config=config,
+            evidence_sink=self._evidence_sink,
         )
 
     def _track_cleanup(self, task: asyncio.Task[None]) -> None:
@@ -1180,6 +1362,7 @@ class AsyncManagedQwenClientPool:
             raise
         config = qwen_client_config_from_settings(
             self._resolved,
+            stage=self._stage,
             base_url=supervisor.base_url,
         )
         client_context = self._client_context_builder(config)
@@ -1248,19 +1431,25 @@ def async_managed_qwen_client_pool_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
     pool: QwenSupervisorPool,
+    stage: VlmStageRole,
     client_context_builder: AsyncManagedClientContextBuilder | None = None,
 ) -> AsyncManagedQwenClientPool:
-    """Build the cancellation-aware planner view over one shared managed pool."""
+    """Build the cancellation-aware stage view over one shared managed pool."""
 
     return AsyncManagedQwenClientPool(
         resolved,
         pool=pool,
+        stage=stage,
         client_context_builder=client_context_builder,
     )
 
 
-def async_qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> AsyncQwenClient:
-    """Create one async external client without eagerly reading its credential."""
+def async_qwen_client_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    *,
+    stage: VlmStageRole,
+) -> AsyncQwenClient:
+    """Create one async external stage client without eagerly reading its credential."""
 
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
@@ -1274,8 +1463,9 @@ def async_qwen_client_from_settings(resolved: ResolvedRuntimeSettings) -> AsyncQ
         )
     return AsyncQwenClient(
         project_root=resolved.project_paths.root,
-        config=qwen_client_config_from_settings(resolved),
+        config=qwen_client_config_from_settings(resolved, stage=stage),
         credential_provider=credential_provider,
+        evidence_sink=vlm_evidence_sink_from_settings(resolved),
     )
 
 

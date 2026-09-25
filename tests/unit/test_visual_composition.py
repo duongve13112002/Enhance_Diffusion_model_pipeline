@@ -622,7 +622,7 @@ async def test_managed_concurrent_calls_use_separate_dynamic_replica_leases(
         client_context_builder=build_client,
     )
     transport = QwenVisualVerifierTransport(
-        client_context=clients.lease,
+        client_context=clients.lease_factory("verification"),
         expected_model_id=resolved.settings.vision.model_alias,
         owned_clients=clients,
     )
@@ -656,8 +656,9 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
     completion = ObservationCompletionTransport()
     opened: list[str] = []
 
-    def open_external(actual: object) -> Any:
+    def open_external(actual: object, *, stage: str) -> Any:
         assert actual is resolved
+        assert stage == "verification"
         opened.append(resolved.settings.vision.base_url)
         return _client_context(
             project_root,

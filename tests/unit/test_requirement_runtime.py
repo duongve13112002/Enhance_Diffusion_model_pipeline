@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 
@@ -54,6 +54,7 @@ class _FakeManagedClients:
         self.lease_calls = 0
         self.stop_calls = 0
         self.fail_first_stop = fail_first_stop
+        self.stages: list[str] = []
 
     @property
     def pool(self) -> _FakeManagedClients:
@@ -64,9 +65,13 @@ class _FakeManagedClients:
         return 0.0
 
     @contextmanager
-    def lease(self) -> Iterator[QwenClient]:
+    def lease(self, *, stage: str) -> Iterator[QwenClient]:
         self.lease_calls += 1
+        self.stages.append(stage)
         yield cast(QwenClient, object())
+
+    def lease_factory(self, stage: str) -> Callable[[], Any]:
+        return lambda: self.lease(stage=stage)
 
     def stop(self) -> None:
         self.stop_calls += 1
@@ -455,8 +460,9 @@ def test_external_qwen_context_constructs_client_only_when_entered(
     client = cast(QwenClient, object())
 
     @contextmanager
-    def fake_client_context(_resolved_settings: object) -> Iterator[QwenClient]:
+    def fake_client_context(_resolved_settings: object, *, stage: str) -> Iterator[QwenClient]:
         nonlocal calls
+        assert stage == "audit"
         calls += 1
         yield client
 
@@ -505,7 +511,7 @@ async def test_external_async_qwen_context_closes_within_absolute_deadline(
     monkeypatch.setattr(
         runtime_module,
         "async_qwen_client_from_settings",
-        lambda _resolved: cast(AsyncQwenClient, Client()),
+        lambda _resolved, *, stage: cast(AsyncQwenClient, Client()),
     )
     factory = runtime_module._external_async_qwen_client_context_factory(external)
     deadline = asyncio.get_running_loop().time() + 0.02

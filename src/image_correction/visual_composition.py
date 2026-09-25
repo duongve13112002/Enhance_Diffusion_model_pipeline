@@ -430,13 +430,13 @@ def visual_pipeline_verifier_from_settings(
         if clients is None:
             clients = managed_qwen_client_pool_from_settings(resolved)
             owned_clients = clients
-        client_context: ClientContextFactory = clients.lease
+        client_context: ClientContextFactory = clients.lease_factory("verification")
     else:
         if managed_clients is not None:
             raise ValueError("external Qwen verification cannot use a managed client pool")
 
         def client_context() -> AbstractContextManager[QwenClient]:
-            return qwen_client_from_settings(resolved)
+            return qwen_client_from_settings(resolved, stage="verification")
 
     transport = QwenVisualVerifierTransport(
         client_context=client_context,

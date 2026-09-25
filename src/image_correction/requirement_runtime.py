@@ -176,7 +176,7 @@ def requirement_audit_runtime_from_settings(
             pool=managed_pool,
             client_context_builder=managed_client_context_builder,
         )
-        client_context = managed_clients.lease
+        client_context = managed_clients.lease_factory("audit")
     else:
         client_context = _external_qwen_client_context_factory(resolved)
 
@@ -193,6 +193,7 @@ def requirement_audit_runtime_from_settings(
         async_managed_clients = async_managed_qwen_client_pool_from_settings(
             resolved,
             pool=managed_clients.pool,
+            stage="planner",
             client_context_builder=async_managed_client_context_builder,
         )
         planner_client_context = async_managed_clients.lease
@@ -310,7 +311,7 @@ def _external_qwen_client_context_factory(
 ) -> ClientContextFactory:
     @contextmanager
     def context() -> Iterator[QwenClient]:
-        with qwen_client_from_settings(resolved) as client:
+        with qwen_client_from_settings(resolved, stage="audit") as client:
             yield client
 
     return context
@@ -324,7 +325,7 @@ def _external_async_qwen_client_context_factory(
         deadline: float,
         _work_deadline: float,
     ) -> AsyncIterator[AsyncQwenClient]:
-        client = async_qwen_client_from_settings(resolved)
+        client = async_qwen_client_from_settings(resolved, stage="planner")
         try:
             yield client
         finally:

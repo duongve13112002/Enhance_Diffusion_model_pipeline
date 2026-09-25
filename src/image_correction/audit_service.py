@@ -518,7 +518,7 @@ def managed_qwen_audit_service(
     return QwenAuditService(
         paths=resolved.project_paths,
         renderer=renderer or VlmPromptRenderer(resolved.project_paths.root),
-        client_context=clients.lease,
+        client_context=clients.lease_factory("audit"),
         # Sprint 2 audits have no trusted ledger, so only the full-plan protocol applies.
         protocol="full_audit_plan_v06",
         artifact_registry=artifact_registry,

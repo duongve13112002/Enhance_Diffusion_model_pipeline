@@ -585,6 +585,7 @@ async def test_managed_start_request_and_release_fit_absolute_deadline(
     clients = AsyncManagedQwenClientPool(
         resolved,
         pool=Pool(),  # type: ignore[arg-type]
+        stage="planner",
         client_context_builder=build,
     )
     provider = QwenRequirementPlannerProvider(

@@ -1,0 +1,140 @@
+"""CPU checks for the tracked R2 WP10 live requalification driver (no GPU, no model)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+from tests.config_factories import vlm_evidence_sink, vlm_request_parameters
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "wp10_vlm_live_requalification.py"
+
+
+@pytest.fixture(scope="module")
+def driver() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("wp10_vlm_live_requalification", SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_request_ids_are_rebound_only_where_they_match(driver: ModuleType) -> None:
+    stored = {
+        "request_id": "edit-1",
+        "provenance": {"request_id": "edit-1", "note": "edit-1"},
+        "items": [{"request_id": "other"}, {"request_id": "edit-1"}],
+    }
+    rebound = driver._rebind_request_id(stored, "edit-1", "edit-1-wp10-abc")
+    assert rebound == {
+        "request_id": "edit-1-wp10-abc",
+        "provenance": {"request_id": "edit-1-wp10-abc", "note": "edit-1"},
+        "items": [{"request_id": "other"}, {"request_id": "edit-1-wp10-abc"}],
+    }
+    assert stored["request_id"] == "edit-1"
+
+
+def test_paths_outside_their_approved_directory_are_refused(driver: ModuleType) -> None:
+    for value, under in (
+        ("runs", "runs"),
+        ("configs/dev.yaml", "runs"),
+        ("runs/../models/x", "runs"),
+        (str(ROOT.parent / "outside"), "runs"),
+    ):
+        with pytest.raises(driver.RequalificationError):
+            driver._inside_project(value, under=under)
+    assert driver._inside_project("runs/r2-wp10-live", under="runs") == (
+        ROOT / "runs" / "r2-wp10-live"
+    )
+
+
+@pytest.mark.parametrize("label", ["", "a/b", "..", "x" * 65, "run 1"])
+def test_labels_are_portable_fragments(driver: ModuleType, label: str) -> None:
+    import argparse
+
+    with pytest.raises(argparse.ArgumentTypeError):
+        driver._label(label)
+
+
+def test_live_stages_require_explicit_confirmation(driver: ModuleType) -> None:
+    code = driver.main(
+        [
+            "stages",
+            "--config",
+            "configs/dev.yaml",
+            "--label",
+            "never-run",
+            "--job-dir",
+            "runs/x",
+            "--authorization",
+            "runs/x/a.blob",
+            "--verifier-dir",
+            "runs/y",
+            "--output-root",
+            "runs/r2-wp10-live",
+            "--gpu-sample-seconds",
+            "0.5",
+        ]
+    )
+    assert code == 2
+
+
+def test_thinking_on_profile_requires_an_explicit_budget(driver: ModuleType) -> None:
+    code = driver.main(
+        [
+            "profile",
+            "--base",
+            "configs/dev.yaml",
+            "--label",
+            "never-written",
+            "--output-root",
+            "runs/r2-wp10-live",
+            "--thinking",
+            "on",
+        ]
+    )
+    assert code == 2
+    assert not (ROOT / "configs" / "evaluation" / "wp10-never-written.local.yaml").exists()
+
+
+def test_call_records_bind_each_record_and_reasoning_file(
+    driver: ModuleType, project_tmp: Path
+) -> None:
+    sink = vlm_evidence_sink(project_tmp / "vlm-evidence", persist_reasoning_text=True)
+    usage: Any = __import__("image_correction.vlm_evidence", fromlist=["x"]).CompletionUsageRecord(
+        prompt_tokens=1,
+        completion_tokens=2,
+        reasoning_tokens=None,
+        reasoning_tokens_source="not_reported_by_runtime",
+        reasoning_present=True,
+        reasoning_utf8_bytes=5,
+        reasoning_sha256="b" * 64,
+    )
+    record = sink.record(
+        owner_run_id="run-wp10-abc",
+        stage="verify",
+        stage_role="verification",
+        runtime="llama_cpp",
+        request=vlm_request_parameters(),
+        model="qwen-local",
+        finish_reason="stop",
+        content_sha256="a" * 64,
+        content_utf8_bytes=4,
+        usage=usage,
+        reasoning_text="think",
+    )
+    (item,) = driver._call_records(project_tmp / "vlm-evidence")
+    assert item["record_path"] == record.relative_to(ROOT).as_posix()
+    assert item["owner_run_id"] == "run-wp10-abc"
+    assert item["stage_role"] == "verification"
+    assert len(item["record_sha256"]) == 64
+    assert item["reasoning_text_sha256"] is not None
+    assert json.loads(record.read_text(encoding="utf-8"))["reasoning"]["text_persisted"] is True

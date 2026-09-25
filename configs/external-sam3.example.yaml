@@ -3,6 +3,7 @@ profile: external_sam3_example
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
+  runtime: llama_cpp
   deployment_mode: managed_local
   base_url: http://127.0.0.1:8080/v1
   allow_remote_endpoint: false
@@ -30,8 +31,10 @@ vision:
   runtime_artifact_manifest_path: ./configs/artifacts/llama-b10883-windows-x86_64-cuda13.json
   runtime_executable_path: ./models/llama.cpp/windows-x86_64-cuda-b10883/llama-server.exe
   placement: cuda
+  server_reasoning: false
+  server_reasoning_budget_tokens: 0
   thinking: false
-  reasoning_budget_tokens: 0
+  thinking_budget_tokens: null
   structured_output: json_schema
   context_size: 16384
   max_output_tokens: 4096
@@ -40,6 +43,20 @@ vision:
   sampling_top_k: 40
   sampling_min_p: 0.05
   sampling_presence_penalty: 0.0
+  sampling_frequency_penalty: 0.0
+  sampling_repetition_penalty: 1.0
+  sampling_seed: null
+  sampling_stop: []
+  stage_overrides:
+    planner: null
+    audit: null
+    verification: null
+  reasoning_evidence:
+    persist_reasoning_text: false
+    output_directory: ./runs/vlm-evidence
+    on_write_failure: fail
+    retention_seconds: 604800
+    max_records: 10000
   max_response_bytes: 1048576
   max_image_bytes: 16777216
   max_total_image_bytes: 67108864

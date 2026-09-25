@@ -612,36 +612,70 @@ def test_qwen_inference_profiles_explicitly_select_effective_settings(
         "configs/flux2-klein-native-mask.example.yaml",
     )
     required = {
+        "runtime",
         "structured_output",
+        "server_reasoning",
+        "server_reasoning_budget_tokens",
         "thinking",
-        "reasoning_budget_tokens",
+        "thinking_budget_tokens",
         "max_output_tokens",
         "sampling_temperature",
         "sampling_top_p",
         "sampling_top_k",
         "sampling_min_p",
         "sampling_presence_penalty",
+        "sampling_frequency_penalty",
+        "sampling_repetition_penalty",
+        "sampling_seed",
+        "sampling_stop",
+        "stage_overrides",
+        "reasoning_evidence",
     }
     for profile in managed_profiles:
         raw = yaml.safe_load((project_root / profile).read_text(encoding="utf-8"))
         vision = raw["vision"]
         assert required.issubset(vision)
+        assert vision["runtime"] == "llama_cpp"
         assert vision["structured_output"] == "json_schema"
+        assert vision["server_reasoning"] is False
+        assert vision["server_reasoning_budget_tokens"] == 0
+        # User decision 21: thinking stays off for every stage of every tracked profile.
         assert vision["thinking"] is False
-        assert vision["reasoning_budget_tokens"] == 0
+        assert vision["thinking_budget_tokens"] is None
+        assert vision["stage_overrides"] == {
+            "planner": None,
+            "audit": None,
+            "verification": None,
+        }
         assert vision["max_output_tokens"] == 4_096
         assert vision["sampling_temperature"] == 0.0
         assert vision["sampling_top_p"] == 0.95
         assert vision["sampling_top_k"] == 40
         assert vision["sampling_min_p"] == 0.05
         assert vision["sampling_presence_penalty"] == 0.0
+        assert vision["sampling_frequency_penalty"] == 0.0
+        assert vision["sampling_repetition_penalty"] == 1.0
+        assert vision["sampling_seed"] is None
+        assert vision["sampling_stop"] == []
+        # R2 WP10 QA P2-1: the write-failure policy and retention bounds are explicit;
+        # retention matches the correction store wherever the profile has one.
+        store = (raw.get("correction") or {}).get("store") or {}
+        assert vision["reasoning_evidence"] == {
+            "persist_reasoning_text": False,
+            "output_directory": "./runs/vlm-evidence",
+            "on_write_failure": "fail",
+            "retention_seconds": store.get("retention_seconds", 604_800),
+            "max_records": 10_000,
+        }
     external = yaml.safe_load(
         (project_root / "configs/external-qwen.example.yaml").read_text(encoding="utf-8")
     )["vision"]
     assert required.issubset(external)
+    assert external["runtime"] == "llama_cpp"
     assert external["structured_output"] == "json_schema"
-    assert external["thinking"] is None
-    assert external["reasoning_budget_tokens"] is None
+    assert external["server_reasoning"] is None
+    assert external["server_reasoning_budget_tokens"] is None
+    assert external["thinking"] is False
     assert external["sampling_top_k"] is None
     assert external["sampling_min_p"] is None
 
@@ -650,19 +684,32 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
     managed = _profile_payload("configs/dev.yaml")
     vision = managed["vision"]
     vision.update(
+        server_reasoning=True,
+        server_reasoning_budget_tokens=512,
         thinking=True,
-        reasoning_budget_tokens=512,
+        thinking_budget_tokens=256,
         sampling_temperature=0.4,
         sampling_top_p=0.7,
         sampling_top_k=21,
         sampling_min_p=0.1,
         sampling_presence_penalty=0.3,
+        sampling_frequency_penalty=0.2,
+        sampling_repetition_penalty=1.1,
+        sampling_seed=99,
+        sampling_stop=["</answer>"],
     )
     selected = RuntimeSettings.model_validate(managed).vision
-    assert selected.thinking is True
-    assert selected.reasoning_budget_tokens == 512
-    assert selected.sampling_top_k == 21
-    assert selected.sampling_min_p == 0.1
+    assert selected.server_reasoning is True
+    assert selected.server_reasoning_budget_tokens == 512
+    base = selected.request_parameters("base")
+    assert base.thinking is True
+    assert base.thinking_budget_tokens == 256
+    assert base.top_k == 21
+    assert base.min_p == 0.1
+    assert base.frequency_penalty == 0.2
+    assert base.repetition_penalty == 1.1
+    assert base.seed == 99
+    assert base.stop == ("</answer>",)
     assert selected.structured_output == "json_schema"
     json_object = _profile_payload("configs/dev.yaml")
     json_object["vision"]["structured_output"] = "json_object"
@@ -672,10 +719,17 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
     assert RuntimeSettings.model_validate(disabled_top_k).vision.sampling_top_k == 0
 
     for invalid in (
-        {"thinking": True, "reasoning_budget_tokens": 0},
-        {"thinking": True, "reasoning_budget_tokens": 4_096},
-        {"thinking": False, "reasoning_budget_tokens": 1},
-        {"reasoning_budget_tokens": True},
+        {"server_reasoning": True, "server_reasoning_budget_tokens": 0},
+        {"server_reasoning": True, "server_reasoning_budget_tokens": 4_096},
+        {"server_reasoning": False, "server_reasoning_budget_tokens": 1},
+        {"server_reasoning": None},
+        {"server_reasoning_budget_tokens": True},
+        {"thinking": None},
+        {"thinking": "false"},
+        {"thinking": True, "thinking_budget_tokens": None},
+        {"thinking": True, "thinking_budget_tokens": 4_096},
+        {"thinking": False, "thinking_budget_tokens": 1},
+        {"thinking_budget_tokens": 0},
         {"sampling_temperature": True},
         {"sampling_temperature": 2.1},
         {"sampling_top_p": 0.0},
@@ -684,10 +738,23 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
         {"sampling_min_p": None},
         {"sampling_min_p": float("nan")},
         {"sampling_presence_penalty": 2.1},
+        {"sampling_frequency_penalty": -2.1},
+        {"sampling_repetition_penalty": 0.0},
+        {"sampling_repetition_penalty": 2.5},
+        {"sampling_seed": -1},
+        {"sampling_seed": 2**31},
+        {"sampling_stop": [" padded"]},
+        {"sampling_stop": [""]},
+        {"sampling_stop": ["a", "b", "c", "d", "e"]},
+        {"sampling_stop": ["x" * 65]},
         {"max_output_tokens": 7_168},
         {"structured_output": "capability_checked"},
         {"structured_output": "raw_text"},
         {"structured_output": None},
+        {"runtime": "vllm"},
+        {"runtime": "ollama"},
+        {"runtime_release": "b10882"},
+        {"runtime_revision": "0" * 40},
     ):
         payload = _profile_payload("configs/dev.yaml")
         payload["vision"].update(invalid)
@@ -695,15 +762,13 @@ def test_qwen_inference_profile_overrides_and_fail_closed_boundaries() -> None:
             RuntimeSettings.model_validate(payload)
 
     for invalid in (
-        {"thinking": False},
-        {"thinking": True},
-        {"reasoning_budget_tokens": 0},
-        {"sampling_top_k": 40},
-        {"sampling_min_p": 0.05},
+        {"server_reasoning": False},
+        {"server_reasoning": True},
+        {"server_reasoning_budget_tokens": 0},
     ):
         payload = _profile_payload("configs/external-qwen.example.yaml")
         payload["vision"].update(invalid)
-        with pytest.raises(ValueError, match="unqualified"):
+        with pytest.raises(ValueError, match="server launch defaults"):
             RuntimeSettings.model_validate(payload)
 
 

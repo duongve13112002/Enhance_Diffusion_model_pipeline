@@ -226,7 +226,8 @@ class FakeManagedClientPool:
         self.pool = pool
 
     @contextmanager
-    def session(self) -> Any:
+    def session(self, *, stage: str) -> Any:
+        assert stage in {"base", "audit"}
         with self.pool.lease() as supervisor, FakeManagedClientPool.client_factory() as client:
             yield SimpleNamespace(supervisor=supervisor, client=client)
 
