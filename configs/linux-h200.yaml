@@ -231,10 +231,12 @@ editor:
       access_log_enabled: true
       proxy_headers_enabled: false
       server_header_enabled: false
-      capability_evidence_path: ./runs/sprint4-sdxl-live/qualification-v4/sdxl-editor-qualification.json
-      capability_evidence_sha256: 4126e5749ad464f09fecc554d80ec12247c18e05bf2603dcaaf779c825449685
-      concurrency_evidence_path: ./runs/sprint4-sdxl-live/service-concurrency-v2/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: f9fd6f5ec2f15335bf9abdfb3cb9d4686122b4ca8afefce368bfad0361676ce7
+      # Not qualified on Linux/H200 yet (R2 WP2, not_run). Managed-local editors require an
+      # evidence binding, so this all-zero placeholder fails closed until H200 evidence is bound.
+      capability_evidence_path: ./runs/linux-h200-sdxl-requal/qualification/sdxl-editor-qualification.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      concurrency_evidence_path: ./runs/linux-h200-sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   services:
     sdxl:
       protocol: project_editor_v1

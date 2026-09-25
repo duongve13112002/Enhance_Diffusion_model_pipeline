@@ -1,6 +1,20 @@
 # Implementation Status
 
 
+## 2026-09-25 R2 WP2 done: SDXL and SAM 3 re-qualified on the WP1 stack
+
+- **`gpu_live` results on this machine:**
+  - SDXL capability passed; the report is `runs/r2-wp2-sdxl-requal/qualification/…` (`f30842fb…`), peak 7,254 MiB.
+  - SDXL two-request service concurrency passed (`53d2d3f4…`).
+  - SAM 3 live smoke passed 7 of 7 (`60894e58…`), peak 2,994 MiB.
+  - `editor-serve` composes with the new evidence.
+  - The GPU returned to 0 MiB after every run.
+- **SAM parity is `not_run`**, by decision: Transformers and the SAM adapter did not change.
+- **Profiles:** eight Windows-relevant profiles now bind the new evidence. `configs/linux-h200.yaml` binds an all-zero placeholder that fails closed until H200 evidence exists (`not_run`).
+- **Review:** the PM reviewed directly, since the change is evidence bindings only, and re-verified the hashes and that no process is left.
+- **Leak fixed:** `test_correction_runtime.py` leaked `runs/test-config-*` on every run (149 had accumulated). A fixture now removes it, and the leftovers were deleted.
+- **PM gates:** full suite 2,722 passed, 17 skipped, 85.37% coverage; static gates clean.
+
 ## 2026-09-25 R2 WP1 done: editor runtime pins
 
 - Diffusers is now the Git commit `e0118ade2f60` (`0.41.0.dev0`), WeeLLM `df785ea5ed87`, huggingface-hub 1.32.0, plus torchao 0.18.0 and av 18.1.0. `runtime_pins.py` fails closed on any other build ([N031](../docs/note/N031-r2-editor-runtime-pins.md)).

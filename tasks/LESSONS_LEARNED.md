@@ -4,6 +4,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 ## Process and tooling
 
+### A managed-local editor profile cannot bind `null` evidence, even for an unqualified host
+
+- **Symptom:** setting `editor.local.service.capability_evidence_path`/`capability_evidence_sha256` to `null` for `configs/linux-h200.yaml` (to avoid binding Windows-only evidence to a Linux profile) raised `pydantic_core.ValidationError: managed local editor requires capability evidence` (R2 WP2, 2026-09-25).
+- **Root cause:** the `RuntimeSettings` load-time validator in `config.py` requires a non-null `capability_evidence_path` whenever `editor.local.deployment_mode == "managed_local"`, regardless of whether that host has ever been qualified. `null` is only valid for a backend that is not managed-local.
+- **Prevention:** for a managed-local profile with no real evidence yet, bind an explicit placeholder that cannot pass verification (a plausible path plus an all-zero 64-hex digest, the same convention already used in `configs/external-editor.example.yaml`) instead of `null`. This keeps the profile loadable while guaranteeing composition fails closed until real evidence is bound. Confirm with `doctor` before assuming a null/placeholder choice works.
+
+### Editing a config file while a pytest run against it is still in flight causes false failures
+
+- **Symptom:** a full-suite run showed 6 failures, all tracing to `configs/linux-h200.yaml`, with error text like "managed local editor requires capability evidence" surfacing through unrelated CLI tests (R2 WP2, 2026-09-25).
+- **Root cause:** the config file was mid-edit (temporarily invalid) while pytest was already executing; tests that load that file got whichever on-disk state existed at the moment they ran, not a snapshot from collection time.
+- **Prevention:** finish and verify (`doctor`) every config edit before starting a full test run, and never edit a config file the running suite reads until that run finishes. If a run's failures all point at a file you were mid-editing, discard that run's result and rerun clean rather than reporting the race as a regression.
+
 ### Plain `pip install` does not move a same-version Git pin
 
 - **Symptom:** after `pip install "weellm @ git+…@df785ea5"`, `direct_url.json` still named the old commit `0a60b4d` (R2 WP1, 2026-09-25).

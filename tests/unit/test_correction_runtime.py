@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import shutil
 import threading
+from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -626,12 +628,21 @@ def test_request_asset_reload_tolerates_repeated_candidate_evidence(project_tmp:
     assert assets.source_bytes == source
 
 
+@pytest.fixture
+def configured_run_dir(project_tmp: Path) -> Iterator[str]:
+    """Store paths must sit under the configured ``runs`` root; remove them afterwards."""
+
+    relative = f"runs/test-config-{project_tmp.name}"
+    yield relative
+    shutil.rmtree(Path(__file__).resolve().parents[2] / relative, ignore_errors=True)
+
+
 def test_configuration_factories_consume_non_default_operational_values(
-    project_tmp: Path,
+    configured_run_dir: str,
 ) -> None:
     root = Path(__file__).resolve().parents[2]
     payload = load_runtime_settings("configs/dev.yaml", root).settings.model_dump(mode="python")
-    relative = f"runs/test-config-{project_tmp.name}"
+    relative = configured_run_dir
     payload["correction"]["store"]["database_path"] = f"./{relative}/configured.sqlite3"
     payload["correction"]["store"]["artifact_root"] = f"./{relative}/configured-artifacts"
     payload["correction"]["store"]["busy_timeout_ms"] = 777

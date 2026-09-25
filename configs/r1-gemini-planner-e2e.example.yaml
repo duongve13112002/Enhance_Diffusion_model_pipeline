@@ -240,10 +240,10 @@ editor:
       access_log_enabled: true
       proxy_headers_enabled: false
       server_header_enabled: false
-      capability_evidence_path: ./runs/claude-e2e/sdxl-requal/qualification/sdxl-editor-qualification.json
-      capability_evidence_sha256: 45ee143eff5d56553aa90d53ee29a4c17a5b3b72babe5649c90b5cbc70c53f30
-      concurrency_evidence_path: ./runs/claude-e2e/sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 02e635e85480ad206e0e05b7b7531ab123bbc3e435733e9274bb5e8661aa1997
+      capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
+      capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
+      concurrency_evidence_path: ./runs/r2-wp2-sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 53d2d3f467f6693668ef26b62cba1d024fce392099f242913c970179b427b91c
   services:
     sdxl:
       protocol: project_editor_v1
