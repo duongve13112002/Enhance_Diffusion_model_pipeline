@@ -1,5 +1,27 @@
 # Implementation Status
 
+## 2026-09-25 R2 WP3 PM E2E defect fixed: FLUX geometry rejection now advances to SDXL
+
+- **State:** `REVIEWING`. Delegated Opus 5.5 agent; nothing is committed or pushed.
+- **Root cause:** the 1536x1024 tags-mug source exceeds the FLUX `source_max_pixels` cap (1,048,576, qualified only at 512x512). The adapter's `invalid_image` rejection ran only in the compute child. It was collapsed to `runtime_failed`/HTTP 500 and was not retry-safe.
+- **Fix:**
+  - The worker writes a bounded, redacted failure diagnostic.
+  - The managed service validates requests in the parent, before spawning a child, and returns the real 422 code.
+  - The client allowlists `invalid_image` and `unsupported`.
+  - The correction service preflights each managed route's envelope (`source_geometry_unsupported`), and the ordered policy advances past it.
+- **Evidence:**
+  - Re-qualified live (`gpu_live`/`http_gpu_live`): FLUX service `a66a4a0a…`, reference service `88b94930…`, SDXL service `9466a2b5…`, HTTP dev `3ad2a22c…`, eval `20e67071…` and reference `3bfde157…`.
+  - Rebound in 9 profiles. Doctor is ok, and the FLUX chain and production capabilities load.
+- **tags-mug E2E:** job `r2-tags-mug-20260925023919`.
+  - FLUX was skipped at preflight with zero edit calls. After a second route authorization, SDXL ran.
+  - The SDXL outcome is `not_completed/technical_candidate_rejected` (`outside_support_changes`). The job ended `needs_review/candidate_outcome_not_retry_safe`.
+  - Raw candidate: `runs/r2-pm-e2e/r2-tags-mug-20260925023919/raw_candidate-0.png`.
+- **Gates:** static gates are clean. Full suite: 2,770 passed, 17 skipped, 85.41% coverage. The one failure is an unrelated Qwen deadline timing test, which passes alone. The `runs/` count is unchanged.
+- **Open:**
+  - PM/user decide whether to qualify FLUX at 1536x1024.
+  - The PM reviews the SDXL candidate.
+  - `configs/linux-h200.yaml` SDXL service evidence is `not_run`.
+
 
 ## 2026-09-25 R2 WP3 implemented: FLUX.2 Klein is a normal managed route, first in dev
 
@@ -17,6 +39,19 @@
 - **Open gates:** reference-rights gate (correction refuses reference-enabled FLUX); `configs/linux-h200.yaml` SDXL evidence stale (`not_run`); no FLUX quality claim.
 - **Gates:** full suite 2,750 passed, 17 skipped, 85.40% branch coverage; `runs/` count unchanged by the suite. Ruff, format, Flake8, strict mypy, compileall, pip check and `cmp CLAUDE.md AGENTS.md` are clean. Doctor is ok on all nine changed profiles.
 - **Next:** PM review, then durable C06 and tags-mug E2E with FLUX, then WP5.
+
+## 2026-09-25 R2 WP3 PM E2E defect fixed; FLUX large-geometry qualification moved to WP5
+
+- **Defect:** the durable tags-mug E2E failed with FLUX HTTP 500. The real cause was `invalid_image`: the 1536x1024 source is above FLUX's hard 1 MP ceiling. The worker collapsed that code to `runtime_failed`, which was not retry-safe, so SDXL was never tried.
+- **Fixes:**
+  - The worker writes a bounded diagnostic line to its log.
+  - The editor service validates requests in the parent before spawning a child, and returns 422 with the real code.
+  - Correction preflight checks each route's configured geometry and advances to the next route with `source_geometry_unsupported`.
+- **Evidence:** the FLUX/SDXL service and HTTP evidence was re-run and rebound. The base reports are unchanged.
+- **Rerun `r2-tags-mug-20260925023919`:** FLUX was skipped at preflight. SDXL ran after a second route authorization, and its candidate was rejected (`outside_support_changes`). The PM viewed it: the handle is still white, as in N026.
+- **PM decision:** FLUX must edit the upstream 1536x1024 images to meet WP3 acceptance. The hard 1 MP literal will be replaced by an evidence-bound ceiling, with re-qualification at 1536x1024, inside WP5 (which re-qualifies FLUX anyway). The durable C06/tags-mug E2E with FLUX follows WP5.
+- **Open:** a second route needs its own plan-review authorization when a job pauses in `awaiting_route_authorization`; this is existing behavior, recorded for operators.
+- **Gates:** 2,770 passed, 17 skipped, 85.41% coverage. `test_qwen_requirement_provider.py::test_planner_deadline_cancels_qwen_and_exits_context_before_returning` failed once under load and passed 3 of 3 alone; it is a known timing-flake class.
 
 ## 2026-09-25 R2 WP3 done: FLUX.2 Klein is the default managed editor route
 

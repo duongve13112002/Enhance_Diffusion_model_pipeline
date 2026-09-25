@@ -114,6 +114,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Root cause:** by code inspection, the scheduler resolves a caller's future before it counts the completion, retires the burst worker and unloads the model. An immediate `service-info` read can therefore see a non-idle service.
 - **Prevention:** poll the live service for its idle state within an existing configured bound before asserting teardown. Record the module's own fixed failure reason in failure evidence, so a live failure can be diagnosed without a rerun.
 
+### A collapsed child error needs a diagnostic before the envelope
+
+- **Symptom:** the PM durable E2E got `POST /v1/edit` 500 `runtime_failed` from FLUX with an empty worker log, so the cause was invisible (R2 WP3).
+- **Root cause:** the editor worker mapped every code outside a small allowlist to `runtime_failed` and wrote nothing to its log. The real error was the adapter's deterministic `invalid_image` geometry rejection.
+- **Prevention:** before a child returns a collapsed error code, write one bounded, redacted diagnostic line (exception chain types, codes, truncated messages and innermost frames) to its project-local log. Run deterministic request validation in the parent before spawning a child, so the caller receives the real code.
+
+### Qualify the default route at the geometry the generator produces
+
+- **Symptom:** a 1536x1024 source failed on the new default FLUX route, and the job stopped `candidate_outcome_not_retry_safe` without trying SDXL (R2 WP3 PM E2E).
+- **Root cause:** FLUX was qualified only at 512x512, and its configured envelope caps sources at 1,048,576 pixels. The correction service did not know the route envelope, so a deterministic pre-compute rejection looked like a runtime failure.
+- **Prevention:** before making a route the default, run a durable E2E at the upstream generator's real output geometry. Preflight each route's configured envelope before the call, so an out-of-envelope source advances to the next route as a proven pre-call rejection.
+
 ## Platform and lifecycle
 
 ### Windows child processes must join the Job object atomically

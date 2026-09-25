@@ -7,6 +7,7 @@ import math
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import Annotated, Protocol, Self
 
@@ -48,6 +49,9 @@ from image_correction.verification_contracts import (
 
 _REASON_CODE = re.compile(r"^[a-z][a-z0-9_.:-]{0,127}$")
 MAX_PIPELINE_REASONS = 128
+# Pre-call rejection when a request's source canvas lies outside the selected route's
+# configured, qualified source envelope. It is route-local, not a wire support code.
+SOURCE_GEOMETRY_UNSUPPORTED = "source_geometry_unsupported"
 
 
 class PipelineModel(BaseModel):
@@ -225,6 +229,48 @@ class EditorExecutor(Protocol):
 
 class CapabilityPreflight(Protocol):
     def __call__(self, request: EditRequest) -> tuple[str, ...]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class SourceGeometryBounds:
+    """One route's configured source-canvas envelope, checked before any editor call."""
+
+    min_side: int
+    max_side: int
+    max_pixels: int
+    size_multiple: int
+
+    def __post_init__(self) -> None:
+        values = (self.min_side, self.max_side, self.max_pixels, self.size_multiple)
+        if any(type(value) is not int or value < 1 for value in values):
+            raise ValueError("route source geometry bounds must be positive integers")
+        if self.min_side > self.max_side or self.max_pixels < self.min_side**2:
+            raise ValueError("route source geometry bounds are contradictory")
+
+    def admits(self, width: int, height: int) -> bool:
+        return (
+            min(width, height) >= self.min_side
+            and max(width, height) <= self.max_side
+            and width * height <= self.max_pixels
+            and width % self.size_multiple == 0
+            and height % self.size_multiple == 0
+        )
+
+
+def route_capability_preflight(bounds: SourceGeometryBounds | None) -> CapabilityPreflight:
+    """Return the contract preflight plus the route's source-geometry envelope, if known."""
+
+    if bounds is not None and not isinstance(bounds, SourceGeometryBounds):
+        raise TypeError("route source geometry bounds are invalid")
+
+    def preflight(request: EditRequest) -> tuple[str, ...]:
+        issues = _contract_preflight(request)
+        size = request.source.descriptor.size
+        if bounds is not None and not bounds.admits(size.width, size.height):
+            issues = (*issues, SOURCE_GEOMETRY_UNSUPPORTED)
+        return issues
+
+    return preflight
 
 
 class TechnicalVerifier(Protocol):

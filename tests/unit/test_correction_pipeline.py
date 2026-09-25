@@ -10,13 +10,16 @@ import pytest
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.contracts import ImageSize
 from image_correction.correction_pipeline import (
+    SOURCE_GEOMETRY_UNSUPPORTED,
     CorrectionPipeline,
     CorrectionPipelineInput,
     PipelineReplayRecord,
     PipelineStage,
     PipelineStatus,
     ReplayDisposition,
+    SourceGeometryBounds,
     SupportStatus,
+    route_capability_preflight,
 )
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -727,3 +730,66 @@ def test_invalid_injected_outputs_fail_closed_without_exposing_exception_text() 
     assert invalid_compiler.reason_codes == ("compiled_instruction_invalid",)
     assert invalid_control.reason_codes == ("execution_control_failed",)
     assert invalid_gate.reason_codes == ("result_gate_output_invalid",)
+
+
+@pytest.mark.parametrize(
+    ("bounds", "admitted"),
+    [
+        (None, True),
+        (SourceGeometryBounds(min_side=1, max_side=4, max_pixels=12, size_multiple=1), True),
+        (SourceGeometryBounds(min_side=1, max_side=3, max_pixels=12, size_multiple=1), False),
+        (SourceGeometryBounds(min_side=1, max_side=4, max_pixels=11, size_multiple=1), False),
+        (SourceGeometryBounds(min_side=1, max_side=4, max_pixels=12, size_multiple=2), False),
+        (SourceGeometryBounds(min_side=4, max_side=8, max_pixels=64, size_multiple=1), False),
+    ],
+)
+def test_route_geometry_preflight_rejects_out_of_envelope_source_before_editor(
+    bounds: SourceGeometryBounds | None, admitted: bool
+) -> None:
+    calls: list[str] = []
+
+    def editor(_request: EditRequest, _instruction) -> EditorResult:
+        calls.append("editor")
+        return editor_result()
+
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        capability_preflight=route_capability_preflight(bounds),
+    ).run(pipeline_input())
+
+    if admitted:
+        assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+        assert calls == ["editor"]
+    else:
+        assert result.status is PipelineStatus.UNSUPPORTED
+        assert result.terminal_stage is PipelineStage.PREFLIGHT
+        assert result.reason_codes == (SOURCE_GEOMETRY_UNSUPPORTED,)
+        assert result.editor_result is None
+        assert calls == []
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        (0, 8, 64, 1),
+        (8, 4, 64, 1),
+        (8, 16, 63, 1),
+        (1, 8, 64, 0),
+        (True, 8, 64, 1),
+    ],
+)
+def test_route_geometry_bounds_reject_invalid_or_contradictory_values(
+    values: tuple[int, int, int, int],
+) -> None:
+    min_side, max_side, max_pixels, size_multiple = values
+    with pytest.raises(ValueError):
+        SourceGeometryBounds(
+            min_side=min_side,
+            max_side=max_side,
+            max_pixels=max_pixels,
+            size_multiple=size_multiple,
+        )
+    with pytest.raises(TypeError):
+        route_capability_preflight(values)  # type: ignore[arg-type]

@@ -78,7 +78,10 @@ def test_route_executor_registers_cleanup_before_support_and_rebinds_deadline(
         support_request=support,
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(execution=SimpleNamespace(gpu_ids=(0,), max_gpu_workers=1))
+        settings=SimpleNamespace(
+            execution=SimpleNamespace(gpu_ids=(0,), max_gpu_workers=1),
+            editor=SimpleNamespace(local_for_route=lambda _service_id: None),
+        )
     )
     editor = Closeable()
     sam = Closeable()
@@ -179,7 +182,10 @@ def test_route_executor_closes_incrementally_owned_clients_on_constructor_failur
         support_request=_request(capabilities=capabilities),
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(execution=SimpleNamespace(gpu_ids=(0,), max_gpu_workers=1))
+        settings=SimpleNamespace(
+            execution=SimpleNamespace(gpu_ids=(0,), max_gpu_workers=1),
+            editor=SimpleNamespace(local_for_route=lambda _service_id: None),
+        )
     )
     now = time.monotonic()
     context = CandidateExecutionContext(
@@ -415,7 +421,9 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
                 service=service,
                 candidate_policy=SimpleNamespace(ordered_service_ids=("sdxl",)),
             ),
-            editor=SimpleNamespace(services={"sdxl": selected}),
+            editor=SimpleNamespace(
+                services={"sdxl": selected}, local_for_route=lambda _service_id: None
+            ),
         )
     )
     store = object()
@@ -768,3 +776,39 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     monkeypatch.setattr(production_module, "technical_profiles_from_runtime", lambda _r: {})
     with pytest.raises(CorrectionProductionError, match="qualified production adapter"):
         correction_production_from_settings(enabled)  # type: ignore[arg-type]
+
+
+def test_managed_route_source_geometry_comes_from_its_own_validated_profile() -> None:
+    from image_correction.correction_pipeline import SourceGeometryBounds
+    from image_correction.correction_production import (
+        CorrectionProductionError,
+        _managed_source_geometry,
+    )
+
+    def resolved_with(local: object) -> SimpleNamespace:
+        return SimpleNamespace(
+            settings=SimpleNamespace(editor=SimpleNamespace(local_for_route=lambda _id: local))
+        )
+
+    managed = SimpleNamespace(
+        deployment_mode="managed_local",
+        source_min_side=32,
+        source_max_side=768,
+        source_max_pixels=393_216,
+        source_size_multiple=16,
+    )
+    assert _managed_source_geometry(resolved_with(managed), "flux") == SourceGeometryBounds(
+        min_side=32, max_side=768, max_pixels=393_216, size_multiple=16
+    )
+    external = SimpleNamespace(deployment_mode="external_service", source_max_pixels=None)
+    assert _managed_source_geometry(resolved_with(external), "flux") is None
+    assert _managed_source_geometry(resolved_with(None), "flux") is None
+    incomplete = SimpleNamespace(
+        deployment_mode="managed_local",
+        source_min_side=32,
+        source_max_side=None,
+        source_max_pixels=393_216,
+        source_size_multiple=16,
+    )
+    with pytest.raises(CorrectionProductionError, match="source geometry"):
+        _managed_source_geometry(resolved_with(incomplete), "flux")

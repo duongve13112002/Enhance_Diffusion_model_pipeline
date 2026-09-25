@@ -12,9 +12,11 @@ from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
     EditorExecutor,
+    SourceGeometryBounds,
     SupportStatus,
     TechnicalVerifier,
     VisualVerifier,
+    route_capability_preflight,
 )
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -175,10 +177,15 @@ class CorrectionEditorRoute:
     technical_profile: TechnicalVerificationProfile
     visual_verifier: VisualVerifier
     cancel_and_cleanup: Callable[[], None]
+    source_geometry: SourceGeometryBounds | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
             raise TypeError("route capabilities are invalid")
+        if self.source_geometry is not None and not isinstance(
+            self.source_geometry, SourceGeometryBounds
+        ):
+            raise TypeError("route source geometry is invalid")
         if not callable(self.editor):
             raise TypeError("route editor must be callable")
         if not isinstance(self.technical_profile, TechnicalVerificationProfile):
@@ -337,6 +344,7 @@ class ReviewedCorrectionComposer:
                 ),
             ),
             visual_verifier=route.visual_verifier,
+            capability_preflight=route_capability_preflight(route.source_geometry),
             cancel_requested=cancel_requested,
         )
         return ReviewedCorrectionBinding(

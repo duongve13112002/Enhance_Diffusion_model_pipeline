@@ -242,8 +242,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
-      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-requal/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: bcf490dce8d686a62bb0788c652103910868086bb70fc6dd224ceb8fbeca46e9
+      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-v2/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 9466a2b5117fd83b7f204387ac955264ac2903e48ec5aa949107b9101450011e
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -340,8 +340,8 @@ editor:
         server_header_enabled: false
         capability_evidence_path: ./runs/r2-wp3-flux-base/flux2-qualification.json
         capability_evidence_sha256: d4d9df778b5d6d2aa7fa87a8463dba14a4f005635939ae7b0f5fcf2e6bfcd82f
-        concurrency_evidence_path: ./runs/r2-wp3-flux-service/flux2-service-concurrency.json
-        concurrency_evidence_sha256: e1aaf4caea1f81e6a84be70548202fed793faf4f14987d4079bce7d7b8c99eb5
+        concurrency_evidence_path: ./runs/r2-wp3-flux-service-v2/flux2-service-concurrency.json
+        concurrency_evidence_sha256: a66a4a0abdcf245aac56fba120ca2c0c113d89f4fe770a150eaac76250d7a2d1
   services:
     flux2-klein:
       protocol: project_editor_v1
@@ -354,10 +354,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp3-flux-http-dev/flux2-http-qualification.json
-      http_evidence_sha256: 31786c6aae5908634278c4fcd356ed46fe420a6b23e1754fda7231f987e142d5
+      http_evidence_path: ./runs/r2-wp3-flux-http-dev-v2/flux2-http-qualification.json
+      http_evidence_sha256: 3ad2a22cfb659f0b16d6cae58a159740bf954666b7a641603ac67e400399cfd0
       http_qualification:
-        output_directory: ./runs/r2-wp3-flux-http-dev
+        output_directory: ./runs/r2-wp3-flux-http-dev-v2
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

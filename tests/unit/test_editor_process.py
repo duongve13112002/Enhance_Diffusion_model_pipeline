@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 from test_flux2_editor import backend_config as flux_backend_config
-from test_local_editor import backend_config, make_request
+from test_flux2_editor import flux_capabilities
+from test_local_editor import backend_config, make_request, png
 
 import image_correction.editor_process as process_module
 from image_correction.concurrency import ServiceDeadlineError
@@ -408,3 +409,71 @@ def test_expired_work_never_starts_process(project_root: Path) -> None:
         adapter.edit_batch((work(deadline=time.monotonic() - 1),))
     assert adapter.snapshot().generation == 0
     assert not adapter.children
+
+
+def test_sdxl_adapter_rejects_out_of_envelope_geometry_before_any_child(
+    project_root: Path,
+) -> None:
+    adapter = FixtureProcess(project_root)
+    oversized = make_request(
+        "request-oversized",
+        source_bytes=png(40, 30, color=(1, 2, 3)),
+        mask_bytes=png(40, 30, color=255),
+    )
+
+    with pytest.raises(LocalEditorError) as rejected:
+        adapter.compatibility_key(oversized)
+    with pytest.raises(LocalEditorError) as batch_rejected:
+        adapter.edit_batch((EditorWorkItem(oversized),))
+
+    assert rejected.value.code == "invalid_image"
+    assert batch_rejected.value.code == "invalid_image"
+    assert adapter.snapshot().generation == 0
+    assert not adapter.children
+
+
+def test_flux_adapter_admission_uses_the_backend_validator_without_loading(
+    project_tmp: Path,
+) -> None:
+    root = project_tmp / "flux-admission"
+    adapter = EditorProcessAdapter(
+        EditorProcessConfig(
+            project_root=root,
+            backend=flux_backend_config(root),
+            max_image_bytes=1_000_000,
+            max_request_body_bytes=2_000_000,
+            max_frame_bytes=4_194_304,
+            max_output_bytes=1_000_000,
+            max_batch_size=2,
+            request_timeout_seconds=5.0,
+            shutdown_seconds=0.1,
+            kill_seconds=0.5,
+            cpu_threads=1,
+        )
+    )
+    accepted = make_request(
+        "flux-accepted",
+        active_capabilities=flux_capabilities(),
+        source_bytes=png(64, 48, color=(1, 2, 3)),
+        mask_bytes=png(64, 48, color=255),
+    )
+    # 80x48 exceeds the fixture source_max_side of 64 while staying 16-aligned.
+    oversized = make_request(
+        "flux-oversized",
+        active_capabilities=flux_capabilities(),
+        source_bytes=png(80, 48, color=(1, 2, 3)),
+        mask_bytes=png(80, 48, color=255),
+    )
+    foreign = make_request("flux-foreign")
+
+    key = adapter.compatibility_key(accepted)
+    with pytest.raises(LocalEditorError) as geometry:
+        adapter.compatibility_key(oversized)
+    with pytest.raises(LocalEditorError) as capability:
+        adapter.compatibility_key(foreign)
+
+    assert (key.width, key.height) == (64, 48)
+    assert geometry.value.code == "invalid_image"
+    assert capability.value.code == "unsupported"
+    assert not adapter.loaded
+    assert adapter.snapshot().generation == 0

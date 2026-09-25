@@ -232,6 +232,8 @@ def test_external_client_rejects_redirect_error_and_malformed_responses(
 @pytest.mark.parametrize(
     ("status", "code"),
     [
+        (422, "invalid_image"),
+        (422, "unsupported"),
         (429, "overloaded"),
         (429, "resource_limited"),
         (500, "runtime_failed"),

@@ -33,6 +33,7 @@ from test_local_editor import (
     completed_result,
     failed_result,
     make_request,
+    png,
 )
 
 from image_correction.contracts import ImageSize
@@ -758,16 +759,11 @@ def test_process_command_and_batch_preflight_are_bounded(project_tmp: Path) -> N
     duplicated = EditorWorkItem(request)
     with pytest.raises(EditorWorkerProtocolError, match="duplicated"):
         adapter._validate_batch((duplicated, duplicated))
-    different = make_request("different").model_copy(
-        update={
-            "source": make_request("different").source.model_copy(
-                update={
-                    "descriptor": make_request("different").source.descriptor.model_copy(
-                        update={"size": ImageSize(width=7, height=6)}
-                    )
-                }
-            )
-        }
+    # Each request is individually admissible; only their geometries differ.
+    different = make_request(
+        "different",
+        source_bytes=png(7, 6, color=(1, 2, 3)),
+        mask_bytes=png(7, 6, color=255),
     )
     with pytest.raises(LocalEditorError) as incompatible:
         adapter._validate_batch((EditorWorkItem(request), EditorWorkItem(different)))

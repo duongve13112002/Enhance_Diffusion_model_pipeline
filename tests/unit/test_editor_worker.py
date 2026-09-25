@@ -94,3 +94,60 @@ def test_worker_invalid_trusted_launch_returns_only_redacted_error_frame() -> No
         "kind": "error",
         "code": "runtime_failed",
     }
+
+
+def test_worker_failure_writes_one_bounded_diagnostic_line() -> None:
+    output = io.BytesIO()
+    diagnostics = io.StringIO()
+    exit_code = _run_generation(
+        json.dumps({"project_root": "untrusted"}),
+        3,
+        io.BytesIO(),
+        output,
+        diagnostics,
+    )
+    assert exit_code == 1
+    lines = diagnostics.getvalue().splitlines()
+    assert len(lines) == 1
+    record = json.loads(lines[0])
+    assert record["event"] == "editor_worker_failure"
+    assert record["envelope_code"] == "runtime_failed"
+    assert record["chain"][0]["type"] == "ValueError"
+    assert record["chain"][0]["message"] == "invalid trusted editor worker launch"
+    assert record["chain"][0]["frame"].startswith("editor_worker.py:")
+
+
+def test_failure_diagnostic_redacts_request_text_and_bounds_the_cause_chain() -> None:
+    from image_correction.editor_worker import (
+        DIAGNOSTIC_CAUSE_DEPTH,
+        DIAGNOSTIC_TEXT_CHARACTERS,
+        failure_diagnostic,
+    )
+    from image_correction.local_editor import LocalEditorError
+
+    prompt = "recolor the mug handle to a deep red"
+    try:
+        try:
+            try:
+                raise KeyError("inner")
+            except KeyError as inner:
+                raise RuntimeError(
+                    f"shape mismatch while encoding '{prompt}'\n" + "x" * 900
+                ) from inner
+        except RuntimeError as cause:
+            raise LocalEditorError(
+                "runtime_failed", "FLUX native-mask inference failed."
+            ) from cause
+    except LocalEditorError as error:
+        record = json.loads(failure_diagnostic(error, "runtime_failed", (prompt,)))
+
+    chain = record["chain"]
+    assert [item["type"] for item in chain] == ["LocalEditorError", "RuntimeError", "KeyError"]
+    assert len(chain) <= DIAGNOSTIC_CAUSE_DEPTH
+    assert chain[0]["code"] == "runtime_failed"
+    assert chain[0]["message"] == "FLUX native-mask inference failed."
+    assert prompt not in json.dumps(record)
+    assert "<redacted-request-text>" in chain[1]["message"]
+    assert "\n" not in chain[1]["message"]
+    assert len(chain[1]["message"]) == DIAGNOSTIC_TEXT_CHARACTERS
+    assert chain[1]["frame"].startswith("test_editor_worker.py:")

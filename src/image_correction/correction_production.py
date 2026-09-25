@@ -47,7 +47,7 @@ from image_correction.correction_jobs_api import (
     RequestAuthorizer,
     correction_jobs_app_from_runtime,
 )
-from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import (
     CorrectionSubmission,
     DurableCorrectionRuntime,
@@ -187,6 +187,7 @@ class _RouteExecutor:
         self._capabilities = capabilities
         self._registry = registry
         self._technical_profile = technical_profile
+        self._source_geometry = _managed_source_geometry(resolved, service_id)
         self._lock = threading.Lock()
         self._cleanup: dict[str, Callable[[], None]] = {}
 
@@ -276,6 +277,7 @@ class _RouteExecutor:
                         technical_profile=self._technical_profile,
                         visual_verifier=visual,
                         cancel_and_cleanup=editor.close,
+                        source_geometry=self._source_geometry,
                     )
                     if capabilities == self._capabilities
                     else None
@@ -309,6 +311,39 @@ class _RouteExecutor:
             cleanup = self._cleanup.get(job_id)
         if cleanup is not None:
             cleanup()
+
+
+def _managed_source_geometry(
+    resolved: ResolvedRuntimeSettings, service_id: str
+) -> SourceGeometryBounds | None:
+    """Return a managed route's configured source envelope; external routes own theirs.
+
+    The same validated profile configures the managed editor service, so the correction
+    service can reject an out-of-envelope source before the call and let the candidate
+    policy advance. An external service's envelope is not described by this profile.
+    """
+
+    local = resolved.settings.editor.local_for_route(service_id)
+    if local is None or local.deployment_mode != "managed_local":
+        return None
+    values = (
+        local.source_min_side,
+        local.source_max_side,
+        local.source_max_pixels,
+        local.source_size_multiple,
+    )
+    if any(value is None for value in values):
+        raise CorrectionProductionError("managed editor route lacks source geometry bounds")
+    assert local.source_min_side is not None
+    assert local.source_max_side is not None
+    assert local.source_max_pixels is not None
+    assert local.source_size_multiple is not None
+    return SourceGeometryBounds(
+        min_side=local.source_min_side,
+        max_side=local.source_max_side,
+        max_pixels=local.source_max_pixels,
+        size_multiple=local.source_size_multiple,
+    )
 
 
 def correction_production_from_settings(

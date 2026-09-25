@@ -22,6 +22,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
 )
 from image_correction.correction_pipeline import (
+    SOURCE_GEOMETRY_UNSUPPORTED,
     CorrectionPipelineResult,
     PipelineStage,
     PipelineStatus,
@@ -929,7 +930,9 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
             result.terminal_stage is PipelineStage.PREFLIGHT
             and result.editor_result is None
             and bool(result.reason_codes)
-            and set(result.reason_codes).issubset({item.value for item in EditorSupportCode})
+            and set(result.reason_codes).issubset(
+                {item.value for item in EditorSupportCode} | {SOURCE_GEOMETRY_UNSUPPORTED}
+            )
         )
     if result.status not in {PipelineStatus.FAILED, PipelineStatus.NOT_COMPLETED}:
         return False

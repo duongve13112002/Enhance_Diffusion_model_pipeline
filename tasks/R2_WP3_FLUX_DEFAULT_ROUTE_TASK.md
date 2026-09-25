@@ -159,9 +159,86 @@ No unclassified runtime literal remains in the changed path. No setting was left
   - Full suite: 2,751 passed, 17 skipped, 85.40% coverage.
   - `runs/` had 102 entries before and after the suite.
 
+## PM E2E defect (tags-mug, 2026-09-25)
+
+Reported by the PM from the durable E2E: job `r2-tags-mug-20260925020820` (1536x1024 source) went to FLUX. `POST /v1/edit` returned 500, and the final report said `editor_execution_failed` / `editor_error:runtime_failed`. The job ended `needs_review/candidate_outcome_not_retry_safe`, SDXL was never tried, and the worker log was empty.
+
+**Configuration impact (before runtime edits):** no new setting. The fix reads each managed route's existing `editor.local_services.<id>.source_min_side`, `source_max_side`, `source_max_pixels` and `source_size_multiple`. The FLUX cap (`source_max_pixels ≤ 1,048,576`, validated in `config.py`) is unchanged. Files touched are all in the already-stale FLUX service, FLUX HTTP and SDXL service hash scopes. `editor_contracts.py`, `flux2_editor.py`, `flux2_smoke.py` and `local_editor.py` were deliberately left untouched, so the FLUX base, SDXL base and Gemini evidence stay current.
+
+**Diagnosis:**
+- The worker now writes one bounded, redacted diagnostic line before it returns its error envelope.
+- Reproduced through the real `EditorManagedService` and a real worker child with the tags-mug source at 1536x1024. Scratch `.tmp/r2-wp3/repro_inprocess.py` pinned the stale service hash for diagnosis only; its output is `runs/r2-wp3-pm-defect-repro-1536x1024/summary.json`.
+- The worker log read `LocalEditorError` `invalid_image` "FLUX source geometry is invalid." at `flux2_editor.py:479:_validate_geometry`, with `envelope_code: runtime_failed`. The failure took 2.0 s, and no model was loaded.
+- **Root cause:** 1536x1024 = 1,572,864 pixels, above the FLUX `source_max_pixels` of 1,048,576 (qualified only at 512x512). SDXL admits 1,572,864.
+  - The deterministic pre-compute rejection happened only inside the child.
+  - The worker collapsed `invalid_image` to `runtime_failed`, which the service mapped to HTTP 500.
+  - The correction layer did not know the route envelope, so it treated the failure as not retry-safe.
+- It was not the SAM mask, the prompt length, the schema `0.1` fields or generator handling.
+
+**Fix:**
+1. **Worker diagnostic** (`editor_worker.py`). `failure_diagnostic()` writes one JSON line to the child's stderr log (`runs/editor-worker-logs/worker-*.log`) before the error frame. It records the envelope code and, for up to 3 chained exceptions (`__cause__`/`__context__`), their type, string `code`, whitespace-collapsed message of at most 240 characters, and innermost frame (file name, line, function). Requirement, preservation, edit and reference-role text is replaced by `<redacted-request-text>`. The line never contains image bytes or full paths. The envelope codes are unchanged.
+2. **Parent-side admission** (`editor_process.py`). `EditorProcessAdapter` holds an unloaded instance of its backend (`Flux2KleinNativeMaskBackend` or `SdxlDiffusersBackend`) and runs that backend's own `compatibility_key` validator before spawning a child. A capability, geometry or reference rejection now returns its real code (`unsupported`, `invalid_image`, `resource_limited`) as HTTP 422 or 429, not a collapsed 500.
+3. **Client allowlist** (`editor_client.py`). The client maps `(422, invalid_image)` and `(422, unsupported)` to fixed messages instead of `service_failed`.
+4. **Route preflight** (`correction_pipeline.py`, `correction_composition.py`, `correction_production.py`, `candidate_coordinator.py`).
+   - `SourceGeometryBounds` is built for a managed-local route from its own validated local settings. An external route has none, because this profile does not describe its envelope.
+   - `route_capability_preflight` adds `source_geometry_unsupported` to the contract preflight.
+   - `_may_advance` accepts that code as a proven pre-call rejection, so the ordered policy moves to the next route with no editor call.
+
+**Re-qualification (`gpu_live`, Windows, RTX 5070 Laptop 8 GB; GPU 0 MiB before and after each run):**
+
+| Evidence | Path | SHA-256 | Notes |
+|---|---|---|---|
+| FLUX service (dev) | `runs/r2-wp3-flux-service-v2/flux2-service-concurrency.json` | `a66a4a0abdcf245aac56fba120ca2c0c113d89f4fe770a150eaac76250d7a2d1` | 57 s wall, micro-batch observed |
+| FLUX service (reference) | `runs/r2-wp3-flux-service-reference-v2/flux2-service-concurrency.json` | `88b94930d4da01aae56beed90a18d982811a39ff2f926637ef08af5cad7f8e2c` | 52 s wall |
+| SDXL service | `runs/r2-wp3-sdxl-service-v2/sdxl-editor-service-concurrency.json` | `9466a2b5117fd83b7f204387ac955264ac2903e48ec5aa949107b9101450011e` | 124 s, overlap observed |
+| HTTP dev | `runs/r2-wp3-flux-http-dev-v2/flux2-http-qualification.json` | `3ad2a22cfb659f0b16d6cae58a159740bf954666b7a641603ac67e400399cfd0` | 75 s wall; peak 4,166 MiB; RSS 3.03 GB |
+| HTTP eval | `runs/r2-wp3-flux-http-eval-v2/flux2-http-qualification.json` | `20e6707166ba66ccc7447d49b765c5dd27b3632e398c7c4520f52e283d282807` | 74 s wall; peak 4,170 MiB |
+| HTTP reference | `runs/r2-wp3-flux-http-reference-v2/flux2-http-qualification.json` | `3bfde157b5d2a9491e5f881fff0dda122327b224b71e32ef8aae62e6125a2380` | 110 s wall; 3 references; peak 4,330 MiB |
+
+- The FLUX base (`d4d9df77…`) and SDXL base (`f30842fb…`) are unchanged and still current.
+- Evidence was rebound in the 9 profiles: dev, the FLUX example, C06, the reference example, the Gemini-planner and white-mug examples, and the 3 local evaluation profiles.
+- `validate_http.py` reports OK for all 7 FLUX profiles. The new dev capability ID is `flux2-native-mask-89ff5b5c0691e93af8b3e538`, replacing `7763abc2…`, because the evidence digests changed.
+- Production capabilities load for every ordered route of 8 profiles (`compose_all.py`), and doctor is `ok` on all 9.
+- The superseded WP3 service and HTTP directories stay in `runs/` and are no longer bound.
+
+**tags-mug E2E rerun:**
+- **Profile:** `configs/evaluation/r2-wp3-tags-mug-no-cloud.local.yaml`, a copy of `r1-claude-greedy.local.yaml` that differs only in `requirement_planner.gemini_fallback.enabled: false`, so that no Gemini call was possible.
+- **Plan:** Qwen produced the same plan as the PM's run: edit, replace `region_target_0` (handle), "Change the handle color to red."
+- **Job:** `r2-tags-mug-20260925023919`.
+- **FLUX (authorization `auth-r2-tags-mug-20260925023919`):** SAM segmented the region. The FLUX attempt ended `unsupported` / `preflight` / `source_geometry_unsupported` with zero FLUX `/v1/edit` calls. The job advanced and paused in `awaiting_route_authorization` (`candidate_route_authorization_required`), because a plan review authorizes one route.
+- **SDXL (second agent review, authorization `auth-sdxl-r2-tags-mug-20260925023919`):** one SDXL `/v1/edit` call, which returned 200. The final report is `not_completed` / `result_gate` / `technical_candidate_rejected`, with capability `sdxl-qualified-3376204a0e373a52c91c8a21`.
+  - The only failed technical check is `outside_support_changes` (raw ratio above the configured 0.02). All other checks passed, and `protected_region_changes` was not applicable.
+  - The job ended `needs_review` / `candidate_outcome_not_retry_safe`. This is the existing policy for outside-support failures, and SDXL was the last route.
+- **Raw candidate:** `runs/r2-pm-e2e/r2-tags-mug-20260925023919/raw_candidate-0.png`, copied from `runs/corrections/r2-tags-mug-20260925023919/raw_candidate-17f1dd39….blob`. Image quality was not judged.
+- **Logs:** `runs/r2-wp3-pm-defect-e2e/tags-mug-1/` and `runs/r2-wp3-pm-defect-e2e/tags-mug-1-sdxl/`. All services were stopped with CTRL_BREAK, none needed a kill, and the GPU returned to 0 MiB.
+
+**Gates (Windows, after the fix):**
+- Ruff check and format (gated paths), Flake8, strict mypy (121 files), compileall, `cmp CLAUDE.md AGENTS.md` and `pip check` are clean.
+- Doctor is `ok` on the 9 changed profiles and on the derived no-cloud profile.
+- **Full suite:**
+  - First run: 2 failures. `test_sprint4_failure_contracts.py::test_process_command_and_batch_preflight_are_bounded` was a real expectation change: its "different geometry" request was itself inadmissible, and now fails parent admission with `invalid_image` first. The test now uses an admissible 7x6 request. The second failure was the timing test `test_editor_service.py::test_active_timeout_keeps_admission_until_the_batch_really_drains`. That test uses fake backends, not the process adapter, and it passed 5 of 5 runs alone.
+  - Final run: 2,770 passed, 17 skipped, 1 failed, 85.41% branch coverage. The failure is the timing test `test_qwen_requirement_provider.py::test_planner_deadline_cancels_qwen_and_exits_context_before_returning`, whose code is untouched; it passed 3 of 3 runs alone.
+  - `runs/` had 112 entries before and after the suite.
+- All services and workers are stopped, ports 8070/8080/8090/8100/8101 are free, and the GPU is at 0 MiB.
+
+### Configuration audit (PM E2E defect)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Route source-geometry preflight | `editor.local_services.<id>.source_min_side/_max_side/_max_pixels/_size_multiple` (existing) | `SourceGeometryBounds` positive, non-contradictory; managed route missing a bound raises `CorrectionProductionError`; external route → none | all managed routes (FLUX 64/1536/1,048,576/16; SDXL 64/1536/1,572,864/8) | `test_correction_production.py::test_managed_route_source_geometry_comes_from_its_own_validated_profile` (32/768/393,216/16; external; missing); `test_correction_pipeline.py::test_route_geometry_preflight_rejects_out_of_envelope_source_before_editor` (6 bounds); `..._bounds_reject_invalid_or_contradictory_values` | — |
+| Advance on geometry rejection | `correction.candidate_policy.ordered_service_ids` (existing) | only `PREFLIGHT` `unsupported`, no editor result, codes ⊆ support codes ∪ {`source_geometry_unsupported`} | dev/local `[flux2-klein, sdxl]` | `test_candidate_coordinator.py::test_route_geometry_rejection_advances_to_the_next_route_without_an_editor_call` (advances; extra code does not) | — |
+| `source_geometry_unsupported` reason code | — | `_REASON_CODE` pattern | — | same tests | Wire/protocol constant (route-local reason code) |
+| Parent-side backend admission | backend config from the route's local settings (existing) | backend's own `compatibility_key` before spawn | managed editor services | `test_editor_process.py::test_sdxl_adapter_rejects_out_of_envelope_geometry_before_any_child`, `::test_flux_adapter_admission_uses_the_backend_validator_without_loading` | — |
+| Client error allowlist `(422, invalid_image)`, `(422, unsupported)` | — | exact status/code pair; message fixed | — | `test_editor_client.py::test_external_client_maps_only_allowlisted_structured_service_errors` | Wire/protocol constants |
+| Worker diagnostic bounds `DIAGNOSTIC_TEXT_CHARACTERS = 240`, `DIAGNOSTIC_CAUSE_DEPTH = 3`, `_REDACTED` | — | bounded, one line, request text redacted | — | `test_editor_worker.py::test_worker_failure_writes_one_bounded_diagnostic_line`, `::test_failure_diagnostic_redacts_request_text_and_bounds_the_cause_chain` | Bounded log limit / privacy invariant |
+| Rebound evidence | `…concurrency_evidence_*`, `editor.services.flux2-klein.http_evidence_*`, `http_qualification.output_directory` (`-v2`) | existing hash/staleness checks | 9 profiles | existing stale-evidence tests; live re-qualification above | — |
+
+No unclassified runtime literal remains in the changed path.
+
 ## Handoff
 
 - **Current status:** `REVIEWING`. Implementation, live qualification, evidence binding, docs and gates are done on Windows. PM review and independent QA are pending, and nothing is committed or pushed.
+- **PM E2E defect update (2026-09-25):** fixed and re-qualified as described in the section above. The tags-mug rerun reached SDXL; its candidate was retained and rejected by the outside-support gate. PM review of that change set is pending, and nothing is committed or pushed.
 - **What was already done:**
   - Normal FLUX route with explicit eligibility flags.
   - License and private selectors removed, and the MIT metadata check kept.
@@ -185,3 +262,5 @@ No unclassified runtime literal remains in the changed path. No setting was left
   - Do not route reference-enabled FLUX into correction before the reference-rights gate closes.
   - Do not widen FLUX to remote endpoints (WP12).
   - Do not run `ruff format .`.
+  - Do not reuse the first WP3 service/HTTP reports or `runs/r2-wp3-sdxl-service-requal/`; the `-v2` reports supersede them.
+  - Do not raise the FLUX `source_max_pixels` cap without a qualification at that geometry and a PM/user decision.

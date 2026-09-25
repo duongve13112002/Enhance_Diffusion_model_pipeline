@@ -242,8 +242,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
-      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-requal/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: bcf490dce8d686a62bb0788c652103910868086bb70fc6dd224ceb8fbeca46e9
+      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-v2/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 9466a2b5117fd83b7f204387ac955264ac2903e48ec5aa949107b9101450011e
   services:
     sdxl:
       protocol: project_editor_v1

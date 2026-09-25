@@ -242,8 +242,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
-      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-requal/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: bcf490dce8d686a62bb0788c652103910868086bb70fc6dd224ceb8fbeca46e9
+      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-v2/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 9466a2b5117fd83b7f204387ac955264ac2903e48ec5aa949107b9101450011e
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -340,8 +340,8 @@ editor:
         server_header_enabled: false
         capability_evidence_path: ./runs/r2-wp3-flux-base/flux2-qualification.json
         capability_evidence_sha256: d4d9df778b5d6d2aa7fa87a8463dba14a4f005635939ae7b0f5fcf2e6bfcd82f
-        concurrency_evidence_path: ./runs/r2-wp3-flux-service-reference/flux2-service-concurrency.json
-        concurrency_evidence_sha256: b5747b1289d08ef2cbf53c6309e41a07a7e7dfecbc15529c4726758fe4f52dcd
+        concurrency_evidence_path: ./runs/r2-wp3-flux-service-reference-v2/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 88b94930d4da01aae56beed90a18d982811a39ff2f926637ef08af5cad7f8e2c
   services:
     sdxl:
       protocol: project_editor_v1
@@ -365,10 +365,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: true
-      http_evidence_path: ./runs/r2-wp3-flux-http-reference/flux2-http-qualification.json
-      http_evidence_sha256: e2c1859a5e7acee2a1382f060ff08ce584bcc3d0434caa500a6ce0882d0ca026
+      http_evidence_path: ./runs/r2-wp3-flux-http-reference-v2/flux2-http-qualification.json
+      http_evidence_sha256: 3bfde157b5d2a9491e5f881fff0dda122327b224b71e32ef8aae62e6125a2380
       http_qualification:
-        output_directory: ./runs/r2-wp3-flux-http-reference
+        output_directory: ./runs/r2-wp3-flux-http-reference-v2
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

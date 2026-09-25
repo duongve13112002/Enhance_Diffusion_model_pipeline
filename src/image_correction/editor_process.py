@@ -31,12 +31,18 @@ from .editor_worker_protocol import (
     read_frame,
     validate_limit,
 )
-from .flux2_editor import FLUX2_BACKEND_ID, FLUX2_FINITE_FAILURE_CODES, Flux2BackendConfig
+from .flux2_editor import (
+    FLUX2_BACKEND_ID,
+    FLUX2_FINITE_FAILURE_CODES,
+    Flux2BackendConfig,
+    Flux2KleinNativeMaskBackend,
+)
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
     LocalEditorError,
     SdxlBackendConfig,
+    SdxlDiffusersBackend,
 )
 from .paths import resolve_project_path, resolve_project_root
 from .resource_envelope import validate_managed_cuda_environment
@@ -235,6 +241,15 @@ class EditorProcessAdapter:
         self.backend_id = (
             FLUX2_BACKEND_ID if isinstance(config.backend, Flux2BackendConfig) else "sdxl_inpaint"
         )
+        # The child's own backend validator, never loaded here. Admission runs it in the
+        # parent so a deterministic request rejection (capability, geometry, references)
+        # is reported with its real code before a compute child is spawned, instead of
+        # surfacing from the child as a collapsed ``runtime_failed``.
+        self._admission: Flux2KleinNativeMaskBackend | SdxlDiffusersBackend = (
+            Flux2KleinNativeMaskBackend(config.backend)
+            if isinstance(config.backend, Flux2BackendConfig)
+            else SdxlDiffusersBackend(config.backend)
+        )
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
@@ -257,6 +272,7 @@ class EditorProcessAdapter:
         return self.snapshot().compute_child_alive
 
     def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
+        self._admission.compatibility_key(request)
         size = request.source.descriptor.size
         return BackendCompatibilityKey(
             self.backend_id,

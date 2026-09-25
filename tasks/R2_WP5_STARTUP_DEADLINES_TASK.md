@@ -24,6 +24,14 @@
 
   Add a negative test for each. See the QA section of `tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md`.
 
+- **FLUX geometry, required for WP3 acceptance (PM decision, 2026-09-25):**
+  - **Problem:** the upstream generator emits 1536x1024 (1.57 MP) images. A hard 1,048,576-pixel ceiling in `config.py` (`source_max_pixels > 1_048_576`) and in `flux2_editor.py` makes FLUX skip every real case, including C06 and tags-mug.
+  - **Ceiling:** replace that literal with a ceiling tied to evidence. The route's `source_max_pixels`/`source_max_side` must not exceed the largest geometry that its current base qualification actually exercised. Any remaining adapter maximum must be justified from the FLUX.2 Klein model card or pinned source (artifact-bound) and documented.
+  - **Qualification:** re-qualify FLUX at 1536x1024 (and the other upstream aspect ratios the profile allows) on the 8 GB GPU, recording time per image and peak VRAM/RAM.
+  - **Profiles:** raise the development and local evaluation profile limits only as far as that evidence goes.
+  - **Tests:** a failure test for a profile limit above the exercised geometry.
+  - **Hand back to the PM:** once done, the PM re-runs the durable C06 and tags-mug E2E with FLUX.
+
 ### Configuration impact
 
 - `segmentation.worker_startup_timeout_seconds`: strict float, finite bounds, declared in every profile with a `segmentation` block; development value chosen to cover the observed ~100 s cold import (for example 180 s).

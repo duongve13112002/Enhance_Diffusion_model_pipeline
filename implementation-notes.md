@@ -847,6 +847,35 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 
 **Risks:** FLUX preservation and reference-conditioning quality are unmeasured. `configs/linux-h200.yaml` SDXL evidence also hashes the changed `editor_service.py` and needs H200 re-qualification (`not_run`). Linux FLUX live qualification remains unsupported by design.
 
+## 2026-09-25: R2 WP3 PM E2E defect - FLUX source-geometry rejection surfaced as HTTP 500
+
+**Problem:** in the PM durable E2E, a 1536x1024 tags-mug source reached the default FLUX route. The route returned 500 `runtime_failed` with an empty worker log, and the job stopped without trying SDXL.
+
+**Root cause:** reproduced through the real managed service and worker child after adding a worker diagnostic. The FLUX adapter rejected the geometry with `invalid_image`, because 1,572,864 pixels exceeds its configured and qualified cap of 1,048,576. The rejection ran only inside the compute child. The worker collapsed the code to `runtime_failed`, the service mapped that to 500, and the correction layer could not tell that it was a safe pre-call rejection.
+
+**Decisions:**
+- **Diagnostic:** a failed worker generation writes one bounded, redacted JSON line to its project-local log before the error frame. It holds the chain types and codes, messages of at most 240 characters with request text replaced, and innermost frames.
+- **Parent-side admission:** the managed editor service runs the backend's own non-loading validator in the parent, so deterministic rejections return their real code (422/429). The client recognizes `invalid_image` and `unsupported` on 422.
+- **Route preflight:** the correction service preflights each managed route against that route's configured envelope and records `source_geometry_unsupported` at `PREFLIGHT`. The ordered candidate policy advances past it.
+- **External routes:** they get no geometry preflight, because the profile does not describe their envelope.
+
+**Rejected alternatives:**
+- Raising the FLUX cap: that is only a PM/user decision, and it needs a qualification at 1536x1024.
+- Resizing the source for FLUX: canvas mode is `source_size` and the policy requires the same size.
+- Adding geometry to `EditorCapabilities`: `editor_contracts.py` is hashed by the Gemini evidence, which cannot be re-qualified without cloud calls.
+- Adding the new code to `EditorSupportCode`: rejected for the same reason.
+- Treating any editor 4xx as retry-safe: it weakens the proven pre-call rule.
+
+**Evidence:**
+- FLUX service, reference service, SDXL service and the three FLUX HTTP reports were re-qualified live, in `-v2` directories. The FLUX and SDXL base reports are unchanged.
+- The tags-mug rerun (`r2-tags-mug-20260925023919`, Gemini planner fallback disabled in a copied profile) skipped FLUX at preflight with zero FLUX edit calls. After a second route authorization it ran SDXL, whose candidate failed only `outside_support_changes` and was retained.
+- Details are in [the WP3 task](tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md#pm-e2e-defect-tags-mug-2026-09-25).
+
+**Consequences:**
+- FLUX cannot edit the upstream generator's 1536x1024 output on this profile. Such jobs fall through to SDXL.
+- The operator must register a second route authorization when the job pauses in `awaiting_route_authorization`.
+- `configs/linux-h200.yaml` SDXL service evidence remains stale (`not_run`).
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

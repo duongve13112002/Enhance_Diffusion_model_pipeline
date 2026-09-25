@@ -38,6 +38,8 @@ MultipartPart = tuple[str, tuple[str, bytes, str]]
 _MAX_ERROR_RESPONSE_BYTES = 4 * 1024
 _MAX_RESULT_METADATA_BYTES = 64 * 1024
 _REMOTE_ERROR_MESSAGES = {
+    (422, "invalid_image"): "External editor rejected the source or mask geometry.",
+    (422, "unsupported"): "External editor does not support this request.",
     (429, "overloaded"): "External editor is overloaded.",
     (429, "resource_limited"): "External editor reached a resource limit.",
     (500, "runtime_failed"): "External editor runtime failed.",

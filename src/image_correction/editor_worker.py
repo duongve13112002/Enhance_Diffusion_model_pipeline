@@ -8,9 +8,15 @@ import os
 import sys
 from contextlib import suppress
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, TextIO
 
 from .sam3_process_ownership import establish_linux_parent_death
+
+# Bounds for the stderr failure diagnostic. The log is project-local and never returned to
+# callers; it still excludes prompts, image bytes and paths beyond a frame's file name.
+DIAGNOSTIC_TEXT_CHARACTERS = 240
+DIAGNOSTIC_CAUSE_DEPTH = 3
+_REDACTED = "<redacted-request-text>"
 
 
 def main() -> int:
@@ -29,7 +35,61 @@ def main() -> int:
         return _run_generation(arguments.launch, arguments.generation, sys.stdin.buffer, wire)
 
 
-def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: BinaryIO) -> int:
+def _bounded_text(value: object, secrets: tuple[str, ...]) -> str:
+    text = str(value)
+    for secret in secrets:
+        text = text.replace(secret, _REDACTED)
+    text = " ".join(text.split())
+    return text[:DIAGNOSTIC_TEXT_CHARACTERS]
+
+
+def _innermost_frame(error: BaseException) -> str | None:
+    traceback = error.__traceback__
+    if traceback is None:
+        return None
+    while traceback.tb_next is not None:
+        traceback = traceback.tb_next
+    code = traceback.tb_frame.f_code
+    return f"{Path(code.co_filename).name}:{traceback.tb_lineno}:{code.co_name}"
+
+
+def failure_diagnostic(error: BaseException, code: str, secrets: tuple[str, ...] = ()) -> str:
+    """Return one bounded JSON line describing a failed generation without request content.
+
+    It names the envelope code, the exception chain types, their truncated messages with
+    any request text replaced, and the innermost frame (file name, line, function) of
+    each link, so a collapsed ``runtime_failed`` can be diagnosed from the worker log.
+    """
+
+    chain: list[dict[str, str | None]] = []
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and len(chain) < DIAGNOSTIC_CAUSE_DEPTH and id(current) not in seen:
+        seen.add(id(current))
+        chain.append(
+            {
+                "type": type(current).__name__,
+                "code": getattr(current, "code", None)
+                if isinstance(getattr(current, "code", None), str)
+                else None,
+                "message": _bounded_text(current, secrets),
+                "frame": _innermost_frame(current),
+            }
+        )
+        current = current.__cause__ or current.__context__
+    return json.dumps(
+        {"event": "editor_worker_failure", "envelope_code": code, "chain": chain},
+        sort_keys=True,
+    )
+
+
+def _run_generation(
+    launch_json: str,
+    generation: int,
+    source: BinaryIO,
+    wire: BinaryIO,
+    diagnostics: TextIO | None = None,
+) -> int:
     """Run one trusted generation with injectable streams for CPU contract tests."""
 
     from .editor_process import EditorProcessConfig, project_editor_python
@@ -55,6 +115,7 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
 
     registry = None
     frame_limit = 128 * 1024 * 1024
+    request_text: tuple[str, ...] = ()
     try:
         launch = json.loads(launch_json)
         if set(launch) != {
@@ -118,6 +179,23 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             max_image_bytes=config.max_image_bytes,
             max_request_body_bytes=config.max_request_body_bytes,
         )
+        request_text = tuple(
+            sorted(
+                {
+                    text
+                    for request in requests
+                    for text in (
+                        *(item.text for item in request.requirements),
+                        *(item.text for item in request.preservation),
+                        *(item.change_instruction for item in request.edits),
+                        *(item.role_description for item in request.references),
+                    )
+                    if text
+                },
+                key=len,
+                reverse=True,
+            )
+        )
         if len(requests) > config.max_batch_size:
             raise ValueError("editor worker batch exceeds its trusted capacity")
         import torch
@@ -147,6 +225,10 @@ def _run_generation(launch_json: str, generation: int, source: BinaryIO, wire: B
             | FLUX2_FINITE_FAILURE_CODES
         ):
             code = "runtime_failed"
+        with suppress(Exception):
+            stream = sys.stderr if diagnostics is None else diagnostics
+            stream.write(failure_diagnostic(error, code, request_text) + "\n")
+            stream.flush()
         with suppress(OSError, RuntimeError, ValueError):
             write_frame(wire, envelope(generation, "error", code=code), frame_limit)
         return 1

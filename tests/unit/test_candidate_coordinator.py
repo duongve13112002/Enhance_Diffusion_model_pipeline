@@ -36,11 +36,14 @@ from image_correction.correction_jobs import (
     CorrectionStoreLimits,
 )
 from image_correction.correction_pipeline import (
+    SOURCE_GEOMETRY_UNSUPPORTED,
     CorrectionPipeline,
     CorrectionPipelineResult,
     PipelineStage,
     PipelineStatus,
+    SourceGeometryBounds,
     SupportStatus,
+    route_capability_preflight,
 )
 from image_correction.editor_contracts import EditorResultStatus
 from image_correction.result_gate import FinalResultStatus
@@ -1113,3 +1116,55 @@ async def test_request_scoped_cancel_does_not_stop_same_service_sibling(project_
     released[second.job_id].set()
     second_outcome = await second_task
     assert second_outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+
+
+@pytest.mark.parametrize(
+    ("extra_code", "advances"),
+    [(None, True), ("destination_rights_mismatch", False)],
+)
+@pytest.mark.asyncio
+async def test_route_geometry_rejection_advances_to_the_next_route_without_an_editor_call(
+    project_tmp, extra_code: str | None, advances: bool
+) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, f"geometry-job-{advances}", "flux", "sdxl")
+    calls: list[str] = []
+    narrow = SourceGeometryBounds(min_side=1, max_side=2, max_pixels=4, size_multiple=1)
+
+    def refuse(_request: object, _instruction: object) -> object:
+        raise AssertionError("editor was called")
+
+    def flux(context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        calls.append(context.service_id)
+        result = CorrectionPipeline(
+            editor=refuse,  # type: ignore[arg-type]
+            technical_verifier=lambda _request, _result: technical_report(),
+            visual_verifier=lambda _request, _result, _technical: visual_report(),
+            capability_preflight=route_capability_preflight(narrow),
+        ).run(pipeline_input())
+        assert result.reason_codes == (SOURCE_GEOMETRY_UNSUPPORTED,)
+        if extra_code is not None:
+            result = result.model_copy(update={"reason_codes": (*result.reason_codes, extra_code)})
+        return _with_job(result, context.job_id)
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            route("flux", flux, lambda: None),
+            route(
+                "sdxl",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+            ),
+        ),
+        settings=settings("flux", "sdxl"),
+    )
+
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    if advances:
+        assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+        assert calls == ["flux", "sdxl"]
+    else:
+        assert paused.state is CorrectionJobState.NEEDS_REVIEW
+        assert paused.reason_code == "candidate_outcome_not_retry_safe"
+        assert calls == ["flux"]

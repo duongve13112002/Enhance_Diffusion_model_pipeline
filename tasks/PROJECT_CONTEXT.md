@@ -13,7 +13,8 @@
   - `QwenImage21Pipeline` has no `mask_image`, and the WP4 brief is updated.
 - **WP2 done:** SDXL and SAM 3 have fresh `gpu_live` evidence on the new stack. Profiles are rebound; linux-h200 has a fail-closed placeholder.
 - **WP3 done:** FLUX.2 Klein is the default managed route, first in dev profiles, with fresh evidence. The QA blocker (Gemini reference results rejected) is fixed, and four hardening items move to WP5.
-- **Next:** PM durable E2E runs (C06, tags-mug) with FLUX, then WP5.
+- **WP3 E2E defect fixed:** there is now an editor preflight and worker diagnostics. FLUX cannot edit 1536x1024 yet (hard 1 MP ceiling), and SDXL still fails tags-mug.
+- **Next:** WP5, which covers startup deadlines, the WP3 QA hardening and an evidence-bound FLUX geometry ceiling with 1536x1024 qualification. Then the PM durable E2E with FLUX.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.
