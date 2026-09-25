@@ -24,6 +24,7 @@ from .audit_plan import (
 )
 from .contracts import CorrectionPolicy, ImageSize
 from .correction_pipeline import CorrectionPipelineInput, SupportStatus
+from .deterministic_composite import PreservationStrategy
 from .editor_contracts import (
     CanvasMode,
     CanvasRequest,
@@ -237,12 +238,21 @@ class _SupportFailure:
 def assemble_correction_pipeline_input(
     request: SupportAssemblyRequest,
     *,
+    preservation_strategy: PreservationStrategy,
     sam_executor: SamSupportExecutor | None = None,
     cancel_requested: Callable[[], bool] = lambda: False,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> CorrectionPipelineInput:
-    """Create one pipeline input, stopping conservatively on missing support."""
+    """Create one pipeline input, stopping conservatively on missing support.
 
+    ``preservation_strategy`` is the selected route's explicit strategy. Under
+    ``deterministic_composite`` the editor is asked for semantic preservation and the
+    policy's pixel-exact requirement is enforced later on the verified composite final.
+    """
+
+    if not isinstance(preservation_strategy, PreservationStrategy):
+        raise TypeError("support assembly requires an explicit preservation strategy")
+    strategy = preservation_strategy
     plan = request.reviewed_plan.plan
     if hashlib.sha256(request.source_bytes).hexdigest() != (
         request.reviewed_plan.provenance.source_sha256
@@ -260,6 +270,7 @@ def assemble_correction_pipeline_input(
     if plan.recommendation is Recommendation.UNCHANGED:
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             SupportStatus.READY,
@@ -269,6 +280,7 @@ def assemble_correction_pipeline_input(
     if plan.recommendation is Recommendation.REVIEW:
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             SupportStatus.NEEDS_REVIEW,
@@ -278,6 +290,7 @@ def assemble_correction_pipeline_input(
     if cancel_requested():
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             SupportStatus.NEEDS_REVIEW,
@@ -285,10 +298,11 @@ def assemble_correction_pipeline_input(
             None,
         )
     source = _source_payload(request)
-    preflight = _preflight(request)
+    preflight = _preflight(request, strategy)
     if preflight is not None:
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             preflight.status,
@@ -299,6 +313,7 @@ def assemble_correction_pipeline_input(
     if isinstance(references, _SupportFailure):
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             references.status,
@@ -315,6 +330,7 @@ def assemble_correction_pipeline_input(
     if isinstance(region_masks, _SupportFailure):
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             region_masks.status,
@@ -324,6 +340,7 @@ def assemble_correction_pipeline_input(
     try:
         edit_request = _edit_request(
             request,
+            strategy,
             source,
             preservation,
             preservation_by_text,
@@ -338,6 +355,7 @@ def assemble_correction_pipeline_input(
     except ValueError:
         return _pipeline_input(
             request,
+            strategy,
             requirements,
             frozen_preservation,
             SupportStatus.NEEDS_REVIEW,
@@ -346,6 +364,7 @@ def assemble_correction_pipeline_input(
         )
     return _pipeline_input(
         request,
+        strategy,
         requirements,
         frozen_preservation,
         SupportStatus.READY,
@@ -355,7 +374,10 @@ def assemble_correction_pipeline_input(
     )
 
 
-def _preflight(request: SupportAssemblyRequest) -> _SupportFailure | None:
+def _preflight(
+    request: SupportAssemblyRequest,
+    strategy: PreservationStrategy,
+) -> _SupportFailure | None:
     plan = request.reviewed_plan.plan
     capabilities = request.capabilities
     evidence = request.evidence
@@ -381,10 +403,17 @@ def _preflight(request: SupportAssemblyRequest) -> _SupportFailure | None:
         MaskTransport.VISUAL_HINT,
     }:
         return _SupportFailure(SupportStatus.UNSUPPORTED, "mask_transport_unavailable")
-    if request.policy.preservation_mode == "pixel_exact" and not capabilities.supports_pixel_exact:
-        return _SupportFailure(SupportStatus.UNSUPPORTED, "pixel_exact_unsupported")
     placement_ids = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
     global_ids = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
+    # A composite can deliver exact outside pixels only for a local edit; a global edit
+    # keeps the raw candidate, which only a certified native backend could make exact.
+    composite_exact = strategy.is_composite and not global_ids
+    if (
+        request.policy.preservation_mode == "pixel_exact"
+        and not capabilities.supports_pixel_exact
+        and not composite_exact
+    ):
+        return _SupportFailure(SupportStatus.UNSUPPORTED, "pixel_exact_unsupported")
     if placement_ids != evidence.approved_placement_region_ids:
         return _SupportFailure(SupportStatus.NEEDS_REVIEW, "placement_evidence_missing")
     if global_ids != evidence.approved_global_region_ids:
@@ -735,6 +764,7 @@ def _reference_bindings(
 
 def _edit_request(
     request: SupportAssemblyRequest,
+    strategy: PreservationStrategy,
     source: ImagePayload,
     preservation: tuple[PreservationBinding, ...],
     preservation_by_text: Mapping[str, str],
@@ -837,7 +867,12 @@ def _edit_request(
         selected_mask_transport=request.capabilities.mask_transport,
         region_guide=region_guide,
         native_mask=native_mask,
-        preservation_mode=PreservationMode(request.policy.preservation_mode),
+        # A composite route never asks the editor to certify outside preservation.
+        preservation_mode=(
+            PreservationMode.SEMANTIC
+            if strategy.is_composite
+            else PreservationMode(request.policy.preservation_mode)
+        ),
         canvas=_canvas_request(request.capabilities, source.descriptor.size),
         capabilities=request.capabilities,
         seed=request.editor_seed,
@@ -961,6 +996,7 @@ def _normalized_box(value: tuple[float, float, float, float]) -> NormalizedBox:
 
 def _pipeline_input(
     request: SupportAssemblyRequest,
+    strategy: PreservationStrategy,
     requirements: tuple[FrozenRequirement, ...],
     preservation: tuple[FrozenPreservationGoal, ...],
     status: SupportStatus,
@@ -979,5 +1015,7 @@ def _pipeline_input(
         diagnostic_support_mask_png=diagnostic_support_mask_png,
         requirements=requirements,
         preservation_goals=preservation,
+        requested_preservation_mode=request.policy.preservation_mode,
+        preservation_strategy=strategy.name,
         deadline_monotonic=request.deadline_monotonic,
     )

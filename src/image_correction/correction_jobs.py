@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from typing import cast
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
@@ -90,6 +91,10 @@ class CorrectionArtifactKind(StrEnum):
     REVIEWED_PLAN = "reviewed_plan"
     REVIEWED_AUTHORIZATION = "reviewed_authorization"
     RAW_CANDIDATE = "raw_candidate"
+    # A deterministic composite final kept beside, never instead of, its raw candidate.
+    COMPOSITE_CANDIDATE = "composite_candidate"
+    # The exact reviewed support mask a composite final was built through.
+    SUPPORT_MASK = "support_mask"
     TECHNICAL_REPORT = "technical_report"
     VISUAL_REPORT = "visual_report"
     FINAL_REPORT = "final_report"
@@ -140,6 +145,17 @@ class CorrectionArtifactRecord:
     size_bytes: int
     relative_path: str
     created_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class _CompositeLink:
+    """Composite artifact identities and digests named by one final report."""
+
+    final_artifact_id: str
+    mask_artifact_id: str
+    final_sha256: str
+    mask_sha256: str
+    raw_sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -802,6 +818,50 @@ class CorrectionJobStore:
                 "correction artifact path changed outside the project"
             ) from error
 
+    def _composite_link(self, record: CandidateAttemptRecord) -> _CompositeLink | None:
+        """Read the composite binding named by the hash-bound final report, if any."""
+
+        try:
+            report = self.read_artifact(record.result_artifact_id)
+        except CorrectionJobConflictError:
+            # A missing result artifact is rejected by the transactional check below.
+            return None
+        if hashlib.sha256(report).hexdigest() != record.result_sha256:
+            raise CorrectionJobConflictError(
+                "candidate result artifact does not match its immutable summary"
+            )
+        try:
+            summary = json.loads(report)
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return None
+        composite = summary.get("composite") if isinstance(summary, dict) else None
+        if composite is None:
+            return None
+        provenance = composite.get("provenance") if isinstance(composite, dict) else None
+        values = (
+            None if not isinstance(composite, dict) else composite.get("artifact_id"),
+            None if not isinstance(composite, dict) else composite.get("support_mask_artifact_id"),
+            None if not isinstance(provenance, dict) else provenance.get("final_sha256"),
+            None if not isinstance(provenance, dict) else provenance.get("support_mask_sha256"),
+            None if not isinstance(provenance, dict) else provenance.get("raw_candidate_sha256"),
+        )
+        if any(not isinstance(item, str) for item in values):
+            raise CorrectionJobConflictError(
+                "candidate composite artifacts do not match the final report"
+            )
+        final_id, mask_id, final_sha, mask_sha, raw_sha = cast(tuple[str, ...], values)
+        if record.raw_candidate_artifact_id is None:
+            raise CorrectionJobConflictError(
+                "candidate composite artifacts do not match the final report"
+            )
+        return _CompositeLink(
+            final_artifact_id=final_id,
+            mask_artifact_id=mask_id,
+            final_sha256=final_sha,
+            mask_sha256=mask_sha,
+            raw_sha256=raw_sha,
+        )
+
     def record_candidate(
         self,
         record: CandidateAttemptRecord,
@@ -810,6 +870,7 @@ class CorrectionJobStore:
 
         _validate_candidate(record)
         self._require_transaction_capacity(1)
+        composite_link = self._composite_link(record)
         with self._write_transaction() as connection:
             self._load_job(connection, record.job_id)
             result_artifact = connection.execute(
@@ -842,6 +903,46 @@ class CorrectionJobStore:
                     raise CorrectionJobConflictError(
                         "candidate raw artifact does not match its immutable summary"
                     )
+            if composite_link is not None:
+                # A composite final and its mask must be this job's artifacts of the right
+                # kind whose digests equal the hash-bound provenance, beside the raw.
+                expected = (
+                    (
+                        record.raw_candidate_artifact_id,
+                        CorrectionArtifactKind.RAW_CANDIDATE,
+                        composite_link.raw_sha256,
+                    ),
+                    (
+                        composite_link.final_artifact_id,
+                        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+                        composite_link.final_sha256,
+                    ),
+                    (
+                        composite_link.mask_artifact_id,
+                        CorrectionArtifactKind.SUPPORT_MASK,
+                        composite_link.mask_sha256,
+                    ),
+                )
+                for artifact_id, kind, sha256 in expected:
+                    row = (
+                        None
+                        if artifact_id is None
+                        else connection.execute(
+                            """
+                            SELECT job_id, kind, sha256 FROM correction_artifacts
+                            WHERE artifact_id = ?
+                            """,
+                            (artifact_id,),
+                        ).fetchone()
+                    )
+                    if row is None or (
+                        str(row[0]) != record.job_id
+                        or str(row[1]) != kind.value
+                        or str(row[2]) != sha256
+                    ):
+                        raise CorrectionJobConflictError(
+                            "candidate composite artifacts do not match the final report"
+                        )
             prior = connection.execute(
                 """
                 SELECT job_id, ordinal, service_id, pipeline_status, result_sha256,

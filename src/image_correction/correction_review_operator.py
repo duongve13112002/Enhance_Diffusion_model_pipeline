@@ -18,6 +18,7 @@ from image_correction.audit_plan import (
     RegionSelection,
 )
 from image_correction.config import ResolvedRuntimeSettings
+from image_correction.correction_composition import technical_profiles_from_runtime
 from image_correction.correction_gate import CorrectionReviewBundle
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
@@ -309,7 +310,8 @@ def register_human_reviewed_plan(
     }
     if set(evidence.accepted_candidates) != required_candidate_regions:
         raise OperatorReviewError("reviewed SAM candidate selection is incomplete")
-    support_problem = _preflight(support)
+    strategy = technical_profiles_from_runtime(resolved)[decision.service_id].preservation
+    support_problem = _preflight(support, strategy)
     if support_problem is not None:
         raise OperatorReviewError(f"reviewed support is not executable: {support_problem.reason}")
     applied = {

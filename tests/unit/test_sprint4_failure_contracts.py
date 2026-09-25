@@ -59,6 +59,9 @@ from image_correction.correction_composition import (
     adapt_contract_editor,
     adapt_external_sam_executor,
 )
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+)
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_client import (
     EditorClientError,
@@ -162,7 +165,11 @@ def process_config(root: Path, **updates: object) -> EditorProcessConfig:
     ],
 )
 def test_technical_profile_rejects_unsafe_limits(updates: dict[str, object], message: str) -> None:
-    values: dict[str, object] = {"max_candidate_bytes": 1_000, "max_image_pixels": 1_000}
+    values: dict[str, object] = {
+        "max_candidate_bytes": 1_000,
+        "max_image_pixels": 1_000,
+        "preservation": NATIVE_ONLY_PRESERVATION,
+    }
     values.update(updates)
     with pytest.raises(ValueError, match=message):
         TechnicalVerificationProfile(**values)  # type: ignore[arg-type]
@@ -203,7 +210,9 @@ def test_composition_adapters_preserve_identity_and_deadline() -> None:
 
 def test_composition_route_and_canvas_fail_closed() -> None:
     request = make_request()
-    profile = TechnicalVerificationProfile(max_candidate_bytes=1_000, max_image_pixels=1_000)
+    profile = TechnicalVerificationProfile(
+        max_candidate_bytes=1_000, max_image_pixels=1_000, preservation=NATIVE_ONLY_PRESERVATION
+    )
     verifier = PipelineTechnicalVerifier(profile)
     with pytest.raises(ValueError, match="completed raw candidate"):
         verifier(request, failed_result(request))

@@ -48,6 +48,9 @@ def _two_local_routes() -> dict[str, object]:
     assert isinstance(candidate, dict) and isinstance(technical, dict)
     candidate["ordered_service_ids"] = ["sdxl", "sdxl-second"]
     technical["sdxl-second"] = copy.deepcopy(technical["sdxl"])
+    preservation = correction["preservation"]
+    assert isinstance(preservation, dict)
+    preservation["sdxl-second"] = copy.deepcopy(preservation["sdxl"])
     execution["max_edit_rounds"] = 2
     return payload
 

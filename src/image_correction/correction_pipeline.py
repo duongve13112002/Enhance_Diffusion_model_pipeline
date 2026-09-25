@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Annotated, Protocol, Self
+from typing import Annotated, Literal, Protocol, Self
 
 from pydantic import (
     BaseModel,
@@ -23,12 +23,32 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import Recommendation, RequirementStatus
-from image_correction.contracts import RegistryId, Sha256Digest
+from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.deterministic_composite import (
+    COMPOSITE_PRECALL_REFUSALS,
+    CompositeCode,
+    CompositeInputs,
+    CompositeInterruptedError,
+    CompositeProvenance,
+    CompositeRefusalError,
+    PreservationStrategy,
+    PreservationStrategyName,
+    composite_source_facts,
+    deterministic_composite,
+)
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
+    MAX_MASK_IMAGE_BYTES,
+    CanvasMode,
     EditorResult,
     EditorResultStatus,
     EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    PreservationMode,
+    RegionSupportKind,
     editor_support_issues,
     reference_input_manifest,
 )
@@ -110,6 +130,10 @@ class CorrectionPipelineInput(PipelineModel):
     diagnostic_support_mask_png: StrictBytes | None = Field(default=None, repr=False)
     requirements: Annotated[tuple[FrozenRequirement, ...], Field(min_length=1, max_length=512)]
     preservation_goals: Annotated[tuple[FrozenPreservationGoal, ...], Field(max_length=512)] = ()
+    # The job policy's preservation mode and the route strategy that support assembly
+    # applied; the pipeline refuses to run when either differs from its own binding.
+    requested_preservation_mode: Literal["semantic", "pixel_exact"]
+    preservation_strategy: PreservationStrategyName
     deadline_monotonic: StrictFloat | None = None
 
     @field_validator("deadline_monotonic")
@@ -164,6 +188,43 @@ class PipelineReplayKey(PipelineModel):
     compiler_template_sha256: Sha256Digest | None
 
 
+class CompositeRecord(PipelineModel):
+    """A transparent composite final beside the immutable raw candidate it came from.
+
+    ``raw_technical_report`` is the verifier's report on the raw editor candidate; the
+    result's ``technical_report`` then describes ``final``. The provenance never claims
+    that the editor preserved the outside pixels.
+    """
+
+    final: ImagePayload
+    provenance: CompositeProvenance
+    raw_technical_report: TechnicalVerificationReport
+    # The exact reviewed support mask the final was composited through; it is stored as
+    # a ``support_mask`` artifact so the composite can be re-verified from the store.
+    support_mask_png: StrictBytes = Field(min_length=1, max_length=MAX_MASK_IMAGE_BYTES, repr=False)
+
+    @model_validator(mode="after")
+    def final_matches_provenance(self) -> Self:
+        if hashlib.sha256(self.support_mask_png).hexdigest() != self.provenance.support_mask_sha256:
+            raise ValueError("composite support mask does not match its provenance")
+        descriptor = self.final.descriptor
+        if (
+            descriptor.role is not ImageRole.CANDIDATE
+            or descriptor.media_type is not ImageMediaType.PNG
+            or descriptor.sha256 != self.provenance.final_sha256
+            or descriptor.byte_count != self.provenance.final_byte_count
+            or (descriptor.size.width, descriptor.size.height)
+            != (self.provenance.width, self.provenance.height)
+        ):
+            raise ValueError("composite final does not match its provenance")
+        if (
+            self.raw_technical_report.candidate_sha256 != self.provenance.raw_candidate_sha256
+            or self.raw_technical_report.source_sha256 != self.provenance.source_sha256
+        ):
+            raise ValueError("raw technical evidence belongs to another composite")
+        return self
+
+
 class CorrectionPipelineResult(PipelineModel):
     """One terminal outcome with retained raw evidence and no candidate rewriting."""
 
@@ -175,11 +236,14 @@ class CorrectionPipelineResult(PipelineModel):
     ]
     replay_key: PipelineReplayKey
     replay_disposition: ReplayDisposition
+    preservation_strategy: PreservationStrategyName
     compiled_instruction: SkipValidation[CompiledEditorInstruction] | None = None
     editor_result: EditorResult | None = None
+    # Under ``deterministic_composite`` this describes the composite final, never the raw.
     technical_report: TechnicalVerificationReport | None = None
     visual_report: VerificationReport | None = None
     final_decision: FinalResultDecision | None = None
+    composite: CompositeRecord | None = None
 
     @field_validator("reason_codes")
     @classmethod
@@ -196,12 +260,25 @@ class CorrectionPipelineResult(PipelineModel):
             self.compiled_instruction, CompiledEditorInstruction
         ):
             raise ValueError("compiled instruction has an invalid type")
-        if (
-            self.editor_result is not None
-            and self.editor_result.candidate is not None
+        raw_candidate = None if self.editor_result is None else self.editor_result.candidate
+        if self.composite is not None:
+            if self.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE:
+                raise ValueError("a composite final requires the deterministic_composite strategy")
+            if (
+                raw_candidate is None
+                or raw_candidate.descriptor.sha256 != self.composite.provenance.raw_candidate_sha256
+                or self.composite.provenance.source_sha256 != self.replay_key.source_sha256
+            ):
+                raise ValueError("composite provenance belongs to another candidate")
+            if (
+                self.technical_report is None
+                or self.technical_report.candidate_sha256 != self.composite.provenance.final_sha256
+            ):
+                raise ValueError("technical evidence belongs to another candidate")
+        elif (
+            raw_candidate is not None
             and self.technical_report is not None
-            and self.technical_report.candidate_sha256
-            != self.editor_result.candidate.descriptor.sha256
+            and self.technical_report.candidate_sha256 != raw_candidate.descriptor.sha256
         ):
             raise ValueError("technical evidence belongs to another candidate")
         if self.final_decision is not None and self.technical_report is None:
@@ -296,19 +373,32 @@ def route_capability_preflight(bounds: SourceGeometryBounds | None) -> Capabilit
 
 
 class TechnicalVerifier(Protocol):
+    """Verify the raw candidate, or with ``final_candidate`` a composite final.
+
+    The pipeline passes the keywords only under ``deterministic_composite``; the final
+    is then checked against ``composite_support_mask_png`` with zero outside tolerance.
+    """
+
     def __call__(
         self,
         request: EditRequest,
         result: EditorResult,
+        *,
+        final_candidate: ImagePayload | None = None,
+        composite_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport: ...
 
 
 class VisualVerifier(Protocol):
+    """Judge the raw candidate, or with ``final_candidate`` the composite final."""
+
     def __call__(
         self,
         request: EditRequest,
         result: EditorResult,
         technical: TechnicalVerificationReport,
+        *,
+        final_candidate: ImagePayload | None = None,
     ) -> VerificationReport | None: ...
 
 
@@ -329,12 +419,16 @@ class CorrectionPipeline:
         editor: EditorExecutor,
         technical_verifier: TechnicalVerifier,
         visual_verifier: VisualVerifier,
+        preservation: PreservationStrategy,
         capability_preflight: CapabilityPreflight | None = None,
         compiler: InstructionCompiler = compile_edit_instruction,
         result_gate: ResultGate = apply_result_gate,
         monotonic: Callable[[], float] = time.monotonic,
         cancel_requested: Callable[[], bool] = lambda: False,
     ) -> None:
+        if not isinstance(preservation, PreservationStrategy):
+            raise TypeError("preservation must be an explicit PreservationStrategy")
+        self._preservation = preservation
         self._editor = editor
         self._technical_verifier = technical_verifier
         self._visual_verifier = visual_verifier
@@ -411,7 +505,9 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
-        binding_problem = _request_binding_problem(work, request)
+        binding_problem = _request_binding_problem(
+            work, request
+        ) or self._preservation_binding_problem(work, request)
         if binding_problem is not None:
             return _result(
                 work,
@@ -441,6 +537,22 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
+        composite_mask: bytes | None = None
+        # A global edit changes the whole canvas, so it keeps the raw candidate and its
+        # semantic preservation even on a composite route (user decision, WP11).
+        if self._preservation.is_composite and not _is_global_edit(request):
+            precall = self._composite_precall(work, request)
+            if isinstance(precall, tuple):
+                status, reason = precall
+                return _result(
+                    work,
+                    status,
+                    PipelineStage.PREFLIGHT,
+                    (reason,),
+                    base_key,
+                    disposition,
+                )
+            composite_mask = precall
         try:
             compiled = self._compiler(request)
         except Exception:
@@ -565,6 +677,57 @@ class CorrectionPipeline:
                 editor_result=editor_result,
             )
 
+        composite: CompositeRecord | None = None
+        if composite_mask is not None:
+            composed = self._build_composite(
+                request, editor_result, technical, composite_mask, work.deadline_monotonic
+            )
+            if composed == (_COMPOSITE_INTERRUPTED,):
+                # Cancellation or the deadline stopped the CPU composite; report which.
+                stop = self._stop_result(
+                    work,
+                    key,
+                    PipelineStage.TECHNICAL_VERIFY,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    technical=technical,
+                )
+                if stop is not None:
+                    return stop
+            if isinstance(composed, CompositeRecord):
+                stop = self._stop_result(
+                    work,
+                    key,
+                    PipelineStage.TECHNICAL_VERIFY,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    technical=technical,
+                )
+                if stop is not None:
+                    return stop
+                verified = self._verify_composite_final(
+                    request, editor_result, composed, composite_mask
+                )
+                if isinstance(verified, TechnicalVerificationReport):
+                    technical, composite = verified, composed
+                else:
+                    composed = verified
+            if composite is None:
+                assert isinstance(composed, tuple)
+                return _result(
+                    work,
+                    PipelineStatus.FAILED,
+                    PipelineStage.TECHNICAL_VERIFY,
+                    composed,
+                    key,
+                    disposition,
+                    compiled=compiled,
+                    editor_result=editor_result,
+                    technical=technical,
+                )
+
         visual: VerificationReport | None = None
         if technical.outcome is TechnicalOutcome.PASSED:
             stop = self._stop_result(
@@ -575,11 +738,20 @@ class CorrectionPipeline:
                 compiled=compiled,
                 editor_result=editor_result,
                 technical=technical,
+                composite=composite,
             )
             if stop is not None:
                 return stop
             try:
-                visual = self._visual_verifier(request, editor_result, technical)
+                if composite is None:
+                    visual = self._visual_verifier(request, editor_result, technical)
+                else:
+                    visual = self._visual_verifier(
+                        request,
+                        editor_result,
+                        technical,
+                        final_candidate=composite.final,
+                    )
             except Exception as error:
                 return _result(
                     work,
@@ -591,6 +763,7 @@ class CorrectionPipeline:
                     compiled=compiled,
                     editor_result=editor_result,
                     technical=technical,
+                    composite=composite,
                 )
             if visual is not None and not isinstance(visual, VerificationReport):
                 return _result(
@@ -603,6 +776,7 @@ class CorrectionPipeline:
                     compiled=compiled,
                     editor_result=editor_result,
                     technical=technical,
+                    composite=composite,
                 )
         stop = self._stop_result(
             work,
@@ -613,17 +787,25 @@ class CorrectionPipeline:
             editor_result=editor_result,
             technical=technical,
             visual=visual,
+            composite=composite,
         )
         if stop is not None:
             return stop
+        # Exact evidence describes the delivered image: a verified composite final, or a
+        # raw candidate from a backend that certifies native pixel-exact preservation.
+        exact_evidence = work.requested_preservation_mode == "pixel_exact" and (
+            composite is not None
+            if self._preservation.is_composite
+            else request.capabilities.supports_pixel_exact
+        )
         try:
             decision = self._result_gate(
                 ResultGateInput(
                     execution_status=CandidateExecutionStatus.READY,
                     requirements=work.requirements,
                     preservation_goals=work.preservation_goals,
-                    preservation_mode=request.preservation_mode.value,
-                    exact_pixel_evidence=request.capabilities.supports_pixel_exact,
+                    preservation_mode=work.requested_preservation_mode,
+                    exact_pixel_evidence=exact_evidence,
                     technical_report=technical,
                     visual_report=visual,
                 )
@@ -640,6 +822,7 @@ class CorrectionPipeline:
                 editor_result=editor_result,
                 technical=technical,
                 visual=visual,
+                composite=composite,
             )
         if not isinstance(decision, FinalResultDecision):
             return _result(
@@ -653,6 +836,7 @@ class CorrectionPipeline:
                 editor_result=editor_result,
                 technical=technical,
                 visual=visual,
+                composite=composite,
             )
         return _result(
             work,
@@ -666,7 +850,173 @@ class CorrectionPipeline:
             technical=technical,
             visual=visual,
             decision=decision,
+            composite=composite,
         )
+
+    def _preservation_binding_problem(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+    ) -> RegistryId | None:
+        """Bind the assembled request to this pipeline's explicit route strategy."""
+
+        if work.preservation_strategy is not self._preservation.name:
+            return "preservation_strategy_mismatch"
+        # Under a composite the editor is asked for semantic preservation only; the job's
+        # requested mode is enforced on the composite final by the result gate.
+        expected = (
+            PreservationMode.SEMANTIC
+            if self._preservation.is_composite
+            else PreservationMode(work.requested_preservation_mode)
+        )
+        if request.preservation_mode is not expected:
+            return "edit_request_preservation_mode_mismatch"
+        return None
+
+    def _composite_precall(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+    ) -> bytes | tuple[PipelineStatus, RegistryId]:
+        """Return the bound support mask, or the terminal status before any editor call."""
+
+        assert self._preservation.max_image_pixels is not None
+        size = request.source.descriptor.size
+        canvas = request.canvas
+        if canvas.mode is CanvasMode.FIXED_SIZE or (
+            canvas.mode is CanvasMode.EXPLICIT_SIZE and canvas.size != size
+        ):
+            return PipelineStatus.UNSUPPORTED, CompositeCode.CANVAS_UNSUPPORTED.value
+        mask = work.diagnostic_support_mask_png
+        # A native-mask route must composite through exactly the mask the editor received.
+        if request.native_mask is not None and (
+            mask is None or request.native_mask.image.data != mask
+        ):
+            return PipelineStatus.FAILED, CompositeCode.SUPPORT_MASK_MISMATCH.value
+        try:
+            _source, support = composite_source_facts(
+                request.source.data,
+                mask,
+                max_image_pixels=self._preservation.max_image_pixels,
+            )
+        except CompositeRefusalError as refusal:
+            status = (
+                PipelineStatus.UNSUPPORTED
+                if refusal.code.value in COMPOSITE_PRECALL_REFUSALS
+                else PipelineStatus.FAILED
+            )
+            return status, refusal.code.value
+        if support.support_pixels == 0:
+            return PipelineStatus.NO_OP, CompositeCode.SUPPORT_MASK_EMPTY.value
+        assert mask is not None
+        return mask
+
+    def _build_composite(
+        self,
+        request: EditRequest,
+        editor_result: EditorResult,
+        raw_technical: TechnicalVerificationReport,
+        mask: bytes,
+        work_deadline: float | None,
+    ) -> CompositeRecord | tuple[RegistryId, ...]:
+        """Build the composite final beside the raw candidate, or return failure reasons."""
+
+        candidate = editor_result.candidate
+        assert candidate is not None
+        if raw_technical.outcome is TechnicalOutcome.FAILED:
+            # Identity, size or decoding failed: there is no trustworthy raw to composite.
+            return ("technical_verification_failed",)
+        try:
+            outcome = deterministic_composite(
+                CompositeInputs(
+                    source_bytes=request.source.data,
+                    raw_candidate_bytes=candidate.data,
+                    support_mask_png=mask,
+                    expected_source_sha256=request.source.descriptor.sha256,
+                    expected_raw_candidate_sha256=candidate.descriptor.sha256,
+                    expected_support_mask_sha256=hashlib.sha256(mask).hexdigest(),
+                ),
+                self._preservation,
+                should_stop=lambda: self._composite_should_stop(work_deadline),
+            )
+        except CompositeInterruptedError:
+            return (_COMPOSITE_INTERRUPTED,)
+        except CompositeRefusalError as refusal:
+            return ("composite_refused", refusal.code.value)
+        except Exception as error:
+            return ("composite_failed", *_failure_details("composite_error", error))
+        provenance = outcome.provenance
+        try:
+            final = ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id=_composite_image_id(candidate.descriptor.image_id),
+                    role=ImageRole.CANDIDATE,
+                    sha256=provenance.final_sha256,
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=provenance.width, height=provenance.height),
+                    byte_count=provenance.final_byte_count,
+                ),
+                data=outcome.final_png,
+            )
+        except ValueError:
+            # The final exceeds the contract's candidate role bound.
+            return ("composite_refused", CompositeCode.FINAL_TOO_LARGE.value)
+        return CompositeRecord(
+            final=final,
+            provenance=provenance,
+            raw_technical_report=raw_technical,
+            support_mask_png=mask,
+        )
+
+    def _composite_should_stop(self, deadline_monotonic: float | None) -> bool:
+        """Cancellation or deadline check for the CPU composite; any error stops it."""
+
+        try:
+            cancelled = self._cancel_requested()
+            if type(cancelled) is not bool:
+                return True
+            if cancelled:
+                return True
+            if deadline_monotonic is None:
+                return False
+            now = self._monotonic()
+            if isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now):
+                return True
+            return now >= deadline_monotonic
+        except Exception:
+            return True
+
+    def _verify_composite_final(
+        self,
+        request: EditRequest,
+        editor_result: EditorResult,
+        composite: CompositeRecord,
+        mask: bytes,
+    ) -> TechnicalVerificationReport | tuple[RegistryId, ...]:
+        """Re-verify the final through the technical verifier with zero outside tolerance."""
+
+        try:
+            report = self._technical_verifier(
+                request,
+                editor_result,
+                final_candidate=composite.final,
+                composite_support_mask_png=mask,
+            )
+        except Exception:
+            return ("composite_final_verifier_failed",)
+        if not isinstance(report, TechnicalVerificationReport):
+            return (CompositeCode.VERIFICATION_FAILED.value,)
+        metrics = report.pixel_metrics
+        provenance = composite.provenance
+        if (
+            metrics is None
+            or report.source_sha256 != request.source.descriptor.sha256
+            or report.candidate_sha256 != provenance.final_sha256
+            or metrics.support_pixels != provenance.support_pixels
+            or metrics.outside_support_changed_pixels != 0
+        ):
+            return (CompositeCode.VERIFICATION_FAILED.value,)
+        return report
 
     def _stop_result(
         self,
@@ -679,6 +1029,7 @@ class CorrectionPipeline:
         editor_result: EditorResult | None = None,
         technical: TechnicalVerificationReport | None = None,
         visual: VerificationReport | None = None,
+        composite: CompositeRecord | None = None,
     ) -> CorrectionPipelineResult | None:
         try:
             cancelled = self._cancel_requested()
@@ -700,6 +1051,7 @@ class CorrectionPipeline:
                 editor_result=editor_result,
                 technical=technical,
                 visual=visual,
+                composite=composite,
             )
         if cancelled:
             return _result(
@@ -713,6 +1065,7 @@ class CorrectionPipeline:
                 editor_result=editor_result,
                 technical=technical,
                 visual=visual,
+                composite=composite,
             )
         if timed_out:
             return _result(
@@ -726,8 +1079,13 @@ class CorrectionPipeline:
                 editor_result=editor_result,
                 technical=technical,
                 visual=visual,
+                composite=composite,
             )
         return None
+
+
+def _is_global_edit(request: EditRequest) -> bool:
+    return any(region.support_kind is RegionSupportKind.GLOBAL for region in request.regions)
 
 
 def _contract_preflight(request: EditRequest) -> tuple[str, ...]:
@@ -930,6 +1288,7 @@ def _result(
     technical: TechnicalVerificationReport | None = None,
     visual: VerificationReport | None = None,
     decision: FinalResultDecision | None = None,
+    composite: CompositeRecord | None = None,
 ) -> CorrectionPipelineResult:
     return CorrectionPipelineResult(
         job_id=work.job_id,
@@ -938,9 +1297,27 @@ def _result(
         reason_codes=tuple(dict.fromkeys(reasons)),
         replay_key=key,
         replay_disposition=disposition,
+        preservation_strategy=work.preservation_strategy,
         compiled_instruction=compiled,
         editor_result=editor_result,
         technical_report=technical,
         visual_report=visual,
         final_decision=decision,
+        composite=composite,
     )
+
+
+# Suffix of the composite final's image ID; the raw candidate keeps its own ID.
+_COMPOSITE_IMAGE_SUFFIX = ".composite"
+# Failure reason when the composite stopped but no stop condition is observed afterwards.
+_COMPOSITE_INTERRUPTED = "composite_interrupted"
+
+
+def _composite_image_id(raw_image_id: str) -> str:
+    """Derive a distinct, bounded registry ID for the composite final image."""
+
+    limit = 128 - len(_COMPOSITE_IMAGE_SUFFIX)
+    if len(raw_image_id) <= limit:
+        return raw_image_id + _COMPOSITE_IMAGE_SUFFIX
+    digest = hashlib.sha256(raw_image_id.encode("utf-8")).hexdigest()[:16]
+    return raw_image_id[: limit - 17] + "-" + digest + _COMPOSITE_IMAGE_SUFFIX

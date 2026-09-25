@@ -467,6 +467,32 @@ def test_builder_preserves_reviewed_bindings_and_default_deny_reference_role() -
     assert source_error.value.code == "visual_input_binding_mismatch"
 
 
+def test_builder_judges_a_composite_final_bound_by_the_technical_report() -> None:
+    context, request, result, technical = _editor_inputs()
+    final = _image("editor-candidate.composite", ImageRole.CANDIDATE, "green")
+    final_technical = technical.model_copy(update={"candidate_sha256": final.descriptor.sha256})
+
+    built = build_visual_verification_request(
+        context, request, result, final_technical, final_candidate=final
+    )
+
+    assert built.candidate.data is final.data
+    # The raw candidate's digest no longer matches the report, so the raw is rejected.
+    with pytest.raises(VisualCompositionError):
+        build_visual_verification_request(context, request, result, final_technical)
+    wrong_role = _image("final-source-role", ImageRole.SOURCE, "green")
+    with pytest.raises(VisualCompositionError) as error:
+        build_visual_verification_request(
+            context, request, result, final_technical, final_candidate=wrong_role
+        )
+    assert error.value.code == "visual_input_binding_mismatch"
+    no_raw = result.model_copy(update={"candidate": None})
+    with pytest.raises(VisualCompositionError):
+        build_visual_verification_request(
+            context, request, no_raw, final_technical, final_candidate=final
+        )
+
+
 def test_builder_preserves_reviewed_requirement_applicability() -> None:
     context, request, result, technical = _editor_inputs()
     protected = RequirementBinding(

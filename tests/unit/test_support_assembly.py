@@ -28,6 +28,9 @@ from image_correction.correction_pipeline import (
     SupportStatus,
     _request_binding_problem,
 )
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+)
 from image_correction.editor_contracts import (
     CancellationSupport,
     CanvasMode,
@@ -427,7 +430,9 @@ def _approved(
 def test_visible_support_builds_exact_capability_and_plan_bound_request() -> None:
     executor = SamExecutor((_mask((1, 1, 5, 6)),))
     request = _approved(_request(editor_seed=987_654_321), executor)
-    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
 
     assert work.support_status is SupportStatus.READY and executor.calls == 1
     assert work.edit_request is not None and work.edit_request.native_mask is not None
@@ -507,7 +512,9 @@ def test_support_request_rejects_invalid_contract_inputs() -> None:
 def test_host_subregion_intersects_parent_and_excludes_parent_from_union() -> None:
     executor = SamExecutor((_mask((0, 0, 4, 8)),))
     work = assemble_correction_pipeline_input(
-        _approved(_request("host"), executor), sam_executor=executor
+        _approved(_request("host"), executor),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
 
     assert work.edit_request is not None and work.edit_request.native_mask is not None
@@ -523,7 +530,9 @@ def test_host_subregion_intersects_parent_and_excludes_parent_from_union() -> No
 def test_disjoint_host_subregion_requires_review() -> None:
     executor = SamExecutor((_mask((0, 0, 2, 8)),))
     work = assemble_correction_pipeline_input(
-        _approved(_request("host"), executor), sam_executor=executor
+        _approved(_request("host"), executor),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.support_reason_code == "support_empty_host_intersection"
@@ -535,7 +544,9 @@ def test_reviewed_placement_and_global_support_do_not_call_sam(
     kind: str, expected_area: int
 ) -> None:
     executor = SamExecutor((_mask((0, 0, 8, 8)),))
-    work = assemble_correction_pipeline_input(_request(kind), sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        _request(kind), sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
 
     assert executor.calls == 0 and work.edit_request is not None
     assert work.edit_request.native_mask is not None
@@ -556,7 +567,8 @@ def test_placement_and_global_require_exact_support_evidence(kind: str, field: s
     request = _request(kind)
     assert request.evidence is not None
     work = assemble_correction_pipeline_input(
-        replace(request, evidence=replace(request.evidence, **{field: frozenset()}))
+        replace(request, evidence=replace(request.evidence, **{field: frozenset()})),
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert work.edit_request is None
@@ -566,7 +578,9 @@ def test_placement_and_global_require_exact_support_evidence(kind: str, field: s
 def test_no_op_and_review_routes_never_call_sam_or_build_edit(recommendation: str) -> None:
     executor = SamExecutor((_mask((0, 0, 8, 8)),))
     work = assemble_correction_pipeline_input(
-        _request(recommendation=recommendation), sam_executor=executor
+        _request(recommendation=recommendation),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
 
     assert executor.calls == 0 and work.edit_request is None
@@ -589,14 +603,16 @@ def test_no_op_does_not_require_source_decode_capability_or_support_evidence() -
         evidence=None,
         expected_sam_provenance=None,
     )
-    work = assemble_correction_pipeline_input(request)
+    work = assemble_correction_pipeline_input(
+        request, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
     assert work.support_status is SupportStatus.READY and work.edit_request is None
 
 
 def test_no_op_still_requires_the_reviewed_source_hash() -> None:
     request = replace(_request(recommendation="unchanged"), source_bytes=b"different-source")
     with pytest.raises(ValueError, match="source bytes"):
-        assemble_correction_pipeline_input(request)
+        assemble_correction_pipeline_input(request, preservation_strategy=NATIVE_ONLY_PRESERVATION)
 
 
 @pytest.mark.parametrize(
@@ -618,13 +634,19 @@ def test_empty_and_ambiguous_candidates_stop_until_explicit_selection(
     request = _request()
     if accepted:
         request = _approved(request, executor, next(iter(accepted.values())))
-    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
     assert work.support_status is status
 
 
 def test_all_selection_unions_multiple_candidates() -> None:
     executor = SamExecutor((_mask((0, 0, 2, 8)), _mask((6, 0, 8, 8))))
-    work = assemble_correction_pipeline_input(_request(selection="all"), sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        _request(selection="all"),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
     assert work.edit_request is not None and work.edit_request.native_mask is not None
     assert (
         validate_mask_png(work.edit_request.native_mask.image.data, width=8, height=8).area_pixels
@@ -637,7 +659,9 @@ def test_stale_evidence_stops_before_sam() -> None:
     request = _request()
     assert request.evidence is not None
     request = replace(request, evidence=replace(request.evidence, plan_sha256="a" * 64))
-    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
     assert work.support_reason_code == "support_evidence_stale"
     assert executor.calls == 0
 
@@ -651,7 +675,9 @@ def test_substituted_source_identity_or_policy_invalidates_evidence(mutation: st
         if mutation == "source_id"
         else replace(request, policy=request.policy.model_copy(update={"allow_global_edit": True}))
     )
-    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
     assert work.support_reason_code == "support_evidence_stale"
     assert executor.calls == 0
 
@@ -683,7 +709,9 @@ class DetectorBoxSamExecutor(SamExecutor):
 def test_detector_box_may_differ_from_mask_bounds_but_mask_digest_may_not() -> None:
     executor = DetectorBoxSamExecutor((_mask((1, 1, 5, 6)),))
     work = assemble_correction_pipeline_input(
-        _approved(_request(), executor), sam_executor=executor
+        _approved(_request(), executor),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.READY
     assert work.edit_request is not None and work.edit_request.native_mask is not None
@@ -691,7 +719,9 @@ def test_detector_box_may_differ_from_mask_bounds_but_mask_digest_may_not() -> N
 
     tampered = DetectorBoxSamExecutor((_mask((1, 1, 5, 6)),), mask_sha256="0" * 64)
     rejected = assemble_correction_pipeline_input(
-        _approved(_request(), tampered), sam_executor=tampered
+        _approved(_request(), tampered),
+        sam_executor=tampered,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert rejected.support_reason_code == "sam_candidate_invalid"
     assert rejected.edit_request is None
@@ -715,7 +745,9 @@ def test_sam_worker_startup_timeout_has_its_own_support_reason(
 
     executor = FailingSamExecutor((_mask((1, 1, 5, 6)),))
     work = assemble_correction_pipeline_input(
-        _approved(_request(), SamExecutor((_mask((1, 1, 5, 6)),))), sam_executor=executor
+        _approved(_request(), SamExecutor((_mask((1, 1, 5, 6)),))),
+        sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert executor.calls == 1
     assert work.support_status is SupportStatus.NEEDS_REVIEW
@@ -730,6 +762,7 @@ def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> Non
     mismatch = assemble_correction_pipeline_input(
         replace(request, expected_sam_provenance=wrong_provenance),
         sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert mismatch.support_reason_code == "sam_provenance_mismatch"
 
@@ -744,6 +777,7 @@ def test_sam_provenance_mismatch_and_response_hash_mismatch_fail_closed() -> Non
             ),
         ),
         sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert wrong_hash.support_status is SupportStatus.NEEDS_REVIEW
     assert wrong_hash.edit_request is None
@@ -759,6 +793,7 @@ def test_deadline_and_cancellation_stop_before_sam(cancelled: bool) -> None:
         sam_executor=executor,
         cancel_requested=lambda: cancelled,
         monotonic=lambda: 5.0,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.NEEDS_REVIEW
     assert executor.calls == 0
@@ -772,6 +807,7 @@ def test_protected_overlap_stops_as_conflict() -> None:
     work = assemble_correction_pipeline_input(
         replace(request, evidence=evidence),
         sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.CONFLICT
     assert work.support_reason_code == "protected_support_conflict"
@@ -840,7 +876,9 @@ def test_reference_rights_gate_stops_before_sam(
             reference_images=evidence.reference_images,
         ),
     )
-    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
     assert work.support_status is expected and executor.calls == 0
 
 
@@ -876,7 +914,9 @@ def test_non_editor_reference_role_stops_before_sam(
         ),
     )
 
-    work = assemble_correction_pipeline_input(request, sam_executor=executor)
+    work = assemble_correction_pipeline_input(
+        request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+    )
 
     assert work.support_status is SupportStatus.UNSUPPORTED
     assert work.support_reason_code == "reference_role_unsupported"
@@ -903,6 +943,7 @@ def test_accepted_reference_bytes_and_visual_guide_are_bound() -> None:
     work = assemble_correction_pipeline_input(
         request,
         sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
 
     assert work.edit_request is not None and work.edit_request.region_guide is not None
@@ -923,6 +964,7 @@ def test_fixed_output_canvas_keeps_source_sized_visual_support() -> None:
     work = assemble_correction_pipeline_input(
         _approved(_request(capabilities=capabilities), executor),
         sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
 
     assert work.edit_request is not None and work.edit_request.region_guide is not None
@@ -937,6 +979,7 @@ def test_instruction_only_capability_keeps_reviewed_regions_without_sending_a_gu
     work = assemble_correction_pipeline_input(
         _approved(_request(capabilities=instruction_only), executor),
         sam_executor=executor,
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
     )
     assert work.support_status is SupportStatus.READY
     assert work.edit_request is not None
@@ -949,7 +992,9 @@ def test_source_hash_mismatch_is_rejected_before_sam() -> None:
     executor = SamExecutor((_mask((0, 0, 8, 8)),))
     request = replace(_approved(_request(), executor), source_bytes=_png((1, 1, 1)))
     with pytest.raises(ValueError, match="source bytes"):
-        assemble_correction_pipeline_input(request, sam_executor=executor)
+        assemble_correction_pipeline_input(
+            request, sam_executor=executor, preservation_strategy=NATIVE_ONLY_PRESERVATION
+        )
     assert executor.calls == 0
 
 
@@ -1063,6 +1108,7 @@ def test_composer_runs_assembly_editor_and_both_gates_with_exact_route() -> None
         technical_profile=TechnicalVerificationProfile(
             max_candidate_bytes=1024 * 1024,
             max_image_pixels=64,
+            preservation=NATIVE_ONLY_PRESERVATION,
         ),
         visual_verifier=visual,
         cancel_and_cleanup=lambda: calls.append("cleanup"),

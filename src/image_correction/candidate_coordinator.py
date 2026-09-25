@@ -28,6 +28,15 @@ from image_correction.correction_pipeline import (
     PipelineStage,
     PipelineStatus,
 )
+from image_correction.deterministic_composite import (
+    COMPOSITE_PRECALL_REFUSALS,
+    CompositeCode,
+    CompositeInputs,
+    CompositeMeasurements,
+    CompositeOutcome,
+    CompositeProvenance,
+    verify_composite_outcome,
+)
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.technical_verifier import (
@@ -35,6 +44,9 @@ from image_correction.technical_verifier import (
     TechnicalCheckStatus,
     TechnicalOutcome,
 )
+
+# Job reason for an empty reviewed support mask on a composite route (verified no-op).
+COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -559,11 +571,18 @@ class CandidateCoordinator:
                     if result.status is PipelineStatus.CANCELLED
                     else CorrectionJobState.NEEDS_REVIEW
                 )
+                # An empty reviewed support mask is a verified no-op, not an unsafe
+                # outcome; it still pauses for review (PM decision pending user review).
+                reason_code = (
+                    COMPOSITE_EMPTY_MASK_JOB_REASON
+                    if _is_empty_mask_no_op(result)
+                    else "candidate_outcome_not_retry_safe"
+                )
                 return self._store.transition(
                     job_id,
                     state,
                     expected_etag=current.etag,
-                    reason_code="candidate_outcome_not_retry_safe",
+                    reason_code=reason_code,
                 )
             next_index = ordinal + 1
             if next_index >= len(routes):
@@ -714,7 +733,30 @@ class CandidateCoordinator:
                 candidate.data,
             )
             raw_artifact_id = raw_artifact.artifact_id
-        summary = _result_summary(result)
+        composite_artifact_id: str | None = None
+        support_mask_artifact_id: str | None = None
+        if result.composite is not None:
+            # The composite final is a separate artifact; the raw candidate stays retained.
+            composite_artifact, _ = self._store.add_artifact(
+                result.job_id,
+                CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+                result.composite.final.descriptor.media_type.value,
+                result.composite.final.data,
+            )
+            composite_artifact_id = composite_artifact.artifact_id
+            # The exact mask is kept so the final can be re-verified from the store alone.
+            mask_artifact, _ = self._store.add_artifact(
+                result.job_id,
+                CorrectionArtifactKind.SUPPORT_MASK,
+                "image/png",
+                result.composite.support_mask_png,
+            )
+            support_mask_artifact_id = mask_artifact.artifact_id
+        summary = _result_summary(
+            result,
+            composite_artifact_id=composite_artifact_id,
+            support_mask_artifact_id=support_mask_artifact_id,
+        )
         summary_bytes = json.dumps(
             summary,
             ensure_ascii=False,
@@ -916,6 +958,8 @@ _SAFE_TECHNICAL_REJECTIONS = frozenset({TechnicalCheckId.SOURCE_REUSE})
 
 
 def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
+    """Require the retained raw candidate and, if composited, the final bound to it."""
+
     editor = result.editor_result
     if editor is None or editor.status is not EditorResultStatus.COMPLETED:
         return False
@@ -923,6 +967,19 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
     provenance = editor.provenance
     technical = result.technical_report
     decision = result.final_decision
+    if candidate is None:
+        return False
+    composite = result.composite
+    # The delivered image is the composite final when one exists, else the raw candidate.
+    delivered_sha256 = (
+        candidate.descriptor.sha256 if composite is None else composite.provenance.final_sha256
+    )
+    if composite is not None and (
+        composite.provenance.raw_candidate_sha256 != candidate.descriptor.sha256
+        or composite.provenance.source_sha256 != result.replay_key.source_sha256
+        or composite.raw_technical_report.candidate_sha256 != candidate.descriptor.sha256
+    ):
+        return False
     return (
         candidate is not None
         and provenance is not None
@@ -936,9 +993,72 @@ def _has_bound_raw_candidate(result: CorrectionPipelineResult) -> bool:
         and provenance.raw_candidate_byte_count == len(candidate.data)
         and provenance.raw_candidate_retained
         and technical.source_sha256 == result.replay_key.source_sha256
-        and technical.candidate_sha256 == candidate.descriptor.sha256
-        and decision.candidate_retained_sha256 == candidate.descriptor.sha256
+        and technical.candidate_sha256 == delivered_sha256
+        and decision.candidate_retained_sha256 == delivered_sha256
         and decision.reason_codes == result.reason_codes
+    )
+
+
+def _is_empty_mask_no_op(result: CorrectionPipelineResult) -> bool:
+    """Exactly the zero-call composite no-op for an empty reviewed support mask."""
+
+    return (
+        result.status is PipelineStatus.NO_OP
+        and result.terminal_stage is PipelineStage.PREFLIGHT
+        and result.editor_result is None
+        and result.reason_codes == (CompositeCode.SUPPORT_MASK_EMPTY.value,)
+    )
+
+
+class StoredCompositeError(ValueError):
+    """A stored composite cannot be re-verified from its bound artifacts."""
+
+
+def verify_stored_composite(
+    store: CorrectionJobStore,
+    record: CandidateAttemptRecord,
+    *,
+    max_image_pixels: int,
+) -> CompositeMeasurements:
+    """Re-verify one stored composite final from the job store's artifacts alone.
+
+    The hash-bound final report names the composite final and support-mask artifacts;
+    the source and raw candidate are found by their bound digests. Every artifact read
+    is hash-checked by the store, and the composite primitive re-measures the pixels.
+    """
+
+    summary = json.loads(store.read_artifact(record.result_artifact_id))
+    composite = summary.get("composite") if isinstance(summary, dict) else None
+    if not isinstance(composite, dict) or record.raw_candidate_artifact_id is None:
+        raise StoredCompositeError("candidate has no stored composite")
+    provenance = CompositeProvenance.model_validate(composite.get("provenance"))
+    final_id = composite.get("artifact_id")
+    mask_id = composite.get("support_mask_artifact_id")
+    if not isinstance(final_id, str) or not isinstance(mask_id, str):
+        raise StoredCompositeError("stored composite artifacts are not linked")
+    sources = [
+        item
+        for item in store.artifacts_for_job(record.job_id)
+        if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+        and item.sha256 == provenance.source_sha256
+    ]
+    if len(sources) != 1:
+        raise StoredCompositeError("stored composite source is not uniquely bound")
+    source = store.read_artifact(sources[0].artifact_id)
+    raw = store.read_artifact(record.raw_candidate_artifact_id)
+    mask = store.read_artifact(mask_id)
+    final = store.read_artifact(final_id)
+    return verify_composite_outcome(
+        CompositeInputs(
+            source_bytes=source,
+            raw_candidate_bytes=raw,
+            support_mask_png=mask,
+            expected_source_sha256=provenance.source_sha256,
+            expected_raw_candidate_sha256=provenance.raw_candidate_sha256,
+            expected_support_mask_sha256=provenance.support_mask_sha256,
+        ),
+        CompositeOutcome(final_png=final, provenance=provenance),
+        max_image_pixels=max_image_pixels,
     )
 
 
@@ -953,6 +1073,7 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
             and set(result.reason_codes).issubset(
                 {item.value for item in EditorSupportCode}
                 | {SOURCE_GEOMETRY_UNSUPPORTED, REFERENCE_GEOMETRY_UNSUPPORTED}
+                | COMPOSITE_PRECALL_REFUSALS
             )
         )
     if result.status not in {PipelineStatus.FAILED, PipelineStatus.NOT_COMPLETED}:
@@ -987,12 +1108,19 @@ def _may_advance(result: CorrectionPipelineResult, route: CandidateRoute) -> boo
     )
 
 
-def _result_summary(result: CorrectionPipelineResult) -> dict[str, object]:
+def _result_summary(
+    result: CorrectionPipelineResult,
+    *,
+    composite_artifact_id: str | None,
+    support_mask_artifact_id: str | None = None,
+) -> dict[str, object]:
     editor = result.editor_result
     candidate = None if editor is None else editor.candidate
     compiled = result.compiled_instruction
+    composite = result.composite
     return {
         "job_id": result.job_id,
+        "preservation_strategy": result.preservation_strategy.value,
         "status": result.status.value,
         "terminal_stage": result.terminal_stage.value,
         "reason_codes": list(result.reason_codes),
@@ -1026,10 +1154,23 @@ def _result_summary(result: CorrectionPipelineResult) -> dict[str, object]:
         "final_decision": (
             None if result.final_decision is None else result.final_decision.model_dump(mode="json")
         ),
+        # ``technical_report`` above describes this composite final when one exists.
+        "composite": (
+            None
+            if composite is None
+            else {
+                "artifact_id": composite_artifact_id,
+                "support_mask_artifact_id": support_mask_artifact_id,
+                "image_id": composite.final.descriptor.image_id,
+                "provenance": composite.provenance.model_dump(mode="json"),
+                "raw_technical_report": composite.raw_technical_report.model_dump(mode="json"),
+            }
+        ),
     }
 
 
 __all__ = [
+    "COMPOSITE_EMPTY_MASK_JOB_REASON",
     "CandidateAdmissionError",
     "CandidateCoordinator",
     "CandidateCoordinatorError",
@@ -1040,6 +1181,8 @@ __all__ = [
     "CandidateReviewMode",
     "CandidateRoute",
     "CandidateRouteCallbacks",
+    "StoredCompositeError",
     "candidate_routes_from_runtime",
     "candidate_settings_from_runtime",
+    "verify_stored_composite",
 ]

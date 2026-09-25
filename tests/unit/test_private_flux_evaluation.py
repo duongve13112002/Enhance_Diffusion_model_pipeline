@@ -40,6 +40,22 @@ def _profile(project_root: Path) -> Any:
     return load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
 
 
+def _native_ordered_routes(payload: dict[str, Any]) -> None:
+    """Switch the ordered dev routes to native_only so automatic review stays valid.
+
+    Automatic review is refused while an ordered route uses deterministic_composite
+    (R2 WP11 QA, PM decision pending user review).
+    """
+
+    for route in payload["correction"]["candidate_policy"]["ordered_service_ids"]:
+        payload["correction"]["preservation"][route] = {
+            "strategy": "native_only",
+            "inner_feather_px": None,
+            "png_compress_level": None,
+            "max_feather_pixel_passes": None,
+        }
+
+
 def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str, Any]:
     import image_correction.managed_service_server as server_module
     import image_correction.private_flux_evaluation as private_module
@@ -610,6 +626,7 @@ def test_production_composition_selects_flux_first_only_with_current_evidence(
 
     dev = load_runtime_settings("configs/dev.yaml", project_root)
     payload = dev.settings.model_dump(mode="python")
+    _native_ordered_routes(payload)
     payload["correction"]["review"]["mode"] = "automatic"
     combined = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     _stubbed_reports(monkeypatch, combined)
@@ -650,6 +667,7 @@ def test_evaluation_only_flux_route_stays_out_of_automatic_acceptance(
     )
     payload["editor"]["services"]["flux2-klein"]["production_eligible"] = False
     payload["editor"]["services"]["flux2-klein"]["evaluation_only"] = True
+    _native_ordered_routes(payload)
     payload["correction"]["review"]["mode"] = "automatic"
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):
         RuntimeSettings.model_validate(payload)

@@ -620,6 +620,21 @@ correction:
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
+  # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
+  # no default and no fallback. native_only keeps the raw candidate as the final
+  # image; the PM switches a route to deterministic_composite after the real-raster
+  # review (docs/editors.md, "Deterministic composite").
+  preservation:
+    sdxl:
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
+    flux2-klein:
+      strategy: native_only
+      inner_feather_px: null
+      png_compress_level: null
+      max_feather_pixel_passes: null
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

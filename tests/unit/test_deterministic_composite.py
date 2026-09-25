@@ -1,0 +1,569 @@
+"""Adversarial CPU tests for the transparent deterministic composite primitive.
+
+Evidence class: unit. Every image is a tiny synthetic raster built in the test; the
+tests prove decoded-pixel exactness and each refusal, never editor quality.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import struct
+import zlib
+from collections.abc import Callable
+from dataclasses import replace
+
+import pytest
+from PIL import Image
+
+from image_correction.deterministic_composite import (
+    COMPOSITE_PRECALL_REFUSALS,
+    MAX_INNER_FEATHER_PX,
+    NATIVE_ONLY_PRESERVATION,
+    CompositeCode,
+    CompositeInputs,
+    CompositeInterruptedError,
+    CompositeOutcome,
+    CompositeProvenance,
+    CompositeRefusalError,
+    PreservationStrategy,
+    PreservationStrategyName,
+    band_weights,
+    canonical_rgba8,
+    composite_source_facts,
+    decode_support_mask,
+    deterministic_composite,
+    verify_composite_outcome,
+)
+
+WIDTH, HEIGHT = 24, 16
+PIXEL_BOUND = 4096
+
+
+def _encode(image: Image.Image, fmt: str = "PNG", **options: object) -> bytes:
+    with io.BytesIO() as buffer:
+        image.save(buffer, format=fmt, **options)
+        return buffer.getvalue()
+
+
+def _noise(seed: int, mode: str = "RGB", size: tuple[int, int] = (WIDTH, HEIGHT)) -> Image.Image:
+    image = Image.new(mode, size)
+    bands = len(mode)
+    state = seed
+    pixels = []
+    for _ in range(size[0] * size[1]):
+        values = []
+        for _ in range(bands):
+            state = (state * 1103515245 + 12345) & 0x7FFFFFFF
+            values.append(state >> 23)
+        if mode == "RGBA":
+            values[3] = 255
+        pixels.append(tuple(values))
+    image.putdata(pixels)
+    return image
+
+
+def _mask(box: tuple[int, int, int, int] | None, size: tuple[int, int] = (WIDTH, HEIGHT)) -> bytes:
+    image = Image.new("L", size, 0)
+    if box is not None:
+        image.paste(255, box)
+    return _encode(image)
+
+
+def _strategy(feather: int = 0, *, max_bytes: int = 1 << 20) -> PreservationStrategy:
+    return PreservationStrategy(
+        name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        inner_feather_px=feather,
+        png_compress_level=6,
+        max_final_bytes=max_bytes,
+        max_image_pixels=PIXEL_BOUND,
+    )
+
+
+def _inputs(source: bytes, candidate: bytes, mask: bytes | None) -> CompositeInputs:
+    return CompositeInputs(
+        source_bytes=source,
+        raw_candidate_bytes=candidate,
+        support_mask_png=mask,
+        expected_source_sha256=hashlib.sha256(source).hexdigest(),
+        expected_raw_candidate_sha256=hashlib.sha256(candidate).hexdigest(),
+        expected_support_mask_sha256=None if mask is None else hashlib.sha256(mask).hexdigest(),
+    )
+
+
+def _rgba(data: bytes) -> Image.Image:
+    with Image.open(io.BytesIO(data)) as opened:
+        return opened.convert("RGBA")
+
+
+SOURCE = _encode(_noise(1))
+CANDIDATE = _encode(_noise(2))
+BOX = (5, 4, 17, 12)
+MASK = _mask(BOX)
+
+
+def _refusal(inputs: CompositeInputs, strategy: PreservationStrategy | None = None) -> str:
+    with pytest.raises(CompositeRefusalError) as caught:
+        deterministic_composite(inputs, strategy or _strategy())
+    return caught.value.code.value
+
+
+def test_hard_edge_takes_candidate_inside_and_source_outside_exactly() -> None:
+    outcome = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy())
+    final = _rgba(outcome.final_png)
+    source = _rgba(SOURCE)
+    candidate = _rgba(CANDIDATE)
+    for y in range(HEIGHT):
+        for x in range(WIDTH):
+            inside = BOX[0] <= x < BOX[2] and BOX[1] <= y < BOX[3]
+            expected = candidate if inside else source
+            assert final.getpixel((x, y)) == expected.getpixel((x, y))
+    provenance = outcome.provenance
+    assert provenance.outcome == "composited"
+    assert provenance.support_pixels == 12 * 8
+    assert provenance.outside_pixels == WIDTH * HEIGHT - 96
+    assert provenance.feather_band_pixels == 0
+    assert provenance.raw_outside_changed_pixels > 0
+    assert provenance.outside_mismatch_pixels == 0
+    assert provenance.editor_outside_preservation_claimed is False
+    assert provenance.final_sha256 == hashlib.sha256(outcome.final_png).hexdigest()
+    assert provenance.raw_candidate_sha256 == hashlib.sha256(CANDIDATE).hexdigest()
+    assert provenance.source_decoded_mode == provenance.final_decoded_mode == "RGB"
+    assert provenance.decoder.startswith("Pillow ")
+    with Image.open(io.BytesIO(outcome.final_png)) as opened:
+        assert opened.format == "PNG" and opened.mode == "RGB"
+    measured = verify_composite_outcome(
+        _inputs(SOURCE, CANDIDATE, MASK), outcome, max_image_pixels=PIXEL_BOUND
+    )
+    assert measured.outside_mismatch_pixels == 0
+
+
+def test_composite_is_byte_deterministic() -> None:
+    first = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy(3))
+    second = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy(3))
+    assert first.final_png == second.final_png
+    assert first.provenance == second.provenance
+
+
+@pytest.mark.parametrize("feather", [1, 2, 4])
+def test_inner_feather_band_stays_inside_the_mask(feather: int) -> None:
+    outcome = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy(feather))
+    provenance = outcome.provenance
+    width, height = BOX[2] - BOX[0], BOX[3] - BOX[1]
+    core = max(0, width - 2 * feather) * max(0, height - 2 * feather)
+    assert provenance.feather_band_pixels == width * height - core
+    assert provenance.inner_feather_px == feather
+    final = _rgba(outcome.final_png)
+    source = _rgba(SOURCE)
+    candidate = _rgba(CANDIDATE)
+    # Outside the mask every pixel is the source; the innermost core is the candidate.
+    assert final.getpixel((BOX[0] - 1, BOX[1])) == source.getpixel((BOX[0] - 1, BOX[1]))
+    centre = (BOX[0] + width // 2, BOX[1] + height // 2)
+    if core:
+        assert final.getpixel(centre) == candidate.getpixel(centre)
+    else:
+        # A band wider than half the mask leaves no pure-candidate core.
+        assert provenance.feather_band_pixels == provenance.support_pixels
+
+
+def test_band_weights_ramp_and_do_not_treat_the_canvas_border_as_a_seam() -> None:
+    image = Image.new("L", (12, 6), 0)
+    image.paste(255, (0, 0, 8, 6))
+    weights = band_weights(image, 3)
+    row = [weights.getpixel((x, 3)) for x in range(12)]
+    # Weight round(255 * min(d + 1, f + 1) / (f + 1)) for distance d to the outside.
+    assert row == [255, 255, 255, 255, 255, 191, 128, 64, 0, 0, 0, 0]
+    # The mask touches the top, bottom and left canvas edges: those are not seams.
+    assert [weights.getpixel((0, y)) for y in range(6)] == [255] * 6
+    assert band_weights(image, 0).getpixel((7, 3)) == 255
+    with pytest.raises(ValueError, match="feather"):
+        band_weights(image, MAX_INNER_FEATHER_PX + 1)
+
+
+def test_jpeg_source_and_rgba_source_are_compared_on_canonical_rgba8() -> None:
+    jpeg_source = _encode(_noise(3), "JPEG", quality=90)
+    outcome = deterministic_composite(_inputs(jpeg_source, CANDIDATE, MASK), _strategy())
+    final = _rgba(outcome.final_png)
+    source = _rgba(jpeg_source)
+    assert final.getpixel((0, 0)) == source.getpixel((0, 0))
+    assert outcome.provenance.final_decoded_mode == "RGB"
+
+    rgba_source = _encode(_noise(4, "RGBA"))
+    outcome = deterministic_composite(_inputs(rgba_source, CANDIDATE, MASK), _strategy())
+    assert outcome.provenance.source_decoded_mode == "RGBA"
+    assert outcome.provenance.final_decoded_mode == "RGBA"
+    assert outcome.provenance.candidate_decoded_mode == "RGB"
+
+
+def test_empty_mask_is_a_verified_no_op() -> None:
+    outcome = deterministic_composite(_inputs(SOURCE, CANDIDATE, _mask(None)), _strategy())
+    assert outcome.provenance.outcome == "no_op"
+    assert outcome.provenance.support_pixels == 0
+    assert _rgba(outcome.final_png).tobytes() == _rgba(SOURCE).tobytes()
+
+
+@pytest.mark.parametrize(
+    ("field", "code"),
+    [
+        ("expected_source_sha256", "composite_hash_missing"),
+        ("expected_raw_candidate_sha256", "composite_hash_missing"),
+        ("expected_support_mask_sha256", "composite_hash_missing"),
+    ],
+)
+def test_missing_hashes_refuse(field: str, code: str) -> None:
+    assert _refusal(replace(_inputs(SOURCE, CANDIDATE, MASK), **{field: None})) == code
+    assert _refusal(replace(_inputs(SOURCE, CANDIDATE, MASK), **{field: "not-a-digest"})) == code
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["expected_source_sha256", "expected_raw_candidate_sha256", "expected_support_mask_sha256"],
+)
+def test_mismatched_hashes_refuse(field: str) -> None:
+    inputs = replace(_inputs(SOURCE, CANDIDATE, MASK), **{field: "f" * 64})
+    assert _refusal(inputs) == CompositeCode.HASH_MISMATCH.value
+
+
+def test_missing_mask_refuses_before_and_after_the_call() -> None:
+    inputs = replace(_inputs(SOURCE, CANDIDATE, MASK), support_mask_png=None)
+    assert _refusal(inputs) == CompositeCode.SUPPORT_MASK_MISSING.value
+    with pytest.raises(CompositeRefusalError, match="missing"):
+        composite_source_facts(SOURCE, None, max_image_pixels=PIXEL_BOUND)
+
+
+def test_full_mask_refuses_as_a_precall_rejection() -> None:
+    code = _refusal(_inputs(SOURCE, CANDIDATE, _mask((0, 0, WIDTH, HEIGHT))))
+    assert code == CompositeCode.SUPPORT_MASK_FULL.value
+    assert code in COMPOSITE_PRECALL_REFUSALS
+
+
+@pytest.mark.parametrize(
+    "mask",
+    [
+        _encode(Image.new("L", (WIDTH, HEIGHT), 128)),
+        _mask(BOX, (WIDTH + 1, HEIGHT)),
+        _encode(Image.new("RGB", (WIDTH, HEIGHT), (255, 255, 255))),
+        _encode(Image.new("L", (WIDTH, HEIGHT), 255), "JPEG"),
+        b"not-an-image",
+    ],
+)
+def test_non_binary_wrong_canvas_or_lossy_masks_refuse(mask: bytes) -> None:
+    assert _refusal(_inputs(SOURCE, CANDIDATE, mask)) == CompositeCode.SUPPORT_MASK_INVALID.value
+
+
+@pytest.mark.parametrize(
+    "resized",
+    [
+        _encode(_noise(2, size=(WIDTH - 2, HEIGHT))),
+        _encode(_noise(2, size=(WIDTH * 2, HEIGHT * 2))),
+    ],
+)
+def test_cropped_or_resized_candidates_refuse(resized: bytes) -> None:
+    code = _refusal(_inputs(SOURCE, resized, MASK))
+    assert code == CompositeCode.CANDIDATE_CANVAS_MISMATCH.value
+
+
+def _translucent() -> bytes:
+    image = _noise(5, "RGBA")
+    image.putpixel((0, 0), (1, 2, 3, 128))
+    return _encode(image)
+
+
+def _oriented(orientation: int) -> bytes:
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    return _encode(_noise(6), "JPEG", exif=exif.tobytes())
+
+
+def _palette_transparency() -> bytes:
+    image = _noise(7).convert("P")
+    return _encode(image, transparency=0)
+
+
+def _animated() -> bytes:
+    frames = [_noise(8), _noise(9)]
+    with io.BytesIO() as buffer:
+        frames[0].save(buffer, format="PNG", save_all=True, append_images=frames[1:])
+        return buffer.getvalue()
+
+
+def _transparency_key() -> bytes:
+    return _encode(_noise(12), transparency=(1, 2, 3))
+
+
+def _chunk(kind: bytes, body: bytes) -> bytes:
+    return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+
+
+# IHDR occupies bytes 8..33 of every PNG: signature (8) plus a 25-byte chunk.
+_AFTER_IHDR = 33
+GAMA = (b"gAMA", struct.pack(">I", 45455))
+CHRM = (b"cHRM", struct.pack(">8I", 31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000))
+SRGB = (b"sRGB", b"\x00")
+
+
+def _with_chunks(png: bytes, *chunks: tuple[bytes, bytes]) -> bytes:
+    """Insert ancillary chunks right after IHDR, where colour chunks belong."""
+
+    extra = b"".join(_chunk(kind, body) for kind, body in chunks)
+    return png[:_AFTER_IHDR] + extra + png[_AFTER_IHDR:]
+
+
+def _png16(color_type: int) -> bytes:
+    """A valid 16-bit PNG, which Pillow would silently read as 8-bit RGB or RGBA."""
+
+    channels = {2: 3, 6: 4}[color_type]
+    row = b"\x00" + bytes((index * 7) % 256 for index in range(channels * 2 * WIDTH))
+    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 16, color_type, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", header)
+        + _chunk(b"IDAT", zlib.compress(row * HEIGHT))
+        + _chunk(b"IEND", b"")
+    )
+
+
+def test_sixteen_bit_pngs_are_silently_truncated_by_pillow() -> None:
+    # Documents the defect the bit-depth check closes (QA P2-1).
+    for color_type, mode in ((2, "RGB"), (6, "RGBA")):
+        with Image.open(io.BytesIO(_png16(color_type))) as opened:
+            assert opened.mode == mode
+
+
+@pytest.mark.parametrize(
+    ("builder", "suffix"),
+    [
+        (_translucent, "alpha_ambiguous"),
+        (_transparency_key, "alpha_ambiguous"),
+        (lambda: _oriented(6), "exif_ambiguous"),
+        (_palette_transparency, "pixel_format_unsupported"),
+        (lambda: _encode(_noise(10).convert("L")), "pixel_format_unsupported"),
+        (lambda: _encode(_noise(11), "GIF"), "pixel_format_unsupported"),
+        (lambda: _png16(2), "pixel_format_unsupported"),
+        (lambda: _png16(6), "pixel_format_unsupported"),
+        (
+            lambda: _with_chunks(_encode(_noise(13)), (b"cICP", b"\x01\x0d\x00\x01")),
+            "color_ambiguous",
+        ),
+        (lambda: _with_chunks(_encode(_noise(14)), GAMA, GAMA), "color_ambiguous"),
+        (
+            lambda: _with_chunks(_encode(_noise(15), icc_profile=b"profile-a"), SRGB),
+            "color_ambiguous",
+        ),
+        (_animated, "multiframe"),
+        (lambda: b"\x89PNG broken", "undecodable"),
+    ],
+)
+def test_ambiguous_sources_and_candidates_refuse(builder: Callable[[], bytes], suffix: str) -> None:
+    data = builder()
+    assert _refusal(_inputs(data, CANDIDATE, MASK)) == f"composite_source_{suffix}"
+    assert _refusal(_inputs(SOURCE, data, MASK)) == f"composite_candidate_{suffix}"
+
+
+@pytest.mark.parametrize(
+    ("chunks", "icc", "names"),
+    [
+        ((GAMA, CHRM), None, ("gAMA", "cHRM")),
+        ((SRGB,), None, ("sRGB",)),
+        ((GAMA,), b"profile-a", ("iCCP", "gAMA")),
+    ],
+)
+def test_source_color_metadata_is_carried_into_the_final(
+    chunks: tuple[tuple[bytes, bytes], ...], icc: bytes | None, names: tuple[str, ...]
+) -> None:
+    options = {} if icc is None else {"icc_profile": icc}
+    source = _with_chunks(_encode(_noise(1), **options), *chunks)
+    candidate = _with_chunks(_encode(_noise(2), **options), *chunks)
+    inputs = _inputs(source, candidate, MASK)
+    outcome = deterministic_composite(inputs, _strategy())
+    assert outcome.provenance.color_chunks == names
+    source_color = canonical_rgba8(source, max_image_pixels=PIXEL_BOUND, role="source").color
+    final_color = canonical_rgba8(
+        outcome.final_png, max_image_pixels=PIXEL_BOUND, role="final"
+    ).color
+    assert final_color == source_color
+    assert outcome.provenance.color_signature_sha256 == source_color.sha256
+    assert verify_composite_outcome(inputs, outcome, max_image_pixels=PIXEL_BOUND)
+
+
+def test_plain_images_record_an_empty_color_signature() -> None:
+    outcome = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy())
+    assert outcome.provenance.color_chunks == ()
+    assert outcome.provenance.color_signature_sha256 == hashlib.sha256(b"").hexdigest()
+
+
+@pytest.mark.parametrize(
+    ("source", "candidate"),
+    [
+        (_with_chunks(SOURCE, GAMA), CANDIDATE),
+        (SOURCE, _with_chunks(CANDIDATE, SRGB)),
+        (_with_chunks(SOURCE, GAMA), _with_chunks(CANDIDATE, (b"gAMA", struct.pack(">I", 50000)))),
+        (
+            _encode(_noise(1), icc_profile=b"profile-a"),
+            _encode(_noise(2), icc_profile=b"profile-b"),
+        ),
+        (_encode(_noise(1), icc_profile=b"profile-a"), CANDIDATE),
+    ],
+)
+def test_candidate_in_another_color_space_is_refused(source: bytes, candidate: bytes) -> None:
+    assert _refusal(_inputs(source, candidate, MASK)) == (
+        CompositeCode.CANDIDATE_COLOR_MISMATCH.value
+    )
+
+
+def test_reverification_rejects_a_final_that_drops_the_color_metadata() -> None:
+    source = _with_chunks(_encode(_noise(1)), GAMA)
+    candidate = _with_chunks(_encode(_noise(2)), GAMA)
+    inputs = _inputs(source, candidate, MASK)
+    outcome = deterministic_composite(inputs, _strategy())
+    stripped = _encode(_rgba(outcome.final_png).convert("RGB"))
+    forged = CompositeOutcome(
+        final_png=stripped,
+        provenance=outcome.provenance.model_copy(
+            update={
+                "final_sha256": hashlib.sha256(stripped).hexdigest(),
+                "final_byte_count": len(stripped),
+            }
+        ),
+    )
+    with pytest.raises(CompositeRefusalError) as caught:
+        verify_composite_outcome(inputs, forged, max_image_pixels=PIXEL_BOUND)
+    assert caught.value.code is CompositeCode.VERIFICATION_FAILED
+
+
+def test_feather_loop_stops_on_cancellation_or_deadline() -> None:
+    mask = decode_support_mask(MASK, width=WIDTH, height=HEIGHT)
+    calls: list[int] = []
+
+    def stop_on_third() -> bool:
+        calls.append(1)
+        return len(calls) >= 3
+
+    with pytest.raises(CompositeInterruptedError):
+        band_weights(mask.image, 8, should_stop=stop_on_third)
+    assert len(calls) == 3
+    # A predicate that returns anything but False (here an error value) stops the work.
+    with pytest.raises(CompositeInterruptedError):
+        band_weights(mask.image, 2, should_stop=lambda: None)  # type: ignore[arg-type,return-value]
+    with pytest.raises(CompositeInterruptedError):
+        deterministic_composite(
+            _inputs(SOURCE, CANDIDATE, MASK), _strategy(4), should_stop=lambda: True
+        )
+    # The hard edge has no loop, but the step checks still stop it.
+    with pytest.raises(CompositeInterruptedError):
+        deterministic_composite(
+            _inputs(SOURCE, CANDIDATE, MASK), _strategy(), should_stop=lambda: True
+        )
+    outcome = deterministic_composite(
+        _inputs(SOURCE, CANDIDATE, MASK), _strategy(4), should_stop=lambda: False
+    )
+    assert outcome.provenance.inner_feather_px == 4
+
+
+def test_identity_exif_orientation_is_accepted() -> None:
+    outcome = deterministic_composite(_inputs(_oriented(1), CANDIDATE, MASK), _strategy())
+    assert outcome.provenance.source_decoded_mode == "RGB"
+
+
+def test_pixel_bound_and_final_byte_bound_refuse() -> None:
+    small_bound = replace(_strategy(), max_image_pixels=WIDTH * HEIGHT - 1)
+    assert _refusal(_inputs(SOURCE, CANDIDATE, MASK), small_bound) == (
+        CompositeCode.SOURCE_PIXEL_BOUND_EXCEEDED.value
+    )
+    assert _refusal(_inputs(SOURCE, CANDIDATE, MASK), _strategy(max_bytes=16)) == (
+        CompositeCode.FINAL_TOO_LARGE.value
+    )
+    with pytest.raises(CompositeRefusalError) as caught:
+        canonical_rgba8(SOURCE, max_image_pixels=1, role="final")
+    assert caught.value.code is CompositeCode.FINAL_UNDECODABLE
+
+
+def test_mask_decoder_rejects_oversized_or_non_bytes_payloads() -> None:
+    with pytest.raises(CompositeRefusalError):
+        decode_support_mask(bytearray(MASK), width=WIDTH, height=HEIGHT)  # type: ignore[arg-type]
+    with pytest.raises(CompositeRefusalError):
+        decode_support_mask(b"", width=WIDTH, height=HEIGHT)
+    mask = decode_support_mask(MASK, width=WIDTH, height=HEIGHT)
+    assert mask.support_pixels == 96 and mask.sha256 == hashlib.sha256(MASK).hexdigest()
+
+
+def test_reverification_detects_a_tampered_or_forged_final() -> None:
+    inputs = _inputs(SOURCE, CANDIDATE, MASK)
+    outcome = deterministic_composite(inputs, _strategy())
+    with pytest.raises(CompositeRefusalError) as caught:
+        verify_composite_outcome(
+            inputs,
+            CompositeOutcome(final_png=outcome.final_png + b"\x00", provenance=outcome.provenance),
+            max_image_pixels=PIXEL_BOUND,
+        )
+    assert caught.value.code is CompositeCode.HASH_MISMATCH
+    # A forged final whose provenance hashes were rewritten still fails pixel checks.
+    forged_image = _rgba(outcome.final_png).convert("RGB")
+    red, green, blue = forged_image.getpixel((0, 0))
+    forged_image.putpixel((0, 0), (255 - red, green, blue))
+    forged = _encode(forged_image)
+    forged_provenance = outcome.provenance.model_copy(
+        update={
+            "final_sha256": hashlib.sha256(forged).hexdigest(),
+            "final_byte_count": len(forged),
+        }
+    )
+    with pytest.raises(CompositeRefusalError) as caught:
+        verify_composite_outcome(
+            inputs,
+            CompositeOutcome(final_png=forged, provenance=forged_provenance),
+            max_image_pixels=PIXEL_BOUND,
+        )
+    assert caught.value.code is CompositeCode.VERIFICATION_FAILED
+    with pytest.raises(CompositeRefusalError) as caught:
+        verify_composite_outcome(
+            replace(inputs, support_mask_png=None), outcome, max_image_pixels=PIXEL_BOUND
+        )
+    assert caught.value.code is CompositeCode.SUPPORT_MASK_MISSING
+
+
+def test_strategy_validation_is_explicit() -> None:
+    assert not NATIVE_ONLY_PRESERVATION.is_composite
+    with pytest.raises(ValueError, match="native_only"):
+        PreservationStrategy(
+            name=PreservationStrategyName.NATIVE_ONLY,
+            inner_feather_px=0,
+            png_compress_level=None,
+            max_final_bytes=None,
+            max_image_pixels=None,
+        )
+    with pytest.raises(ValueError, match="every integer"):
+        replace(_strategy(), png_compress_level=None)
+    with pytest.raises(ValueError, match="every integer"):
+        replace(_strategy(), inner_feather_px=True)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="feather"):
+        replace(_strategy(), inner_feather_px=MAX_INNER_FEATHER_PX + 1)
+    with pytest.raises(ValueError, match="compression"):
+        replace(_strategy(), png_compress_level=10)
+    with pytest.raises(ValueError, match="positive"):
+        replace(_strategy(), max_final_bytes=0)
+    with pytest.raises(TypeError, match="name"):
+        replace(_strategy(), name="deterministic_composite")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="explicit strategy"):
+        deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), NATIVE_ONLY_PRESERVATION)
+
+
+def test_provenance_rejects_inconsistent_counts_and_editor_claims() -> None:
+    provenance = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy()).provenance
+    values = provenance.model_dump()
+    for updates, message in (
+        ({"support_pixels": 1}, "cover the canvas"),
+        ({"feather_band_pixels": 10_000}, "band exceeds"),
+        ({"inside_changed_pixels": 10_000}, "inside changes"),
+        ({"raw_outside_changed_pixels": 10_000}, "raw outside"),
+        ({"outcome": "no_op"}, "empty support"),
+        ({"final_decoded_mode": "RGBA"}, "source pixel mode"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            CompositeProvenance(**{**values, **updates})
+    for field, value in (
+        ("outside_mismatch_pixels", 1),
+        ("editor_outside_preservation_claimed", True),
+    ):
+        with pytest.raises(ValueError):
+            CompositeProvenance(**{**values, field: value})

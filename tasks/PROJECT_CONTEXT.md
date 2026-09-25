@@ -49,7 +49,15 @@
   - There are example profiles for vLLM-Omni and SGLang, and live runs are `not_run`.
   - Five FLUX and Qwen HTTP reports are stale until WP12.
 - **User decisions** are in `tasks/STATUS.md` items 1-15 and 13a (9B may be production-eligible; the project is mainly R&D but targets production quality).
-- **Next:** WP10 (provider-aware VLM settings and mocks) and WP11 (`deterministic_composite`).
+- **WP11 done** ([PX-01 task](PIXEL_EXACT_TASK.md), [N035](../docs/note/N035-deterministic-composite-real-raster-review.md); Opus QA APPROVE after fixes):
+  - `deterministic_composite` is the per-route strategy for all local dev routes.
+  - Outside the mask the final is exact: 0 mismatch on 12 real finals. The raw candidate and the stored mask are retained, and hashes are bound.
+  - `inner_feather_px` is 0 (PM visual review).
+  - Refused inputs: 16-bit PNGs, ambiguous or mismatched colour chunks, and mixed-strategy route lists. `automatic` review cannot be combined with composite routes.
+  - The new `correction.preservation` block changes the settings hash, so older reviewed authorizations are stale (fail closed).
+  - Qwen 1536x1024 qualification is planned in WP12.
+- **User decisions 16-23** (`tasks/STATUS.md`): the away-mode policy, composite defaults, reordering routes after WP8, thinking off until measured, the final report as a private artifact, and fixing P3-B, P3-C and P3-1 in WP12.
+- **Next:** WP10 (provider-aware VLM settings, test-only vLLM/SGLang chat mocks, reasoning-evidence flag), then WP12.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

@@ -35,6 +35,7 @@ from image_correction.correction_pipeline import (
     _request_binding_problem,
     _validate_reason_codes,
 )
+from image_correction.deterministic_composite import NATIVE_ONLY_PRESERVATION
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import EditorResultStatus
 from image_correction.result_gate import FinalResultDecision, FinalResultStatus
@@ -51,6 +52,8 @@ def input_values(work: CorrectionPipelineInput) -> dict[str, object]:
         "edit_request": work.edit_request,
         "requirements": work.requirements,
         "preservation_goals": work.preservation_goals,
+        "requested_preservation_mode": work.requested_preservation_mode,
+        "preservation_strategy": work.preservation_strategy,
         "deadline_monotonic": work.deadline_monotonic,
     }
 
@@ -101,6 +104,7 @@ def no_op_result() -> tuple[CorrectionPipelineInput, CorrectionPipelineResult]:
         editor=unreachable,  # type: ignore[arg-type]
         technical_verifier=unreachable,  # type: ignore[arg-type]
         visual_verifier=unreachable,  # type: ignore[arg-type]
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
     return work, pipeline.run(work)
 
@@ -113,6 +117,7 @@ def result_values(result: CorrectionPipelineResult) -> dict[str, object]:
         "reason_codes": result.reason_codes,
         "replay_key": result.replay_key,
         "replay_disposition": result.replay_disposition,
+        "preservation_strategy": result.preservation_strategy,
         "compiled_instruction": result.compiled_instruction,
         "editor_result": result.editor_result,
         "technical_report": result.technical_report,
@@ -151,6 +156,7 @@ def test_pipeline_rejects_wrong_public_input_and_replay_types() -> None:
         editor=unreachable,  # type: ignore[arg-type]
         technical_verifier=unreachable,  # type: ignore[arg-type]
         visual_verifier=unreachable,  # type: ignore[arg-type]
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
     with pytest.raises(TypeError, match="work"):
         pipeline.run(object())  # type: ignore[arg-type]
@@ -334,6 +340,7 @@ def test_pipeline_maps_preflight_compile_and_editor_exceptions_without_leaking()
     common = {
         "technical_verifier": raise_private,
         "visual_verifier": raise_private,
+        "preservation": NATIVE_ONLY_PRESERVATION,
     }
     preflight = CorrectionPipeline(
         editor=raise_private,  # type: ignore[arg-type]

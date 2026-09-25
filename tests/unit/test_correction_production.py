@@ -29,6 +29,9 @@ from image_correction.correction_production import (
     correction_retention_plan,
     serve_correction_jobs,
 )
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+)
 
 
 class Closeable:
@@ -126,6 +129,7 @@ def test_route_executor_registers_cleanup_before_support_and_rebinds_deadline(
         technical_profile=TechnicalVerificationProfile(
             max_candidate_bytes=1_000_000,
             max_image_pixels=1_000,
+            preservation=NATIVE_ONLY_PRESERVATION,
         ),
     )
     cancelled = threading.Event()
@@ -206,6 +210,7 @@ def test_route_executor_closes_incrementally_owned_clients_on_constructor_failur
     profile = TechnicalVerificationProfile(
         max_candidate_bytes=1_000_000,
         max_image_pixels=1_000,
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
 
     first_editor = Closeable()

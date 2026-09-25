@@ -435,6 +435,17 @@ correction:
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
+  # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
+  # no default and no fallback. This evaluation-only example shows a transparent
+  # composite through the reviewed support mask: the raw candidate is retained, the
+  # final PNG takes candidate pixels only inside the mask, and inner_feather_px 0 is a
+  # hard edge (docs/editors.md, "Deterministic composite").
+  preservation:
+    sglang-qwen-image-2-1:
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

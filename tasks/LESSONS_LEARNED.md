@@ -218,3 +218,15 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Root cause:** `test_gemini_multimodal_protocol_probe.py` wrote its fixture image before entering `try`/`finally`. A force-stopped pytest process also skips every cleanup step.
 - **Prevention:** register each artifact directory in a fixture before writing to it, and remove it at teardown. After any forced stop, compare the `runs/` and `models/editors/` counts with the baseline and remove only verified test output.
 - **Recurrence note for "Generated patch scripts break on nested quoting":** the WP7 implementer hit the same Bash heredoc failure twice more. Never pass Markdown or code containing quotes or backticks through a Bash heredoc; write the script with the Write tool and run it with `.venv/Scripts/python.exe`.
+
+### Luminance-based difference counts miss single-channel pixel changes
+
+- **Symptom:** in R2 WP11, an independent count of changed pixels outside the mask was about 146,000 px lower than the provenance record.
+- **Root cause:** the difference image was converted to luminance before thresholding. A 1-level change in a single channel rounds to 0 in luminance.
+- **Prevention:** compare decoded RGBA8 per channel, and count a pixel as changed when the maximum absolute channel difference is greater than 0. Never use a luminance or grayscale conversion for exactness evidence.
+
+### A failed evidence JSON write can lose the run outputs
+
+- **Symptom:** the first WP11 SDXL pipeline run finished on the GPU, but its outputs were lost. `model_dump_json` failed on a raw `StrictBytes` field before any file was written.
+- **Root cause:** the summary JSON was written before the image bytes, with a serializer that cannot encode raw bytes.
+- **Prevention:** write expensive artifacts (images) first, then dump the metadata in Python mode with an explicit bytes encoder (hash or base64). A metadata failure must never discard GPU output.

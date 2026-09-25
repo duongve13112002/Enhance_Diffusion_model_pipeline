@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import threading
@@ -15,6 +16,7 @@ import pytest
 from image_correction.correction_jobs import (
     CandidateAttemptRecord,
     CorrectionArtifactKind,
+    CorrectionArtifactRecord,
     CorrectionAuthorizationRecord,
     CorrectionJobConflictError,
     CorrectionJobLimitError,
@@ -682,6 +684,74 @@ def test_candidate_evidence_cannot_reference_another_jobs_artifacts(project_tmp)
         )
     assert job_store.candidates_for_job(owner.job_id) == ()
     assert job_store.candidates_for_job(other.job_id) == ()
+
+
+def test_composite_candidate_binding_is_checked_like_the_raw_artifact(project_tmp) -> None:
+    job_store = store(project_tmp)
+    owner = create_job(job_store, "composite-owner")
+    other = create_job(job_store, "composite-other")
+
+    def artifact(
+        job_id: str, kind: CorrectionArtifactKind, data: bytes
+    ) -> CorrectionArtifactRecord:
+        return job_store.add_artifact(job_id, kind, "image/png", data)[0]
+
+    raw = artifact(owner.job_id, CorrectionArtifactKind.RAW_CANDIDATE, b"synthetic-raw")
+    final = artifact(owner.job_id, CorrectionArtifactKind.COMPOSITE_CANDIDATE, b"synthetic-final")
+    mask = artifact(owner.job_id, CorrectionArtifactKind.SUPPORT_MASK, b"synthetic-mask")
+    foreign_mask = artifact(other.job_id, CorrectionArtifactKind.SUPPORT_MASK, b"synthetic-mask")
+    valid = {
+        "artifact_id": final.artifact_id,
+        "support_mask_artifact_id": mask.artifact_id,
+        "provenance": {
+            "final_sha256": final.sha256,
+            "support_mask_sha256": mask.sha256,
+            "raw_candidate_sha256": raw.sha256,
+        },
+    }
+
+    def attempt(composite: object, raw_id: str | None = raw.artifact_id) -> CandidateAttemptRecord:
+        body = json.dumps({"status": "passed", "composite": composite}, sort_keys=True)
+        report = job_store.add_artifact(
+            owner.job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", body.encode()
+        )[0]
+        return CandidateAttemptRecord(
+            job_id=owner.job_id,
+            ordinal=0,
+            service_id="sdxl",
+            pipeline_status="passed",
+            result_sha256=report.sha256,
+            result_artifact_id=report.artifact_id,
+            raw_candidate_artifact_id=raw_id,
+            reason_codes=(),
+            production_eligible=True,
+            evaluation_only=False,
+            reviewable=True,
+            created_at=datetime.now(UTC),
+        )
+
+    provenance = valid["provenance"]
+    assert isinstance(provenance, dict)
+    forged = (
+        # The composite id names the raw artifact: wrong kind.
+        {**valid, "artifact_id": raw.artifact_id},
+        # The mask belongs to another job.
+        {**valid, "support_mask_artifact_id": foreign_mask.artifact_id},
+        # A digest in the report disagrees with the stored artifact.
+        {**valid, "provenance": {**provenance, "final_sha256": raw.sha256}},
+        {**valid, "provenance": {**provenance, "raw_candidate_sha256": final.sha256}},
+        {**valid, "support_mask_artifact_id": None},
+        {**valid, "artifact_id": "artifact-missing"},
+        "not-a-composite",
+    )
+    for composite in forged:
+        with pytest.raises(CorrectionJobConflictError, match="composite artifacts"):
+            job_store.record_candidate(attempt(composite))
+    with pytest.raises(CorrectionJobConflictError, match="composite artifacts"):
+        job_store.record_candidate(attempt(valid, raw_id=None))
+    assert job_store.candidates_for_job(owner.job_id) == ()
+    stored, created = job_store.record_candidate(attempt(valid))
+    assert created and job_store.candidates_for_job(owner.job_id) == (stored,)
 
 
 def test_authorization_binding_and_idempotency_cannot_cross_job_evidence(project_tmp) -> None:

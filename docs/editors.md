@@ -157,6 +157,75 @@ The client must not paste reference assets, reinsert generated crops, copy sourc
 
 If the backend returns a different canvas and same-size is required, preserve the raw output and request review. A configured image-size request is not proof that the backend honored it.
 
+The one exception to "never copy source pixels onto a candidate" is the user-selected, provenance-visible `deterministic_composite` strategy below.
+
+## Deterministic composite (R2 WP11)
+
+Every correction route declares an explicit preservation strategy in `correction.preservation.<route_id>`. There is no default and no fallback between strategies (user decision, 2026-09-25):
+
+- **`native_only`:** the raw editor candidate is the final image, and the configured technical thresholds judge it. `pixel_exact` still requires backend `PixelExactEvidence`, which no current backend has.
+- **`deterministic_composite`:** for a local, masked edit, the pipeline builds a separate final image. That image takes candidate pixels only inside the reviewed binary support mask and source pixels everywhere else.
+
+**How the composite works:**
+
+1. **The editor request.** The editor receives the same request as before, with `preservation_mode: semantic`, so it is never asked to certify exact preservation.
+2. **Raw candidate.** The raw candidate is kept byte-for-byte and stored as `raw_candidate`.
+3. **Final image.** The final is a lossless PNG in the source's RGB or RGBA mode, stored as a new `composite_candidate` artifact. The hash-bound final report links it.
+4. **Provenance.** The `deterministic_composite_v1` provenance binds four SHA-256 values: source, support mask, raw candidate and final. It records the pixel counts, the Pillow decoder version and `editor_outside_preservation_claimed: false`.
+5. **Final gate.** Technical verification runs again on the final, with a pixel-change threshold of 0 and an outside-support ratio of 0.0. The visual verifier judges the final. The raw technical report stays in the record, so the editor's own outside-mask leakage is still reported.
+
+**Which mask is used:**
+
+- The support mask is the union that support assembly produced. For a native-mask route, it is exactly the mask the editor received.
+- Every value must be 0 or 255. The mask is never thresholded and never dilated, because dilation would widen the edit permission.
+- A maskless route, such as Qwen-Image-2.1 or a maskless Images Edit server, is composited through the same reviewed support mask.
+
+**What is refused, and when:**
+
+- **Before the editor call, as an advanceable `unsupported` result:**
+  - a fixed or different explicit canvas (`composite_canvas_unsupported`);
+  - a mask that leaves no outside pixel (`composite_support_mask_full`);
+  - a source that is ambiguous: not RGB/RGBA, alpha below 255, EXIF orientation other than 1, several frames, or over the pixel bound;
+  - a PNG source whose IHDR bit depth is not 8 (`composite_source_pixel_format_unsupported`). Pillow 12.3.0 opens a 16-bit PNG silently as 8-bit `RGB`/`RGBA`, keeping only the high byte, so the check reads the IHDR itself;
+  - a PNG source with ambiguous colour metadata (`composite_source_color_ambiguous`): a `cICP`, `mDCV`, `cLLI` or `sBIT` chunk, a duplicated colour chunk, or `iCCP` together with `sRGB`. Pillow drops `sRGB` when it writes an ICC profile, so that pair cannot be carried faithfully.
+- **Before the editor call, as a failure:** a missing, mismatched, non-binary or wrong-size mask.
+- **Empty mask:** a verified no-op. The candidate coordinator pauses the job in `needs_review` with its own reason `candidate_support_mask_empty` rather than `candidate_outcome_not_retry_safe` (PM decision pending user review).
+- **After the editor call, as a failure:** a candidate that is resized, cropped, has ambiguous alpha or EXIF, is a PNG with bit depth other than 8, or has ambiguous colour metadata. A final that fails re-verification also fails.
+- **Colour space mismatch, as a failure:** the candidate's colour signature (its ICC profile bytes and its `gAMA`, `cHRM` and `sRGB` chunks, where absence also counts) must equal the source's; otherwise `composite_candidate_color_mismatch`. The composite never converts colour spaces.
+- **Global edits:** a GLOBAL region, such as C06 relighting, is not composited. It keeps the raw candidate under semantic preservation.
+
+**Colour metadata in the final:** the final PNG carries the source's ICC profile and its `gAMA`, `cHRM` and `sRGB` chunks unchanged. Provenance records `color_chunks` and `color_signature_sha256`, and re-verification checks that the candidate and the final both match the source signature. Other ancillary chunks, such as `caBX` in the real fixtures, are not carried. The real fixtures and candidates are 8-bit with no colour chunks, so this rule does not change their outputs.
+
+**Stored evidence:** the exact support mask is stored as a `support_mask` artifact (at most `MAX_MASK_IMAGE_BYTES`), and the final report links it as `composite.support_mask_artifact_id`; its SHA-256 is bound in the provenance. `CorrectionJobStore.record_candidate` checks the job, kind and SHA-256 of the raw, composite and mask artifacts named by the hash-bound report, as it does for the raw artifact. `verify_stored_composite(store, candidate, max_image_pixels=...)` re-measures a stored composite from the job's source, raw, mask and final artifacts alone.
+
+**Configuration rules (PM decisions pending user review):**
+
+- All routes in `correction.candidate_policy.ordered_service_ids` must share one strategy, so a fallback never switches preservation semantics mid-job. A route outside the ordered list may differ.
+- `correction.review.mode: automatic` is refused when any ordered route uses `deterministic_composite`, until review evidence for composite finals is bound.
+
+**`inner_feather_px`:**
+
+- The default is 0, a hard edge.
+- A positive value blends only inside the mask, over a band that ramps up to the full candidate weight. Mask pixels on the canvas border are not treated as a seam.
+- The band is recorded in provenance, and the outside region stays exact.
+- **Cost:** the band needs `inner_feather_px` MinFilter passes over the whole canvas. On this development host one pass costs about 17.4 ns per pixel: at 16 MP a hard edge composites in about 2.8 s and feather 16 in about 12.2 s; at 4 MP feather 64 takes about 10 s. Independent QA measured 2.9 s at feather 0 and 40.5 s at feather 64 for 16 MP. Peak RSS is about 57 bytes per pixel (963 MiB at 16 MP) and does not depend on the feather, so `correction.technical_verification.<route>.max_image_pixels` governs RAM.
+- **Bound:** each composite route sets `max_feather_pixel_passes`. Loading fails when `inner_feather_px × max_image_pixels` exceeds it. The profiles use 2^30 (about 19 s of band work here), which admits feather ≤ 16 at 67,108,864 px.
+- **Stopping:** the pipeline checks cancellation and the work deadline before each pass and between composite steps. An interrupted composite reports `cancelled` or `timed_out`; if the stage check then sees neither, the result fails as `composite_interrupted`.
+
+**What the composite does and does not show:** a composite proves exact preservation outside the mask only. It says nothing about editor quality, and it hides the editor's own outside leakage in the delivered image only. That leakage stays visible in `raw_outside_changed_pixels` and in the raw technical report.
+
+**Profiles:**
+
+- `configs/dev.yaml` composites all three local routes, with feather 0.
+- The three external Images Edit examples also composite, with feather 0.
+- `configs/linux-h200.yaml` and the R1 examples stay `native_only`.
+
+**Real-raster review:**
+
+- The artifacts are under `runs/r2-wp11-live/`. The findings are in [N035](note/N035-deterministic-composite-real-raster-review.md).
+- A hard edge is clean when the editor keeps the object's silhouette. It shows a thin fringe or ghost outline where the editor changed the silhouette inside the mask, such as SDXL on the mug handle.
+- A 4-8 px feather blends source color into that band. On a recolor edit this creates a dark or pale halo.
+
 ## Deployment and equivalence
 
 The same EditRequest can yield different images and quality between providers, checkpoints, quantizations or runtimes. Gemini acceptance does not certify local acceptance. Repeat task-quality tests when changing a backend. A hosted model has no project-local checkpoint, but all local components retain project-local storage defaults.

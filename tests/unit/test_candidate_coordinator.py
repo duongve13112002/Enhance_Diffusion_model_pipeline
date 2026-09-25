@@ -45,6 +45,11 @@ from image_correction.correction_pipeline import (
     SupportStatus,
     route_capability_preflight,
 )
+from image_correction.deterministic_composite import (
+    COMPOSITE_PRECALL_REFUSALS,
+    NATIVE_ONLY_PRESERVATION,
+    CompositeCode,
+)
 from image_correction.editor_contracts import EditorResultStatus
 from image_correction.result_gate import FinalResultStatus
 from image_correction.technical_verifier import (
@@ -142,6 +147,7 @@ def passed_result(job_id: str = "job-1") -> CorrectionPipelineResult:
         editor=lambda _request, _instruction: editor_result(),
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     return _with_job(result, job_id)
 
@@ -170,6 +176,7 @@ def technical_failure(
         editor=lambda _request, _instruction: editor_result(),
         technical_verifier=lambda _request, _result: reported,
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     result = _with_job(result, job_id)
     editor = result.editor_result
@@ -198,6 +205,7 @@ def cancelled_result(job_id: str = "job-1") -> CorrectionPipelineResult:
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         cancel_requested=lambda: True,
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     return _with_job(result, job_id)
 
@@ -998,6 +1006,7 @@ async def test_pre_editor_needs_review_cannot_be_accepted_as_candidate(project_t
         editor=lambda *_args: pytest.fail("editor must not run"),
         technical_verifier=lambda *_args: pytest.fail("technical verifier must not run"),
         visual_verifier=lambda *_args: pytest.fail("visual verifier must not run"),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(
         pipeline_input().model_copy(
             update={
@@ -1141,6 +1150,7 @@ async def test_route_geometry_rejection_advances_to_the_next_route_without_an_ed
             technical_verifier=lambda _request, _result: technical_report(),
             visual_verifier=lambda _request, _result, _technical: visual_report(),
             capability_preflight=route_capability_preflight(narrow),
+            preservation=NATIVE_ONLY_PRESERVATION,
         ).run(pipeline_input())
         assert result.reason_codes == (SOURCE_GEOMETRY_UNSUPPORTED,)
         if extra_code is not None:
@@ -1168,3 +1178,116 @@ async def test_route_geometry_rejection_advances_to_the_next_route_without_an_ed
         assert paused.state is CorrectionJobState.NEEDS_REVIEW
         assert paused.reason_code == "candidate_outcome_not_retry_safe"
         assert calls == ["flux"]
+
+
+@pytest.mark.parametrize(
+    ("code", "advances"),
+    [
+        (CompositeCode.SUPPORT_MASK_FULL.value, True),
+        (CompositeCode.CANVAS_UNSUPPORTED.value, True),
+        # A mask/source binding defect is not a proven capability refusal.
+        (CompositeCode.SUPPORT_MASK_MISMATCH.value, False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_composite_precall_refusal_advances_only_for_proven_capability_limits(
+    project_tmp, code: str, advances: bool
+) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, f"composite-job-{code}", "flux", "sdxl")
+    calls: list[str] = []
+    narrow = SourceGeometryBounds(min_side=1, max_side=2, max_pixels=4, size_multiple=1)
+
+    def refuse(_request: object, _instruction: object) -> object:
+        raise AssertionError("editor was called")
+
+    def flux(context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        calls.append(context.service_id)
+        refused = CorrectionPipeline(
+            editor=refuse,  # type: ignore[arg-type]
+            technical_verifier=lambda _request, _result: technical_report(),
+            visual_verifier=lambda _request, _result, _technical: visual_report(),
+            capability_preflight=route_capability_preflight(narrow),
+            preservation=NATIVE_ONLY_PRESERVATION,
+        ).run(pipeline_input())
+        # Same zero-call PREFLIGHT shape the composite pre-call check produces.
+        result = refused.model_copy(update={"reason_codes": (code,)})
+        return _with_job(result, context.job_id)
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            route("flux", flux, lambda: None),
+            route(
+                "sdxl",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+            ),
+        ),
+        settings=settings("flux", "sdxl"),
+    )
+
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert (code in COMPOSITE_PRECALL_REFUSALS) is advances
+    if advances:
+        assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+        assert calls == ["flux", "sdxl"]
+    else:
+        assert paused.state is CorrectionJobState.NEEDS_REVIEW
+        assert paused.reason_code == "candidate_outcome_not_retry_safe"
+        assert calls == ["flux"]
+
+
+@pytest.mark.parametrize(
+    ("codes", "reason"),
+    [
+        ((CompositeCode.SUPPORT_MASK_EMPTY.value,), "candidate_support_mask_empty"),
+        # Any extra code means it is no longer the proven empty-mask no-op.
+        (
+            (CompositeCode.SUPPORT_MASK_EMPTY.value, CompositeCode.SUPPORT_MASK_MISMATCH.value),
+            "candidate_outcome_not_retry_safe",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_empty_support_mask_no_op_pauses_with_its_own_reason(
+    project_tmp, codes: tuple[str, ...], reason: str
+) -> None:
+    store = job_store(project_tmp)
+    job = queue_candidate(store, f"empty-mask-job-{len(codes)}", "flux", "sdxl")
+    calls: list[str] = []
+    narrow = SourceGeometryBounds(min_side=1, max_side=2, max_pixels=4, size_multiple=1)
+
+    def refuse(_request: object, _instruction: object) -> object:
+        raise AssertionError("editor was called")
+
+    def flux(context: CandidateExecutionContext) -> CorrectionPipelineResult:
+        calls.append(context.service_id)
+        refused = CorrectionPipeline(
+            editor=refuse,  # type: ignore[arg-type]
+            technical_verifier=lambda _request, _result: technical_report(),
+            visual_verifier=lambda _request, _result, _technical: visual_report(),
+            capability_preflight=route_capability_preflight(narrow),
+            preservation=NATIVE_ONLY_PRESERVATION,
+        ).run(pipeline_input())
+        # Same zero-call PREFLIGHT NO_OP shape the composite empty-mask check produces.
+        result = refused.model_copy(update={"status": PipelineStatus.NO_OP, "reason_codes": codes})
+        return _with_job(result, context.job_id)
+
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(
+            route("flux", flux, lambda: None),
+            route(
+                "sdxl",
+                lambda ctx: calls.append(ctx.service_id) or passed_result(ctx.job_id),
+                lambda: None,
+            ),
+        ),
+        settings=settings("flux", "sdxl"),
+    )
+
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.NEEDS_REVIEW
+    assert paused.reason_code == reason
+    assert calls == ["flux"]

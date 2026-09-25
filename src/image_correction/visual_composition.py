@@ -21,6 +21,8 @@ from image_correction.editor_contracts import (
     EditorResult,
     EditorResultStatus,
     EditRequest,
+    ImagePayload,
+    ImageRole,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.qwen_client import (
@@ -285,12 +287,15 @@ class PipelineVisualVerifier:
         request: EditRequest,
         result: EditorResult,
         technical: TechnicalVerificationReport,
+        *,
+        final_candidate: ImagePayload | None = None,
     ) -> VerificationReport:
         verification_request = build_visual_verification_request(
             self._context,
             request,
             result,
             technical,
+            final_candidate=final_candidate,
         )
         try:
             asyncio.get_running_loop()
@@ -310,8 +315,14 @@ def build_visual_verification_request(
     request: EditRequest,
     result: EditorResult,
     technical: TechnicalVerificationReport,
+    *,
+    final_candidate: ImagePayload | None = None,
 ) -> VisualVerificationRequest:
-    """Build exact verification inputs without adding planning or transfer permissions."""
+    """Build exact verification inputs without adding planning or transfer permissions.
+
+    ``final_candidate`` is a deterministic composite final built from ``result``'s raw
+    candidate; the verifier then judges that final, whose digest the technical report binds.
+    """
 
     if not isinstance(context, ReviewedVisualContext):
         raise TypeError("context must be ReviewedVisualContext")
@@ -319,7 +330,16 @@ def build_visual_verification_request(
         raise TypeError("visual composition requires editor request and result contracts")
     if not isinstance(technical, TechnicalVerificationReport):
         raise TypeError("technical must be a TechnicalVerificationReport")
-    candidate = result.candidate
+    if final_candidate is not None and (
+        not isinstance(final_candidate, ImagePayload)
+        or final_candidate.descriptor.role is not ImageRole.CANDIDATE
+        or result.candidate is None
+    ):
+        raise VisualCompositionError(
+            "visual_input_binding_mismatch",
+            "A composite final requires a completed raw candidate and the candidate role.",
+        )
+    candidate = result.candidate if final_candidate is None else final_candidate
     if (
         context.plan_id != request.plan_id
         or context.plan_sha256 != request.plan_sha256

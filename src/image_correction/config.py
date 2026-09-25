@@ -24,6 +24,7 @@ from pydantic import (
     model_validator,
 )
 
+from .deterministic_composite import MAX_INNER_FEATHER_PX, MAX_PNG_COMPRESS_LEVEL
 from .openai_transport_safety import validate_openai_model_identifier
 from .paths import ProjectPathError, ProjectPaths
 
@@ -2633,9 +2634,13 @@ class CorrectionCandidatePolicySettings(FrozenConfigModel):
         return self
 
 
+# Bounded parser limit for one technical-verification canvas.
+MAX_TECHNICAL_IMAGE_PIXELS = 268_435_456
+
+
 class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
     max_candidate_bytes: StrictInt = Field(ge=1, le=536_870_912)
-    max_image_pixels: StrictInt = Field(ge=1, le=268_435_456)
+    max_image_pixels: StrictInt = Field(ge=1, le=MAX_TECHNICAL_IMAGE_PIXELS)
     max_outside_support_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     max_protected_change_ratio: StrictFloat = Field(ge=0.0, le=1.0)
     pixel_change_threshold: StrictInt = Field(ge=0, le=255)
@@ -2659,6 +2664,45 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
         return self
 
 
+# Bounded validation limit: the widest band over the largest technical canvas.
+MAX_FEATHER_PIXEL_PASSES = MAX_INNER_FEATHER_PX * MAX_TECHNICAL_IMAGE_PIXELS
+
+
+class CorrectionPreservationSettings(FrozenConfigModel):
+    """Explicit per-route preservation strategy (R2 WP11, PX-01).
+
+    ``native_only`` uses the raw candidate as the final image. ``deterministic_composite``
+    keeps the raw candidate and writes a separate lossless PNG that takes candidate
+    pixels only inside the reviewed support mask. Every key is required so that a
+    profile cannot omit a composite setting; they are null for ``native_only``.
+
+    ``max_feather_pixel_passes`` bounds the CPU work of the inner seam band: the route's
+    ``inner_feather_px`` times its technical ``max_image_pixels`` must not exceed it. One
+    pass costs about 17 ns per pixel on the development host (N035); the composite also
+    stops at cancellation or the candidate deadline inside the loop.
+    """
+
+    strategy: Literal["native_only", "deterministic_composite"]
+    inner_feather_px: StrictInt | None = Field(ge=0, le=MAX_INNER_FEATHER_PX)
+    png_compress_level: StrictInt | None = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
+    max_feather_pixel_passes: StrictInt | None = Field(ge=0, le=MAX_FEATHER_PIXEL_PASSES)
+
+    @model_validator(mode="after")
+    def validate_strategy_settings(self) -> CorrectionPreservationSettings:
+        composite_values = (
+            self.inner_feather_px,
+            self.png_compress_level,
+            self.max_feather_pixel_passes,
+        )
+        if self.strategy == "native_only" and any(item is not None for item in composite_values):
+            raise ValueError("native_only preservation must set composite settings to null")
+        if self.strategy == "deterministic_composite" and any(
+            item is None for item in composite_values
+        ):
+            raise ValueError("deterministic_composite requires inner_feather_px and compression")
+        return self
+
+
 class CorrectionCloudBudgetSettings(FrozenConfigModel):
     max_planner_logical_calls: Literal[1]
     max_editor_logical_calls: Literal[1]
@@ -2672,6 +2716,7 @@ class CorrectionSettings(FrozenConfigModel):
     review: CorrectionReviewSettings
     candidate_policy: CorrectionCandidatePolicySettings
     technical_verification: dict[str, CorrectionTechnicalVerificationSettings]
+    preservation: dict[str, CorrectionPreservationSettings]
     cloud_budget: CorrectionCloudBudgetSettings
 
     @model_validator(mode="before")
@@ -2695,6 +2740,41 @@ class CorrectionSettings(FrozenConfigModel):
         if any(re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", item) is None for item in value):
             raise ValueError("technical verification service ID is invalid")
         return value
+
+    @model_validator(mode="after")
+    def validate_preservation_routes(self) -> CorrectionSettings:
+        # One explicit strategy per verified route; a missing entry never means native_only.
+        if set(self.preservation) != set(self.technical_verification):
+            raise ValueError("correction preservation must name exactly the verified routes")
+        for route, preservation in self.preservation.items():
+            if preservation.strategy != "deterministic_composite":
+                continue
+            assert preservation.inner_feather_px is not None
+            assert preservation.max_feather_pixel_passes is not None
+            work = preservation.inner_feather_px * (
+                self.technical_verification[route].max_image_pixels
+            )
+            if work > preservation.max_feather_pixel_passes:
+                raise ValueError(
+                    "composite inner_feather_px times max_image_pixels exceeds "
+                    "max_feather_pixel_passes"
+                )
+        ordered = self.candidate_policy.ordered_service_ids
+        strategies = {
+            self.preservation[item].strategy for item in ordered if item in self.preservation
+        }
+        # PM decision pending user review: one strategy per ordered policy, so advancing to
+        # the next route can never silently change how a job's final image is produced.
+        if len(strategies) > 1:
+            raise ValueError("ordered correction routes must share one preservation strategy")
+        # PM decision pending user review: a composite final is accepted automatically only
+        # after bound review evidence exists for the strategy.
+        if self.review.mode == "automatic" and "deterministic_composite" in strategies:
+            raise ValueError(
+                "automatic review cannot accept deterministic_composite finals until review "
+                "evidence is bound first"
+            )
+        return self
 
 
 class RuntimeSettings(FrozenConfigModel):

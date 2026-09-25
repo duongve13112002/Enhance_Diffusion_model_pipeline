@@ -30,6 +30,10 @@ from image_correction.correction_pipeline import (
     CorrectionPipelineInput,
     SupportStatus,
 )
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+    PreservationStrategyName,
+)
 from image_correction.editor_contracts import (
     CancellationSupport,
     CanvasMode,
@@ -156,6 +160,8 @@ def no_op_work(job_id: str) -> CorrectionPipelineInput:
         config_sha256=CONFIG_SHA256,
         support_status=SupportStatus.READY,
         requirements=(FrozenRequirement(requirement_id="q1", mandatory=True),),
+        requested_preservation_mode="semantic",
+        preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
     )
 
 
@@ -168,6 +174,7 @@ def no_op_pipeline(heavy_calls: list[str]) -> CorrectionPipeline:
         editor=unexpected,  # type: ignore[arg-type]
         technical_verifier=unexpected,  # type: ignore[arg-type]
         visual_verifier=unexpected,  # type: ignore[arg-type]
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
 
 
@@ -299,6 +306,8 @@ def edit_work(job_id: str) -> CorrectionPipelineInput:
         edit_request=request,
         requirements=base_work.requirements,
         preservation_goals=(FrozenPreservationGoal(preservation_id="preserve-1", mandatory=True),),
+        requested_preservation_mode="semantic",
+        preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
     )
 
 

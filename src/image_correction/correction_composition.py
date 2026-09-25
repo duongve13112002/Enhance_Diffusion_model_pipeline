@@ -18,6 +18,11 @@ from image_correction.correction_pipeline import (
     VisualVerifier,
     route_capability_preflight,
 )
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+    PreservationStrategy,
+    PreservationStrategyName,
+)
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
     CanvasMode,
@@ -25,6 +30,7 @@ from image_correction.editor_contracts import (
     EditorResult,
     EditorResultStatus,
     EditRequest,
+    ImagePayload,
     RegionSupportKind,
 )
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
@@ -47,6 +53,8 @@ class TechnicalVerificationProfile:
 
     max_candidate_bytes: int
     max_image_pixels: int
+    # The route's explicit ``correction.preservation`` strategy; there is no default.
+    preservation: PreservationStrategy
     max_outside_support_change_ratio: float = 0.0
     max_protected_change_ratio: float = 0.0
     pixel_change_threshold: int = 0
@@ -89,6 +97,13 @@ class TechnicalVerificationProfile:
             raise ValueError("fixed canvas dimensions are invalid")
         if self.protected_mask_png is not None and type(self.protected_mask_png) is not bytes:
             raise ValueError("protected mask must be immutable bytes")
+        if not isinstance(self.preservation, PreservationStrategy):
+            raise TypeError("technical preservation strategy is invalid")
+        if self.preservation.is_composite and (
+            self.preservation.max_final_bytes != self.max_candidate_bytes
+            or self.preservation.max_image_pixels != self.max_image_pixels
+        ):
+            raise ValueError("composite bounds must equal the route's technical bounds")
 
 
 class PipelineTechnicalVerifier:
@@ -109,10 +124,20 @@ class PipelineTechnicalVerifier:
         self,
         request: EditRequest,
         result: EditorResult,
+        *,
+        final_candidate: ImagePayload | None = None,
+        composite_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport:
-        candidate = result.candidate
-        if result.status is not EditorResultStatus.COMPLETED or candidate is None:
+        raw = result.candidate
+        if result.status is not EditorResultStatus.COMPLETED or raw is None:
             raise ValueError("technical verification requires one completed raw candidate")
+        if (final_candidate is None) != (composite_support_mask_png is None):
+            raise ValueError("a composite final and its support mask are required together")
+        if final_candidate is not None:
+            return self._verify_composite_final(
+                request, final_candidate, composite_support_mask_png
+            )
+        candidate = raw
         width, height = _expected_canvas(request, self._profile)
         native_mask = request.native_mask
         support_mask = (
@@ -141,6 +166,67 @@ class PipelineTechnicalVerifier:
             )
         )
 
+    def _verify_composite_final(
+        self,
+        request: EditRequest,
+        final: ImagePayload,
+        support_mask_png: bytes | None,
+    ) -> TechnicalVerificationReport:
+        """Check a composite final on the source canvas with zero outside tolerance.
+
+        The zero pixel threshold and zero outside ratio are safety-bound: the composite
+        is accepted only when no decoded pixel outside the support mask differs.
+        """
+
+        if not self._profile.preservation.is_composite:
+            raise ValueError("a composite final requires the deterministic_composite strategy")
+        if request.canvas.mode is CanvasMode.FIXED_SIZE:
+            raise ValueError("a composite final requires the source canvas")
+        size = request.source.descriptor.size
+        return verify_raw_candidate(
+            TechnicalVerificationRequest(
+                source_bytes=request.source.data,
+                candidate_bytes=final.data,
+                expected_source_sha256=request.source.descriptor.sha256,
+                claimed_candidate_sha256=final.descriptor.sha256,
+                claimed_candidate_media_type=final.descriptor.media_type.value,
+                expected_width=size.width,
+                expected_height=size.height,
+                max_candidate_bytes=self._profile.max_candidate_bytes,
+                max_image_pixels=self._profile.max_image_pixels,
+                support_mask_png=support_mask_png,
+                protected_mask_png=self._profile.protected_mask_png,
+                global_edit=False,
+                pixel_change_threshold=0,
+                max_outside_support_change_ratio=0.0,
+                max_protected_change_ratio=self._profile.max_protected_change_ratio,
+            )
+        )
+
+
+def preservation_strategy_from_settings(
+    settings: object,
+    *,
+    max_final_bytes: int,
+    max_image_pixels: int,
+) -> PreservationStrategy:
+    """Map one route's validated ``correction.preservation`` entry exactly."""
+
+    from image_correction.config import CorrectionPreservationSettings
+
+    if not isinstance(settings, CorrectionPreservationSettings):
+        raise TypeError("route preservation settings are invalid")
+    name = PreservationStrategyName(settings.strategy)
+    if name is PreservationStrategyName.NATIVE_ONLY:
+        return NATIVE_ONLY_PRESERVATION
+    return PreservationStrategy(
+        name=name,
+        inner_feather_px=settings.inner_feather_px,
+        png_compress_level=settings.png_compress_level,
+        max_final_bytes=max_final_bytes,
+        max_image_pixels=max_image_pixels,
+    )
+
 
 def technical_profiles_from_runtime(
     resolved: object,
@@ -158,6 +244,11 @@ def technical_profiles_from_runtime(
         service_id: TechnicalVerificationProfile(
             max_candidate_bytes=profile.max_candidate_bytes,
             max_image_pixels=profile.max_image_pixels,
+            preservation=preservation_strategy_from_settings(
+                correction.preservation[service_id],
+                max_final_bytes=profile.max_candidate_bytes,
+                max_image_pixels=profile.max_image_pixels,
+            ),
             max_outside_support_change_ratio=(profile.max_outside_support_change_ratio),
             max_protected_change_ratio=profile.max_protected_change_ratio,
             pixel_change_threshold=profile.pixel_change_threshold,
@@ -292,8 +383,15 @@ class ReviewedCorrectionComposer:
                 external_cancel_requested is not None and external_cancel_requested()
             )
 
+        # The route's explicit strategy decides the preservation mode that assembly asks
+        # the editor for, so the route is resolved from the requested capability first.
+        route = None if request.capabilities is None else self._resolve_route(request.capabilities)
+        strategy = (
+            NATIVE_ONLY_PRESERVATION if route is None else route.technical_profile.preservation
+        )
         work = assemble_correction_pipeline_input(
             request,
+            preservation_strategy=strategy,
             sam_executor=self._sam_executor,
             cancel_requested=cancel_requested,
         )
@@ -303,11 +401,11 @@ class ReviewedCorrectionComposer:
                 editor=cast(EditorExecutor, _unreachable_editor),
                 technical_verifier=cast(TechnicalVerifier, _unreachable_technical_verifier),
                 visual_verifier=cast(VisualVerifier, _unreachable_visual_verifier),
+                preservation=strategy,
                 cancel_requested=cancel_requested,
             )
             return ReviewedCorrectionBinding(execution_id, work, pipeline.run)
 
-        route = self._resolve_route(edit_request.capabilities)
         if route is None:
             work = work.model_copy(
                 update={
@@ -320,6 +418,7 @@ class ReviewedCorrectionComposer:
                 editor=cast(EditorExecutor, _unreachable_editor),
                 technical_verifier=cast(TechnicalVerifier, _unreachable_technical_verifier),
                 visual_verifier=cast(VisualVerifier, _unreachable_visual_verifier),
+                preservation=strategy,
                 cancel_requested=cancel_requested,
             )
             return ReviewedCorrectionBinding(execution_id, work, pipeline.run)
@@ -350,6 +449,7 @@ class ReviewedCorrectionComposer:
                 ),
             ),
             visual_verifier=route.visual_verifier,
+            preservation=strategy,
             capability_preflight=route_capability_preflight(route.source_geometry),
             cancel_requested=cancel_requested,
         )

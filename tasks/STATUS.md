@@ -44,6 +44,26 @@ These are user-confirmed requirements, answered in chat.
     - License compliance for any commercial use is the operator's responsibility.
 14. **`strength` as an extension field:** deferred to WP12, which edits the hashed `editor_contracts.py` anyway.
 15. **`allow_cloud`:** any profile with an enabled `third_party` route must set `policy.allow_cloud: true` at load time, even without a correction section.
+16. **WP11 composite seam handling:**
+    - The default is a hard edge: candidate pixels inside the reviewed binary support mask, source pixels outside it.
+    - An optional configured `inner_feather_px` (default 0) blends candidate and source only in a band that lies entirely inside the mask. Outside the mask the result stays pixel-exact with the source.
+    - Provenance records the band width. The PM chooses the value after viewing real composites.
+17. **WP10 reasoning text:**
+    - Separated reasoning output may be persisted only as evaluation evidence, in ignored run directories, and only when an explicit profile flag is on (default off).
+    - It is never part of a contract or a job result. Token counts are always recorded.
+18. **While the user is away (confirmed before they left):**
+    - For any new product ambiguity not covered by the plan or these decisions, the PM chooses the most conservative option and continues. Conservative means fail closed, no permission expansion, no cloud, and reversible by configuration.
+    - The PM records each such choice as "PM decision pending user review" in this file and in the relevant note.
+19. **WP11 defaults:**
+    - Every local route in dev (SDXL, FLUX.2 Klein, Qwen-Image-2.1) uses `deterministic_composite` for local, masked edits. Global edits keep the raw candidate.
+    - The PM chooses `inner_feather_px` after viewing real composites, and keeps 0 unless a benefit is visible.
+20. **After WP8:** the PM may reorder the dev `ordered_service_ids` by the WP8 ranking (accepted cases, preservation failures, cost), including restoring Qwen-Image-2.1. The PM records the numbers and the reason; this is a configuration-only change.
+21. **WP10 thinking:**
+    - The dev profile keeps thinking off.
+    - WP9 and WP8 measure with and without thinking on the same cases.
+    - The PM enables it only for a stage (planner, audit or verifier) where the measurements show a benefit within time and token budgets.
+22. **Final report:** a private claude.ai artifact page plus a Vietnamese chat summary. It covers per-WP results, commits and CI, the WP8 three-editor comparison with images, remaining work, and every PM decision pending user review.
+23. **Minor defects:** fix P3-B (lock heartbeat stops on a transient OSError), P3-C (the flaky `test_api_request_deadline_cancels_slow_async_body` bound) and P3-1 (a per-commit token to detect generation reuse in the three stores) in the WP12 hardening pass, with tests and QA.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 
@@ -87,7 +107,41 @@ These are user-confirmed requirements, answered in chat.
   - vLLM-Omni's real size multiple and 1 MP cap (the examples use a conservative 32 and 1 MP);
   - the SGLang reference-image limit;
   - the real served model names.
-- **Next:** WP10 and WP11.
+- **CI:** run `36148963591` passed on Ubuntu 24.04 and Windows. WP7 is `DONE`.
+- **Next:**
+  - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
+  - WP10 follows WP11, because both edit `config.py`.
+
+## 2026-09-25 R2 WP11 done: deterministic composite
+
+- **State:** `DONE` once pushed and CI passes.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`).
+  - Independent Opus QA (agent review under user delegation): first APPROVE WITH FIXES (P2-1 16-bit truncation plus eight P3 items), then APPROVE after the fixes.
+  - The QA re-check covered adversarial colour-chunk probes and a survey of 174 real images for false refusals.
+  - Gates: 3,238 passed, 17 skipped, 1 xfailed, 86.01-86.03%. ruff, format, flake8, mypy (126 files), compileall, cmp and diff-check are clean.
+- **Open P3-A (PM decision pending user review):**
+  - A source carrying `sRGB`, `gAMA` or ICC metadata composited with an untagged editor PNG is refused as `composite_candidate_color_mismatch` only after the editor has run. The job then goes to review.
+  - It is safe (fail closed), and no current fixture triggers it.
+  - PM plan: in the WP12 hardening pass, move this check before the editor call as an advanceable refusal. Treating an untagged candidate as sharing the source colour space needs the user's decision.
+- **Evidence:**
+  - All 12 real-raster finals have 0 outside-mask mismatch per channel. QA recomputed them with numpy.
+  - The raw candidates changed about 1.47-1.53 M outside pixels.
+  - Live runs:
+    - SDXL and FLUX tags-mug (in-process production composer): `gpu_live`;
+    - C07 (direct `editor-serve`): `gpu_live`;
+    - the composites: `replay`;
+    - Qwen: `not_run`, because the source exceeds its qualified 1 MP geometry;
+    - durable `correction-serve`: `not_run` until WP12 and WP8.
+- **PM visual review** (N035): `inner_feather_px` stays 0.
+  - Feathering creates dark or pale halos.
+  - The hard edge can expose flecks or ghost outlines when the editor reshapes the object. This is recorded as a known limitation, not a naturalness fix.
+- **PM decisions pending user review** (item 18 policy):
+  - store the support mask as an artifact;
+  - reject `review.mode: automatic` together with composite routes until review evidence is bound;
+  - reject ordered route lists that mix preservation strategies;
+  - refuse non-8-bit PNGs and mismatched colour-space chunks;
+  - attempt a 1536x1024 Qwen qualification in the WP12 re-qualification, otherwise report Qwen `unsupported` on those cases in WP8.
+- **Stale by design (P3-7):** the new required `correction.preservation` field changes the full-settings hash. Earlier reviewed authorizations, support evidence and R1 manifests, including job `r2-tags-mug-20260925044605`, no longer bind (fail-closed). The FLUX and Qwen HTTP qualification reports stay stale until WP12.
 
 ## 2026-09-25 R2 flaky timing tests: one production race fixed, one hashed-file defect pinned
 

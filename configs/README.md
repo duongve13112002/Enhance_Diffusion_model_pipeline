@@ -93,7 +93,16 @@ For managed SAM, `worker_max_response_bytes` is a separate aggregate mask/candid
 
 `max_image_pixels` bounds declared and container source dimensions before inference. Managed profiles and the external-client example use 16,777,216 pixels. The API parent, direct managed-service admission, external client and live smoke all enforce the same cap. Wire-facing validation reads lazy format/size headers and at most 256 KiB of already-parsed EXIF bytes to apply orientation; it must not load, copy or transpose untrusted image pixels. Full decode belongs to the bounded transient worker or the explicitly configured external service.
 
-`pixel_exact` and `semantic` are user-selectable preservation policies. `pixel_exact` requires later editor-specific evidence and returns unsupported/review when unavailable; it never permits hidden source-pixel reinsertion. Reference asset paste and generated-region reinsertion remain exactly false.
+`pixel_exact` and `semantic` are user-selectable preservation policies. On a `native_only` route, `pixel_exact` requires editor-specific evidence and returns unsupported/review when that is unavailable. On a `deterministic_composite` route, only the verified, provenance-visible composite final can meet it. Hidden source-pixel reinsertion is never permitted. Reference asset paste and generated-region reinsertion remain exactly false.
+
+Every profile with a `correction` section declares `correction.preservation`: exactly one entry per route in `correction.technical_verification`. Each entry sets four keys:
+
+- `strategy`: `native_only` or `deterministic_composite`.
+- `inner_feather_px`: an integer from 0 to 64 for a composite, or `null` for `native_only`.
+- `png_compress_level`: an integer from 0 to 9 for a composite, or `null` for `native_only`.
+- `max_feather_pixel_passes`: an integer from 0 to 64 × 268,435,456 for a composite, or `null` for `native_only`. It bounds the CPU work of the feather band: loading fails when `inner_feather_px × technical_verification.<route>.max_image_pixels` exceeds it. The profiles use 1,073,741,824 (2^30, about 19 s of band work on the development host), which admits feather ≤ 16 at 67,108,864 px. RAM does not depend on the feather; `max_image_pixels` governs it (about 57 bytes per pixel).
+
+A missing block, route or key, an unknown key, or a composite value set on `native_only` fails at load time. Two cross-field rules also fail at load time (PM decisions pending user review): every route in `correction.candidate_policy.ordered_service_ids` must use the same strategy, and `correction.review.mode: automatic` is refused while any ordered route uses `deterministic_composite`, until review evidence for composite finals is bound. A composite final reuses the route's `technical_verification.max_candidate_bytes` and `max_image_pixels` bounds. Changing a route's strategy or feather is configuration only. Editor-serving evidence binds only editor-scoped settings, so the switch does not stale it. It does change the full-settings hash, so reviewed authorizations, support evidence and R1 manifests bound to the previous hash become stale and must be re-reviewed; that is the intended fail-closed behaviour. The semantics are described in [editors: deterministic composite](../docs/editors.md#deterministic-composite-r2-wp11).
 
 Configuration schema changes require regression tests and updates to this file, [model storage](../docs/model-storage.md), [dependencies](../docs/dependencies-and-environments.md) and the active test report.
 

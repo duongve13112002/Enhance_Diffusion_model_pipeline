@@ -192,7 +192,9 @@ class CorrectionExecutionReceipt(CorrectionApiModel):
     replay_disposition: str = Field(min_length=1, max_length=64)
     plan_sha256: Sha256Digest
     source_sha256: Sha256Digest
+    # The raw editor candidate; a deterministic composite final has its own digest below.
     candidate_sha256: Sha256Digest | None = None
+    composite_final_sha256: Sha256Digest | None = None
     final_status: str | None = Field(default=None, max_length=64)
     visual_evidence_source: str | None = Field(default=None, max_length=64)
     images_returned: Literal[False] = False
@@ -810,6 +812,9 @@ def _receipt(result: CorrectionPipelineResult) -> CorrectionExecutionReceipt:
         plan_sha256=result.replay_key.plan_sha256,
         source_sha256=result.replay_key.source_sha256,
         candidate_sha256=candidate_sha256,
+        composite_final_sha256=(
+            None if result.composite is None else result.composite.provenance.final_sha256
+        ),
         final_status=final_status,
         visual_evidence_source=visual_source,
     )

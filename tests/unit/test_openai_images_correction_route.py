@@ -32,14 +32,19 @@ from image_correction.candidate_coordinator import (
     CandidateCoordinator,
     CandidateExecutionContext,
     CandidateRoute,
+    StoredCompositeError,
+    verify_stored_composite,
 )
 from image_correction.config import RuntimeSettings, resolve_runtime_settings
 from image_correction.correction_composition import technical_profiles_from_runtime
-from image_correction.correction_jobs import CorrectionJobState
+from image_correction.correction_jobs import CorrectionArtifactKind, CorrectionJobState
 from image_correction.correction_production import (
     CorrectionProductionError,
     _load_route_capabilities,
     _openai_images_route_config,
+)
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
 )
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteError,
@@ -224,7 +229,8 @@ class Runtime:
 class Visual:
     closed = 0
 
-    def __call__(self, *_args: object) -> None:
+    def __call__(self, *_args: object, **_kwargs: object) -> None:
+        # The example profile composites, so the final arrives as ``final_candidate``.
         return None
 
     def close(self) -> None:
@@ -269,7 +275,10 @@ def build_executor(
 
 
 def support_box(capabilities: Any) -> tuple[int, int, int, int]:
-    work = assemble_correction_pipeline_input(_request(kind="placement", capabilities=capabilities))
+    work = assemble_correction_pipeline_input(
+        _request(kind="placement", capabilities=capabilities),
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
     assert work.diagnostic_support_mask_png is not None
     with Image.open(io.BytesIO(work.diagnostic_support_mask_png)) as mask:
         box = mask.getbbox()
@@ -330,6 +339,42 @@ async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
     assert outcome.reason_code == "candidate_review_required"
     (candidate,) = store.candidates_for_job(job.job_id)
     assert candidate.reviewable is True
+    # The example profile selects deterministic_composite: the raw candidate and the
+    # composite final are separate artifacts, bound by the hash-bound final report.
+    summary = json.loads(store.read_artifact(candidate.result_artifact_id))
+    assert summary["preservation_strategy"] == "deterministic_composite"
+    composite = summary["composite"]
+    provenance = composite["provenance"]
+    assert provenance["editor_outside_preservation_claimed"] is False
+    assert provenance["outside_mismatch_pixels"] == 0
+    assert provenance["inner_feather_px"] == 0
+    assert provenance["raw_candidate_sha256"] == summary["candidate"]["sha256"]
+    assert summary["technical_report"]["candidate_sha256"] == provenance["final_sha256"]
+    final_bytes = store.read_artifact(composite["artifact_id"])
+    assert hashlib.sha256(final_bytes).hexdigest() == provenance["final_sha256"]
+    assert candidate.raw_candidate_artifact_id is not None
+    raw_bytes = store.read_artifact(candidate.raw_candidate_artifact_id)
+    assert hashlib.sha256(raw_bytes).hexdigest() == provenance["raw_candidate_sha256"]
+    # The exact support mask is stored too, so the composite is re-checkable later
+    # from stored artifacts alone.
+    mask_bytes = store.read_artifact(composite["support_mask_artifact_id"])
+    assert hashlib.sha256(mask_bytes).hexdigest() == provenance["support_mask_sha256"]
+    bound = provenance["width"] * provenance["height"]
+    # This harness queues the job without its submitted source; the check refuses
+    # rather than trusting any other image.
+    with pytest.raises(StoredCompositeError, match="source is not uniquely bound"):
+        verify_stored_composite(store, candidate, max_image_pixels=bound)
+    assert hashlib.sha256(SOURCE).hexdigest() == provenance["source_sha256"]
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    rechecked = verify_stored_composite(store, candidate, max_image_pixels=bound)
+    assert rechecked.outside_mismatch_pixels == 0
+    assert rechecked.support_pixels == provenance["support_pixels"]
+    with pytest.raises(StoredCompositeError, match="no stored composite"):
+        verify_stored_composite(
+            store,
+            replace(candidate, raw_candidate_artifact_id=None),
+            max_image_pixels=provenance["width"] * provenance["height"],
+        )
     (received,) = mock.requests
     assert received.authorized
     assert received.fields()["seed"] == ["11"]

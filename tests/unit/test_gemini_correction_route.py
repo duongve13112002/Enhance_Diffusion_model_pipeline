@@ -29,6 +29,9 @@ from image_correction.correction_composition import (
     TechnicalVerificationProfile,
 )
 from image_correction.correction_production import _load_route_capabilities
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+)
 from image_correction.editor_contracts import (
     CapabilityEvidenceBinding,
     ConcurrencyEvidence,
@@ -184,7 +187,10 @@ def test_second_read_report_substitution_cannot_mint_concurrency(
 @pytest.mark.parametrize("mode", [MaskTransport.NONE, MaskTransport.VISUAL_HINT])
 def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTransport) -> None:
     capabilities = gemini_editor_capabilities_from_settings(_profile(), mask_transport=mode)
-    work = assemble_correction_pipeline_input(_request(kind="placement", capabilities=capabilities))
+    work = assemble_correction_pipeline_input(
+        _request(kind="placement", capabilities=capabilities),
+        preservation_strategy=NATIVE_ONLY_PRESERVATION,
+    )
     assert work.support_status.value == "ready"
     assert work.diagnostic_support_mask_png is not None
     assert work.edit_request is not None
@@ -228,6 +234,7 @@ def test_support_union_is_diagnostic_for_both_gemini_profiles(mode: MaskTranspor
             max_image_pixels=64,
             fixed_canvas_width=8,
             fixed_canvas_height=8,
+            preservation=NATIVE_ONLY_PRESERVATION,
         ),
         diagnostic_support_mask_png=work.diagnostic_support_mask_png,
     )
@@ -290,6 +297,7 @@ def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untype
             max_image_pixels=4_194_304,
             fixed_canvas_width=1536,
             fixed_canvas_height=1024,
+            preservation=NATIVE_ONLY_PRESERVATION,
         ),
         sam_client_factory=lambda: SimpleNamespace(  # type: ignore[arg-type]
             close=lambda: None,

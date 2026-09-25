@@ -277,6 +277,13 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
     payload["correction"]["technical_verification"]["gemini-eval"] = payload["correction"][
         "technical_verification"
     ]["sdxl"]
+    # native_only isolates the non-production rule from the composite review-evidence rule.
+    payload["correction"]["preservation"]["gemini-eval"] = {
+        "strategy": "native_only",
+        "inner_feather_px": None,
+        "png_compress_level": None,
+        "max_feather_pixel_passes": None,
+    }
     payload["correction"]["review"]["mode"] = "automatic"
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):
         RuntimeSettings.model_validate(payload)
@@ -436,6 +443,7 @@ def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
         RuntimeSettings.model_validate(payload)
     payload["execution"]["max_edit_rounds"] = 2
     del payload["correction"]["technical_verification"]["flux2-klein"]
+    del payload["correction"]["preservation"]["flux2-klein"]
     with pytest.raises(ValueError, match="lacks technical verification settings"):
         RuntimeSettings.model_validate(payload)
 

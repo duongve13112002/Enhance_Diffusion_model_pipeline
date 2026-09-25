@@ -1096,6 +1096,88 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 - Dev correction no longer reaches Qwen until the user confirms or reverses the PM decision.
 - The parent editor service no longer imports Torch for Qwen admission.
 
+## 2026-09-25: R2 WP11 transparent `deterministic_composite` preservation (PX-01)
+
+**Task:** [tasks/PIXEL_EXACT_TASK.md](tasks/PIXEL_EXACT_TASK.md). Implemented by the delegated Opus 5.5 agent. The state is `REVIEWING`, independent QA is pending, and nothing is committed.
+
+**Requirement (user decisions of 2026-09-25):**
+- The strategy is explicit per route (`native_only | deterministic_composite`), with no fallback.
+- The final takes candidate pixels only inside the reviewed binary support mask. The raw candidate stays immutable.
+- Source, mask, raw and final hashes are bound, and outside-mask mismatch is zero on canonical EXIF-corrected RGBA8.
+- The final is a lossless PNG, and the composite never claims that the editor preserved the outside pixels.
+- The edge is hard by default, with an optional `inner_feather_px` band that stays inside the mask.
+- Global edits keep the raw candidate (`tasks/STATUS.md` item 19).
+- Every dev local route composites with feather 0 (item 19).
+
+**Chosen design:**
+- **Primitive:** a new, pure-Pillow `deterministic_composite.py`. Pipeline steps: a composite pre-call check (canvas, source and mask facts; the empty mask as a no-op), then the editor, raw technical verification, the composite, and final technical verification with zero tolerance. The visual verifier judges the final, and the result gate follows.
+- **Editor request:** the editor receives `preservation_mode: semantic` under the composite, because `editor_contracts.py` (evidence-hashed) cannot be changed and the editor must not certify what it cannot prove. The job policy mode is enforced on the final.
+- **Storage:** the final is a new `composite_candidate` artifact, linked from the hash-bound final report. There is no new DB column.
+- **Receipts:** the API receipt gains `composite_final_sha256`.
+- **Coordinator:** it treats the composite pre-call capability refusals (full mask, canvas, ambiguous source) as advanceable, zero-call rejections. Mask-binding defects are not advanceable.
+
+**Deviation:** the brief said a composite request for a global edit is "refused". User item 19 superseded that: a global edit on a composite route keeps the raw candidate, with semantic preservation and no refusal.
+
+**Rejected alternatives:**
+- Dilating or thresholding the mask. This would widen edit permission.
+- Feathering outward. This would change outside pixels.
+- Reusing `PixelExactEvidence` for the composite. That would be a false backend claim.
+- Storing the mask in the job store. The hash binding plus SAM determinism was enough for this task; see the PM question below.
+
+**Evidence** ([N035](docs/note/N035-deterministic-composite-real-raster-review.md), artifacts in `runs/r2-wp11-live/`):
+- **tags-mug, `gpu_live`:** in-process production composer, SDXL and FLUX. All 12 finals (hard edge and feather 4/8 on 4 cases) have zero outside mismatch on three independent measures.
+- **C07 umbrella, `gpu_live`:** direct `editor-serve` calls, SDXL and FLUX.
+- **Determinism:** the SAM mask and the seed-1729 raw candidates are byte-identical to the stored PM E2E candidates.
+- **Outcomes:** SDXL on tags-mug was `not_completed` (the handle stayed white). FLUX on tags-mug was `needs_review` (the handle is red; Qwen raised one uncertain new issue).
+- **Not run:** Qwen-Image (geometry envelope 1,048,576 < 1536x1024) and durable `correction-serve` through the composite.
+
+**Stale evidence:**
+- `flux2_private_http.IMPLEMENTATION_FILES` and `qwen21_qualification.HTTP_IMPLEMENTATION_FILES` include `config.py`, `correction_composition.py` and `candidate_coordinator.py`, which changed again. Both reports were already stale from WP7; WP12 must re-qualify them after WP11 lands.
+- Nothing else changed:
+  - `qwen21` base/service, `embedding_live_smoke`, the SDXL `editor_smoke`/`editor_concurrency_smoke` and the FLUX service lists contain no changed file.
+  - `doctor` is ok, and the SDXL durable route plus the FLUX and Qwen service capabilities load.
+
+**PM decisions pending user review (item 18, conservative choices):**
+1. **Empty mask.** An empty support mask on a composite route returns NO_OP before the editor, and the coordinator then pauses the job in `needs_review` rather than advancing. The QA fixes below give it its own reason code.
+2. **Mask artifact.** Superseded by the QA fixes below: the support mask is now stored as a `support_mask` artifact.
+3. **Review evidence gate.** Composite routes do not yet require a bound PM review-evidence file before they are production-eligible. The dev profile uses the composite on the user's decision alone.
+
+**Tests:**
+- New files: `test_deterministic_composite.py`, `test_composite_pipeline.py` and `test_config_preservation.py`.
+- Updated: the coordinator, API, pipeline, production, route and assembly tests.
+- Full suite: 3,208 passed, 17 skipped and 1 xfailed (the known deadline-rounding defect), with 85.99% coverage.
+
+## 2026-09-25: R2 WP11 independent-QA fixes
+
+**Trigger:** independent QA (Opus, agent review under user delegation) returned APPROVE WITH FIXES with no P0 or P1. The PM applied the conservative fix for each item under the user's away policy (`tasks/STATUS.md` item 18). Nothing is committed.
+
+**Fixes:**
+- **P2-1, 16-bit PNG.** Pillow 12.3.0 opens a 16-bit PNG silently as 8-bit `RGB`/`RGBA` (rawmode `RGB;16B`, high byte only; confirmed with a probe). `canonical_rgba8` now reads the IHDR bit depth itself and refuses any PNG source or candidate whose depth is not 8 with `composite_source_pixel_format_unsupported` or `composite_candidate_pixel_format_unsupported`.
+- **P3-1, stored mask.** The exact support mask (at most `MAX_MASK_IMAGE_BYTES`) is stored as a new `support_mask` artifact kind. `CompositeRecord` carries it and checks its SHA-256 against the provenance. The final report links it as `composite.support_mask_artifact_id`. The new `verify_stored_composite` re-measures a stored composite from the job's source, raw, mask and final artifacts alone.
+- **P3-2, automatic review.** Configuration loading refuses `correction.review.mode: automatic` while any ordered route uses `deterministic_composite`, "until review evidence is bound first". PM decision pending user review.
+- **P3-3, empty mask.** The coordinator pauses the empty-mask no-op in `needs_review` with its own reason `candidate_support_mask_empty` instead of `candidate_outcome_not_retry_safe`. The no-op must be exactly the zero-call PREFLIGHT shape with the single code `composite_support_mask_empty`. PM decision pending user review.
+- **P3-4, mixed strategies.** Configuration loading refuses an `ordered_service_ids` list whose routes use different strategies, so a fallback never changes preservation semantics mid-job. A route outside the ordered list may differ. PM decision pending user review.
+- **P3-5, colour metadata.**
+  - The final carries the source's ICC profile and its `gAMA`, `cHRM` and `sRGB` chunks unchanged.
+  - A candidate whose colour signature differs from the source's is refused with `composite_candidate_color_mismatch`. Absence counts as part of the signature, and the composite never converts colour spaces.
+  - A PNG with `cICP`, `mDCV`, `cLLI` or `sBIT`, with a duplicated colour chunk, or with `iCCP` together with `sRGB` is refused as colour-ambiguous. Pillow drops `sRGB` when it writes an ICC profile, so that pair cannot be carried faithfully.
+  - Provenance records `color_chunks` and `color_signature_sha256`, and re-verification checks both the candidate and the final against the source.
+  - The real fixtures and candidates are 8-bit with no colour chunks (only `caBX`, which is not carried), so their outputs are unchanged.
+- **P3-6, cost and cancellation.**
+  - The feather loop checks a stop predicate before each MinFilter pass, and the composite checks it between steps. The pipeline predicate is true on cancellation, a passed work deadline, a non-boolean result, a bad clock or any error.
+  - An interrupted composite reports `cancelled` or `timed_out`. If the stage check then sees neither, it fails as `composite_interrupted`, never a success.
+  - The band is now computed once per composite instead of twice.
+  - Measured on this host: about 17.4 ns per pixel per pass; 963 MiB peak RSS at 16 MP, independent of the feather. QA measured 16 MP at about 1.1 GB, 2.9 s at feather 0 and 40.5 s at feather 64.
+  - At 67,108,864 px and feather 64 the band alone would take about 75 s, so a new required per-route `max_feather_pixel_passes` bounds `inner_feather_px × max_image_pixels`. The profiles use 2^30, which admits feather ≤ 16 at the dev pixel bound. RAM is governed by `max_image_pixels`, not by the feather.
+- **P3-8, candidate binding.** `CorrectionJobStore.record_candidate` reads the hash-bound final report and, for a composite, checks that the raw, composite and mask artifacts belong to the job, have the right kind and have the SHA-256 values in the provenance. There is no DB schema change.
+- **P3-7, settings hash.** The new required `correction.preservation` block, and now `max_feather_pixel_passes`, change the full-settings hash. Existing reviewed authorizations, support evidence and R1 manifests bound to the old hash are therefore stale, including the stored authorization of job `r2-tags-mug-20260925044605`. This is the expected fail-closed behaviour: they must be re-reviewed under the new profile, not rebound silently.
+
+**Unchanged:** editor-serving evidence is not affected. The FLUX and Qwen HTTP reports were already stale through `config.py`, `correction_composition.py` and `candidate_coordinator.py` and still need WP12 re-qualification. The live artifacts under `runs/r2-wp11-live/` predate the colour fields, so their stored provenance is historical evidence (N035).
+
+**Tests added:** 16-bit source and candidate, colour-ambiguity and colour-mismatch refusals, colour carry into the final, dropped colour metadata on re-verification, feather-loop stops, pipeline cancellation, deadline and transient-stop paths, the stored mask binding, `verify_stored_composite` from the store, `record_candidate` kind, job and digest forgeries, the empty-mask job reason, and the three new configuration rules. Two FLUX tests in `test_private_flux_evaluation.py` that set dev `review.mode: automatic` now switch the ordered routes to `native_only` first.
+
+**Gates (CPU only):** 3,238 passed, 17 skipped and 1 xfailed (the known deadline-rounding defect), with 86.03% coverage. ruff, `ruff format --check`, flake8, bare mypy (126 files), compileall, `cmp AGENTS.md CLAUDE.md`, `git diff --check` and `doctor` are clean. The `runs/` count is unchanged at 161. No live run was repeated.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

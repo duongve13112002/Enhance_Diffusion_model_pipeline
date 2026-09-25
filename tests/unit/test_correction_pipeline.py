@@ -21,6 +21,10 @@ from image_correction.correction_pipeline import (
     SupportStatus,
     route_capability_preflight,
 )
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+    PreservationStrategyName,
+)
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
     CancellationSupport,
@@ -326,6 +330,8 @@ def pipeline_input(
         requirements=REQUIREMENTS,
         preservation_goals=PRESERVATIONS if request is not None else (),
         deadline_monotonic=deadline,
+        requested_preservation_mode="semantic",
+        preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
     )
 
 
@@ -444,6 +450,7 @@ def test_full_flow_calls_each_dependency_once_and_retains_raw_candidate() -> Non
         technical_verifier=technical,
         visual_verifier=visual,
         capability_preflight=preflight,
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
@@ -492,6 +499,7 @@ def test_pre_editor_stop_paths_never_call_heavy_dependencies(
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(
         pipeline_input(
             replay=replay,
@@ -518,6 +526,7 @@ def test_capability_preflight_rejects_before_compile_or_editor() -> None:
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         capability_preflight=lambda _request: ("runtime_unavailable",),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     assert result.status is PipelineStatus.UNSUPPORTED
@@ -543,6 +552,7 @@ def test_provider_terminal_statuses_remain_distinct(
         editor=lambda _request, _instruction: editor_result(editor_status),
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     assert result.status is expected
@@ -562,17 +572,20 @@ def test_cancellation_deadline_and_editor_timeout_are_terminal_without_retry() -
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         cancel_requested=lambda: True,
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     expired = CorrectionPipeline(
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         monotonic=lambda: 5.0,
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input(deadline=5.0))
     timed_out = CorrectionPipeline(
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     assert cancelled.status is PipelineStatus.CANCELLED
@@ -594,6 +607,7 @@ def test_stale_edit_request_binding_fails_without_editor_execution() -> None:
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input(request=request))
 
     assert result.status is PipelineStatus.FAILED
@@ -623,6 +637,7 @@ def test_preservation_text_cannot_expand_beyond_the_reviewed_plan() -> None:
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input(request=changed))
 
     assert result.reason_codes == ("edit_request_preservation_text_mismatch",)
@@ -641,6 +656,7 @@ def test_technical_failure_skips_visual_and_reaches_application_gate() -> None:
         editor=lambda _request, _instruction: editor_result(),
         technical_verifier=lambda _request, _result: technical_report(TechnicalOutcome.FAILED),
         visual_verifier=visual,
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     assert result.status is PipelineStatus.FAILED
@@ -660,6 +676,7 @@ def test_exact_replay_hits_and_config_change_invalidates_before_editor() -> None
         editor=editor,
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
     first = pipeline.run(pipeline_input())
     record = PipelineReplayRecord(key=first.replay_key, result=first)
@@ -682,6 +699,7 @@ def test_compiler_template_change_invalidates_replay_key() -> None:
         editor=lambda _request, _instruction: editor_result(),
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
     )
     first = first_pipeline.run(pipeline_input())
     record = PipelineReplayRecord(key=first.replay_key, result=first)
@@ -701,6 +719,7 @@ def test_compiler_template_change_invalidates_replay_key() -> None:
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         compiler=changed_compiler,
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input(), replay=record)
 
     assert changed.replay_disposition is ReplayDisposition.INVALIDATED
@@ -713,18 +732,21 @@ def test_invalid_injected_outputs_fail_closed_without_exposing_exception_text() 
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         compiler=lambda _request: object(),  # type: ignore[arg-type,return-value]
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     invalid_control = CorrectionPipeline(
         editor=lambda _request, _instruction: editor_result(),
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         cancel_requested=lambda: 1,  # type: ignore[arg-type,return-value]
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
     invalid_gate = CorrectionPipeline(
         editor=lambda _request, _instruction: editor_result(),
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         result_gate=lambda _gate_input: object(),  # type: ignore[arg-type,return-value]
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     assert invalid_compiler.reason_codes == ("compiled_instruction_invalid",)
@@ -757,6 +779,7 @@ def test_route_geometry_preflight_rejects_out_of_envelope_source_before_editor(
         technical_verifier=lambda _request, _result: technical_report(),
         visual_verifier=lambda _request, _result, _technical: visual_report(),
         capability_preflight=route_capability_preflight(bounds),
+        preservation=NATIVE_ONLY_PRESERVATION,
     ).run(pipeline_input())
 
     if admitted:

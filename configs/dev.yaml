@@ -756,6 +756,33 @@ correction:
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
+  # R2 WP11: explicit per-route strategy (native_only | deterministic_composite),
+  # no default and no fallback. User decision (2026-09-25): every dev local route
+  # composites a local, masked edit through the reviewed support mask. The raw candidate
+  # is retained; the final PNG takes candidate pixels only inside the mask and source
+  # pixels elsewhere, and never claims that the editor preserved them. A global edit
+  # keeps the raw candidate with semantic preservation. inner_feather_px stays 0 (hard
+  # edge) after the PM's real-raster review (N035). max_feather_pixel_passes bounds
+  # inner_feather_px x max_image_pixels: 2^30 is about 19 s of band work at the measured
+  # 17 ns per pixel-pass, so with 67,108,864 pixels a feather above 16 fails to load.
+  # Ordered routes must share one strategy. qwen-image is not in ordered_service_ids yet
+  # but carries its strategy for WP8 (docs/editors.md, "Deterministic composite").
+  preservation:
+    flux2-klein:
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
+    sdxl:
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
+    qwen-image:
+      strategy: deterministic_composite
+      inner_feather_px: 0
+      png_compress_level: 6
+      max_feather_pixel_passes: 1073741824
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1
