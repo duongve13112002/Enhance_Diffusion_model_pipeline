@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import ast
+import email.message
 import importlib.metadata
 import json
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -23,23 +25,26 @@ from image_correction.editor_contracts import (
     EditorCapabilities,
     MaskExecutionEvidence,
 )
+from image_correction.editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
 from image_correction.flux2_editor import (
     FLUX2_BACKEND_ID,
     FLUX2_MODEL_ID,
-    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    FLUX2_PROVIDER_ID,
     FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
-    Flux2PrivateEvaluationRuntimeRevision,
     Flux2RawInferenceItem,
+    Flux2RuntimeRevision,
     _finite_denoise_callback,
+    _flux2_gguf_mapped_shapes,
+    _gguf_tensor_names,
     _install_finite_guards,
-    _load_flux2_klein_gguf_aliases,
     _load_pinned_weellm_pipeline,
     _remove_finite_hooks,
     _require_finite,
     _shutdown_streamer,
     _validate_native_inpaint_call,
+    _verify_flux2_klein_gguf_coverage,
     _verify_local_component_policy,
     _verify_weellm_provenance,
 )
@@ -107,11 +112,17 @@ class FakeDistribution:
     def __init__(
         self,
         *,
-        license_present: bool = True,
+        license_name: str | None = "MIT",
+        classifiers: tuple[str, ...] = ("License :: OSI Approved :: MIT License",),
         commit: str = WEELLM_REVISION,
         url: str = "https://github.com/Jit-Roy/WeeLLM.git",
     ) -> None:
-        self.files = ["weellm-0.1.0.dist-info/LICENSE"] if license_present else []
+        self.files: list[str] = []
+        self.metadata = email.message.Message()
+        if license_name is not None:
+            self.metadata["License"] = license_name
+        for classifier in classifiers:
+            self.metadata["Classifier"] = classifier
         self.commit = commit
         self.url = url
         self.root = Path("fake-site-packages")
@@ -133,16 +144,30 @@ class FakeDistribution:
         )
 
 
-def test_weellm_provenance_requires_exact_commit_and_license_text() -> None:
+def test_weellm_provenance_accepts_the_mit_metadata_without_a_license_file() -> None:
+    """User decision 2 (2026-09-24): WeeLLM is accepted as MIT from package metadata."""
+
     _verify_weellm_provenance(FakeDistribution())  # type: ignore[arg-type]
-    with pytest.raises(LocalEditorError, match="license text"):
+    _verify_weellm_provenance(FakeDistribution(classifiers=()))  # type: ignore[arg-type]
+    _verify_weellm_provenance(FakeDistribution(license_name=None))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("license_name", "classifiers"),
+    (
+        (None, ()),
+        ("GPL-3.0", ()),
+        ("Proprietary", ("License :: Other/Proprietary License",)),
+    ),
+)
+def test_weellm_provenance_rejects_any_other_declared_license(
+    license_name: str | None, classifiers: tuple[str, ...]
+) -> None:
+    with pytest.raises(LocalEditorError, match="accepted license") as caught:
         _verify_weellm_provenance(  # type: ignore[arg-type]
-            FakeDistribution(license_present=False)
+            FakeDistribution(license_name=license_name, classifiers=classifiers)
         )
-    _verify_weellm_provenance(  # type: ignore[arg-type]
-        FakeDistribution(license_present=False),
-        allow_missing_license_for_private_evaluation=True,
-    )
+    assert caught.value.code == "unsupported_runtime"
 
 
 def test_weellm_provenance_rejects_the_superseded_pre_r2_commit() -> None:
@@ -157,10 +182,9 @@ def test_weellm_provenance_rejects_the_superseded_pre_r2_commit() -> None:
 def test_flux_runtime_labels_bind_the_pinned_weellm_and_diffusers_commits() -> None:
     expected = f"weellm-0.1.0-{WEELLM_REVISION[:12]}-{DIFFUSERS_RUNTIME_LABEL}"
     assert expected == FLUX2_RUNTIME_REVISION
-    assert f"{expected}-private-evaluation" == FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
-    assert get_args(Flux2PrivateEvaluationRuntimeRevision) == (
-        FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
-    )
+    assert get_args(Flux2RuntimeRevision) == (FLUX2_RUNTIME_REVISION,)
+    assert FLUX2_PROVIDER_ID == "weellm_diffusers"
+    assert "private" not in FLUX2_RUNTIME_REVISION
 
 
 class _PinnedLoaderFixture:
@@ -274,90 +298,198 @@ def test_weellm_provenance_requires_the_exact_source_url(url: str) -> None:
     assert caught.value.code == "unsupported_runtime"
 
 
-def test_flux2_gguf_alias_bridge_fails_closed_when_weellm_emits_target_names() -> None:
-    """WeeLLM df785ea5 already emits ``time_guidance_embed``; the bridge must refuse (N031)."""
+class _CoverageFixture:
+    """Metadata-only doubles for the pinned WeeLLM FLUX key-map coverage check."""
 
-    target_names = (
-        "time_guidance_embed.timestep_embedder.linear_1.weight",
-        "time_guidance_embed.timestep_embedder.linear_2.weight",
-    )
-    calls: list[str] = []
-    seeker = SimpleNamespace(
-        weight_map=dict.fromkeys((*target_names, "proj_out.weight"), "fixture.gguf"),
-        get_tensors=lambda *_args, **_kwargs: calls.append("get_tensors") or {},
-    )
-    streamer = SimpleNamespace(
-        seeker=seeker,
-        apply_state_dict=lambda _values: calls.append("apply_state_dict"),
-    )
-    transformer = SimpleNamespace(
-        _weellm_streamer=streamer,
-        state_dict=lambda: {name: object() for name in (*target_names, "proj_out.weight")},
-    )
-
-    with pytest.raises(LocalEditorError, match="exactly cover") as caught:
-        _load_flux2_klein_gguf_aliases(
-            SimpleNamespace(transformer=transformer), SimpleNamespace(), "cuda:0", "bfloat16"
+    def __init__(self, *, count: int = FLUX2_TRANSFORMER_TENSOR_COUNT) -> None:
+        self.expected = {
+            f"single_transformer_blocks.{index}.attn.to_out.weight": (8, 8)
+            for index in range(count - 3)
+        }
+        self.expected.update(
+            {
+                "transformer_blocks.0.attn.to_q.weight": (8, 8),
+                "transformer_blocks.0.attn.to_k.weight": (8, 8),
+                "time_guidance_embed.timestep_embedder.linear_1.weight": (16, 4),
+            }
         )
+        self.meta: dict[str, tuple[object, ...]] = {
+            name: ("q4_k", shape, 0, 1, None, f"raw.{name}")
+            for name, shape in self.expected.items()
+            if name.startswith("single_transformer_blocks.")
+        }
+        self.meta["time_guidance_embed.timestep_embedder.linear_1.weight"] = (
+            "q4_k",
+            (16, 4),
+            0,
+            1,
+            None,
+            "time_in.in_layer.weight",
+        )
+        for index, part in enumerate(("q", "k")):
+            self.meta[f"transformer_blocks.0.attn.to_{part}.weight"] = (
+                "q4_k",
+                (16, 8),
+                0,
+                1,
+                (index, 2),
+                "double_blocks.0.img_attn.qkv.weight",
+            )
+        self.keymap: type = type("Flux2KeyMap", (), {})
+        self.tensor_data_reads: list[str] = []
 
+    def raw_names(self) -> frozenset[str]:
+        return frozenset(str(meta[5]) for meta in self.meta.values())
+
+    def pipeline(self) -> SimpleNamespace:
+        seeker = SimpleNamespace(
+            weight_map=dict.fromkeys(self.meta, "fixture.gguf"),
+            _tensor_meta=self.meta,
+            keymap_cls=self.keymap,
+            get_tensors=lambda *_args, **_kwargs: self.tensor_data_reads.append("get"),
+        )
+        expected = self.expected
+        transformer = SimpleNamespace(
+            _weellm_streamer=SimpleNamespace(
+                seeker=seeker,
+                apply_state_dict=lambda _values: self.tensor_data_reads.append("apply"),
+            ),
+            state_dict=lambda: {
+                name: SimpleNamespace(shape=shape) for name, shape in expected.items()
+            },
+        )
+        return SimpleNamespace(transformer=transformer)
+
+    def verify(self, monkeypatch: pytest.MonkeyPatch, raw: frozenset[str] | None = None) -> None:
+        names = self.raw_names() if raw is None else raw
+        monkeypatch.setattr(flux2_editor_module, "_gguf_tensor_names", lambda _path: names)
+        _verify_flux2_klein_gguf_coverage(self.pipeline(), Path("fixture.gguf"))
+
+
+def test_flux2_gguf_coverage_accepts_exact_pinned_keymap_cover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _CoverageFixture()
+    fixture.verify(monkeypatch)
+    assert fixture.tensor_data_reads == []
+
+
+def _drop_one_mapped_key(fixture: _CoverageFixture) -> None:
+    fixture.meta.pop("single_transformer_blocks.0.attn.to_out.weight")
+
+
+def _shape_drift(fixture: _CoverageFixture) -> None:
+    fixture.meta["single_transformer_blocks.0.attn.to_out.weight"] = (
+        "q4_k",
+        (8, 9),
+        0,
+        1,
+        None,
+        "raw.single_transformer_blocks.0.attn.to_out.weight",
+    )
+
+
+def _extra_mapped_key(fixture: _CoverageFixture) -> None:
+    fixture.meta["time_text_embed.timestep_embedder.linear_1.weight"] = (
+        "q4_k",
+        (16, 4),
+        0,
+        1,
+        None,
+        "raw.extra",
+    )
+
+
+def _split_group_incomplete(fixture: _CoverageFixture) -> None:
+    fixture.meta["transformer_blocks.0.attn.to_k.weight"] = (
+        "q4_k",
+        (16, 8),
+        0,
+        1,
+        (0, 2),
+        "double_blocks.0.img_attn.qkv.weight",
+    )
+
+
+def _unreviewed_keymap(fixture: _CoverageFixture) -> None:
+    fixture.keymap = type("FluxKeyMap", (), {})
+
+
+@pytest.mark.parametrize(
+    ("mutate", "message"),
+    (
+        (_drop_one_mapped_key, "exactly cover"),
+        (_shape_drift, "exactly cover"),
+        (_extra_mapped_key, "exactly cover"),
+        (_split_group_incomplete, "exactly cover"),
+        (_unreviewed_keymap, "unreviewed FLUX key map"),
+    ),
+)
+def test_flux2_gguf_coverage_fails_closed_before_reading_tensor_data(
+    monkeypatch: pytest.MonkeyPatch,
+    mutate: Callable[[_CoverageFixture], None],
+    message: str,
+) -> None:
+    fixture = _CoverageFixture()
+    mutate(fixture)
+    with pytest.raises(LocalEditorError, match=message) as caught:
+        fixture.verify(monkeypatch)
     assert caught.value.code == "unsupported_runtime"
-    assert calls == []
+    assert fixture.tensor_data_reads == []
 
 
-def test_flux2_gguf_timestep_aliases_restore_exact_model_coverage() -> None:
-    source_names = (
-        "time_text_embed.timestep_embedder.linear_1.weight",
-        "time_text_embed.timestep_embedder.linear_2.weight",
-    )
-    target_names = (
-        "time_guidance_embed.timestep_embedder.linear_1.weight",
-        "time_guidance_embed.timestep_embedder.linear_2.weight",
-    )
-    loaded = {name: FakeTensor(finite=True) for name in source_names}
-    applied: list[dict[str, FakeTensor]] = []
-    seeker = SimpleNamespace(
-        weight_map=dict.fromkeys((*source_names, "proj_out.weight"), "fixture.gguf"),
-        get_tensors=lambda names, **_kwargs: {name: loaded[name] for name in names},
-    )
-    streamer = SimpleNamespace(
-        seeker=seeker,
-        apply_state_dict=lambda values: applied.append(values),
-    )
-    transformer = SimpleNamespace(
-        _weellm_streamer=streamer,
-        state_dict=lambda: {name: object() for name in (*target_names, "proj_out.weight")},
-    )
-    torch = SimpleNamespace(
-        Tensor=FakeTensor,
-        isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
-    )
+def test_flux2_gguf_coverage_rejects_contract_count_and_unconsumed_raw_tensors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    short = _CoverageFixture(count=FLUX2_TRANSFORMER_TENSOR_COUNT - 1)
+    with pytest.raises(LocalEditorError, match="exactly cover"):
+        short.verify(monkeypatch)
 
-    _load_flux2_klein_gguf_aliases(
-        SimpleNamespace(transformer=transformer), torch, "cuda:0", "bfloat16"
-    )
-
-    assert len(applied) == 1
-    assert tuple(applied[0]) == target_names
+    fixture = _CoverageFixture()
+    with pytest.raises(LocalEditorError, match="exactly cover"):
+        fixture.verify(monkeypatch, fixture.raw_names() | {"overwritten.raw.tensor"})
 
 
-def test_flux2_gguf_alias_bridge_rejects_incomplete_coverage() -> None:
-    seeker = SimpleNamespace(
-        weight_map={"time_text_embed.timestep_embedder.linear_1.weight": "fixture.gguf"},
-        get_tensors=lambda *_args, **_kwargs: {},
+def test_flux2_gguf_split_shapes_divide_the_fused_first_dimension() -> None:
+    shapes, consumed = _flux2_gguf_mapped_shapes(
+        {
+            "a.q": ("t", (12, 4), 0, 1, (0, 3), "fused"),
+            "a.k": ("t", (12, 4), 0, 1, (1, 3), "fused"),
+            "a.v": ("t", (12, 4), 0, 1, (2, 3), "fused"),
+            "b": ("t", (5,), 0, 1, None, "plain"),
+        }
     )
-    transformer = SimpleNamespace(
-        _weellm_streamer=SimpleNamespace(seeker=seeker, apply_state_dict=lambda _: None),
-        state_dict=lambda: {
-            "time_guidance_embed.timestep_embedder.linear_1.weight": object(),
-            "time_guidance_embed.timestep_embedder.linear_2.weight": object(),
-        },
-    )
-
-    with pytest.raises(LocalEditorError, match="exactly cover") as caught:
-        _load_flux2_klein_gguf_aliases(
-            SimpleNamespace(transformer=transformer), SimpleNamespace(), "cuda:0", "bfloat16"
+    assert shapes == {"a.q": (4, 4), "a.k": (4, 4), "a.v": (4, 4), "b": (5,)}
+    assert consumed == frozenset({"fused", "plain"})
+    for shape, split in (((12, 4), (3, 3)), ((10, 4), (0, 3)), ((12, 4), (0, 1))):
+        with pytest.raises(ValueError, match="invalid"):
+            _flux2_gguf_mapped_shapes({"x": ("t", shape, 0, 1, split, "fused")})
+    with pytest.raises(ValueError, match="incomplete"):
+        _flux2_gguf_mapped_shapes(
+            {
+                "x": ("t", (4, 4), 0, 1, (0, 2), "fused"),
+                "y": ("t", (4, 4), 0, 1, None, "fused"),
+            }
         )
 
+
+def test_gguf_tensor_names_reads_a_real_header(project_tmp: Path) -> None:
+    gguf = pytest.importorskip("gguf")
+    numpy = pytest.importorskip("numpy")
+    path = project_tmp / "tiny.gguf"
+    writer = gguf.GGUFWriter(str(path), "flux")
+    writer.add_tensor("time_in.in_layer.weight", numpy.zeros((2, 2), dtype=numpy.float32))
+    writer.add_tensor("final_layer.linear.weight", numpy.zeros((3,), dtype=numpy.float32))
+    writer.write_header_to_file()
+    writer.write_kv_data_to_file()
+    writer.write_tensors_to_file()
+    writer.close()
+
+    assert _gguf_tensor_names(path) == frozenset(
+        {"time_in.in_layer.weight", "final_layer.linear.weight"}
+    )
+    with pytest.raises(LocalEditorError, match="header") as caught:
+        _gguf_tensor_names(project_tmp / "missing.gguf")
     assert caught.value.code == "unsupported_runtime"
 
 
@@ -803,37 +935,26 @@ def test_pixel_exact_capability_is_rejected(project_tmp: Path) -> None:
     assert backend.compatibility_key(request).backend_id == FLUX2_BACKEND_ID
 
 
-def test_private_evaluation_requires_distinct_non_release_capability_identity(
+def test_backend_rejects_the_retired_private_evaluation_capability_identity(
     project_tmp: Path,
 ) -> None:
-    evaluation_config = replace(backend_config(project_tmp), private_evaluation_only=True)
     backend = Flux2KleinNativeMaskBackend(
-        evaluation_config, pipeline_loader=lambda _config: (NativePipeline(), object())
+        backend_config(project_tmp), pipeline_loader=lambda _config: (NativePipeline(), object())
     )
-    production_request = make_request(
-        "flux-production-identity",
+    request = make_request(
+        "flux-retired-private-identity",
         active_capabilities=flux_capabilities(),
         source_bytes=png(16, 16, color=(1, 2, 3)),
         mask_bytes=png(16, 16, color=255),
     )
-    with pytest.raises(LocalEditorError, match="exceeds backend capabilities"):
-        backend.compatibility_key(production_request)
-
+    assert backend.compatibility_key(request).capability_id == request.capabilities.capability_id
     payload = flux_capabilities().model_dump(mode="python")
     payload["provider_id"] = "weellm_diffusers_private_evaluation"
-    payload["runtime_revision"] = FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
-    for evidence_name in ("mask_execution_evidence", "concurrency_evidence"):
-        payload[evidence_name]["binding"][  # type: ignore[index]
-            "runtime_revision"
-        ] = FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
-    evaluation_capabilities = EditorCapabilities.model_validate(payload)
-    evaluation_request = production_request.model_copy(
-        update={"capabilities": evaluation_capabilities}
+    retired = request.model_copy(
+        update={"capabilities": EditorCapabilities.model_validate(payload)}
     )
-
-    assert backend.compatibility_key(evaluation_request).capability_id == (
-        evaluation_capabilities.capability_id
-    )
+    with pytest.raises(LocalEditorError, match="exceeds backend capabilities"):
+        backend.compatibility_key(retired)
 
 
 def test_config_rejects_cache_to_ram_and_external_artifact_escape(project_tmp: Path) -> None:
@@ -916,6 +1037,27 @@ def test_flux_config_rejects_non_directory_components_and_non_gguf_weights(
         replace(config, component_snapshot_path=component_file)
     with pytest.raises(ValueError, match="GGUF artifact"):
         replace(config, transformer_gguf_path=wrong_extension)
+
+
+def test_flux_config_binds_reference_enablement_to_a_positive_hard_limit(
+    project_tmp: Path,
+) -> None:
+    config = backend_config(project_tmp)
+    enabled = replace(
+        config,
+        reference_evaluation_enabled=True,
+        reference_hard_limit=3,
+        reference_soft_limit=1,
+        max_total_reference_pixels=4_096,
+    )
+    assert enabled.reference_hard_limit == 3
+    for update in (
+        {"reference_evaluation_enabled": True, "reference_hard_limit": 0},
+        {"reference_evaluation_enabled": False, "reference_hard_limit": 1},
+        {"reference_evaluation_enabled": True, "reference_hard_limit": 4},
+    ):
+        with pytest.raises(ValueError, match="reference evaluation policy"):
+            replace(config, **update)
 
 
 def test_empty_incompatible_and_expired_batches_fail_before_compute(project_tmp: Path) -> None:
@@ -1127,50 +1269,18 @@ def test_finite_validation_and_hook_cleanup_handle_invalid_optional_objects() ->
     _shutdown_streamer(None)
 
 
-def test_weellm_alias_metadata_loading_apply_and_provenance_failures_are_redacted() -> None:
-    with pytest.raises(LocalEditorError, match="metadata"):
-        _load_flux2_klein_gguf_aliases(
-            SimpleNamespace(transformer=object()), SimpleNamespace(), "cuda:0", "bfloat16"
+def test_weellm_coverage_metadata_and_provenance_failures_are_redacted() -> None:
+    with pytest.raises(LocalEditorError, match="metadata") as caught:
+        _verify_flux2_klein_gguf_coverage(
+            SimpleNamespace(transformer=object()), Path("fixture.gguf")
         )
-
-    source_names = (
-        "time_text_embed.timestep_embedder.linear_1.weight",
-        "time_text_embed.timestep_embedder.linear_2.weight",
-    )
-    target_names = (
-        "time_guidance_embed.timestep_embedder.linear_1.weight",
-        "time_guidance_embed.timestep_embedder.linear_2.weight",
-    )
-    transformer = SimpleNamespace(
-        state_dict=lambda: {name: object() for name in target_names},
-    )
-    seeker = SimpleNamespace(
-        weight_map=dict.fromkeys(source_names, "fixture.gguf"),
-        get_tensors=lambda *_args, **_kwargs: {},
-    )
-    streamer = SimpleNamespace(seeker=seeker, apply_state_dict=lambda _values: None)
-    transformer._weellm_streamer = streamer
-    with pytest.raises(LocalEditorError, match="could not be loaded"):
-        _load_flux2_klein_gguf_aliases(
-            SimpleNamespace(transformer=transformer), SimpleNamespace(), "cuda:0", "bfloat16"
-        )
-
-    seeker.get_tensors = lambda names, **_kwargs: {name: FakeTensor(finite=True) for name in names}
-    streamer.apply_state_dict = lambda _values: (_ for _ in ()).throw(ValueError("private"))
-    torch = SimpleNamespace(
-        Tensor=FakeTensor,
-        isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
-    )
-    with pytest.raises(LocalEditorError, match="incompatible"):
-        _load_flux2_klein_gguf_aliases(
-            SimpleNamespace(transformer=transformer), torch, "cuda:0", "bfloat16"
-        )
+    assert "fixture" not in str(caught.value)
 
     malformed = SimpleNamespace(read_text=lambda _name: "not-json", files=())
     with pytest.raises(LocalEditorError, match="provenance"):
         _verify_weellm_provenance(malformed)
     wrong_revision = FakeDistribution()
-    wrong_revision.read_text = lambda _name: json.dumps(
+    wrong_revision.read_text = lambda _name: json.dumps(  # type: ignore[method-assign]
         {"url": "https://github.com/Jit-Roy/WeeLLM.git", "vcs_info": {"vcs": "git"}}
     )
     with pytest.raises(LocalEditorError, match="revision"):

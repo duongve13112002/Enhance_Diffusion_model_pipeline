@@ -1,4 +1,4 @@
-"""CPU-only contracts for private FLUX qualification boundaries."""
+"""CPU-only contracts for FLUX live-qualification boundaries."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from PIL import Image
 import image_correction.flux2_smoke as smoke
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
 from image_correction.flux2_editor import (
-    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
 )
 from image_correction.paths import ProjectPaths
@@ -60,7 +60,6 @@ def _backend(project_tmp: Path) -> Flux2BackendConfig:
         vram_budget_gb=1.5,
         vram_reserve_gb=0.25,
         ram_budget_gb=4.0,
-        private_evaluation_only=True,
     )
 
 
@@ -72,8 +71,8 @@ def _png(width: int, height: int) -> bytes:
 
 def _runtime() -> smoke.Flux2RuntimeIdentity:
     return smoke.Flux2RuntimeIdentity(
-        provider_id="weellm_diffusers_private_evaluation",
-        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+        provider_id="weellm_diffusers",
+        runtime_revision=FLUX2_RUNTIME_REVISION,
         weellm_version="0.1.0",
         diffusers_version="0.41.0.dev0",
         torch_version="test",
@@ -96,7 +95,7 @@ def _sample(used: int = 10) -> smoke.GpuSample:
 
 
 def _valid_evidence(
-    plan: smoke.Flux2PrivateQualificationPlan,
+    plan: smoke.Flux2QualificationPlan,
 ) -> smoke.Flux2QualificationProcessEvidence:
     source = smoke._open_image(plan.source_path, "RGB")
     runtime = _runtime()
@@ -211,17 +210,17 @@ def _prepare_private_run(
     return _resolved(root), source, output, backend
 
 
-def test_private_profile_accepts_512_and_rejects_larger_cpu_fixture(project_tmp: Path) -> None:
+def test_flux_profile_accepts_512_and_rejects_larger_cpu_fixture(project_tmp: Path) -> None:
     backend = _backend(project_tmp)
 
     _, width, height = smoke._normalize_source(_png(512, 512), backend)
 
     assert (width, height) == (512, 512)
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="no larger than 512px"):
+    with pytest.raises(smoke.Flux2QualificationError, match="no larger than 512px"):
         smoke._normalize_source(_png(528, 512), backend)
 
 
-def test_private_launch_scopes_each_transient_child_to_one_pipeline_call(
+def test_flux_launch_scopes_each_transient_child_to_one_pipeline_call(
     project_tmp: Path,
 ) -> None:
     backend = _backend(project_tmp)
@@ -231,7 +230,7 @@ def test_private_launch_scopes_each_transient_child_to_one_pipeline_call(
     source = output / "source.png"
     source.write_bytes(_png(64, 64))
     masks = smoke._write_masks(output, 64, 64)
-    plan = smoke.Flux2PrivateQualificationPlan(
+    plan = smoke.Flux2QualificationPlan(
         project_root=root,
         output_directory=output,
         source_path=source,
@@ -253,7 +252,7 @@ def test_private_launch_scopes_each_transient_child_to_one_pipeline_call(
         smoke._launch_payload(plan, ("empty", "full"))
 
 
-def test_private_qualification_runs_editable_masks_before_empty_control() -> None:
+def test_flux_qualification_runs_editable_masks_before_empty_control() -> None:
     assert smoke._CASE_GROUPS == (
         ("full",),
         ("partial",),
@@ -262,7 +261,7 @@ def test_private_qualification_runs_editable_masks_before_empty_control() -> Non
     )
 
 
-def test_private_report_never_claims_production_or_pixel_exact() -> None:
+def test_flux_report_never_claims_production_or_pixel_exact() -> None:
     source_hash = "a" * 64
     cases = []
     for name, mae, inside, outside in (
@@ -296,18 +295,17 @@ def test_private_report_never_claims_production_or_pixel_exact() -> None:
         memory_used_mib=10,
         driver_version="test",
     )
-    report = smoke.Flux2PrivateQualificationReport(
+    report = smoke.Flux2QualificationReport(
         schema_version="0.1",
-        evidence_type="private_gpu_live",
-        test="flux2_private_native_mask_qualification",
+        evidence_type="gpu_live",
+        test="flux2_native_mask_qualification",
         passed=True,
-        private_evaluation_only=True,
         production_capability_minted=False,
         backend_id="flux2_klein_native_mask",
-        provider_id="weellm_diffusers_private_evaluation",
+        provider_id="weellm_diffusers",
         model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+        runtime_revision=FLUX2_RUNTIME_REVISION,
         artifact_manifest_sha256s=(
             "7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d",
             "3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f",
@@ -401,41 +399,30 @@ def test_private_report_never_claims_production_or_pixel_exact() -> None:
         if case["name"] == "empty":
             case["mean_absolute_error"] = 13.0
     with pytest.raises(ValueError, match="empty-mask"):
-        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+        smoke.Flux2QualificationReport.model_validate(payload)
     payload = report.model_dump(mode="python")
     for case in payload["cases"]:
         if case["name"] == "full":
             case["mean_absolute_error"] = 0.0
     with pytest.raises(ValueError, match="full-mask"):
-        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+        smoke.Flux2QualificationReport.model_validate(payload)
     payload = report.model_dump(mode="python")
     payload["after_gpu"]["memory_used_mib"] = 100
     with pytest.raises(ValueError, match="VRAM"):
-        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+        smoke.Flux2QualificationReport.model_validate(payload)
 
 
-def test_private_qualification_refuses_missing_license_acknowledgement() -> None:
-    local = SimpleNamespace(
-        deployment_mode="managed_local",
-        backend="flux2_klein_native_mask",
-        device="cuda",
-    )
-    resolved = SimpleNamespace(
-        project_paths=SimpleNamespace(),
-        settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
-    )
+def test_qualification_signature_has_no_retired_license_acknowledgement() -> None:
+    """User decision 2 (2026-09-24) removed the license-ambiguity acknowledgement."""
 
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="license ambiguity"):
-        smoke.run_flux2_private_qualification(
-            resolved,
-            "runs/source.png",
-            "runs/out",
-            license_acknowledged=False,
-        )
+    import inspect
+
+    parameters = inspect.signature(smoke.run_flux2_live_qualification).parameters
+    assert "license_acknowledged" not in parameters
 
 
 @pytest.mark.parametrize("prompt", [None, "   ", "12345"])
-def test_private_qualification_requires_bounded_explicit_prompt(prompt: str | None) -> None:
+def test_flux_qualification_requires_bounded_explicit_prompt(prompt: str | None) -> None:
     local = SimpleNamespace(
         deployment_mode="managed_local",
         backend="flux2_klein_native_mask",
@@ -447,17 +434,16 @@ def test_private_qualification_requires_bounded_explicit_prompt(prompt: str | No
         settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
     )
 
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="requires a prompt"):
-        smoke.run_flux2_private_qualification(
+    with pytest.raises(smoke.Flux2QualificationError, match="requires a prompt"):
+        smoke.run_flux2_live_qualification(
             resolved,
             "runs/source.png",
             "runs/out",
-            license_acknowledged=True,
             prompt=prompt,
         )
 
 
-def test_private_run_writes_and_revalidates_private_evidence(
+def test_flux_run_writes_and_revalidates_private_evidence(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
@@ -466,7 +452,7 @@ def test_private_run_writes_and_revalidates_private_evidence(
     class Runner:
         teardown_complete = True
 
-        def __init__(self, plan: smoke.Flux2PrivateQualificationPlan, _process: object) -> None:
+        def __init__(self, plan: smoke.Flux2QualificationPlan, _process: object) -> None:
             self.plan = plan
 
         def run(self) -> smoke.Flux2QualificationProcessEvidence:
@@ -475,11 +461,10 @@ def test_private_run_writes_and_revalidates_private_evidence(
         def close(self) -> None:
             closed.append(True)
 
-    report = smoke.run_flux2_private_qualification(
+    report = smoke.run_flux2_live_qualification(
         resolved,
         source,
         output,
-        license_acknowledged=True,
         prompt="make the editable area red",
         runner_factory=Runner,  # type: ignore[arg-type]
         resource_inventory_probe=_resource_probe,
@@ -488,15 +473,15 @@ def test_private_run_writes_and_revalidates_private_evidence(
     assert report.production_capability_minted is False
     assert report.service_concurrency_proven is False
     assert closed == [True]
-    assert smoke.validate_flux2_private_qualification_report(resolved, output / smoke._REPORT)
+    assert smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
 
     (output / "candidate-full.png").write_bytes(_png(64, 64))
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="raw candidate evidence changed"):
-        smoke.validate_flux2_private_qualification_report(resolved, output / smoke._REPORT)
+    with pytest.raises(smoke.Flux2QualificationError, match="raw candidate evidence changed"):
+        smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
 
 
 @pytest.mark.parametrize("returned", [False, True])
-def test_private_run_fails_closed_for_runner_failure_or_resource_return(
+def test_flux_run_fails_closed_for_runner_failure_or_resource_return(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, returned: bool
 ) -> None:
     resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
@@ -504,7 +489,7 @@ def test_private_run_fails_closed_for_runner_failure_or_resource_return(
     class Runner:
         teardown_complete = True
 
-        def __init__(self, plan: smoke.Flux2PrivateQualificationPlan, _process: object) -> None:
+        def __init__(self, plan: smoke.Flux2QualificationPlan, _process: object) -> None:
             self.plan = plan
 
         def run(self) -> smoke.Flux2QualificationProcessEvidence:
@@ -524,12 +509,11 @@ def test_private_run_fails_closed_for_runner_failure_or_resource_return(
         def close(self) -> None:
             return None
 
-    with pytest.raises(smoke.Flux2PrivateEvaluationError):
-        smoke.run_flux2_private_qualification(
+    with pytest.raises(smoke.Flux2QualificationError):
+        smoke.run_flux2_live_qualification(
             resolved,
             source,
             output,
-            license_acknowledged=True,
             prompt="make the editable area red",
             runner_factory=Runner,  # type: ignore[arg-type]
             resource_inventory_probe=_resource_probe,
@@ -539,7 +523,7 @@ def test_private_run_fails_closed_for_runner_failure_or_resource_return(
     assert '"production_capability_minted": false' in failure
 
 
-def test_private_report_rejects_stale_implementation_and_invalid_truth_claims(
+def test_flux_report_rejects_stale_implementation_and_invalid_truth_claims(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved, source, output, _ = _prepare_private_run(project_tmp, monkeypatch)
@@ -547,7 +531,7 @@ def test_private_report_rejects_stale_implementation_and_invalid_truth_claims(
     class Runner:
         teardown_complete = True
 
-        def __init__(self, plan: smoke.Flux2PrivateQualificationPlan, _process: object) -> None:
+        def __init__(self, plan: smoke.Flux2QualificationPlan, _process: object) -> None:
             self.plan = plan
 
         def run(self) -> smoke.Flux2QualificationProcessEvidence:
@@ -556,26 +540,25 @@ def test_private_report_rejects_stale_implementation_and_invalid_truth_claims(
         def close(self) -> None:
             return None
 
-    report = smoke.run_flux2_private_qualification(
+    report = smoke.run_flux2_live_qualification(
         resolved,
         source,
         output,
-        license_acknowledged=True,
         prompt="make the editable area red",
         runner_factory=Runner,  # type: ignore[arg-type]
         resource_inventory_probe=_resource_probe,
     )
     monkeypatch.setattr(smoke, "_implementation_sha256", lambda: "f" * 64)
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="report is stale"):
-        smoke.validate_flux2_private_qualification_report(resolved, output / smoke._REPORT)
+    with pytest.raises(smoke.Flux2QualificationError, match="report is stale"):
+        smoke.validate_flux2_qualification_report(resolved, output / smoke._REPORT)
 
     payload = report.model_dump(mode="python")
     payload["cases"] = tuple(item for item in payload["cases"] if item["name"] != "full")
     with pytest.raises(ValueError, match="incomplete cases"):
-        smoke.Flux2PrivateQualificationReport.model_validate(payload)
+        smoke.Flux2QualificationReport.model_validate(payload)
 
 
-def test_private_helpers_enforce_geometry_metrics_and_bounded_json(project_tmp: Path) -> None:
+def test_flux_helpers_enforce_geometry_metrics_and_bounded_json(project_tmp: Path) -> None:
     source = Image.new("RGB", (64, 64), (0, 0, 0))
     candidate = Image.new("RGB", (64, 64), (10, 0, 0))
     empty = Image.new("L", (64, 64), 0)
@@ -593,15 +576,15 @@ def test_private_helpers_enforce_geometry_metrics_and_bounded_json(project_tmp: 
 
     duplicate = project_tmp / "duplicate.json"
     duplicate.write_text('{"a": 1, "a": 2}', encoding="utf-8")
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="evidence is invalid"):
+    with pytest.raises(smoke.Flux2QualificationError, match="evidence is invalid"):
         smoke._read_json(duplicate, smoke.GpuSample)
     huge = project_tmp / "huge.json"
     huge.write_bytes(b"x" * (smoke._MAX_REPORT_BYTES + 1))
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="byte bound"):
+    with pytest.raises(smoke.Flux2QualificationError, match="byte bound"):
         smoke._read_bounded(huge)
 
 
-def test_private_child_accepts_only_isolated_project_launch_and_writes_generation(
+def test_flux_child_accepts_only_isolated_project_launch_and_writes_generation(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = project_tmp / "root"
@@ -612,7 +595,7 @@ def test_private_child_accepts_only_isolated_project_launch_and_writes_generatio
     source = output / "source.png"
     source.write_bytes(_png(64, 64))
     masks = smoke._write_masks(output, 64, 64)
-    plan = smoke.Flux2PrivateQualificationPlan(
+    plan = smoke.Flux2QualificationPlan(
         project_root=root,
         output_directory=output,
         source_path=source,
@@ -668,7 +651,7 @@ def test_subprocess_runner_aggregates_synthetic_children_and_closes(
     backend = _backend(project_tmp)
     source = output / "source.png"
     source.write_bytes(_png(64, 64))
-    plan = smoke.Flux2PrivateQualificationPlan(
+    plan = smoke.Flux2QualificationPlan(
         project_root=root,
         output_directory=output,
         source_path=source,
@@ -706,18 +689,18 @@ def test_subprocess_runner_aggregates_synthetic_children_and_closes(
     assert actual.resource_returned is True
     assert actual.child.calls[-1].batch_size == 2
     assert runner.teardown_complete is True
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="cannot be reused"):
+    with pytest.raises(smoke.Flux2QualificationError, match="cannot be reused"):
         runner.run()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows atomic Job launcher only")
-def test_private_runner_failed_atomic_spawn_closes_job_and_log(
+def test_flux_runner_failed_atomic_spawn_closes_job_and_log(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = project_tmp / "root"
     output = root / "runs" / "failed-spawn"
     output.mkdir(parents=True)
-    plan = smoke.Flux2PrivateQualificationPlan(
+    plan = smoke.Flux2QualificationPlan(
         project_root=root,
         output_directory=output,
         source_path=output / "source.png",
@@ -760,7 +743,7 @@ def test_private_runner_failed_atomic_spawn_closes_job_and_log(
     assert runner.teardown_complete
 
 
-def test_private_backend_and_process_settings_are_complete_and_project_bound(
+def test_flux_backend_and_process_settings_are_complete_and_project_bound(
     project_tmp: Path,
 ) -> None:
     backend = _backend(project_tmp)
@@ -801,20 +784,20 @@ def test_private_backend_and_process_settings_are_complete_and_project_bound(
     configured = smoke._backend_config(backend.project_root, bundle, settings)
     process = smoke._process_config(backend.project_root, configured, settings)
 
-    assert configured.private_evaluation_only is True
+    assert configured.reference_evaluation_enabled is False
     assert configured.max_prompt_characters == 1_024
     assert process.max_process_rss_bytes == int(4.0 * (1 << 30))
     settings.gpu_ids = ()
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="settings are incomplete"):
+    with pytest.raises(smoke.Flux2QualificationError, match="settings are incomplete"):
         smoke._backend_config(backend.project_root, bundle, settings)
 
 
-def test_private_cli_and_platform_helpers_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_flux_cli_and_platform_helpers_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(smoke.sys, "platform", "linux")
     assert smoke._creation_flags() == 0
     monkeypatch.setattr(smoke.sys, "platform", "win32")
     monkeypatch.delattr(smoke.subprocess, "CREATE_NO_WINDOW", raising=False)
-    with pytest.raises(smoke.Flux2PrivateEvaluationError, match="hidden child launch"):
+    with pytest.raises(smoke.Flux2QualificationError, match="hidden child launch"):
         smoke._creation_flags()
     monkeypatch.setattr(smoke.sys, "argv", ["flux2_smoke"])
     assert smoke.main() == 2

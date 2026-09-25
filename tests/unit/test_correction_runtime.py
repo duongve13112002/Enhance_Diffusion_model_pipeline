@@ -663,12 +663,13 @@ def test_configuration_factories_consume_non_default_operational_values(
         raise AssertionError("configuration mapping must not execute a candidate")
 
     callbacks = {
-        "sdxl": CandidateRouteCallbacks(
-            capability_id="sdxl-capability",
+        service_id: CandidateRouteCallbacks(
+            capability_id=f"{service_id}-capability",
             supports=lambda _job_id: True,
             execute=unused,  # type: ignore[arg-type]
             cancel_and_cleanup=lambda _job_id: None,
         )
+        for service_id in ("flux2-klein", "sdxl")
     }
     routes = candidate_routes_from_runtime(resolved, callbacks)
 
@@ -681,7 +682,8 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds
     assert candidate.gpu_ids == resolved.settings.execution.gpu_ids
     assert profiles["sdxl"].pixel_change_threshold == 7
-    assert routes[0].resource_domain == resolved.settings.editor.services["sdxl"].resource_domain
+    assert [route.service_id for route in routes] == ["flux2-klein", "sdxl"]
+    assert routes[1].resource_domain == resolved.settings.editor.services["sdxl"].resource_domain
 
 
 @pytest.mark.parametrize(

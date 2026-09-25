@@ -810,6 +810,43 @@ Eight profiles now bind the fresh evidence: `configs/dev.yaml`, `configs/r1-c06-
 
 **Evidence:** `runs/r2-wp2-sdxl-requal/`, `runs/r2-wp2-sam3-live/` and `runs/r2-wp2-gates/` (all ignored); [the task and row-by-row audit](tasks/R2_WP2_REQUALIFY_SDXL_SAM_TASK.md). No FLUX, Qwen-Image-2.1 or Linux/GPU-on-Linux evidence was produced; WP3/WP4/the Ubuntu job remain open. This is agent work under user delegation, not human review.
 
+## 2026-09-25: R2 WP3 FLUX.2 Klein as a normal, default editor route
+
+**Question and decision:** make the private-evaluation FLUX.2 Klein route a normal managed `project_editor_v1` route that production composition selects when its evidence is current (user decisions 2 and 6). Applied user decision 2 (2026-09-24, WeeLLM accepted as MIT): removed `private_license_ambiguity_acknowledged` and `private_evaluation_enabled` from code and profiles, and deleted the `--confirm-private-evaluation`/`--acknowledge-license-ambiguity` CLI flags. The loader still requires the installed WeeLLM metadata to declare MIT and fails closed otherwise. `production_eligible` and `evaluation_only` are explicit profile decisions (both true is invalid). `private_reference_evaluation_enabled` became `reference_evaluation_enabled`, which must equal the local value, and `private_http_evidence_*` became `http_evidence_*`. All three and the evidence pair must be declared explicitly on every FLUX route.
+
+**Decisions not fixed by the brief (PM/user to confirm):**
+- `dev.yaml` and the three ignored local evaluation profiles mark FLUX `production_eligible: true`, `evaluation_only: false`, mirroring SDXL.
+- `execution.max_edit_rounds` went from 1 to 2 so the two-route order `[flux2-klein, sdxl]` passes the existing budget rule.
+- The FLUX example and C06 three-route example keep FLUX evaluation-only, and the reference example stays evaluation-only.
+- Durable correction still refuses reference-enabled FLUX routes because the reference-rights gate is open.
+- Module names `flux2_private_http.py` and `private_flux_evaluation.py` are kept as naming debt to limit churn.
+
+**Key map:** WeeLLM `df785ea5` selects `Flux2KeyMap` and maps `time_in` directly, so the `time_in` alias bridge was removed rather than kept. The loader now proves an exact cover before compute, using pinned `GGUFSeeker` metadata and a header-only `gguf.GGUFReader` read. It checks the key-map class and 169 exact names and shapes; fused `slice_info` splits must be complete. It also checks weight map == tensor metadata and that every one of the 149 header tensors is consumed exactly once, which catches silently overwritten duplicate targets. The tensor contract ID was bumped to `...-transformer-169-bfl-weellm-flux2keymap-v2`, and `QualificationStatus.EVIDENCE_BOUND` replaced `PRIVATE_EVALUATION_ONLY`. Evidence: `runs/r2-wp3-keymap/` ([N031](docs/note/N031-r2-editor-runtime-pins.md)).
+
+**Evidence and HTTP runner:**
+- Provider `weellm_diffusers`; base/service evidence type `gpu_live`; HTTP evidence `http_gpu_live` with schema `0.2`, binding the route's eligibility flags and the exercised reference count.
+- The HTTP runner sends one sequential reference request after the two-caller batch when the route enables references. It is sequential because a worker admits only one reference-bearing caller, so references cannot join the batch. The request carries exactly `reference_hard_limit` distinct test-owned derivations of the source, and the runner re-verifies the ordered provenance manifest.
+- `editor-serve` requires current HTTP evidence for a reference-enabled route. The only exception is the HTTP qualification's own owned child (`http_qualification_child`).
+- The runner now polls `service-info` for idle, bounded by `http_qualification.teardown_timeout_seconds`, before its strict idle checks.
+- Its failure record includes the module's fixed `FluxHttpError` reason.
+
+**Alternatives rejected:**
+- Keeping the bridge "just in case": it maps nothing on `df785ea5`, and the rules forbid unverified mapping.
+- Minting reference capability from CPU tests.
+- Loosening the SDXL hash check after `editor_service.py` changed: SDXL service concurrency was re-qualified live instead (`runs/r2-wp3-sdxl-service-requal/`).
+
+**Evidence (Windows 11, RTX 5070 Laptop 8 GB, driver 616.92, ignored `runs/`):**
+- Base `runs/r2-wp3-flux-base/flux2-qualification.json` (`d4d9df77…`): 159 s wall time, cases 21.0/19.5/19.3 s, two-item batch 12.1 s per image, peak 4,718 MiB, child RSS 2.95 GB.
+- Service `runs/r2-wp3-flux-service/` (`e1aaf4ca…`) and reference service `runs/r2-wp3-flux-service-reference/` (`b5747b12…`).
+- HTTP dev (`31786c6a…`), eval (`c5c17c3c…`) and reference with three references (`e2c1859a…`).
+- Serve check `runs/r2-wp3-flux-serve-check/`.
+- The GPU was at 0 MiB before and after every run.
+- The failed and superseded dev HTTP attempts are kept as `runs/r2-wp3-flux-http-dev-failed-1/` and `-superseded-2/`.
+
+The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md).
+
+**Risks:** FLUX preservation and reference-conditioning quality are unmeasured. `configs/linux-h200.yaml` SDXL evidence also hashes the changed `editor_service.py` and needs H200 re-qualification (`not_run`). Linux FLUX live qualification remains unsupported by design.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

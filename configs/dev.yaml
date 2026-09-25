@@ -148,7 +148,7 @@ editor:
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
-  local:
+  local: &sdxl_editor
     backend: sdxl_inpainting
     model_package_id: null
     model_family: null
@@ -242,9 +242,126 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
-      concurrency_evidence_path: ./runs/r2-wp2-sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 53d2d3f467f6693668ef26b62cba1d024fce392099f242913c970179b427b91c
+      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-requal/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: bcf490dce8d686a62bb0788c652103910868086bb70fc6dd224ceb8fbeca46e9
+  local_services:
+    sdxl: *sdxl_editor
+    flux2-klein:
+      backend: flux2_klein_native_mask
+      model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      model_family: flux2
+      model_variant: flux2_klein_4b_distilled
+      model_task: native_mask_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-q5-k-m
+      model_source_key_convention: bfl_flux2
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      base_url: http://127.0.0.1:8101/v1
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: black-forest-labs/FLUX.2-klein-4B
+      artifact_revision: e7b7dc27f91deacad38e78976d1f2b499d76a294
+      artifact_manifest_path: ./configs/artifacts/flux2-klein-components-e7b7dc27f91deacad38e78976d1f2b499d76a294.json
+      model_snapshot_path: ./models/editors/flux2-klein-native-mask/components
+      transformer_artifact_repository: unsloth/FLUX.2-klein-4B-GGUF
+      transformer_artifact_revision: 0084d1df98e2e2137fe776d55170bc4792ec1d66
+      transformer_artifact_manifest_path: ./configs/artifacts/flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json
+      transformer_gguf_path: ./models/editors/flux2-klein-native-mask/transformer/flux-2-klein-4b-Q4_K_M.gguf
+      text_encoder_artifact_repository: unsloth/Qwen3-4B-GGUF
+      text_encoder_artifact_revision: 22c9fc8a8c7700b76a1789366280a6a5a1ad1120
+      text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
+      text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
+      weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      source_min_side: 64
+      source_max_side: 1536
+      source_max_pixels: 1048576
+      source_size_multiple: 16
+      inference_steps: 4
+      guidance_scale: 8.0
+      strength: 0.8
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: true
+      weellm_prefetch: false
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 6.0
+      weellm_vram_reserve_gb: 1.0
+      weellm_ram_budget_gb: 16.0
+      minimum_host_ram_gb: 4.0
+      minimum_device_vram_gb: 1.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      reference_evaluation_enabled: false
+      reference_hard_limit: 0
+      reference_soft_limit: 0
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 1
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      max_queue_depth: 16
+      max_batch_size: 2
+      max_concurrent_requests: 2
+      batch_window_milliseconds: 10
+      request_deadline_seconds: 300.0
+      gpu_ids: [0]
+      gpu_count: 1
+      max_gpu_workers: 1
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      worker_max_frame_bytes: 134217728
+      worker_cpu_threads: 2
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      service:
+        service_id: flux2-klein-editor
+        bind_host: 127.0.0.1
+        port: 8101
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        server_header_enabled: false
+        capability_evidence_path: ./runs/r2-wp3-flux-base/flux2-qualification.json
+        capability_evidence_sha256: d4d9df778b5d6d2aa7fa87a8463dba14a4f005635939ae7b0f5fcf2e6bfcd82f
+        concurrency_evidence_path: ./runs/r2-wp3-flux-service/flux2-service-concurrency.json
+        concurrency_evidence_sha256: e1aaf4caea1f81e6a84be70548202fed793faf4f14987d4079bce7d7b8c99eb5
   services:
+    flux2-klein:
+      protocol: project_editor_v1
+      backend: flux2_klein_native_mask
+      model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
+      base_url: http://127.0.0.1:8101/v1
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      reference_evaluation_enabled: false
+      http_evidence_path: ./runs/r2-wp3-flux-http-dev/flux2-http-qualification.json
+      http_evidence_sha256: 31786c6aae5908634278c4fcd356ed46fe420a6b23e1754fda7231f987e142d5
+      http_qualification:
+        output_directory: ./runs/r2-wp3-flux-http-dev
+        startup_timeout_seconds: 120.0
+        readiness_poll_milliseconds: 200
+        teardown_timeout_seconds: 30.0
+      resource_domain: gpu-0-editors
     sdxl:
       protocol: project_editor_v1
       backend: sdxl_inpainting
@@ -430,7 +547,7 @@ execution:
   gpu_count: 1
   max_gpu_workers: 1
   max_concurrent_requests: 2
-  max_edit_rounds: 1
+  max_edit_rounds: 2
   max_extra_vlm_calls: 1
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
@@ -480,8 +597,16 @@ correction:
     mode: policy_selectable
   candidate_policy:
     mode: ordered
-    ordered_service_ids: [sdxl]
+    ordered_service_ids: [flux2-klein, sdxl]
   technical_verification:
+    flux2-klein:
+      max_candidate_bytes: 33554432
+      max_image_pixels: 67108864
+      max_outside_support_change_ratio: 0.02
+      max_protected_change_ratio: 0.0
+      pixel_change_threshold: 0
+      fixed_canvas_width: null
+      fixed_canvas_height: null
     sdxl:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864

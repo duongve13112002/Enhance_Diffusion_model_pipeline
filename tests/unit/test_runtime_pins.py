@@ -24,8 +24,8 @@ from image_correction.editor_smoke import (
     SdxlQualificationReport,
     SdxlRuntimeIdentity,
 )
-from image_correction.flux2_editor import FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
-from image_correction.flux2_smoke import Flux2PrivateEvaluationError, Flux2RuntimeIdentity
+from image_correction.flux2_editor import FLUX2_RUNTIME_REVISION
+from image_correction.flux2_smoke import Flux2QualificationError, Flux2RuntimeIdentity
 from image_correction.local_editor import (
     SDXL_RUNTIME_REVISION,
     LocalEditorError,
@@ -115,13 +115,11 @@ def test_report_schemas_bind_exactly_the_pinned_labels() -> None:
     assert literal(SdxlQualificationReport, "runtime_revision") == (SDXL_RUNTIME_REVISION,)
     assert literal(SdxlServiceConcurrencyReport, "runtime_revision") == (SDXL_RUNTIME_REVISION,)
     assert literal(Flux2RuntimeIdentity, "diffusers_version") == (DIFFUSERS_VERSION,)
-    assert literal(Flux2RuntimeIdentity, "runtime_revision") == (
-        FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
-    )
+    assert literal(Flux2RuntimeIdentity, "runtime_revision") == (FLUX2_RUNTIME_REVISION,)
     descriptor = flux2_klein_gguf_descriptor(
         component_path="./c", transformer_path="./t.gguf", text_encoder_path="./e.gguf"
     )
-    assert descriptor.adapter.runtime_revision == FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
+    assert descriptor.adapter.runtime_revision == FLUX2_RUNTIME_REVISION
 
 
 def test_exact_git_distribution_is_accepted_with_equivalent_url_spellings(
@@ -336,7 +334,7 @@ def test_flux_smoke_identity_refuses_an_unpinned_diffusers(
 ) -> None:
     checked = _install_unpinned_runtime(monkeypatch, flux2_smoke_module)
 
-    with pytest.raises(Flux2PrivateEvaluationError, match="not the pinned identity"):
+    with pytest.raises(Flux2QualificationError, match="not the pinned identity"):
         flux2_smoke_module._runtime_identity(flux_backend_config(project_tmp))
 
     assert checked == ["diffusers"]

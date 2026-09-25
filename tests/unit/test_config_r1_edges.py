@@ -423,14 +423,18 @@ def test_disabled_correction_service_rejects_durable_runtime_composition() -> No
 
 def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
     payload = _profile_payload("configs/dev.yaml")
-    second_route = dict(payload["editor"]["services"]["sdxl"])
-    second_route["base_url"] = "http://127.0.0.1:8101/v1"
-    payload["editor"]["services"]["sdxl-second"] = second_route
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl", "sdxl-second"]
-    payload["correction"]["technical_verification"]["sdxl-second"] = payload["correction"][
-        "technical_verification"
-    ]["sdxl"]
+    assert list(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == [
+        "flux2-klein",
+        "sdxl",
+    ]
+    assert payload["execution"]["max_edit_rounds"] == 2
+    RuntimeSettings.model_validate(payload)
+    payload["execution"]["max_edit_rounds"] = 1
     with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
+        RuntimeSettings.model_validate(payload)
+    payload["execution"]["max_edit_rounds"] = 2
+    del payload["correction"]["technical_verification"]["flux2-klein"]
+    with pytest.raises(ValueError, match="lacks technical verification settings"):
         RuntimeSettings.model_validate(payload)
 
 

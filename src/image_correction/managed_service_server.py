@@ -17,8 +17,9 @@ from fastapi import FastAPI
 from .editor_service import EditorManagedService, create_editor_app, editor_service_from_settings
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .private_flux_evaluation import (
-    PrivateFluxEvaluationError,
-    private_flux_service_from_settings,
+    FluxRouteError,
+    flux_service_from_settings,
+    load_flux_route_binding,
 )
 from .r1_cli_manifests import R1ManifestError
 from .sam3_service import Sam3ManagedService, create_sam3_app, sam3_service_from_settings
@@ -93,8 +94,15 @@ def serve_editor_service(
     *,
     service_id: str,
     run_server: ManagedServiceRunner = uvicorn.run,
+    http_qualification_child: bool = False,
 ) -> None:
-    """Serve one selected, evidence-qualified managed editor service."""
+    """Serve one selected, evidence-qualified managed editor service.
+
+    A FLUX route is admitted from its current base and service-concurrency reports.
+    When it enables references it must also hold current HTTP evidence, because only
+    that report exercised the advertised reference count. The one exception is the
+    owned child spawned by the HTTP qualification itself (``http_qualification_child``).
+    """
 
     from image_correction.config import ResolvedRuntimeSettings, resolve_runtime_settings
 
@@ -128,28 +136,34 @@ def serve_editor_service(
     if service_id != configured_service_id:
         raise ManagedServiceServerError("requested editor service is not configured")
     with managed_runtime_environment(resolved, configured_service_id):
-        private_evaluation_only = local.backend == "flux2_klein_native_mask"
-        if private_evaluation_only:
+        if type(http_qualification_child) is not bool:
+            raise ManagedServiceServerError("HTTP qualification child flag is invalid")
+        if local.backend == "flux2_klein_native_mask":
             if selected_route_id is None:
-                raise ManagedServiceServerError("private FLUX requires a named evaluation route")
+                raise ManagedServiceServerError("FLUX requires a named editor route")
             if not isinstance(resolved, ResolvedRuntimeSettings):
-                raise ManagedServiceServerError("private FLUX requires resolved project settings")
+                raise ManagedServiceServerError("FLUX requires resolved project settings")
             try:
-                service = private_flux_service_from_settings(resolved, selected_route_id)
-            except PrivateFluxEvaluationError as error:
-                raise ManagedServiceServerError(
-                    "private FLUX evaluation setup is invalid"
-                ) from error
+                if local.reference_evaluation_enabled and not http_qualification_child:
+                    from .flux2_private_http import FluxHttpError, validate_flux_http_report
+
+                    try:
+                        validate_flux_http_report(
+                            resolved, load_flux_route_binding(resolved, selected_route_id)
+                        )
+                    except FluxHttpError as error:
+                        raise FluxRouteError(
+                            "FLUX references require current HTTP evidence"
+                        ) from error
+                service = flux_service_from_settings(resolved, selected_route_id)
+            except FluxRouteError as error:
+                raise ManagedServiceServerError("FLUX route evidence is invalid") from error
         else:
             capabilities = _load_editor_capabilities(resolved, local, api)
             service = editor_service_from_settings(resolved, capabilities=capabilities)
         try:
             composition = ManagedServiceComposition(
-                app=(
-                    create_editor_app(service, private_evaluation_only=True)
-                    if private_evaluation_only
-                    else create_editor_app(service)
-                ),
+                app=create_editor_app(service),
                 service=service,
                 service_id=configured_service_id,
                 api_settings=api,

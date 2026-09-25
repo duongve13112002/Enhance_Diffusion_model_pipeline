@@ -1,4 +1,4 @@
-"""CPU contracts for private FLUX service-request concurrency evidence."""
+"""CPU contracts for FLUX service-request concurrency evidence."""
 
 from __future__ import annotations
 
@@ -28,12 +28,12 @@ from image_correction.editor_service import EditorManagedService, EditorServiceC
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
 from image_correction.flux2_editor import (
     FLUX2_BACKEND_ID,
-    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
 )
 from image_correction.flux2_service_concurrency_smoke import (
-    Flux2PrivateServiceReport,
     Flux2ServiceConcurrencyError,
+    Flux2ServiceReport,
     _qualification_capabilities,
     _qualification_timeouts,
     _run_callers,
@@ -46,7 +46,7 @@ from image_correction.resource_envelope import DeviceMemory, HostMemory, Resourc
 def _base() -> object:
     return SimpleNamespace(
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+        runtime_revision=FLUX2_RUNTIME_REVISION,
         mask_convention="white pixels identify editable source pixels",
         implementation_sha256="b" * 64,
         config_sha256="c" * 64,
@@ -224,9 +224,9 @@ def test_reference_enabled_profile_qualifies_only_no_reference_base_authority() 
         registry.register(backend)
         return registry
 
-    with pytest.raises(ValueError, match="exact private FLUX capability"):
+    with pytest.raises(ValueError, match="exact evidence-bound FLUX capability"):
         EditorManagedService(config, capabilities, registry_factory)
-    with pytest.raises(ValueError, match="exact private FLUX capability"):
+    with pytest.raises(ValueError, match="exact evidence-bound FLUX capability"):
         EditorManagedService.for_concurrency_qualification(
             replace(config, reference_hard_limit=4),
             capabilities,
@@ -281,7 +281,7 @@ def test_caller_failure_is_propagated_without_an_unhandled_thread() -> None:
     assert isinstance(caught.value.__cause__, RuntimeError)
 
 
-def test_private_report_rejects_sequential_callers() -> None:
+def test_flux_report_rejects_sequential_callers() -> None:
     caller = {
         "request_id": "flux-service-concurrency-a",
         "submitted_monotonic": 1.0,
@@ -291,16 +291,14 @@ def test_private_report_rejects_sequential_callers() -> None:
     payload = {
         "schema_version": "0.1",
         "evidence_type": "cpu_contract",
-        "test": "flux2_private_service_concurrency",
+        "test": "flux2_service_concurrency",
         "passed": True,
-        "private_evaluation_only": True,
         "production_capability_minted": False,
-        "normal_service_enabled": False,
         "backend_id": "flux2_klein_native_mask",
-        "provider_id": "weellm_diffusers_private_evaluation",
+        "provider_id": "weellm_diffusers",
         "model_id": "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        "runtime_revision": FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+        "runtime_revision": FLUX2_RUNTIME_REVISION,
         "base_report_sha256": "a" * 64,
         "base_implementation_sha256": "b" * 64,
         "base_config_sha256": "c" * 64,
@@ -367,16 +365,16 @@ def test_private_report_rejects_sequential_callers() -> None:
     }
 
     with pytest.raises(ValueError, match="did not overlap"):
-        Flux2PrivateServiceReport.model_validate(payload)
+        Flux2ServiceReport.model_validate(payload)
 
     payload["callers"][1]["submitted_monotonic"] = 1.1
     payload["callers"][1]["completed_monotonic"] = 2.1
     payload["resources"]["cleanup_verified"] = False
     with pytest.raises(ValueError):
-        Flux2PrivateServiceReport.model_validate(payload)
+        Flux2ServiceReport.model_validate(payload)
 
 
-def test_private_service_timeouts_are_derived_from_profile_values() -> None:
+def test_flux_service_timeouts_are_derived_from_profile_values() -> None:
     local = SimpleNamespace(
         request_deadline_seconds=10.0,
         worker_shutdown_seconds=2.0,
@@ -390,7 +388,7 @@ def test_private_service_timeouts_are_derived_from_profile_values() -> None:
         _qualification_timeouts(local)
 
 
-def test_flux_private_flag_is_limited_to_qualification_registry(
+def test_flux_qualification_registry_uses_the_normal_backend_identity(
     project_tmp, project_root, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     snapshot = project_tmp / "models" / "components"
@@ -425,20 +423,25 @@ def test_flux_private_flag_is_limited_to_qualification_registry(
         resolved,
         resource_envelope=envelope,
     )(0)
-    private = service_module._registry_factory_from_settings(
+    qualification = service_module._registry_factory_from_settings(
         resolved,
         qualification_only=True,
         resource_envelope=envelope,
     )(0)
     normal_backend = normal.resolve(FLUX2_BACKEND_ID).config.backend
-    private_backend = private.resolve(FLUX2_BACKEND_ID).config.backend
+    qualification_backend = qualification.resolve(FLUX2_BACKEND_ID).config.backend
 
     assert isinstance(normal_backend, Flux2BackendConfig)
-    assert isinstance(private_backend, Flux2BackendConfig)
-    assert normal_backend.private_evaluation_only is False
-    assert private_backend.private_evaluation_only is True
+    assert normal_backend == qualification_backend
+    assert not hasattr(normal_backend, "private_evaluation_only")
+    with pytest.raises(ValueError, match="qualification mode"):
+        service_module._registry_factory_from_settings(
+            resolved,
+            qualification_only=1,  # type: ignore[arg-type]
+            resource_envelope=envelope,
+        )
     normal.unload()
-    private.unload()
+    qualification.unload()
 
 
 def test_two_flux_workers_share_the_aggregate_host_budget(
@@ -497,14 +500,14 @@ def test_two_flux_workers_share_the_aggregate_host_budget(
             registry.unload()
 
 
-def test_private_service_orchestration_and_report_validation_are_cpu_bound(
+def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
     project_tmp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from image_correction.flux2_service_concurrency_smoke import (
-        run_flux2_private_service_concurrency_qualification,
+        run_flux2_service_concurrency_qualification,
     )
     from image_correction.flux2_service_concurrency_smoke import (
-        validate_flux2_private_service_concurrency_report as validate_report,
+        validate_flux2_service_concurrency_report as validate_report,
     )
 
     root = project_tmp / "root"
@@ -543,9 +546,7 @@ def test_private_service_orchestration_and_report_validation_are_cpu_bound(
         settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
     )
     base = _base()
-    monkeypatch.setattr(
-        smoke_module, "validate_flux2_private_qualification_report", lambda *_: base
-    )
+    monkeypatch.setattr(smoke_module, "validate_flux2_qualification_report", lambda *_: base)
     monkeypatch.setattr(smoke_module, "_service_implementation_sha256", lambda: "d" * 64)
     monkeypatch.setattr(
         "image_correction.flux2_service_concurrency_smoke._service_config_sha256",
@@ -608,12 +609,12 @@ def test_private_service_orchestration_and_report_validation_are_cpu_bound(
 
     monkeypatch.setattr(
         smoke_module,
-        "validate_flux2_private_service_concurrency_report",
+        "validate_flux2_service_concurrency_report",
         lambda _resolved, _base_path, report_path: smoke_module._read_report(
             report_path.read_bytes()
         ),
     )
-    report = run_flux2_private_service_concurrency_qualification(
+    report = run_flux2_service_concurrency_qualification(
         resolved,
         base_path,
         output,
@@ -626,28 +627,24 @@ def test_private_service_orchestration_and_report_validation_are_cpu_bound(
     )
 
     assert report.production_capability_minted is False
-    assert report.normal_service_enabled is False
+    assert report.provider_id == "weellm_diffusers"
     assert len(report.batches) == 1
     monkeypatch.undo()
-    monkeypatch.setattr(
-        smoke_module, "validate_flux2_private_qualification_report", lambda *_: base
-    )
+    monkeypatch.setattr(smoke_module, "validate_flux2_qualification_report", lambda *_: base)
     monkeypatch.setattr(smoke_module, "_service_implementation_sha256", lambda: "d" * 64)
     monkeypatch.setattr(
         "image_correction.flux2_service_concurrency_smoke._service_config_sha256",
         lambda _resolved: "e" * 64,
     )
-    validated = validate_report(
-        resolved, base_path, output / "flux2-private-service-concurrency.json"
-    )
+    validated = validate_report(resolved, base_path, output / "flux2-service-concurrency.json")
     assert validated == report
     (output / report.candidates[0].output_file).write_bytes(b"changed")
     assert (output / report.candidates[0].output_file).read_bytes() == b"changed"
     with pytest.raises(Flux2ServiceConcurrencyError, match="raw candidate changed"):
-        validate_report(resolved, base_path, output / "flux2-private-service-concurrency.json")
+        validate_report(resolved, base_path, output / "flux2-service-concurrency.json")
 
 
-def test_private_service_helpers_reject_stale_or_non_fresh_evidence() -> None:
+def test_flux_service_helpers_reject_stale_or_non_fresh_evidence() -> None:
     from image_correction.concurrency import ConcurrencySnapshot
     from image_correction.flux2_service_concurrency_smoke import (
         _read_report,
@@ -671,7 +668,7 @@ def test_private_service_helpers_reject_stale_or_non_fresh_evidence() -> None:
         _read_report(b'{"value": NaN}')
 
 
-def test_private_service_hash_and_failure_record_remain_private(project_tmp) -> None:
+def test_flux_service_hash_and_failure_record_stay_redacted(project_tmp) -> None:
     from image_correction.flux2_service_concurrency_smoke import (
         _service_implementation_sha256,
         _write_failure,
@@ -682,8 +679,6 @@ def test_private_service_hash_and_failure_record_remain_private(project_tmp) -> 
     _write_failure(output, RuntimeError("synthetic"), None, None)
 
     assert len(_service_implementation_sha256()) == 64
-    payload = (output / "flux2-private-service-concurrency-failure.json").read_text(
-        encoding="utf-8"
-    )
+    payload = (output / "flux2-service-concurrency-failure.json").read_text(encoding="utf-8")
     assert '"production_capability_minted": false' in payload
     assert '"credential_loaded": false' in payload

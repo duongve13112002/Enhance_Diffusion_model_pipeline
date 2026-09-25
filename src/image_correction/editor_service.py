@@ -46,6 +46,7 @@ from .flux2_artifacts import verify_flux2_artifact_bundle
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
     FLUX2_FINITE_FAILURE_CODES,
+    FLUX2_PROVIDER_ID,
     Flux2BackendConfig,
 )
 from .image_headers import validate_encoded_image_header
@@ -184,25 +185,25 @@ class EditorManagedService:
         self.config = config
         self.capabilities = capabilities
         if capabilities.max_reference_images > config.reference_hard_limit:
-            raise ValueError("editor reference capability exceeds configured experiment limit")
+            raise ValueError("editor reference capability exceeds configured reference limit")
         qualification_base = (
             _concurrency_qualification
-            and capabilities.capability_id.startswith("flux2-private-capacity-one-")
+            and capabilities.capability_id.startswith("flux2-capacity-one-")
             and capabilities.max_reference_images == 0
         )
         if config.reference_evaluation_enabled and (
             capabilities.backend_id != FLUX2_BACKEND_ID
-            or capabilities.provider_id != "weellm_diffusers_private_evaluation"
+            or capabilities.provider_id != FLUX2_PROVIDER_ID
             or config.reference_hard_limit > 3
             or not (
                 qualification_base
                 or (
-                    capabilities.capability_id.startswith("flux2-private-reference-experiment-")
+                    capabilities.capability_id.startswith("flux2-references-")
                     and capabilities.max_reference_images == config.reference_hard_limit
                 )
             )
         ):
-            raise ValueError("editor reference experiment requires exact private FLUX capability")
+            raise ValueError("editor references require the exact evidence-bound FLUX capability")
         self.resource_envelope = resource_envelope
         self._concurrency_qualification = _concurrency_qualification
         if _concurrency_qualification:
@@ -267,7 +268,7 @@ class EditorManagedService:
         reference_admitted = bool(request.references)
         if reference_admitted and not self._reference_admission.acquire(blocking=False):
             self._admission.release()
-            raise ServiceBusyError("editor reference experiment capacity is exhausted")
+            raise ServiceBusyError("editor reference capacity is exhausted")
         deferred_release = False
 
         def release_admission() -> None:
@@ -305,7 +306,7 @@ class EditorManagedService:
         return self._scheduler.snapshot()
 
     def recent_batch_observations(self) -> tuple[EditorBatchObservation, ...]:
-        """Expose bounded completed-batch evidence for private wire qualification."""
+        """Expose bounded completed-batch evidence for FLUX wire qualification."""
 
         with self._lock:
             return tuple(self._recent_batches)
@@ -573,7 +574,7 @@ def editor_service_for_concurrency_qualification_from_settings(
     batch_observer: EditorBatchObserver,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
-    """Build the private fresh service used by the second-stage live gate."""
+    """Build the fresh qualification-only service used by the second-stage live gate."""
 
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None:
@@ -661,7 +662,6 @@ def _registry_factory_from_settings(
     resolved: object,
     *,
     qualification_only: bool = False,
-    private_evaluation_only: bool = False,
     resource_envelope: ResourceEnvelope | None = None,
 ) -> Callable[[int], EditorBackendRegistry]:
     paths = resolved.project_paths  # type: ignore[attr-defined]
@@ -674,13 +674,8 @@ def _registry_factory_from_settings(
         raise ValueError("managed local editor backend is not configured")
     if resource_envelope is None:
         raise ValueError("managed local editor requires an admitted resource envelope")
-    if (
-        type(qualification_only) is not bool
-        or type(private_evaluation_only) is not bool
-        or (qualification_only and private_evaluation_only)
-        or (private_evaluation_only and settings.backend != "flux2_klein_native_mask")
-    ):
-        raise ValueError("editor private evaluation mode is invalid")
+    if type(qualification_only) is not bool:
+        raise ValueError("editor qualification mode is invalid")
     assert settings.source_min_side is not None
     assert settings.source_max_side is not None
     assert settings.source_max_pixels is not None
@@ -759,10 +754,6 @@ def _registry_factory_from_settings(
                 vram_budget_gb=effective_vram_budget_gb,
                 vram_reserve_gb=settings.weellm_vram_reserve_gb,
                 ram_budget_gb=effective_ram_budget_gb,
-                private_evaluation_only=(
-                    (qualification_only or private_evaluation_only)
-                    and settings.backend == "flux2_klein_native_mask"
-                ),
                 reference_evaluation_enabled=settings.reference_evaluation_enabled,
                 reference_hard_limit=settings.reference_hard_limit,
                 reference_soft_limit=settings.reference_soft_limit,
@@ -818,23 +809,17 @@ def create_editor_app(
     service: EditorManagedService,
     *,
     authorization_value: str | None = None,
-    private_evaluation_only: bool = False,
 ) -> Any:
     """Expose the same versioned contract used by compatible external services."""
 
     if service._concurrency_qualification:
         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
     flux_backend = service.capabilities.backend_id == FLUX2_BACKEND_ID
-    is_private_flux = (
-        flux_backend and service.capabilities.provider_id == "weellm_diffusers_private_evaluation"
-    )
-    if (
-        type(private_evaluation_only) is not bool
-        or private_evaluation_only != is_private_flux
-        or (flux_backend and not is_private_flux)
-        or (is_private_flux and service.capabilities.supports_pixel_exact)
+    if flux_backend and (
+        service.capabilities.provider_id != FLUX2_PROVIDER_ID
+        or service.capabilities.supports_pixel_exact
     ):
-        raise ValueError("private FLUX service requires explicit evaluation-only exposure")
+        raise ValueError("FLUX service requires its evidence-bound managed capability")
 
     from fastapi import FastAPI, HTTPException
     from fastapi.responses import JSONResponse
@@ -885,10 +870,10 @@ def create_editor_app(
             "concurrency": asdict(service.snapshot()),
             "lifecycle": service.lifecycle_snapshot(),
         }
-        if private_evaluation_only:
+        if flux_backend:
+            # The loopback-only FLUX HTTP qualification binds the serving process and
+            # the observed microbatches; these fields are not exposed for other backends.
             result.update(
-                evaluation_only=True,
-                production_eligible=False,
                 server_pid=os.getpid(),
                 recent_batches=[asdict(item) for item in service.recent_batch_observations()],
                 reference_max_concurrent_requests=(

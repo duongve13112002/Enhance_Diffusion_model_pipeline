@@ -265,60 +265,82 @@ def test_correction_retention_plan_is_bounded_and_non_destructive(
     ]
 
 
-def test_flux2_private_qualification_requires_two_explicit_acknowledgements(
+def test_flux2_live_qualification_requires_explicit_live_confirmation(
     capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(
         cli_module,
-        "run_flux2_private_qualification",
+        "run_flux2_live_qualification",
         lambda *_args, **_kwargs: calls.append("unexpected"),
     )
 
     result = main(
         [
-            "flux2-private-qualification",
-            "--source-image",
-            "runs/source.png",
-            "--output-dir",
-            "runs/flux-private",
-        ]
-    )
-
-    assert result == 2
-    assert json.loads(capsys.readouterr().out)["reason"] == "flux2_private_qualification"
-    assert not calls
-
-
-def test_flux2_private_qualification_forwards_explicit_prompt(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: fake_resolved())
-    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
-    calls: list[dict[str, object]] = []
-
-    def run(_resolved: object, **kwargs: object) -> object:
-        calls.append(kwargs)
-        return SimpleNamespace(cases=(1, 2), compatible_two_item_microbatch_observed=True)
-
-    monkeypatch.setattr(cli_module, "run_flux2_private_qualification", run)
-    result = main(
-        [
-            "flux2-private-qualification",
+            "flux2-live-qualification",
+            "--config",
+            "configs/dev.yaml",
+            "--route-id",
+            "flux2-klein",
             "--source-image",
             "runs/source.png",
             "--prompt",
             "replace only the masked region",
             "--output-dir",
-            "runs/flux-private",
-            "--confirm-private-evaluation",
-            "--acknowledge-license-ambiguity",
+            "runs/flux-live",
         ]
     )
 
+    assert result == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "flux2_live_qualification"
+    assert not calls
+
+
+def test_flux2_live_qualification_binds_named_route_and_forwards_prompt(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    actual = cli_module.load_runtime_settings(Path("configs/dev.yaml"), root)
+    monkeypatch.setattr(cli_module, "load_runtime_settings", lambda *_args: actual)
+    monkeypatch.setattr(cli_module, "_require_project_environment", lambda _resolved: None)
+    calls: list[tuple[object, dict[str, object]]] = []
+
+    def run(resolved: object, **kwargs: object) -> object:
+        calls.append((resolved, kwargs))
+        return SimpleNamespace(
+            evidence_type="gpu_live", cases=(1, 2), compatible_two_item_microbatch_observed=True
+        )
+
+    monkeypatch.setattr(cli_module, "run_flux2_live_qualification", run)
+    argv = [
+        "flux2-live-qualification",
+        "--project-root",
+        str(root),
+        "--config",
+        "configs/dev.yaml",
+        "--route-id",
+        "flux2-klein",
+        "--source-image",
+        "runs/source.png",
+        "--prompt",
+        "replace only the masked region",
+        "--output-dir",
+        "runs/flux-live",
+        "--confirm-live",
+    ]
+    assert actual.settings.editor.local.backend == "sdxl_inpainting"
+    result = main(argv)
+
     assert result == 0
-    assert calls[0]["prompt"] == "replace only the masked region"
+    resolved, kwargs = calls[0]
+    assert resolved.settings.editor.local.backend == "flux2_klein_native_mask"
+    assert resolved.settings.editor.local.service.service_id == "flux2-klein-editor"
+    assert kwargs["prompt"] == "replace only the masked region"
     assert json.loads(capsys.readouterr().out)["case_count"] == 2
+    argv[argv.index("flux2-klein")] = "sdxl"
+    assert main(argv) == 2
+    assert json.loads(capsys.readouterr().out)["reason"] == "flux2_live_qualification"
+    assert len(calls) == 1
 
 
 def test_verify_replay_uses_bound_importer_and_never_echoes_manifest_path(

@@ -1,4 +1,4 @@
-"""Private, bounded live qualification for FLUX.2 native-mask inference.
+"""Bounded live qualification for FLUX.2 native-mask inference.
 
 This module deliberately has no capability-minting function.  Its evidence is
 useful for an internal WeeLLM evaluation only; production service admission
@@ -48,11 +48,12 @@ from .flux2_artifacts import Flux2ArtifactBundle, verify_flux2_artifact_bundle
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
     FLUX2_MODEL_ID,
-    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    FLUX2_PROVIDER_ID,
+    FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
-    Flux2PrivateEvaluationRuntimeRevision,
     Flux2RawInferenceItem,
+    Flux2RuntimeRevision,
 )
 from .local_editor import LocalEditorError
 from .paths import ProjectPathError, resolve_project_path
@@ -75,8 +76,8 @@ from .sam3_process_ownership import (
     linux_process_group_ids,
 )
 
-_REPORT = "flux2-private-qualification.json"
-_FAILURE = "flux2-private-qualification-failure.json"
+_REPORT = "flux2-qualification.json"
+_FAILURE = "flux2-qualification-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
 _MAX_EVALUATION_SIDE = 512
 _VRAM_RETURN_TOLERANCE_MIB = 64
@@ -84,8 +85,8 @@ _CASE_NAMES = frozenset({"empty", "full", "partial", "batch_a", "batch_b"})
 _CASE_GROUPS = (("full",), ("partial",), ("empty",), ("batch_a", "batch_b"))
 
 
-class Flux2PrivateEvaluationError(RuntimeError):
-    """Redacted failure from a private FLUX qualification."""
+class Flux2QualificationError(RuntimeError):
+    """Redacted failure from a FLUX live qualification."""
 
 
 class _Model(BaseModel):
@@ -93,8 +94,8 @@ class _Model(BaseModel):
 
 
 class Flux2RuntimeIdentity(_Model):
-    provider_id: Literal["weellm_diffusers_private_evaluation"]
-    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
+    provider_id: Literal["weellm_diffusers"]
+    runtime_revision: Flux2RuntimeRevision
     weellm_version: Literal["0.1.0"]
     diffusers_version: Literal["0.41.0.dev0"]
     torch_version: str = Field(min_length=1, max_length=128)
@@ -163,10 +164,10 @@ class Flux2ChildEvidence(_Model):
     @model_validator(mode="after")
     def validate_completion(self) -> Self:
         if {item.name for item in self.cases} != _CASE_NAMES:
-            raise ValueError("FLUX private evaluation has incomplete cases")
+            raise ValueError("FLUX evaluation has incomplete cases")
         batches = [item for item in self.calls if item.batch_size == 2]
         if len(batches) != 1 or set(batches[0].case_names) != {"batch_a", "batch_b"}:
-            raise ValueError("FLUX private evaluation lacks a true two-item microbatch")
+            raise ValueError("FLUX evaluation lacks a true two-item microbatch")
         return self
 
 
@@ -178,18 +179,17 @@ class GpuSample(_Model):
     driver_version: str = Field(min_length=1, max_length=64)
 
 
-class Flux2PrivateQualificationReport(_Model):
+class Flux2QualificationReport(_Model):
     schema_version: Literal["0.1"]
-    evidence_type: Literal["private_gpu_live"]
-    test: Literal["flux2_private_native_mask_qualification"]
+    evidence_type: Literal["gpu_live"]
+    test: Literal["flux2_native_mask_qualification"]
     passed: Literal[True]
-    private_evaluation_only: Literal[True]
     production_capability_minted: Literal[False]
     backend_id: Literal["flux2_klein_native_mask"]
-    provider_id: Literal["weellm_diffusers_private_evaluation"]
+    provider_id: Literal["weellm_diffusers"]
     model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
     model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
+    runtime_revision: Flux2RuntimeRevision
     artifact_manifest_sha256s: tuple[
         Literal["7319c7e1226218780b5dc529d570dfcf3b8e5a379a24e9e77174b19616335e4d"],
         Literal["3815af9bea1052fa3f4fff82b9c5848deed543074a0f5616cc1f459ac3e41e6f"],
@@ -221,10 +221,10 @@ class Flux2PrivateQualificationReport(_Model):
     credential_loaded: Literal[False]
 
     @model_validator(mode="after")
-    def require_truthful_private_evidence(self) -> Self:
+    def require_truthful_evidence(self) -> Self:
         cases = {item.name: item for item in self.cases}
         if set(cases) != _CASE_NAMES:
-            raise ValueError("FLUX private report has incomplete cases")
+            raise ValueError("FLUX report has incomplete cases")
         if cases["empty"].mean_absolute_error > 12.0:
             raise ValueError("empty-mask behavior did not preserve the source closely enough")
         if cases["full"].mean_absolute_error < 0.5:
@@ -256,7 +256,7 @@ class Flux2PrivateQualificationReport(_Model):
 
 
 @dataclass(frozen=True, slots=True)
-class Flux2PrivateQualificationPlan:
+class Flux2QualificationPlan:
     project_root: Path
     output_directory: Path
     source_path: Path
@@ -290,7 +290,7 @@ class QualificationRunner(Protocol):
 class SubprocessFlux2QualificationRunner:
     """Run each mask group in a fresh one-call child and reap every child."""
 
-    def __init__(self, plan: Flux2PrivateQualificationPlan, process: EditorProcessConfig) -> None:
+    def __init__(self, plan: Flux2QualificationPlan, process: EditorProcessConfig) -> None:
         self.plan = plan
         self.process = process
         self._child: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
@@ -304,7 +304,7 @@ class SubprocessFlux2QualificationRunner:
 
     def run(self) -> Flux2QualificationProcessEvidence:
         if self._closed or self._child is not None:
-            raise Flux2PrivateEvaluationError("private qualification runner cannot be reused")
+            raise Flux2QualificationError("FLUX qualification runner cannot be reused")
         baseline = _gpu_sample(self.plan.backend)
         samples = [baseline]
         rss: list[int] = []
@@ -334,7 +334,7 @@ class SubprocessFlux2QualificationRunner:
             samples.append(after)
         runtimes = {generation.runtime for generation in generations}
         if len(runtimes) != 1:
-            raise Flux2PrivateEvaluationError("FLUX transient children used different runtimes")
+            raise Flux2QualificationError("FLUX transient children used different runtimes")
         child = Flux2ChildEvidence(
             runtime=generations[0].runtime,
             cases=tuple(case for generation in generations for case in generation.cases),
@@ -358,9 +358,9 @@ class SubprocessFlux2QualificationRunner:
         self, case_names: tuple[str, ...], baseline: GpuSample
     ) -> tuple[Flux2GenerationEvidence, list[int], list[GpuSample], bool, bool]:
         suffix = "-".join(case_names)
-        launch = self.plan.output_directory / f"flux2-private-launch-{suffix}.json"
+        launch = self.plan.output_directory / f"flux2-launch-{suffix}.json"
         _write_new_json(launch, _launch_payload(self.plan, case_names))
-        self._log = (self.plan.output_directory / f"flux2-private-child-{suffix}.log").open("xb")
+        self._log = (self.plan.output_directory / f"flux2-child-{suffix}.log").open("xb")
         samples: list[GpuSample] = []
         rss: list[int] = []
         pid: int | None = None
@@ -368,9 +368,7 @@ class SubprocessFlux2QualificationRunner:
             if sys.platform == "win32":
                 self._job = WindowsJob()
             elif sys.platform != "linux":
-                raise Flux2PrivateEvaluationError(
-                    "private qualification supports Windows and Linux"
-                )
+                raise Flux2QualificationError("FLUX qualification supports Windows and Linux")
             argv = [
                 str(project_editor_python(self.plan.project_root)),
                 "-m",
@@ -412,7 +410,7 @@ class SubprocessFlux2QualificationRunner:
             deadline = time.monotonic() + self.plan.timeout_seconds
             while self._child.poll() is None:
                 if time.monotonic() >= deadline:
-                    raise TimeoutError("FLUX private qualification child exceeded its deadline")
+                    raise TimeoutError("FLUX qualification child exceeded its deadline")
                 owned_process_ids = (
                     self._job.process_ids()
                     if self._job is not None
@@ -423,8 +421,7 @@ class SubprocessFlux2QualificationRunner:
                     rss.append(current_rss)
                     if current_rss > int(self.plan.backend.ram_budget_gb * (1 << 30)):
                         _write_new_json(
-                            self.plan.output_directory
-                            / f"flux2-private-resource-limit-{suffix}.json",
+                            self.plan.output_directory / f"flux2-resource-limit-{suffix}.json",
                             {
                                 "schema_version": "0.1",
                                 "limit": "process_tree_rss",
@@ -433,15 +430,11 @@ class SubprocessFlux2QualificationRunner:
                                 "process_terminated": True,
                             },
                         )
-                        raise Flux2PrivateEvaluationError(
-                            "FLUX private qualification exceeded its RAM budget"
-                        )
+                        raise Flux2QualificationError("FLUX qualification exceeded its RAM budget")
                 samples.append(_gpu_sample(self.plan.backend))
                 time.sleep(0.2)
             if self._child.wait(timeout=self.process.kill_seconds) != 0:
-                raise Flux2PrivateEvaluationError(
-                    f"FLUX private qualification child failed at {suffix}"
-                )
+                raise Flux2QualificationError(f"FLUX qualification child failed at {suffix}")
             generation = _read_json(
                 self.plan.output_directory / _generation_report_name(case_names),
                 Flux2GenerationEvidence,
@@ -523,34 +516,27 @@ class SubprocessFlux2QualificationRunner:
             raise failure
 
 
-RunnerFactory = Callable[[Flux2PrivateQualificationPlan, EditorProcessConfig], QualificationRunner]
+RunnerFactory = Callable[[Flux2QualificationPlan, EditorProcessConfig], QualificationRunner]
 
 
-def run_flux2_private_qualification(
+def run_flux2_live_qualification(
     resolved: object,
     source_image: str | Path,
     output_directory: str | Path,
     *,
-    license_acknowledged: bool,
     prompt: str | None = None,
     runner_factory: RunnerFactory = SubprocessFlux2QualificationRunner,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
-) -> Flux2PrivateQualificationReport:
-    """Run a private GPU probe; this never enables a project service."""
+) -> Flux2QualificationReport:
+    """Run a bounded GPU qualification; it never mints service capability by itself."""
 
     paths = getattr(resolved, "project_paths", None)
     local = getattr(getattr(getattr(resolved, "settings", None), "editor", None), "local", None)
     if paths is None or local is None or local.deployment_mode != "managed_local":
-        raise Flux2PrivateEvaluationError(
-            "private FLUX qualification requires a managed local profile"
-        )
+        raise Flux2QualificationError("FLUX qualification requires a managed local profile")
     if local.backend != "flux2_klein_native_mask" or local.device != "cuda":
-        raise Flux2PrivateEvaluationError(
-            "private qualification requires the configured CUDA FLUX backend"
-        )
-    if not license_acknowledged:
-        raise Flux2PrivateEvaluationError(
-            "private qualification requires license ambiguity acknowledgement"
+        raise Flux2QualificationError(
+            "FLUX qualification requires the configured CUDA FLUX backend"
         )
     prompt_limit = getattr(local, "max_prompt_characters", None)
     if (
@@ -560,8 +546,8 @@ def run_flux2_private_qualification(
         or isinstance(prompt_limit, bool)
         or len(prompt) > prompt_limit
     ):
-        raise Flux2PrivateEvaluationError(
-            "private qualification requires a prompt within the configured bound"
+        raise Flux2QualificationError(
+            "FLUX qualification requires a prompt within the configured bound"
         )
     from .editor_service import editor_resource_envelope_from_settings
 
@@ -576,14 +562,14 @@ def run_flux2_private_qualification(
         )
         output = resolve_project_path(paths.root, output_directory, approved_directories={"runs"})
     except ProjectPathError as error:
-        raise Flux2PrivateEvaluationError(
-            "private qualification paths must be project-local runs"
+        raise Flux2QualificationError(
+            "FLUX qualification paths must be project-local runs"
         ) from error
     if source_path.is_symlink() or not source_path.is_file():
-        raise Flux2PrivateEvaluationError("private qualification source is not a regular file")
+        raise Flux2QualificationError("FLUX qualification source is not a regular file")
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
-        raise Flux2PrivateEvaluationError("private qualification output directory must be empty")
+        raise Flux2QualificationError("FLUX qualification output directory must be empty")
     bundle = verify_flux2_artifact_bundle(
         paths,
         component_snapshot_path=local.model_snapshot_path,
@@ -601,7 +587,7 @@ def run_flux2_private_qualification(
     source_bytes, width, height = _normalize_source(source_path.read_bytes(), backend)
     _write_new_bytes(output / "source.png", source_bytes)
     masks = _write_masks(output, width, height)
-    plan = Flux2PrivateQualificationPlan(
+    plan = Flux2QualificationPlan(
         project_root=paths.root,
         output_directory=output,
         source_path=output / "source.png",
@@ -623,29 +609,28 @@ def run_flux2_private_qualification(
     if failure is not None:
         _write_failure(output, type(failure).__name__, runner.teardown_complete)
         if isinstance(failure, Exception):
-            raise Flux2PrivateEvaluationError("FLUX private qualification failed") from failure
+            raise Flux2QualificationError("FLUX qualification failed") from failure
         raise failure
     assert evidence is not None
     if not evidence.process_reaped or not evidence.resource_returned:
         _write_failure(output, "ResourceReturnError", runner.teardown_complete)
-        raise Flux2PrivateEvaluationError("FLUX private qualification resources did not return")
+        raise Flux2QualificationError("FLUX qualification resources did not return")
     try:
-        report = Flux2PrivateQualificationReport(
+        report = Flux2QualificationReport(
             schema_version="0.1",
-            evidence_type="private_gpu_live",
-            test="flux2_private_native_mask_qualification",
+            evidence_type="gpu_live",
+            test="flux2_native_mask_qualification",
             passed=True,
-            private_evaluation_only=True,
             production_capability_minted=False,
             backend_id=cast(Literal["flux2_klein_native_mask"], FLUX2_BACKEND_ID),
-            provider_id="weellm_diffusers_private_evaluation",
+            provider_id=cast(Literal["weellm_diffusers"], FLUX2_PROVIDER_ID),
             model_id=cast(Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"], FLUX2_MODEL_ID),
             model_revision=cast(
                 Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"], FLUX2_KLEIN_REVISION
             ),
             runtime_revision=cast(
-                Flux2PrivateEvaluationRuntimeRevision,
-                FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+                Flux2RuntimeRevision,
+                FLUX2_RUNTIME_REVISION,
             ),
             artifact_manifest_sha256s=cast(
                 tuple[
@@ -685,37 +670,37 @@ def run_flux2_private_qualification(
             credential_loaded=False,
         )
         _write_new_json(output / _REPORT, report.model_dump(mode="json"))
-        validate_flux2_private_qualification_report(resolved, output / _REPORT)
+        validate_flux2_qualification_report(resolved, output / _REPORT)
         return report
     except Exception as error:
         _write_failure(output, type(error).__name__, runner.teardown_complete)
         raise
 
 
-def validate_flux2_private_qualification_report(
+def validate_flux2_qualification_report(
     resolved: object, report_path: str | Path
-) -> Flux2PrivateQualificationReport:
+) -> Flux2QualificationReport:
     """Check report freshness without turning it into service capability evidence."""
 
     paths = getattr(resolved, "project_paths", None)
     local = getattr(getattr(getattr(resolved, "settings", None), "editor", None), "local", None)
     if paths is None or local is None or local.backend != "flux2_klein_native_mask":
-        raise Flux2PrivateEvaluationError("FLUX private report does not match configured backend")
+        raise Flux2QualificationError("FLUX report does not match configured backend")
     try:
         path = resolve_project_path(
             paths.root, report_path, approved_directories={"runs"}, require_exists=True
         )
     except ProjectPathError as error:
-        raise Flux2PrivateEvaluationError("private report must be in runs") from error
+        raise Flux2QualificationError("FLUX report must be in runs") from error
     if path.is_symlink() or not path.is_file():
-        raise Flux2PrivateEvaluationError("private report is not a regular file")
+        raise Flux2QualificationError("FLUX report is not a regular file")
     bundle = verify_flux2_artifact_bundle(
         paths,
         component_snapshot_path=local.model_snapshot_path,
         transformer_gguf_path=local.transformer_gguf_path,
         text_encoder_gguf_path=local.text_encoder_gguf_path,
     )
-    report = _read_json(path, Flux2PrivateQualificationReport)
+    report = _read_json(path, Flux2QualificationReport)
     resource_envelope = _recompute_reported_resource_envelope(local, report.resource_envelope)
     assert resource_envelope.effective_device_vram_bytes is not None
     backend = _backend_config(
@@ -729,7 +714,7 @@ def validate_flux2_private_qualification_report(
         report.implementation_sha256 != _implementation_sha256()
         or report.config_sha256 != _config_sha256(backend)
     ):
-        raise Flux2PrivateEvaluationError("FLUX private report is stale")
+        raise Flux2QualificationError("FLUX report is stale")
     source = resolve_project_path(
         paths.root,
         path.parent / report.source_file,
@@ -737,7 +722,7 @@ def validate_flux2_private_qualification_report(
         require_exists=True,
     )
     if source.is_symlink() or _sha256(source.read_bytes()) != report.source_sha256:
-        raise Flux2PrivateEvaluationError("FLUX private source evidence changed")
+        raise Flux2QualificationError("FLUX source evidence changed")
     for case in report.cases:
         candidate = resolve_project_path(
             paths.root,
@@ -756,10 +741,10 @@ def validate_flux2_private_qualification_report(
             or mask.is_symlink()
             or _sha256(candidate.read_bytes()) != case.output_sha256
         ):
-            raise Flux2PrivateEvaluationError("FLUX raw candidate evidence changed")
+            raise Flux2QualificationError("FLUX raw candidate evidence changed")
         if _sha256(mask.read_bytes()) != case.mask_sha256:
-            raise Flux2PrivateEvaluationError("FLUX mask evidence changed")
-    return cast(Flux2PrivateQualificationReport, report)
+            raise Flux2QualificationError("FLUX mask evidence changed")
+    return cast(Flux2QualificationReport, report)
 
 
 def _backend_config(
@@ -793,7 +778,7 @@ def _backend_config(
     )
     values = {name: getattr(settings, name, None) for name in names}
     if any(value is None for value in values.values()) or not values["gpu_ids"]:
-        raise Flux2PrivateEvaluationError("managed FLUX settings are incomplete")
+        raise Flux2QualificationError("managed FLUX settings are incomplete")
     return Flux2BackendConfig(
         project_root=root,
         component_snapshot_path=bundle.component_snapshot,
@@ -826,7 +811,6 @@ def _backend_config(
             if effective_ram_budget_gb is None
             else effective_ram_budget_gb
         ),
-        private_evaluation_only=True,
     )
 
 
@@ -862,7 +846,7 @@ def _recompute_reported_resource_envelope(
         host_worker_count=cast(int, raw.max_gpu_workers),
     )
     if ResourceEnvelopeEvidence.from_envelope(envelope) != evidence:
-        raise Flux2PrivateEvaluationError("FLUX resource admission evidence is inconsistent")
+        raise Flux2QualificationError("FLUX resource admission evidence is inconsistent")
     return envelope
 
 
@@ -892,9 +876,7 @@ def _normalize_source(data: bytes, config: Flux2BackendConfig) -> tuple[bytes, i
             loaded.load()
             image = loaded.convert("RGB")
     except (OSError, ValueError) as error:
-        raise Flux2PrivateEvaluationError(
-            "private qualification source cannot be decoded"
-        ) from error
+        raise Flux2QualificationError("FLUX qualification source cannot be decoded") from error
     width, height = image.size
     if (
         min(width, height) < config.source_min_side
@@ -903,8 +885,8 @@ def _normalize_source(data: bytes, config: Flux2BackendConfig) -> tuple[bytes, i
         or width % config.source_size_multiple
         or height % config.source_size_multiple
     ):
-        raise Flux2PrivateEvaluationError(
-            "private evaluation requires a 16-aligned source no larger than 512px"
+        raise Flux2QualificationError(
+            "FLUX qualification requires a 16-aligned source no larger than 512px"
         )
     buffer = io.BytesIO()
     image.save(buffer, format="PNG", optimize=False)
@@ -927,11 +909,9 @@ def _write_masks(output: Path, width: int, height: int) -> dict[str, Path]:
     return result
 
 
-def _launch_payload(
-    plan: Flux2PrivateQualificationPlan, case_names: tuple[str, ...]
-) -> dict[str, object]:
+def _launch_payload(plan: Flux2QualificationPlan, case_names: tuple[str, ...]) -> dict[str, object]:
     if case_names not in _CASE_GROUPS:
-        raise ValueError("invalid FLUX private generation group")
+        raise ValueError("invalid FLUX generation group")
     backend = asdict(plan.backend)
     for name, value in tuple(backend.items()):
         if isinstance(value, Path):
@@ -950,12 +930,12 @@ def _launch_payload(
 
 
 def _generation_report_name(case_names: tuple[str, ...]) -> str:
-    return f"flux2-private-qualification-child-{'-'.join(case_names)}.json"
+    return f"flux2-qualification-child-{'-'.join(case_names)}.json"
 
 
 def _generation_failure_name(case_names: tuple[str, ...] | None) -> str:
     suffix = "-".join(case_names) if case_names in _CASE_GROUPS else "unknown"
-    return f"flux2-private-qualification-child-{suffix}-failure.json"
+    return f"flux2-qualification-child-{suffix}-failure.json"
 
 
 def _run_child(launch_path: Path, parent_pid: int) -> int:
@@ -983,18 +963,18 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
             }
             or launch["schema_version"] != "0.1"
         ):
-            raise ValueError("invalid FLUX private launch")
+            raise ValueError("invalid FLUX launch")
         root = Path(launch["project_root"]).resolve(strict=True)
         if (
             Path(sys.prefix).resolve() != (root / ".venv").resolve()
             or sys.prefix == sys.base_prefix
         ):
-            raise ValueError("private FLUX child is outside project .venv")
+            raise ValueError("FLUX child is outside project .venv")
         resolved_launch = resolve_project_path(
             root, launch_path, approved_directories={"runs"}, require_exists=True
         )
         if resolved_launch != launch_path.resolve(strict=True) or launch_path.is_symlink():
-            raise ValueError("FLUX private launch escaped project storage")
+            raise ValueError("FLUX launch escaped project storage")
         output = resolve_project_path(
             root, launch["output_directory"], approved_directories={"runs"}, require_exists=True
         )
@@ -1006,15 +986,13 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
         for name in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
             raw_backend[name] = Path(raw_backend[name])
         config = Flux2BackendConfig(**raw_backend)
-        if not config.private_evaluation_only:
-            raise ValueError("private FLUX child requires private runtime identity")
         source_bytes = source_path.read_bytes()
         if _sha256(source_bytes) != launch["source_sha256"]:
-            raise ValueError("FLUX private source changed")
+            raise ValueError("FLUX source changed")
         source = _open_image(source_path, "RGB")
         case_names = tuple(cast(list[str], launch["case_names"]))
         if case_names not in _CASE_GROUPS:
-            raise ValueError("FLUX private generation group is invalid")
+            raise ValueError("FLUX generation group is invalid")
         masks = {
             name: _open_image(
                 resolve_project_path(
@@ -1025,7 +1003,7 @@ def _run_child(launch_path: Path, parent_pid: int) -> int:
             for name, value in cast(dict[str, str], launch["masks"]).items()
         }
         if tuple(masks) != case_names or any(mask.size != source.size for mask in masks.values()):
-            raise ValueError("FLUX private masks are invalid")
+            raise ValueError("FLUX masks are invalid")
         backend = Flux2KleinNativeMaskBackend(config)
         runtime = _runtime_identity(config)
         cases: list[Flux2CaseEvidence] = []
@@ -1116,17 +1094,17 @@ def _runtime_identity(config: Flux2BackendConfig) -> Flux2RuntimeIdentity:
     try:
         verify_pinned_diffusers(diffusers)
     except RuntimePinError as error:
-        raise Flux2PrivateEvaluationError("Diffusers runtime is not the pinned identity") from error
+        raise Flux2QualificationError("Diffusers runtime is not the pinned identity") from error
     torch = importlib.import_module("torch")
     cuda = getattr(torch, "cuda", None)
     if cuda is None or not cuda.is_available():
-        raise Flux2PrivateEvaluationError("configured CUDA device is unavailable")
+        raise Flux2QualificationError("configured CUDA device is unavailable")
     sample = _gpu_sample(config)
     return Flux2RuntimeIdentity(
-        provider_id="weellm_diffusers_private_evaluation",
+        provider_id=cast(Literal["weellm_diffusers"], FLUX2_PROVIDER_ID),
         runtime_revision=cast(
-            Flux2PrivateEvaluationRuntimeRevision,
-            FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+            Flux2RuntimeRevision,
+            FLUX2_RUNTIME_REVISION,
         ),
         weellm_version=cast(Literal["0.1.0"], str(getattr(weellm, "__version__", ""))),
         diffusers_version=cast(Literal["0.41.0.dev0"], str(getattr(diffusers, "__version__", ""))),
@@ -1143,7 +1121,7 @@ def _gpu_sample(config: Flux2BackendConfig) -> GpuSample:
     assert config.gpu_id is not None
     samples = _gpu_memory_snapshot((config.gpu_id,))
     if len(samples) != 1:
-        raise Flux2PrivateEvaluationError("configured FLUX GPU is unavailable")
+        raise Flux2QualificationError("configured FLUX GPU is unavailable")
     return GpuSample.model_validate(samples[0])
 
 
@@ -1206,7 +1184,7 @@ def _write_failure(output: Path, error_type: str, teardown: bool) -> None:
             output / _FAILURE,
             {
                 "schema_version": "0.1",
-                "evidence_type": "private_gpu_live",
+                "evidence_type": "gpu_live",
                 "passed": False,
                 "error_type": error_type,
                 "process_teardown_complete": teardown,
@@ -1229,7 +1207,7 @@ def _write_new_bytes(path: Path, data: bytes) -> None:
 
 def _read_bounded(path: Path) -> bytes:
     if path.stat().st_size > _MAX_REPORT_BYTES:
-        raise Flux2PrivateEvaluationError("private FLUX evidence exceeds its byte bound")
+        raise Flux2QualificationError("FLUX evidence exceeds its byte bound")
     return path.read_bytes()
 
 
@@ -1243,7 +1221,7 @@ def _read_json(path: Path, model: type[_Model]) -> Any:
             )
         )
     except Exception as error:
-        raise Flux2PrivateEvaluationError("private FLUX evidence is invalid") from error
+        raise Flux2QualificationError("FLUX evidence is invalid") from error
 
 
 def _unique_object(items: list[tuple[str, object]]) -> dict[str, object]:
@@ -1268,7 +1246,7 @@ def _creation_flags() -> int:
         return 0
     flags = getattr(subprocess, "CREATE_NO_WINDOW", None)
     if type(flags) is not int:
-        raise Flux2PrivateEvaluationError("Windows hidden child launch is unavailable")
+        raise Flux2QualificationError("Windows hidden child launch is unavailable")
     return flags
 
 

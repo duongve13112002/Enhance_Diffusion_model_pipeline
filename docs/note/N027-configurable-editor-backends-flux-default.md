@@ -1,6 +1,6 @@
 # N027 Configurable editor backends with FLUX.2 Klein as default
 
-Status: research complete; plan approved by the user on 2026-09-24 and detailed in [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). No runtime code, dependency or profile has changed yet. Owner: Claude (user-delegated).
+Status: research complete; plan approved by the user on 2026-09-24 and detailed in [R2 task](../../tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). Plan item 2 was implemented in R2 WP3 on 2026-09-25 (see below); the other items are tracked in their own work packages. Owner: Claude (user-delegated).
 
 ## Question and purpose
 
@@ -37,9 +37,18 @@ Approved on 2026-09-24. The user accepted the Qwen-Image-2.1 download and the Qw
 4. Keep server deployment on the existing `openai_images_edit` external route for vLLM-Omni/SGLang, with per-endpoint qualification for FLUX.2 Klein and Qwen-Image-2.1.
 5. Document one backend capability table and one switching recipe; keep each switch a config edit plus restart.
 
+WP3 outcome for item 2 ([task](../../tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md)):
+
+- The license-ambiguity and private-evaluation selectors were removed, and the MIT decision is recorded. The loader still requires the installed WeeLLM metadata to declare MIT.
+- `production_eligible`/`evaluation_only` are explicit profile decisions.
+- `dev.yaml` and the local evaluation profiles order `[flux2-klein, sdxl]` with FLUX production eligible, which awaits PM/user confirmation.
+- The time-embedding bridge was replaced by an exact key-coverage proof ([N031](N031-r2-editor-runtime-pins.md)).
+- Fresh base, service and HTTP reports were bound on Windows/RTX 5070. The reference profile's HTTP report exercised exactly three ordered references.
+- Durable correction still refuses reference-enabled FLUX routes (reference-rights gate).
+
 ## Validation still required
 
-All of the above is live-unqualified until the re-qualification runs. The Diffusers main commit choice, WeeLLM behavior on the 8 GB profile for Qwen-Image-2.1, reference quality and preservation quality have no project evidence yet.
+Apart from the WP3 FLUX Windows evidence, the items above are live-unqualified until their re-qualification runs. FLUX preservation and reference-conditioning quality are still unmeasured, and PM durable C06/tags-mug E2E with FLUX remains pending. The Diffusers main commit choice, WeeLLM behavior on the 8 GB profile for Qwen-Image-2.1, reference quality and preservation quality have no project evidence yet.
 
 ## Index update
 

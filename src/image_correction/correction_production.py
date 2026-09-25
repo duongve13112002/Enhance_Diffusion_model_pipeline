@@ -25,6 +25,7 @@ from image_correction.candidate_coordinator import (
     candidate_settings_from_runtime,
 )
 from image_correction.config import (
+    MANAGED_ONLY_EDITOR_PROVIDER_IDS,
     SDXL_INPAINT_MODEL_ID,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
@@ -74,8 +75,8 @@ from image_correction.managed_service_server import (
     _verified_evidence,
 )
 from image_correction.private_flux_evaluation import (
-    PrivateFluxEvaluationError,
-    load_private_flux_evaluation_binding,
+    FluxRouteError,
+    load_flux_route_binding,
 )
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
@@ -108,9 +109,6 @@ class _ExternalProjectEditorEvidence(BaseModel):
     service_id: str
     base_url: str
     capabilities: EditorCapabilities
-
-
-_PRIVATE_FLUX_PROVIDER_ID = "weellm_diffusers_private_evaluation"
 
 
 @dataclass(frozen=True, slots=True)
@@ -649,23 +647,24 @@ def _load_route_capabilities(
         route_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
     if backend == "flux2_klein_native_mask":
         if not isinstance(route_resolved, ResolvedRuntimeSettings):
-            raise CorrectionProductionError("private FLUX requires exact resolved route settings")
-        if selected.private_reference_evaluation_enabled:
+            raise CorrectionProductionError("FLUX requires exact resolved route settings")
+        if selected.reference_evaluation_enabled:
+            # Reference rights and transfer policy remain an open gate (docs/editors.md).
             raise CorrectionProductionError(
-                "private FLUX reference experiment is not qualified for correction routing"
+                "FLUX reference inputs are not approved for correction routing"
             )
         try:
             from .flux2_private_http import (
-                PrivateFluxHttpError,
-                validate_private_flux_http_report,
+                FluxHttpError,
+                validate_flux_http_report,
             )
 
-            binding = load_private_flux_evaluation_binding(route_resolved, service_id)
-            validate_private_flux_http_report(route_resolved, binding)
+            binding = load_flux_route_binding(route_resolved, service_id)
+            validate_flux_http_report(route_resolved, binding)
             capabilities = binding.capabilities
-        except (PrivateFluxEvaluationError, PrivateFluxHttpError) as error:
+        except (FluxRouteError, FluxHttpError) as error:
             raise CorrectionProductionError(
-                "private FLUX HTTP qualification is unavailable"
+                "FLUX route evidence is unavailable or stale"
             ) from error
         expected_model_id = FLUX2_MODEL_ID
     if backend == "external":
@@ -731,7 +730,7 @@ def _load_external_route_capabilities(
         capabilities.mask_transport is not MaskTransport.NATIVE_MASK
         or capabilities.reference_support is not ReferenceSupport.NONE
         or CanvasMode.SOURCE_SIZE not in capabilities.canvas_modes
-        or capabilities.provider_id == _PRIVATE_FLUX_PROVIDER_ID
+        or capabilities.provider_id in MANAGED_ONLY_EDITOR_PROVIDER_IDS
     ):
         raise CorrectionProductionError("external editor capability exceeds client contract")
     return capabilities
@@ -771,9 +770,7 @@ def _editor_client(
             max_concurrent_requests=local.max_concurrent_requests,
             max_prompt_characters=local.max_prompt_characters,
             allow_loopback_http=loopback and not selected.allow_remote_endpoint,
-            reference_contract_version=(
-                "0.2" if selected.private_reference_evaluation_enabled else "0.1"
-            ),
+            reference_contract_version=("0.2" if selected.reference_evaluation_enabled else "0.1"),
             reference_hard_limit=local.reference_hard_limit,
             max_total_reference_pixels=local.max_total_reference_pixels,
         )

@@ -23,6 +23,7 @@ from .config import (
     ConfigurationError,
     ResolvedRuntimeSettings,
     load_runtime_settings,
+    resolve_runtime_settings,
 )
 from .correction_production import (
     CorrectionProductionError,
@@ -53,8 +54,12 @@ from .flux2_artifacts import (
     bootstrap_flux2_artifact_bundle,
     verify_flux2_artifact_bundle,
 )
-from .flux2_private_http import PrivateFluxHttpError, run_private_flux_http_qualification
-from .flux2_smoke import Flux2PrivateEvaluationError, run_flux2_private_qualification
+from .flux2_private_http import FluxHttpError, run_flux_http_qualification
+from .flux2_service_concurrency_smoke import (
+    Flux2ServiceConcurrencyError,
+    run_flux2_service_concurrency_qualification,
+)
+from .flux2_smoke import Flux2QualificationError, run_flux2_live_qualification
 from .knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_knowledge_runtime_settings,
@@ -280,23 +285,32 @@ def _build_parser() -> argparse.ArgumentParser:
     editor_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
     editor_serve.add_argument("--service-id", required=True)
 
-    flux2_private = subparsers.add_parser(
-        "flux2-private-qualification",
-        help="Run a bounded private FLUX.2 native-mask probe; never enable production service",
+    flux2_live = subparsers.add_parser(
+        "flux2-live-qualification",
+        help="Run the bounded FLUX.2 native-mask GPU qualification (base capability evidence)",
     )
-    flux2_private.add_argument("--project-root", type=Path, default=Path.cwd())
-    flux2_private.add_argument(
-        "--config", type=Path, default=Path("configs/flux2-klein-native-mask.example.yaml")
+    flux2_live.add_argument("--project-root", type=Path, default=Path.cwd())
+    flux2_live.add_argument("--config", type=Path, required=True)
+    flux2_live.add_argument("--route-id", required=True)
+    flux2_live.add_argument("--source-image", type=Path, required=True)
+    flux2_live.add_argument("--prompt", required=True)
+    flux2_live.add_argument("--output-dir", type=Path, required=True)
+    flux2_live.add_argument("--confirm-live", action="store_true")
+
+    flux2_service = subparsers.add_parser(
+        "flux2-service-qualification",
+        help="Run the bounded two-request FLUX.2 service-concurrency GPU qualification",
     )
-    flux2_private.add_argument("--source-image", type=Path, required=True)
-    flux2_private.add_argument("--prompt")
-    flux2_private.add_argument("--output-dir", type=Path, required=True)
-    flux2_private.add_argument("--confirm-private-evaluation", action="store_true")
-    flux2_private.add_argument("--acknowledge-license-ambiguity", action="store_true")
+    flux2_service.add_argument("--project-root", type=Path, default=Path.cwd())
+    flux2_service.add_argument("--config", type=Path, required=True)
+    flux2_service.add_argument("--route-id", required=True)
+    flux2_service.add_argument("--base-report", type=Path, required=True)
+    flux2_service.add_argument("--output-dir", type=Path, required=True)
+    flux2_service.add_argument("--confirm-live", action="store_true")
 
     flux2_http = subparsers.add_parser(
-        "flux2-private-http-qualification",
-        help="Run bounded two-caller HTTP qualification for the private FLUX evaluation route",
+        "flux2-http-qualification",
+        help="Run the bounded two-caller HTTP qualification for a managed FLUX.2 route",
     )
     flux2_http.add_argument("--project-root", type=Path, default=Path.cwd())
     flux2_http.add_argument("--config", type=Path, required=True)
@@ -304,8 +318,7 @@ def _build_parser() -> argparse.ArgumentParser:
     flux2_http.add_argument("--prompt", required=True)
     flux2_http.add_argument("--seed-a", type=int, required=True)
     flux2_http.add_argument("--seed-b", type=int, required=True)
-    flux2_http.add_argument("--confirm-private-evaluation", action="store_true")
-    flux2_http.add_argument("--acknowledge-license-ambiguity", action="store_true")
+    flux2_http.add_argument("--confirm-live", action="store_true")
 
     verify_replay = subparsers.add_parser(
         "verify-replay",
@@ -996,34 +1009,50 @@ def _editor_serve(args: argparse.Namespace) -> int:
     return 0
 
 
-def _flux2_private_qualification(args: argparse.Namespace) -> int:
-    """Run one opt-in evaluation without deriving a service capability."""
+def _flux_route_settings(args: argparse.Namespace) -> ResolvedRuntimeSettings:
+    """Resolve the profile with ``editor.local`` bound to the selected managed FLUX route."""
+
+    resolved = load_runtime_settings(args.config, args.project_root)
+    _require_project_environment(resolved)
+    editor = resolved.settings.editor
+    route = editor.services.get(args.route_id)
+    local = editor.local_for_route(args.route_id)
+    if (
+        route is None
+        or local is None
+        or route.backend != "flux2_klein_native_mask"
+        or local.backend != "flux2_klein_native_mask"
+    ):
+        raise ConfigurationError("selected route is not a managed FLUX route")
+    route_settings = resolved.settings.model_copy(
+        update={"editor": editor.model_copy(update={"local": local})}
+    )
+    return resolve_runtime_settings(route_settings, resolved.project_paths.root)
+
+
+def _flux2_live_qualification(args: argparse.Namespace) -> int:
+    """Run the bounded base GPU qualification; capability is minted only from its evidence."""
 
     try:
-        if not args.confirm_private_evaluation or not args.acknowledge_license_ambiguity:
-            raise ConfigurationError(
-                "private FLUX qualification requires both explicit acknowledgements"
-            )
-        resolved = load_runtime_settings(args.config, args.project_root)
-        _require_project_environment(resolved)
-        report = run_flux2_private_qualification(
+        if not args.confirm_live:
+            raise ConfigurationError("FLUX live qualification requires --confirm-live")
+        resolved = _flux_route_settings(args)
+        report = run_flux2_live_qualification(
             resolved,
             source_image=args.source_image,
             output_directory=args.output_dir,
-            license_acknowledged=True,
             prompt=args.prompt,
         )
-    except (ConfigurationError, Flux2PrivateEvaluationError, OSError, ValueError):
-        print(json.dumps({"status": "failed", "reason": "flux2_private_qualification"}))
+    except (ConfigurationError, Flux2QualificationError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "flux2_live_qualification"}))
         return 2
     print(
         json.dumps(
             {
                 "status": "passed",
-                "evidence_type": "private_gpu_live",
+                "evidence_type": report.evidence_type,
                 "case_count": len(report.cases),
                 "microbatch_observed": report.compatible_two_item_microbatch_observed,
-                "production_capability_minted": False,
                 "service_concurrency_proven": False,
             },
             sort_keys=True,
@@ -1032,13 +1061,39 @@ def _flux2_private_qualification(args: argparse.Namespace) -> int:
     return 0
 
 
-def _flux2_private_http_qualification(args: argparse.Namespace) -> int:
+def _flux2_service_qualification(args: argparse.Namespace) -> int:
+    """Run the bounded two-request service qualification against a current base report."""
+
     try:
-        if not args.confirm_private_evaluation or not args.acknowledge_license_ambiguity:
-            raise PrivateFluxHttpError("private HTTP qualification requires both acknowledgements")
+        if not args.confirm_live:
+            raise ConfigurationError("FLUX service qualification requires --confirm-live")
+        resolved = _flux_route_settings(args)
+        report = run_flux2_service_concurrency_qualification(
+            resolved, args.base_report, args.output_dir
+        )
+    except (ConfigurationError, Flux2ServiceConcurrencyError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "flux2_service_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed",
+                "evidence_type": report.evidence_type,
+                "service_microbatch_observed": True,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _flux2_http_qualification(args: argparse.Namespace) -> int:
+    try:
+        if not args.confirm_live:
+            raise FluxHttpError("FLUX HTTP qualification requires --confirm-live")
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        report = run_private_flux_http_qualification(
+        report = run_flux_http_qualification(
             resolved,
             config_path=args.config,
             route_id=args.route_id,
@@ -1046,8 +1101,8 @@ def _flux2_private_http_qualification(args: argparse.Namespace) -> int:
             seed_a=args.seed_a,
             seed_b=args.seed_b,
         )
-    except (ConfigurationError, PrivateFluxHttpError, OSError, ValueError):
-        print(json.dumps({"status": "failed", "reason": "private_flux_http_qualification"}))
+    except (ConfigurationError, FluxHttpError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "flux2_http_qualification"}))
         return 2
     print(
         json.dumps(
@@ -1055,7 +1110,7 @@ def _flux2_private_http_qualification(args: argparse.Namespace) -> int:
                 "status": "passed",
                 "evidence_type": report.evidence_type,
                 "two_http_callers_observed": True,
-                "production_eligible": False,
+                "exercised_reference_count": report.exercised_reference_count,
                 "pixel_exact_supported": False,
             },
             sort_keys=True,
@@ -1295,10 +1350,12 @@ def main(
         return _editor_live_smoke(args)
     if args.command == "editor-serve":
         return _editor_serve(args)
-    if args.command == "flux2-private-qualification":
-        return _flux2_private_qualification(args)
-    if args.command == "flux2-private-http-qualification":
-        return _flux2_private_http_qualification(args)
+    if args.command == "flux2-live-qualification":
+        return _flux2_live_qualification(args)
+    if args.command == "flux2-service-qualification":
+        return _flux2_service_qualification(args)
+    if args.command == "flux2-http-qualification":
+        return _flux2_http_qualification(args)
     if args.command == "verify-replay":
         return _verify_replay(args)
     if args.command == "knowledge-serve":

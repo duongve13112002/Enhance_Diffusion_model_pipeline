@@ -1,5 +1,5 @@
 schema_version: "0.5"
-profile: r1_private_flux_evaluation_example
+profile: r1_flux_reference_evaluation_example
 paths:
   project_root: .
   model_root: ./models
@@ -242,8 +242,8 @@ editor:
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp2-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: f30842fbb5ae3b4e17954bcd01b509a2e63429c6615a44e6a678ff9b04c5a838
-      concurrency_evidence_path: ./runs/r2-wp2-sdxl-requal/service-concurrency/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 53d2d3f467f6693668ef26b62cba1d024fce392099f242913c970179b427b91c
+      concurrency_evidence_path: ./runs/r2-wp3-sdxl-service-requal/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: bcf490dce8d686a62bb0788c652103910868086bb70fc6dd224ceb8fbeca46e9
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -256,7 +256,7 @@ editor:
       model_primary_format: gguf
       model_quantization_profile: transformer-q4-k-m-text-encoder-q5-k-m
       model_source_key_convention: bfl_flux2
-      model_package_support_status: implemented_private_evaluation
+      model_package_support_status: implemented
       deployment_mode: managed_local
       external_protocol: null
       base_url: http://127.0.0.1:8101/v1
@@ -338,10 +338,10 @@ editor:
         access_log_enabled: true
         proxy_headers_enabled: false
         server_header_enabled: false
-        capability_evidence_path: ./runs/r1-flux-refresh-base-v1/flux2-private-qualification.json
-        capability_evidence_sha256: a32550e6d932bf3c808d9fe1f235f5580d17366863fc5ee2aeb4ef145cbe4b1d
-        concurrency_evidence_path: ./runs/r1-flux-refresh-service-v2/flux2-private-service-concurrency.json
-        concurrency_evidence_sha256: 639440ee315eaacd9ad6828041726dd0f901aaadfa56021d9616c3f3c0b821d8
+        capability_evidence_path: ./runs/r2-wp3-flux-base/flux2-qualification.json
+        capability_evidence_sha256: d4d9df778b5d6d2aa7fa87a8463dba14a4f005635939ae7b0f5fcf2e6bfcd82f
+        concurrency_evidence_path: ./runs/r2-wp3-flux-service-reference/flux2-service-concurrency.json
+        concurrency_evidence_sha256: b5747b1289d08ef2cbf53c6309e41a07a7e7dfecbc15529c4726758fe4f52dcd
   services:
     sdxl:
       protocol: project_editor_v1
@@ -364,13 +364,11 @@ editor:
       enabled: true
       production_eligible: false
       evaluation_only: true
-      private_evaluation_enabled: true
-      private_reference_evaluation_enabled: true
-      private_license_ambiguity_acknowledged: true
-      private_http_evidence_path: ./runs/r1-flux-refresh-http-v4/flux2-private-http-qualification.json
-      private_http_evidence_sha256: dd0792a73b5281f971beef443ae2236eaf2d2705280795b042d51aca113cb8c7
+      reference_evaluation_enabled: true
+      http_evidence_path: ./runs/r2-wp3-flux-http-reference/flux2-http-qualification.json
+      http_evidence_sha256: e2c1859a5e7acee2a1382f060ff08ce584bcc3d0434caa500a6ce0882d0ca026
       http_qualification:
-        output_directory: ./runs/r1-flux-refresh-http-v4
+        output_directory: ./runs/r2-wp3-flux-http-reference
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -599,7 +597,7 @@ correction:
     mode: policy_selectable
   candidate_policy:
     mode: ordered
-    ordered_service_ids: [sdxl, flux2-klein]
+    ordered_service_ids: [flux2-klein, sdxl]
   technical_verification:
     sdxl:
       max_candidate_bytes: 33554432

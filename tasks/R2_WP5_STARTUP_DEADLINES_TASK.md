@@ -16,6 +16,14 @@
 - **Constraints and security cautions:** keep the atomic Windows Job launch helper (N019) for every child; no hidden source default for the new values; no model download; no cloud call.
 - **What must not be repeated:** blaming the SAM loader or disk speed (N028); sleep-based timing tests (see `tasks/LESSONS_LEARNED.md`).
 
+- **Carried from WP3 QA (fold into this package's FLUX re-qualification, because these files are evidence-hashed):**
+  - Make the `flux2_editor.py` key-map proof count each (raw, slice) pair.
+  - Normalize the extra GGUF header exceptions to `unsupported_runtime`.
+  - Reject a conflicting WeeLLM `License` field.
+  - Check that reference digests are distinct in `flux2_private_http._validate_reference_case`.
+
+  Add a negative test for each. See the QA section of `tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md`.
+
 ### Configuration impact
 
 - `segmentation.worker_startup_timeout_seconds`: strict float, finite bounds, declared in every profile with a `segmentation` block; development value chosen to cover the observed ~100 s cold import (for example 180 s).

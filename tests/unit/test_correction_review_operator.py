@@ -67,6 +67,8 @@ def _resolved(project_root: Path):
     payload["correction"]["service"]["support_timeout_seconds"] = 179.0
     payload["correction"]["service"]["max_image_pixels"] = 1_024
     payload["correction"]["service"]["development_actor_id"] = "actor-1"
+    # Operator review is exercised on the SDXL route; dev.yaml orders FLUX first (R2 WP3).
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl"]
     payload["vision"]["model_alias"] = "qwen-operator-test"
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 

@@ -70,6 +70,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Root cause:** timing assumptions that hold locally but not under loaded runners.
 - **Prevention:** synchronize tests with barriers, events or explicit state, not sleeps; keep test-only time allowances generous and finite; never loosen a production deadline to fix a test. See [tasks/STATUS.md](STATUS.md) R1 entries.
 
+### Run formatters only on the gated paths
+
+- **Symptom:** `ruff format .` rewrote a Python code block inside `docs/note/N025-*.md`, a research note outside the task (R2 WP3). The change was reverted.
+- **Root cause:** the CI gates are `ruff check src tests scripts` and `ruff format --check src tests scripts`. Running on `.` also reaches Markdown code blocks, `frontend/node_modules` and scratch trees, and `flake8` with no path scans vendored files.
+- **Prevention:** run formatters and linters with the exact CI paths from `.github/workflows/`, and check `git status` for unexpected files before handoff.
+
+### Quote all-zero digests in YAML
+
+- **Symptom:** a placeholder `capability_evidence_sha256: 000…0` failed validation as an integer (R2 WP3).
+- **Root cause:** YAML reads an unquoted run of digits as an int, so the digest became `0`.
+- **Prevention:** always quote placeholder digests (`"000…0"`); use a real digest as soon as live evidence exists.
+
 ## Model integration
 
 ### Do not blame the model before checking the contract you sent it
@@ -89,6 +101,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** FLUX and SDXL service startup failed on stale qualification reports after adapter changes (R1).
 - **Root cause:** qualification reports hash the adapter implementation and configuration; any change invalidates them.
 - **Prevention:** after changing an adapter, dependency or profile field that evidence binds, regenerate the evidence before claiming the route works; never reuse older reports.
+
+### Changing shared service code stales other routes' evidence
+
+- **Symptom:** after R2 WP3 changed `editor_service.py` for FLUX, production composition of `dev.yaml` refused the SDXL route with "service concurrency evidence is stale".
+- **Root cause:** the SDXL service-concurrency report hashes `editor_service.py`, `concurrency.py`, `editor_process.py` and other shared service files, not only the SDXL adapter.
+- **Prevention:** before handoff, load production capabilities for every ordered route of every changed profile (not only the route you changed). Re-qualify every route whose evidence hashes a file you touched, and list the affected hash scopes in the handoff.
+
+### A live service read right after a response can race idle teardown
+
+- **Symptom:** the first FLUX HTTP qualification failed after both callers completed; the failure record carried only the exception type (R2 WP3).
+- **Root cause:** by code inspection, the scheduler resolves a caller's future before it counts the completion, retires the burst worker and unloads the model. An immediate `service-info` read can therefore see a non-idle service.
+- **Prevention:** poll the live service for its idle state within an existing configured bound before asserting teardown. Record the module's own fixed failure reason in failure evidence, so a live failure can be diagnosed without a rerun.
 
 ## Platform and lifecycle
 

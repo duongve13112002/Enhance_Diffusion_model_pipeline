@@ -1,6 +1,38 @@
 # Implementation Status
 
 
+## 2026-09-25 R2 WP3 implemented: FLUX.2 Klein is a normal managed route, first in dev
+
+- **State:** `REVIEWING`. Implemented by the delegated Opus 5.5 agent; PM review and independent QA are pending. Nothing is committed or pushed.
+- **Behavior:** license-ambiguity and private-evaluation selectors are removed (user decision 2). `production_eligible`/`evaluation_only` are explicit profile decisions. `dev.yaml` and the local evaluation profiles order `[flux2-klein, sdxl]` with `max_edit_rounds: 2`. The `time_in` bridge is replaced by an exact 169-tensor coverage proof on WeeLLM `df785ea5`.
+- **`gpu_live` on this machine:**
+  - Base passed (`d4d9df77…`): peak 4,718 MiB, about 20 s per single image, 12.1 s per image in the two-item batch.
+  - Service passed (`e1aaf4ca…`) and reference service passed (`b5747b12…`).
+  - HTTP passed for dev (`31786c6a…`), eval (`c5c17c3c…`) and reference (`e2c1859a…`, three ordered references exercised).
+  - `editor-serve --service-id flux2-klein-editor --config configs/dev.yaml` started and stopped gracefully.
+  - The GPU was at 0 MiB after every run.
+  - The first dev HTTP attempt failed; the idle-teardown race was fixed and later runs passed.
+- **SDXL:** `editor_service.py` changes staled the WP2 SDXL service report. It was re-qualified live (`runs/r2-wp3-sdxl-service-requal/`, `bcf490dc…`) and rebound in eight profiles.
+- **Awaiting PM/user decisions:** FLUX `production_eligible: true` in dev; `max_edit_rounds` 1 → 2; naming debt in two module names.
+- **Open gates:** reference-rights gate (correction refuses reference-enabled FLUX); `configs/linux-h200.yaml` SDXL evidence stale (`not_run`); no FLUX quality claim.
+- **Gates:** full suite 2,750 passed, 17 skipped, 85.40% branch coverage; `runs/` count unchanged by the suite. Ruff, format, Flake8, strict mypy, compileall, pip check and `cmp CLAUDE.md AGENTS.md` are clean. Doctor is ok on all nine changed profiles.
+- **Next:** PM review, then durable C06 and tags-mug E2E with FLUX, then WP5.
+
+## 2026-09-25 R2 WP3 done: FLUX.2 Klein is the default managed editor route
+
+- **Route:** FLUX is a normal loopback `project_editor_v1` route (provider `weellm_diffusers`). The license and private-evaluation flags are gone. `production_eligible` and `evaluation_only` are explicit profile decisions.
+- **Key map:** the obsolete `time_in` bridge is replaced by an exact proof against the pinned WeeLLM key map (169 names and shapes; contract ID `…weellm-flux2keymap-v2`).
+- **Route order:** `configs/dev.yaml` and the local evaluation profiles list `[flux2-klein, sdxl]` with `max_edit_rounds: 2`.
+- **`gpu_live` evidence:**
+  - base qualification: about 19-21 s per image, or about 12 s per image in a two-item batch; peak 4.7 GB VRAM;
+  - service concurrency: two callers merged into one batch;
+  - HTTP qualification for the dev, evaluation and reference routes (the reference route exercised 3 ordered references);
+  - `editor-serve` ready in 18.6 s;
+  - the SDXL service evidence was re-run because shared service code changed.
+- **QA:** approved with fixes. The PM fixed the blocker: reference-bearing Gemini/OpenAI Images results were being rejected for lacking a FLUX-style manifest. Four hardening items move to WP5.
+- **Gates:** full suite 2,751 passed, 17 skipped, 85.40% coverage.
+- **`not_run`:** Linux FLUX, H200 SDXL, FLUX quality review, and the PM durable E2E runs (next).
+
 ## 2026-09-25 R2 WP2 done: SDXL and SAM 3 re-qualified on the WP1 stack
 
 - **`gpu_live` results on this machine:**

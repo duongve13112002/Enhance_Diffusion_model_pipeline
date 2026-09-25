@@ -79,7 +79,7 @@ def test_three_route_profile_is_explicit_and_does_not_load_evidence_or_secret() 
     resolved = _profile()
     correction = resolved.settings.correction
     assert correction is not None
-    assert correction.candidate_policy.ordered_service_ids == ("sdxl", "flux2-klein", "gemini-c06")
+    assert correction.candidate_policy.ordered_service_ids == ("flux2-klein", "sdxl", "gemini-c06")
     selected = resolved.settings.editor.services["gemini-c06"]
     assert selected.evaluation_only and not selected.production_eligible
     assert selected.gemini_mask_transport == "none"

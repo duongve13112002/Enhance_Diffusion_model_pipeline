@@ -1,7 +1,11 @@
-"""Immutable wire qualification for the private FLUX evaluation route.
+"""Immutable wire qualification for the managed FLUX.2 Klein route.
 
 CPU contract construction is not live qualification. Only a report produced by
 the owned HTTP runner with measured GPU and process teardown can pass this gate.
+When the route enables references, the same owned service must also complete one
+request carrying exactly ``reference_hard_limit`` ordered references; the report
+binds that exercised count and the route may never advertise more. The module name
+predates R2 WP3 (private evaluation) and is kept as recorded naming debt.
 """
 
 from __future__ import annotations
@@ -9,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -26,13 +31,21 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from .config import LocalEditorSettings, ResolvedRuntimeSettings, resolve_runtime_settings
 from .contracts import ImageSize
 from .editor_client import EditorExternalClient, EditorExternalClientConfig, _request_metadata
-from .editor_concurrency_smoke import ServiceBatchEvidence, ServiceCallerEvidence, _request
+from .editor_concurrency_smoke import (
+    ServiceBatchEvidence,
+    ServiceCallerEvidence,
+    _payload,
+    _request,
+)
 from .editor_contracts import (
     EditorCapabilities,
+    EditorReferenceBinding,
     EditorResult,
     EditorResultStatus,
     EditRequest,
+    ImageRole,
     RawCandidateProvenance,
+    reference_input_manifest,
 )
 from .editor_process import (
     _creation_flags,
@@ -42,23 +55,24 @@ from .editor_process import (
 )
 from .editor_service import editor_service_config_from_settings
 from .flux2_artifacts import verify_flux2_artifact_bundle
-from .flux2_editor import Flux2PrivateEvaluationRuntimeRevision
+from .flux2_editor import Flux2RuntimeRevision
 from .flux2_smoke import (
     GpuSample,
     _backend_config,
     _process_config,
     _recompute_reported_resource_envelope,
     _resources_returned,
-    validate_flux2_private_qualification_report,
+    validate_flux2_qualification_report,
 )
 from .image_headers import validate_encoded_image_header
 from .managed_service_server import ManagedServiceServerError, _verified_evidence
 from .paths import ProjectPathError, resolve_project_path
 from .private_flux_evaluation import (
-    PrivateFluxEvaluationBinding,
-    load_private_flux_evaluation_binding,
+    FluxRouteBinding,
+    load_flux_route_binding,
 )
 from .qwen_smoke import _gpu_memory_snapshot
+from .references import ReferenceRole
 from .resource_envelope import GIB_BYTES
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 from .sam3_process_ownership import (
@@ -68,10 +82,18 @@ from .sam3_process_ownership import (
     linux_process_group_ids,
 )
 
-REPORT_NAME = "flux2-private-http-qualification.json"
+REPORT_NAME = "flux2-http-qualification.json"
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 MAX_PROVENANCE_BYTES = 65_536
 CALLER_IDS = frozenset({"flux-http-a", "flux-http-b"})
+REFERENCE_REQUEST_ID = "flux-http-reference"
+# Deterministic, test-owned reference derivations of the qualification source; they
+# carry no third-party content and exist only to exercise ordered reference transport.
+_REFERENCE_TRANSPOSES = (
+    ("mirror", "FLIP_LEFT_RIGHT"),
+    ("flip", "FLIP_TOP_BOTTOM"),
+    ("rotate", "ROTATE_180"),
+)
 IMPLEMENTATION_FILES = (
     "flux2_private_http.py",
     "cli.py",
@@ -105,8 +127,8 @@ IMPLEMENTATION_FILES = (
 )
 
 
-class PrivateFluxHttpError(RuntimeError):
-    """The private wire route lacks current, complete live qualification."""
+class FluxHttpError(RuntimeError):
+    """The FLUX wire route lacks current, complete live qualification."""
 
 
 class _Evidence(BaseModel):
@@ -134,13 +156,41 @@ class HttpInput(_Evidence):
     seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
 
 
-class PrivateFluxHttpReport(_Evidence):
-    schema_version: Literal["0.1"]
-    evidence_type: Literal["private_http_gpu_live"]
-    test: Literal["flux2_private_two_http_callers"]
+class HttpReferenceCase(_Evidence):
+    """One request that carried exactly the route's hard limit of ordered references."""
+
+    request_id: Literal["flux-http-reference"]
+    source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reference_sha256s: tuple[str, ...] = Field(min_length=1, max_length=3)
+    seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
+    output_file: Literal["candidate-flux-http-reference.png"]
+    provenance_file: Literal["provenance-flux-http-reference.json"]
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    provenance_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    byte_count: StrictInt = Field(ge=1)
+    width: StrictInt = Field(ge=1)
+    height: StrictInt = Field(ge=1)
+    submitted_monotonic: float
+    completed_monotonic: float
+    raw_candidate_retained: Literal[True]
+
+    @model_validator(mode="after")
+    def require_ordered_references(self) -> Self:
+        if any(re.fullmatch(r"[0-9a-f]{64}", item) is None for item in self.reference_sha256s):
+            raise ValueError("HTTP reference digest is invalid")
+        if self.completed_monotonic < self.submitted_monotonic:
+            raise ValueError("HTTP reference interval is inconsistent")
+        return self
+
+
+class FluxHttpReport(_Evidence):
+    schema_version: Literal["0.2"]
+    evidence_type: Literal["http_gpu_live"]
+    test: Literal["flux2_two_http_callers"]
     passed: Literal[True]
-    private_evaluation_only: Literal[True]
-    production_eligible: Literal[False]
+    production_eligible: bool
+    evaluation_only: bool
     pixel_exact_supported: Literal[False]
     cloud_called: Literal[False]
     credential_loaded: Literal[False]
@@ -152,10 +202,10 @@ class PrivateFluxHttpReport(_Evidence):
     package_id: Literal["flux2-klein-4b-distilled-native-mask-gguf-v1"]
     capability_id: str = Field(min_length=1, max_length=128)
     backend_id: Literal["flux2_klein_native_mask"]
-    provider_id: Literal["weellm_diffusers_private_evaluation"]
+    provider_id: Literal["weellm_diffusers"]
     model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
     model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
+    runtime_revision: Flux2RuntimeRevision
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     service_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -172,8 +222,10 @@ class PrivateFluxHttpReport(_Evidence):
     callers: tuple[ServiceCallerEvidence, ServiceCallerEvidence]
     observed_batch: ServiceBatchEvidence
     candidates: tuple[HttpRawCandidate, HttpRawCandidate]
-    scheduler_admitted: Literal[2]
-    scheduler_completed: Literal[2]
+    exercised_reference_count: StrictInt = Field(ge=0, le=3)
+    reference_case: HttpReferenceCase | None
+    scheduler_admitted: StrictInt = Field(ge=2, le=3)
+    scheduler_completed: StrictInt = Field(ge=2, le=3)
     scheduler_rejected: Literal[0]
     scheduler_max_batch_size: Literal[2]
     wrong_capability_rejected: Literal[True]
@@ -192,6 +244,15 @@ class PrivateFluxHttpReport(_Evidence):
 
     @model_validator(mode="after")
     def require_measured_two_callers(self) -> Self:
+        expected_requests = 2 + (self.reference_case is not None)
+        if (
+            self.scheduler_admitted != expected_requests
+            or self.scheduler_completed != expected_requests
+            or self.exercised_reference_count
+            != (0 if self.reference_case is None else len(self.reference_case.reference_sha256s))
+            or (self.evaluation_only and self.production_eligible)
+        ):
+            raise ValueError("HTTP reference or scheduler evidence is inconsistent")
         callers = {item.request_id: item for item in self.callers}
         if set(callers) != CALLER_IDS or any(
             item.outcome != "completed" for item in callers.values()
@@ -249,18 +310,16 @@ def implementation_sha256() -> str:
     return digest.hexdigest()
 
 
-def configuration_sha256(
-    resolved: ResolvedRuntimeSettings, binding: PrivateFluxEvaluationBinding
-) -> str:
+def configuration_sha256(resolved: ResolvedRuntimeSettings, binding: FluxRouteBinding) -> str:
     """Exclude only the HTTP report's own path/hash from its configuration closure."""
 
     route = resolved.settings.editor.services[binding.route_id]
     local = resolved.settings.editor.local_for_route(binding.route_id)
     if local is None:
-        raise PrivateFluxHttpError("private HTTP local route is absent")
+        raise FluxHttpError("FLUX HTTP local route is absent")
     projection = route.model_dump(mode="json")
-    projection.pop("private_http_evidence_path")
-    projection.pop("private_http_evidence_sha256")
+    projection.pop("http_evidence_path")
+    projection.pop("http_evidence_sha256")
     material = {
         "route_id": binding.route_id,
         "route": projection,
@@ -285,7 +344,7 @@ def _json_sha256(value: object) -> str:
 
 
 def _client_config(
-    binding: PrivateFluxEvaluationBinding, local: LocalEditorSettings
+    binding: FluxRouteBinding, local: LocalEditorSettings
 ) -> EditorExternalClientConfig:
     from .editor_client import editor_response_body_limit
 
@@ -301,15 +360,18 @@ def _client_config(
         max_concurrent_requests=local.max_concurrent_requests,
         max_prompt_characters=local.max_prompt_characters,
         allow_loopback_http=True,
+        reference_contract_version="0.2" if local.reference_evaluation_enabled else "0.1",
+        reference_hard_limit=local.reference_hard_limit,
+        max_total_reference_pixels=local.max_total_reference_pixels,
     )
 
 
 def _wire_config_digests(
-    resolved: ResolvedRuntimeSettings, binding: PrivateFluxEvaluationBinding
+    resolved: ResolvedRuntimeSettings, binding: FluxRouteBinding
 ) -> tuple[str, str]:
     local = resolved.settings.editor.local_for_route(binding.route_id)
     if local is None:
-        raise PrivateFluxHttpError("private HTTP local route is absent")
+        raise FluxHttpError("FLUX HTTP local route is absent")
     route_settings = resolved.settings.model_copy(
         update={"editor": resolved.settings.editor.model_copy(update={"local": local})}
     )
@@ -321,9 +383,9 @@ def _wire_config_digests(
     return _json_sha256(capacity), _json_sha256(transport)
 
 
-def validate_private_flux_http_report(
-    resolved: ResolvedRuntimeSettings, binding: PrivateFluxEvaluationBinding
-) -> PrivateFluxHttpReport:
+def validate_flux_http_report(
+    resolved: ResolvedRuntimeSettings, binding: FluxRouteBinding
+) -> FluxHttpReport:
     """Fail closed on absent, stale, foreign or incomplete live HTTP evidence."""
 
     route = resolved.settings.editor.services[binding.route_id]
@@ -331,10 +393,10 @@ def validate_private_flux_http_report(
         path, raw = _verified_evidence(
             resolved,
             route,
-            "private_http_evidence",
-            component_key=f"editor_route:{binding.route_id}:private_http_evidence",
+            "http_evidence",
+            component_key=f"editor_route:{binding.route_id}:http_evidence",
         )
-        report = PrivateFluxHttpReport.model_validate_json(raw)
+        report = FluxHttpReport.model_validate_json(raw)
         local = resolved.settings.editor.local_for_route(binding.route_id)
         assert local is not None
         capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding)
@@ -361,6 +423,10 @@ def validate_private_flux_http_report(
             or report.worker_count != local.max_gpu_workers
             or report.max_concurrent_requests != local.max_concurrent_requests
             or report.max_batch_size != local.max_batch_size
+            or report.production_eligible != route.production_eligible
+            or report.evaluation_only != route.evaluation_only
+            or report.exercised_reference_count
+            != (local.reference_hard_limit if local.reference_evaluation_enabled else 0)
             or report.baseline_gpu.index != local.gpu_ids[0]
             or any(
                 item.source_sha256 != binding.source_sha256
@@ -374,7 +440,7 @@ def validate_private_flux_http_report(
                 for item in report.inputs
             )
         ):
-            raise ValueError("private HTTP qualification identity or code changed")
+            raise ValueError("FLUX HTTP qualification identity or code changed")
         for candidate in report.candidates:
             image_path = resolve_project_path(
                 resolved.project_paths.root,
@@ -383,7 +449,7 @@ def validate_private_flux_http_report(
                 require_exists=True,
             )
             if candidate.byte_count > local.max_output_bytes:
-                raise ValueError("private HTTP raw candidate changed")
+                raise ValueError("FLUX HTTP raw candidate changed")
             image = read_bounded_project_file(
                 image_path,
                 max_bytes=local.max_output_bytes,
@@ -419,13 +485,15 @@ def validate_private_flux_http_report(
                 or provenance.raw_candidate_byte_count != candidate.byte_count
                 or provenance.reference_inputs != ()
             ):
-                raise ValueError("private HTTP raw provenance identity changed")
+                raise ValueError("HTTP raw provenance identity changed")
+        if report.reference_case is not None:
+            _validate_reference_case(resolved, binding, local, path.parent, report.reference_case)
         return report
     except (ManagedServiceServerError, ProjectPathError, OSError, ValueError, KeyError) as error:
-        raise PrivateFluxHttpError("private FLUX HTTP qualification is unavailable") from error
+        raise FluxHttpError("FLUX HTTP qualification is unavailable") from error
 
 
-def run_private_flux_http_qualification(
+def run_flux_http_qualification(
     resolved: ResolvedRuntimeSettings,
     *,
     config_path: Path,
@@ -433,14 +501,14 @@ def run_private_flux_http_qualification(
     prompt: str,
     seed_a: int,
     seed_b: int,
-) -> PrivateFluxHttpReport:
-    """Run two real multipart callers against an owned transient ASGI service."""
+) -> FluxHttpReport:
+    """Run two real multipart callers, plus the reference case, against an owned service."""
 
-    binding = load_private_flux_evaluation_binding(resolved, route_id)
+    binding = load_flux_route_binding(resolved, route_id)
     route = resolved.settings.editor.services[route_id]
     local = resolved.settings.editor.local_for_route(route_id)
     if local is None or local.service is None or route.http_qualification is None:
-        raise PrivateFluxHttpError("private HTTP qualification settings are absent")
+        raise FluxHttpError("FLUX HTTP qualification settings are absent")
     if (
         local.model_snapshot_path is None
         or local.transformer_gguf_path is None
@@ -448,30 +516,30 @@ def run_private_flux_http_qualification(
         or local.gpu_ids is None
         or len(local.gpu_ids) != 1
     ):
-        raise PrivateFluxHttpError("private HTTP artifact or GPU topology is incomplete")
+        raise FluxHttpError("FLUX HTTP artifact or GPU topology is incomplete")
     if sys.platform == "linux":
-        raise PrivateFluxHttpError(
-            "Linux private HTTP live qualification requires cross-session process containment"
+        raise FluxHttpError(
+            "Linux FLUX HTTP live qualification requires cross-session process containment"
         )
     gpu_id = local.gpu_ids[0]
     if not prompt or len(prompt) > local.max_prompt_characters:
-        raise PrivateFluxHttpError("private HTTP prompt exceeds configured bound")
+        raise FluxHttpError("FLUX HTTP prompt exceeds configured bound")
     if any(
         type(seed) is not int or not 0 <= seed <= 0x7FFF_FFFF_FFFF_FFFF for seed in (seed_a, seed_b)
     ):
-        raise PrivateFluxHttpError("private HTTP seeds are invalid")
+        raise FluxHttpError("FLUX HTTP seeds are invalid")
     output = resolved.component_paths[f"editor_route:{route_id}:http_output"]
     configured_output = resolved.project_paths.resolve(
         route.http_qualification.output_directory, approved_directories={"runs"}
     )
     if output != configured_output:
-        raise PrivateFluxHttpError("private HTTP output path changed")
+        raise FluxHttpError("FLUX HTTP output path changed")
     base_path = resolved.component_paths[f"editor_route:{route_id}:capability_evidence"]
     route_settings = resolved.settings.model_copy(
         update={"editor": resolved.settings.editor.model_copy(update={"local": local})}
     )
     validator_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
-    base = validate_flux2_private_qualification_report(validator_resolved, base_path)
+    base = validate_flux2_qualification_report(validator_resolved, base_path)
     by_name = {case.name: case for case in base.cases}
     source = _read_input(
         base_path.parent / base.source_file,
@@ -503,6 +571,19 @@ def run_private_flux_http_qualification(
             }
         )
         requests[request_id] = EditRequest.model_validate(request.model_dump())
+    reference_request = (
+        _reference_request(
+            source,
+            masks["batch_a"],
+            size,
+            binding,
+            prompt=prompt,
+            seed=seed_a,
+            count=local.reference_hard_limit,
+        )
+        if local.reference_evaluation_enabled
+        else None
+    )
     bundle = verify_flux2_artifact_bundle(
         resolved.project_paths,
         component_snapshot_path=local.model_snapshot_path,
@@ -542,8 +623,8 @@ def run_private_flux_http_qualification(
         if sys.platform == "win32":
             job = WindowsJob()
         elif sys.platform != "linux":
-            raise PrivateFluxHttpError("private HTTP process ownership is unsupported")
-        log = (output / "private-http-server.log").open("xb")
+            raise FluxHttpError("FLUX HTTP process ownership is unsupported")
+        log = (output / "http-server.log").open("xb")
         argv = [
             str(project_editor_python(resolved.project_paths.root)),
             "-m",
@@ -588,7 +669,7 @@ def run_private_flux_http_qualification(
         while True:
             _sample_owned(process, job, local, samples, rss_samples)
             if process.poll() is not None:
-                raise PrivateFluxHttpError("private HTTP server exited before readiness")
+                raise FluxHttpError("FLUX HTTP server exited before readiness")
             try:
                 before = _service_info(
                     binding.base_url, route.http_qualification.readiness_poll_milliseconds / 1_000
@@ -596,15 +677,15 @@ def run_private_flux_http_qualification(
                 break
             except (httpx.HTTPError, ValueError) as error:
                 if time.monotonic() >= start_deadline:
-                    raise PrivateFluxHttpError("private HTTP server readiness expired") from error
+                    raise FluxHttpError("FLUX HTTP server readiness expired") from error
                 time.sleep(route.http_qualification.readiness_poll_milliseconds / 1_000)
         _require_service_info(before, binding)
         if _json_sha256(before.get("capacity")) != capacity_sha256:
-            raise PrivateFluxHttpError("private HTTP service capacity differs")
+            raise FluxHttpError("FLUX HTTP service capacity differs")
         if before.get("server_pid") not in _owned_ids(process, job):
-            raise PrivateFluxHttpError("private HTTP endpoint is not the owned server")
+            raise FluxHttpError("FLUX HTTP endpoint is not the owned server")
         if before["concurrency"]["admitted"] != 0 or before["recent_batches"]:
-            raise PrivateFluxHttpError("private HTTP service was not fresh")
+            raise FluxHttpError("FLUX HTTP service was not fresh")
         result_data = _exercise_http_callers(
             binding,
             local,
@@ -615,32 +696,40 @@ def run_private_flux_http_qualification(
             samples,
             rss_samples,
             poll_seconds=route.http_qualification.readiness_poll_milliseconds / 1_000,
+            reference_request=reference_request,
         )
-        after_info = _service_info(binding.base_url, local.request_deadline_seconds)
+        expected_requests = 2 + (reference_request is not None)
+        after_info = _settled_service_info(
+            binding.base_url,
+            expected_requests,
+            request_timeout=local.request_deadline_seconds,
+            settle_seconds=route.http_qualification.teardown_timeout_seconds,
+            poll_seconds=route.http_qualification.readiness_poll_milliseconds / 1_000,
+        )
         _require_service_info(after_info, binding)
         if _json_sha256(after_info.get("capacity")) != capacity_sha256:
-            raise PrivateFluxHttpError("private HTTP service capacity changed")
+            raise FluxHttpError("FLUX HTTP service capacity changed")
         if after_info.get("server_pid") not in _owned_ids(process, job):
-            raise PrivateFluxHttpError("private HTTP endpoint changed server ownership")
+            raise FluxHttpError("FLUX HTTP endpoint changed server ownership")
         scheduler = after_info["concurrency"]
         lifecycle = after_info["lifecycle"]
         if (
-            scheduler["admitted"] != 2
-            or scheduler["completed"] != 2
+            scheduler["admitted"] != expected_requests
+            or scheduler["completed"] != expected_requests
             or scheduler["rejected"] != 0
             or scheduler["max_batch_size"] != 2
             or scheduler["worker_count"] != 0
             or after_info["model_resident"]
             or not lifecycle["cleanup_verified"]
         ):
-            raise PrivateFluxHttpError("private HTTP scheduler or idle cleanup differs")
+            raise FluxHttpError("FLUX HTTP scheduler or idle cleanup differs")
         batches = [
             ServiceBatchEvidence.model_validate(item)
             for item in after_info["recent_batches"]
             if set(item["request_ids"]) == CALLER_IDS
         ]
         if len(batches) != 1:
-            raise PrivateFluxHttpError("private HTTP service did not observe one two-request batch")
+            raise FluxHttpError("FLUX HTTP service did not observe one two-request batch")
         result_data.update(scheduler=scheduler, lifecycle=lifecycle, observed_batch=batches[0])
     except BaseException as error:
         failure = error
@@ -681,26 +770,29 @@ def run_private_flux_http_qualification(
         or not _resources_returned(baseline, after_gpu)
     ):
         _write_exclusive(
-            output / "private-http-failure.json",
+            output / "http-failure.json",
             {
                 "schema_version": "0.1",
                 "passed": False,
                 "error_type": type(failure).__name__
                 if failure is not None
                 else "resource_teardown",
+                # Only this module's fixed FluxHttpError literals are recorded; other
+                # exception text may carry request or host detail and stays out.
+                "error_reason": str(failure)[:160] if isinstance(failure, FluxHttpError) else None,
                 "process_reaped": reaped,
                 "process_tree_reaped": tree_reaped,
                 "resource_returned": _resources_returned(baseline, after_gpu),
             },
         )
-        raise PrivateFluxHttpError("private HTTP qualification failed") from failure
+        raise FluxHttpError("FLUX HTTP qualification failed") from failure
     payload = {
-        "schema_version": "0.1",
-        "evidence_type": "private_http_gpu_live",
-        "test": "flux2_private_two_http_callers",
+        "schema_version": "0.2",
+        "evidence_type": "http_gpu_live",
+        "test": "flux2_two_http_callers",
         "passed": True,
-        "private_evaluation_only": True,
-        "production_eligible": False,
+        "production_eligible": route.production_eligible,
+        "evaluation_only": route.evaluation_only,
         "pixel_exact_supported": False,
         "cloud_called": False,
         "credential_loaded": False,
@@ -732,6 +824,10 @@ def run_private_flux_http_qualification(
         "callers": result_data["callers"],
         "observed_batch": result_data["observed_batch"],
         "candidates": result_data["candidates"],
+        "exercised_reference_count": (
+            0 if reference_request is None else len(reference_request.references)
+        ),
+        "reference_case": result_data["reference_case"],
         "scheduler_admitted": result_data["scheduler"]["admitted"],
         "scheduler_completed": result_data["scheduler"]["completed"],
         "scheduler_rejected": result_data["scheduler"]["rejected"],
@@ -751,20 +847,33 @@ def run_private_flux_http_qualification(
         "teardown_complete": True,
     }
     try:
-        report = PrivateFluxHttpReport.model_validate(payload)
-        for candidate in report.candidates:
+        report = FluxHttpReport.model_validate(payload)
+        retained = [
+            (
+                item.output_file,
+                item.provenance_file,
+                item.byte_count,
+                item.image_sha256,
+                item.provenance_sha256,
+            )
+            for item in (
+                *report.candidates,
+                *(() if report.reference_case is None else (report.reference_case,)),
+            )
+        ]
+        for output_file, provenance_file, byte_count, image_sha256, provenance_sha256 in retained:
             read_bounded_project_file(
-                output / candidate.output_file,
+                output / output_file,
                 max_bytes=local.max_output_bytes,
                 project_root=resolved.project_paths.root,
-                expected_bytes=candidate.byte_count,
-                expected_sha256=candidate.image_sha256,
+                expected_bytes=byte_count,
+                expected_sha256=image_sha256,
             )
             read_bounded_project_file(
-                output / candidate.provenance_file,
+                output / provenance_file,
                 max_bytes=MAX_PROVENANCE_BYTES,
                 project_root=resolved.project_paths.root,
-                expected_sha256=candidate.provenance_sha256,
+                expected_sha256=provenance_sha256,
             )
         _publish_report(
             output / REPORT_NAME,
@@ -773,7 +882,7 @@ def run_private_flux_http_qualification(
         )
     except Exception as error:
         _write_exclusive(
-            output / "private-http-failure.json",
+            output / "http-failure.json",
             {
                 "schema_version": "0.1",
                 "passed": False,
@@ -783,7 +892,7 @@ def run_private_flux_http_qualification(
                 "resource_returned": True,
             },
         )
-        raise PrivateFluxHttpError("private HTTP report publication failed") from error
+        raise FluxHttpError("FLUX HTTP report publication failed") from error
     return report
 
 
@@ -796,16 +905,16 @@ def _read_input(path: Path, expected_sha256: str, max_bytes: int, *, project_roo
             expected_sha256=expected_sha256,
         )
     except (OSError, ValueError) as error:
-        raise PrivateFluxHttpError("private HTTP input is invalid") from error
+        raise FluxHttpError("FLUX HTTP input is invalid") from error
     if not data:
-        raise PrivateFluxHttpError("private HTTP input is empty")
+        raise FluxHttpError("FLUX HTTP input is empty")
     return data
 
 
 def _gpu_sample(gpu_id: int) -> GpuSample:
     samples = _gpu_memory_snapshot((gpu_id,))
     if len(samples) != 1:
-        raise PrivateFluxHttpError("private HTTP GPU sample is unavailable")
+        raise FluxHttpError("FLUX HTTP GPU sample is unavailable")
     return GpuSample.model_validate(samples[0])
 
 
@@ -826,16 +935,16 @@ def _sample_owned(
     ids = _owned_ids(process, job)
     rss = _process_tree_rss_bytes(ids)
     if rss is None:
-        raise PrivateFluxHttpError("private HTTP process-tree RAM sample is unavailable")
+        raise FluxHttpError("FLUX HTTP process-tree RAM sample is unavailable")
     assert local.weellm_ram_budget_gb is not None
     assert local.gpu_ids is not None
     assert local.weellm_vram_budget_gb is not None
     if rss > int(local.weellm_ram_budget_gb * GIB_BYTES):
-        raise PrivateFluxHttpError("private HTTP process tree exceeded RAM budget")
+        raise FluxHttpError("FLUX HTTP process tree exceeded RAM budget")
     rss_samples.append(rss)
     sample = _gpu_sample(local.gpu_ids[0])
     if sample.memory_used_mib > local.weellm_vram_budget_gb * 1_024 + samples[0].memory_used_mib:
-        raise PrivateFluxHttpError("private HTTP GPU exceeded VRAM budget")
+        raise FluxHttpError("FLUX HTTP GPU exceeded VRAM budget")
     samples.append(sample)
 
 
@@ -851,26 +960,65 @@ def _service_info(base_url: str, timeout: float) -> dict[str, Any]:
         for chunk in response.iter_raw(chunk_size=65_536):
             payload.extend(chunk)
             if len(payload) > MAX_REPORT_BYTES:
-                raise ValueError("private HTTP service-info exceeded its protocol bound")
+                raise ValueError("FLUX HTTP service-info exceeded its protocol bound")
         result = json.loads(payload)
     if not isinstance(result, dict):
-        raise ValueError("private HTTP service-info is invalid")
+        raise ValueError("FLUX HTTP service-info is invalid")
     return result
 
 
-def _require_service_info(info: dict[str, Any], binding: PrivateFluxEvaluationBinding) -> None:
+def _service_settled(info: dict[str, Any], expected_requests: int) -> bool:
+    scheduler = info.get("concurrency")
+    lifecycle = info.get("lifecycle")
+    return (
+        isinstance(scheduler, dict)
+        and isinstance(lifecycle, dict)
+        and scheduler.get("completed") == expected_requests
+        and scheduler.get("active_batches") == 0
+        and scheduler.get("queue_depth") == 0
+        and scheduler.get("worker_count") == 0
+        and info.get("model_resident") is False
+        and lifecycle.get("cleanup_verified") is True
+    )
+
+
+def _settled_service_info(
+    base_url: str,
+    expected_requests: int,
+    *,
+    request_timeout: float,
+    settle_seconds: float,
+    poll_seconds: float,
+) -> dict[str, Any]:
+    """Return service-info once the served scheduler has drained, or its last sample.
+
+    A caller's future resolves before the scheduler counts the completion, retires its
+    burst worker and unloads the idle model, so an immediate read can race that
+    teardown. Polling is bounded by the route's teardown timeout; the caller still
+    applies the strict idle checks to whatever sample this returns.
+    """
+
+    deadline = time.monotonic() + settle_seconds
+    while True:
+        info = _service_info(base_url, request_timeout)
+        if _service_settled(info, expected_requests) or time.monotonic() >= deadline:
+            return info
+        time.sleep(poll_seconds)
+
+
+def _require_service_info(info: dict[str, Any], binding: FluxRouteBinding) -> None:
     caps = EditorCapabilities.model_validate(info["capabilities"])
     if (
         caps != binding.capabilities
-        or info.get("evaluation_only") is not True
-        or info.get("production_eligible") is not False
         or info.get("status") != "configured"
+        or type(info.get("server_pid")) is not int
+        or not isinstance(info.get("recent_batches"), list)
     ):
-        raise PrivateFluxHttpError("private HTTP service identity or policy differs")
+        raise FluxHttpError("FLUX HTTP service identity or policy differs")
 
 
 def _exercise_http_callers(
-    binding: PrivateFluxEvaluationBinding,
+    binding: FluxRouteBinding,
     local: LocalEditorSettings,
     requests: dict[str, EditRequest],
     output: Path,
@@ -880,6 +1028,7 @@ def _exercise_http_callers(
     rss_samples: list[int],
     *,
     poll_seconds: float,
+    reference_request: EditRequest | None = None,
 ) -> dict[str, Any]:
     config = _client_config(binding, local)
     result: dict[str, tuple[float, float, EditorResult]] = {}
@@ -899,7 +1048,7 @@ def _exercise_http_callers(
         _require_wrong_capability_rejection(binding.base_url, wrong, local.request_deadline_seconds)
         after_wrong = _service_info(binding.base_url, local.request_deadline_seconds)
         if after_wrong["concurrency"] != before_wrong["concurrency"]:
-            raise PrivateFluxHttpError("wrong capability changed scheduler admission")
+            raise FluxHttpError("wrong capability changed scheduler admission")
 
         def call(request_id: str) -> None:
             try:
@@ -928,7 +1077,7 @@ def _exercise_http_callers(
         try:
             while any(thread.is_alive() for thread in threads):
                 if time.monotonic() >= deadline or process.poll() is not None:
-                    raise PrivateFluxHttpError("private HTTP callers exceeded bounded deadline")
+                    raise FluxHttpError("FLUX HTTP callers exceeded bounded deadline")
                 _sample_owned(process, job, local, samples, rss_samples)
                 for thread in threads:
                     thread.join(timeout=poll_seconds)
@@ -944,11 +1093,24 @@ def _exercise_http_callers(
                 for thread in threads:
                     thread.join(timeout=local.request_deadline_seconds)
                 if any(thread.is_alive() for thread in threads):
-                    raise PrivateFluxHttpError("private HTTP caller cleanup is unverified")
+                    raise FluxHttpError("FLUX HTTP caller cleanup is unverified")
         if errors or len(result) != 2:
-            raise PrivateFluxHttpError("private HTTP callers failed") from (
-                errors[0] if errors else None
+            raise FluxHttpError("FLUX HTTP callers failed") from (errors[0] if errors else None)
+        reference_case = (
+            None
+            if reference_request is None
+            else _exercise_reference_request(
+                client,
+                reference_request,
+                output,
+                process,
+                job,
+                local,
+                samples,
+                rss_samples,
+                poll_seconds=poll_seconds,
             )
+        )
     callers = []
     candidates = []
     inputs = []
@@ -959,7 +1121,7 @@ def _exercise_http_callers(
             or reply.candidate is None
             or reply.provenance is None
         ):
-            raise PrivateFluxHttpError("private HTTP raw candidate is unavailable")
+            raise FluxHttpError("FLUX HTTP raw candidate is unavailable")
         request = requests[request_id]
         assert request.native_mask is not None and request.seed is not None
         callers.append(
@@ -1002,7 +1164,222 @@ def _exercise_http_callers(
                 }
             )
         )
-    return {"callers": tuple(callers), "candidates": tuple(candidates), "inputs": tuple(inputs)}
+    return {
+        "callers": tuple(callers),
+        "candidates": tuple(candidates),
+        "inputs": tuple(inputs),
+        "reference_case": reference_case,
+    }
+
+
+def _reference_request(
+    source: bytes,
+    mask: bytes,
+    size: ImageSize,
+    binding: FluxRouteBinding,
+    *,
+    prompt: str,
+    seed: int,
+    count: int,
+) -> EditRequest:
+    """Build one schema 0.2 request with exactly ``count`` ordered synthetic references."""
+
+    if not 1 <= count <= len(_REFERENCE_TRANSPOSES):
+        raise FluxHttpError("FLUX HTTP reference count is outside the exercised bound")
+    import io
+
+    from PIL import Image
+
+    with Image.open(io.BytesIO(source)) as opened:
+        base_image = opened.convert("RGB")
+    template = _request(REFERENCE_REQUEST_ID, source, mask, size, binding.capabilities)
+    requirement_id = template.requirements[0].requirement_id
+    edit_id = template.edits[0].edit_id
+    region_id = template.regions[0].region_id
+    references = []
+    for index, (label, transpose) in enumerate(_REFERENCE_TRANSPOSES[:count]):
+        encoded = io.BytesIO()
+        base_image.transpose(getattr(Image.Transpose, transpose)).save(
+            encoded, format="PNG", optimize=False
+        )
+        references.append(
+            EditorReferenceBinding(
+                reference_id=f"reference-{index}",
+                image=_payload(
+                    f"reference-image-{index}", ImageRole.REFERENCE, encoded.getvalue(), size
+                ),
+                role=ReferenceRole.ILLUSTRATION,
+                role_description=f"Test-owned {label} derivation of the source supplies cues.",
+                requirement_ids=(requirement_id,),
+                edit_ids=(edit_id,),
+                region_ids=(region_id,),
+                allowed_transfers=("color", "lighting", "material"),
+                do_not_transfer=("identity", "new objects", "source layout"),
+            )
+        )
+    if len({item.image.descriptor.sha256 for item in references}) != len(references):
+        raise FluxHttpError("FLUX HTTP reference derivations are not distinct")
+    changed = template.model_copy(
+        update={
+            "schema_version": "0.2",
+            "requirements": (template.requirements[0].model_copy(update={"text": prompt}),),
+            "edits": (
+                template.edits[0].model_copy(
+                    update={
+                        "change_instruction": prompt,
+                        "reference_ids": tuple(item.reference_id for item in references),
+                    }
+                ),
+            ),
+            "references": tuple(references),
+            "seed": seed,
+        }
+    )
+    return EditRequest.model_validate(changed.model_dump(mode="python"))
+
+
+def _exercise_reference_request(
+    client: EditorExternalClient,
+    request: EditRequest,
+    output: Path,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    job: WindowsJob | None,
+    local: LocalEditorSettings,
+    samples: list[GpuSample],
+    rss_samples: list[int],
+    *,
+    poll_seconds: float,
+) -> HttpReferenceCase:
+    """Send the reference request through the same owned service and retain its evidence."""
+
+    outcome: list[tuple[float, float, EditorResult]] = []
+    errors: list[BaseException] = []
+
+    def call() -> None:
+        try:
+            started = time.monotonic()
+            reply = client.edit(request)
+            outcome.append((started, time.monotonic(), reply))
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=call, daemon=False)
+    thread.start()
+    deadline = time.monotonic() + local.request_deadline_seconds
+    try:
+        while thread.is_alive():
+            if time.monotonic() >= deadline or process.poll() is not None:
+                raise FluxHttpError("FLUX HTTP reference request exceeded its deadline")
+            _sample_owned(process, job, local, samples, rss_samples)
+            thread.join(timeout=poll_seconds)
+    finally:
+        if thread.is_alive():
+            assert local.worker_shutdown_seconds is not None
+            assert local.worker_kill_seconds is not None
+            _stop_owned(
+                process, job, float(local.worker_shutdown_seconds + local.worker_kill_seconds)
+            )
+            thread.join(timeout=local.request_deadline_seconds)
+            if thread.is_alive():
+                raise FluxHttpError("FLUX HTTP reference caller cleanup is unverified")
+    if errors or len(outcome) != 1:
+        raise FluxHttpError("FLUX HTTP reference request failed") from (
+            errors[0] if errors else None
+        )
+    started, ended, reply = outcome[0]
+    if (
+        reply.status is not EditorResultStatus.COMPLETED
+        or reply.candidate is None
+        or reply.provenance is None
+        or reply.provenance.reference_inputs != reference_input_manifest(request)
+        or request.native_mask is None
+        or request.seed is None
+    ):
+        raise FluxHttpError("FLUX HTTP reference candidate or ordered provenance is invalid")
+    output_file = f"candidate-{REFERENCE_REQUEST_ID}.png"
+    provenance_file = f"provenance-{REFERENCE_REQUEST_ID}.json"
+    provenance_bytes = reply.provenance.model_dump_json().encode()
+    _write_exclusive_bytes(output / output_file, reply.candidate.data)
+    _write_exclusive_bytes(output / provenance_file, provenance_bytes)
+    return HttpReferenceCase.model_validate(
+        {
+            "request_id": REFERENCE_REQUEST_ID,
+            "source_sha256": request.source.descriptor.sha256,
+            "mask_sha256": request.native_mask.image.descriptor.sha256,
+            "reference_sha256s": tuple(item.image.descriptor.sha256 for item in request.references),
+            "seed": request.seed,
+            "output_file": output_file,
+            "provenance_file": provenance_file,
+            "image_sha256": reply.candidate.descriptor.sha256,
+            "provenance_sha256": hashlib.sha256(provenance_bytes).hexdigest(),
+            "byte_count": reply.candidate.descriptor.byte_count,
+            "width": reply.candidate.descriptor.size.width,
+            "height": reply.candidate.descriptor.size.height,
+            "submitted_monotonic": started,
+            "completed_monotonic": ended,
+            "raw_candidate_retained": True,
+        }
+    )
+
+
+def _validate_reference_case(
+    resolved: ResolvedRuntimeSettings,
+    binding: FluxRouteBinding,
+    local: LocalEditorSettings,
+    directory: Path,
+    case: HttpReferenceCase,
+) -> None:
+    """Re-verify the retained reference candidate, its ordered provenance and inputs."""
+
+    if (
+        case.source_sha256 != binding.source_sha256
+        or case.mask_sha256 != binding.batch_a_mask_sha256
+        or len(case.reference_sha256s) != local.reference_hard_limit
+        or (case.width, case.height) != (binding.source_width, binding.source_height)
+        or case.byte_count > local.max_output_bytes
+    ):
+        raise ValueError("HTTP reference case identity changed")
+    root = resolved.project_paths.root
+    image = read_bounded_project_file(
+        resolve_project_path(
+            root, directory / case.output_file, approved_directories={"runs"}, require_exists=True
+        ),
+        max_bytes=local.max_output_bytes,
+        project_root=root,
+        expected_bytes=case.byte_count,
+        expected_sha256=case.image_sha256,
+    )
+    validate_encoded_image_header(
+        image,
+        expected_sha256=case.image_sha256,
+        expected_width=case.width,
+        expected_height=case.height,
+        expected_media_type="image/png",
+        max_image_pixels=local.max_image_pixels,
+    )
+    provenance = RawCandidateProvenance.model_validate_json(
+        read_bounded_project_file(
+            resolve_project_path(
+                root,
+                directory / case.provenance_file,
+                approved_directories={"runs"},
+                require_exists=True,
+            ),
+            max_bytes=MAX_PROVENANCE_BYTES,
+            project_root=root,
+            expected_sha256=case.provenance_sha256,
+        )
+    )
+    if (
+        provenance.request_id != case.request_id
+        or provenance.capability_id != binding.capabilities.capability_id
+        or provenance.raw_candidate_sha256 != case.image_sha256
+        or provenance.raw_candidate_byte_count != case.byte_count
+        or tuple(item.sha256 for item in provenance.reference_inputs) != case.reference_sha256s
+        or tuple(item.order_index for item in provenance.reference_inputs)
+        != tuple(range(len(case.reference_sha256s)))
+    ):
+        raise ValueError("HTTP reference provenance identity changed")
 
 
 def _require_wrong_capability_rejection(
@@ -1022,17 +1399,17 @@ def _require_wrong_capability_rejection(
             ],
         )
     if response.status_code != 422 or len(response.content) > 4_096:
-        raise PrivateFluxHttpError("wrong capability was not rejected as expected")
+        raise FluxHttpError("wrong capability was not rejected as expected")
     try:
         error = response.json()["error"]
     except (ValueError, KeyError, TypeError) as failure:
-        raise PrivateFluxHttpError("wrong-capability response is invalid") from failure
+        raise FluxHttpError("wrong-capability response is invalid") from failure
     if (
         not isinstance(error, dict)
         or error.get("code") != "capability_mismatch"
         or error.get("retryable") is not False
     ):
-        raise PrivateFluxHttpError("wrong capability rejection reason differs")
+        raise FluxHttpError("wrong capability rejection reason differs")
 
 
 def _stop_owned(
@@ -1042,7 +1419,7 @@ def _stop_owned(
 ) -> None:
     if sys.platform == "win32":
         if job is None or not isinstance(process, WindowsOwnedProcess):
-            raise PrivateFluxHttpError("private HTTP Windows child is not atomically Job-owned")
+            raise FluxHttpError("FLUX HTTP Windows child is not atomically Job-owned")
         deadline = time.monotonic() + timeout
         failure: BaseException | None = None
         try:
@@ -1060,10 +1437,10 @@ def _stop_owned(
             except BaseException as error:
                 failure = failure or error
         if failure is not None:
-            raise PrivateFluxHttpError("private HTTP Job cleanup failed") from failure
+            raise FluxHttpError("FLUX HTTP Job cleanup failed") from failure
         return
     if job is not None:
-        raise PrivateFluxHttpError("private HTTP Linux child has a Windows Job")
+        raise FluxHttpError("FLUX HTTP Linux child has a Windows Job")
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGTERM)
     try:
@@ -1090,7 +1467,7 @@ def _publish_report(path: Path, payload: dict[str, object], *, project_root: Pat
 
     encoded = json.dumps(payload, sort_keys=True, indent=2).encode() + b"\n"
     if not 0 < len(encoded) <= MAX_REPORT_BYTES:
-        raise PrivateFluxHttpError("private HTTP report exceeds its protocol bound")
+        raise FluxHttpError("FLUX HTTP report exceeds its protocol bound")
     digest = hashlib.sha256(encoded).hexdigest()
     target = require_safe_project_artifact_path(path, project_root=project_root, must_exist=False)
     staging = require_safe_project_artifact_path(
@@ -1099,7 +1476,7 @@ def _publish_report(path: Path, payload: dict[str, object], *, project_root: Pat
         must_exist=False,
     )
     if target.exists() or staging.exists():
-        raise PrivateFluxHttpError("private HTTP report already exists")
+        raise FluxHttpError("FLUX HTTP report already exists")
     identity: os.stat_result | None = None
     published = False
     verified = False
@@ -1115,14 +1492,14 @@ def _publish_report(path: Path, payload: dict[str, object], *, project_root: Pat
         try:
             opened = os.fstat(descriptor)
             if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(opened, staging.lstat()):
-                raise PrivateFluxHttpError("private HTTP staging identity changed")
+                raise FluxHttpError("FLUX HTTP staging identity changed")
             with os.fdopen(descriptor, "wb", closefd=False) as handle:
                 handle.write(encoded)
                 handle.flush()
                 os.fsync(descriptor)
             identity = os.fstat(descriptor)
             if not os.path.samestat(opened, identity) or identity.st_size != len(encoded):
-                raise PrivateFluxHttpError("private HTTP staging write changed")
+                raise FluxHttpError("FLUX HTTP staging write changed")
         finally:
             os.close(descriptor)
         _require_owned_artifact(staging, identity, project_root=project_root)
@@ -1134,7 +1511,7 @@ def _publish_report(path: Path, payload: dict[str, object], *, project_root: Pat
             expected_sha256=digest,
         )
         if target.exists():
-            raise PrivateFluxHttpError("private HTTP report appeared before publication")
+            raise FluxHttpError("FLUX HTTP report appeared before publication")
         _require_owned_artifact(staging, identity, project_root=project_root)
         os.replace(staging, target)
         published = True
@@ -1157,7 +1534,7 @@ def _publish_report(path: Path, payload: dict[str, object], *, project_root: Pat
 def _require_owned_artifact(path: Path, identity: os.stat_result, *, project_root: Path) -> None:
     safe = require_safe_project_artifact_path(path, project_root=project_root, must_exist=True)
     if not os.path.samestat(identity, safe.lstat()):
-        raise PrivateFluxHttpError("private HTTP staging or publication identity changed")
+        raise FluxHttpError("FLUX HTTP staging or publication identity changed")
 
 
 def _unlink_if_owned(path: Path, identity: os.stat_result, *, project_root: Path) -> None:
@@ -1196,7 +1573,7 @@ def main() -> int:
     from .managed_service_server import serve_editor_service
 
     resolved = load_runtime_settings(args.config, args.project_root)
-    serve_editor_service(resolved, service_id=args.service_id)
+    serve_editor_service(resolved, service_id=args.service_id, http_qualification_child=True)
     return 0
 
 

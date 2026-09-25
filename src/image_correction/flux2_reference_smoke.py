@@ -1,4 +1,4 @@
-"""Opt-in, bounded private FLUX.2 Klein reference-conditioning trial.
+"""Opt-in, bounded FLUX.2 Klein reference-conditioning ablation trial (evaluation only).
 
 This probe records raw candidates and resource evidence. It cannot create a
 service capability, qualify a model-wide reference limit, or approve quality.
@@ -49,7 +49,7 @@ _POLL_SECONDS = 0.2  # Test-only sampling cadence; no runtime service setting.
 
 
 class FluxReferenceProbeError(RuntimeError):
-    """A redacted setup, inference or cleanup failure in the private trial."""
+    """A redacted setup, inference or cleanup failure in the reference trial."""
 
 
 def _digest(data: bytes) -> str:
@@ -131,8 +131,8 @@ def _child(launch_path: Path, parent_pid: int) -> int:
         for key in ("component_snapshot_path", "transformer_gguf_path", "text_encoder_gguf_path"):
             raw_config[key] = Path(raw_config[key])
         config = Flux2BackendConfig(**raw_config)
-        if not config.private_evaluation_only or not config.reference_evaluation_enabled:
-            raise FluxReferenceProbeError("probe requires the exact private reference adapter")
+        if not config.reference_evaluation_enabled:
+            raise FluxReferenceProbeError("probe requires the exact FLUX reference adapter")
         case = cast(str, launch["case"])
         references = cast(tuple[str, ...], tuple(launch["reference_order"]))
         if (case, references) not in _CASES:
@@ -343,8 +343,8 @@ def _validate_prompt_seed(prompt: str, seed: int, max_prompt_characters: int) ->
 def run_probe(args: argparse.Namespace) -> dict[str, Any]:
     if sys.platform != "win32":
         raise FluxReferenceProbeError("Linux GPU child ownership is not qualified")
-    if not args.confirm_private_evaluation or not args.acknowledge_license_ambiguity:
-        raise FluxReferenceProbeError("private reference probe requires explicit acknowledgements")
+    if not args.confirm_live:
+        raise FluxReferenceProbeError("reference probe requires --confirm-live")
     resolved = load_runtime_settings(args.config, args.project_root)
     root = resolved.project_paths.root
     if Path(sys.prefix).resolve() != (root / ".venv").resolve() or sys.prefix == sys.base_prefix:
@@ -364,8 +364,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         or not local.reference_evaluation_enabled
         or local.reference_hard_limit < 2
         or soft_rejects_two
-        or not route.private_evaluation_enabled
-        or not route.private_reference_evaluation_enabled
+        or not route.reference_evaluation_enabled
         or route.production_eligible
         or not route.evaluation_only
         or local.gpu_count != 1
@@ -373,7 +372,7 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         or local.gpu_ids is None
         or len(local.gpu_ids) != 1
     ):
-        raise FluxReferenceProbeError("probe requires a one-GPU private FLUX reference profile")
+        raise FluxReferenceProbeError("probe requires a one-GPU evaluation FLUX reference profile")
     probe_editor = resolved.settings.editor.model_copy(update={"local": local})
     probe_settings = resolved.settings.model_copy(update={"editor": probe_editor})
     probe_resolved = replace(resolved, settings=probe_settings)
@@ -458,9 +457,9 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
         after = _gpu_sample(backend)
         report = {
             "schema_version": "0.1",
-            "evidence_type": "private_gpu_live",
+            "evidence_type": "gpu_live",
             "test": "flux2_native_mask_ordered_reference_ablation",
-            "private_evaluation_only": True,
+            "evaluation_only": True,
             "production_capability_minted": False,
             "source_inclusive_tested_counts": (2, 3),
             "extra_reference_counts": (1, 2),
@@ -498,13 +497,13 @@ def run_probe(args: argparse.Namespace) -> dict[str, Any]:
             "credential_loaded": False,
             "visual_quality_review": "pending",
         }
-        _write_new_json(output / "flux2-multiref-private-live.json", report)
+        _write_new_json(output / "flux2-multiref-live.json", report)
         return report
     except BaseException as error:
         with suppress(Exception):
             failure_gpu = _gpu_sample(backend)
             _write_new_json(
-                output / "flux2-multiref-private-live-failure.json",
+                output / "flux2-multiref-live-failure.json",
                 {
                     "schema_version": "0.1",
                     "passed": False,
@@ -533,8 +532,7 @@ def main() -> int:
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--prompt")
     parser.add_argument("--seed", type=int)
-    parser.add_argument("--confirm-private-evaluation", action="store_true")
-    parser.add_argument("--acknowledge-license-ambiguity", action="store_true")
+    parser.add_argument("--confirm-live", action="store_true")
     args = parser.parse_args()
     if args.child:
         if args.parent_pid is None or args.launch is None:

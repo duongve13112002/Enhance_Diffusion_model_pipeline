@@ -102,7 +102,7 @@ requirement_planner:
     response_format_mode: provider_json_schema
 editor:
   openai_images: null
-  local: &flux2_private_editor
+  local: &flux2_editor
     backend: flux2_klein_native_mask
     model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
     model_family: flux2
@@ -112,7 +112,7 @@ editor:
     model_primary_format: gguf
     model_quantization_profile: transformer-q4-k-m-text-encoder-q5-k-m
     model_source_key_convention: bfl_flux2
-    model_package_support_status: implemented_private_evaluation
+    model_package_support_status: implemented
     deployment_mode: managed_local
     external_protocol: null
     base_url: http://127.0.0.1:8101/v1
@@ -194,12 +194,12 @@ editor:
       access_log_enabled: true
       proxy_headers_enabled: false
       server_header_enabled: false
-      capability_evidence_path: ./runs/sprint5-flux-private-v13/flux2-private-qualification.json
-      capability_evidence_sha256: a08803a3b637c4f41739fbb1b23641e44b2cb924b3aa80e78fb4c91d17cce2c4
-      concurrency_evidence_path: ./runs/sprint5-flux-service-concurrency-v2/flux2-private-service-concurrency.json
-      concurrency_evidence_sha256: c9428c5cc8b658b478e76e3cdac115b83f92e64b1ff098bb73718a45ef332fe9
+      capability_evidence_path: ./runs/r2-wp3-flux-base/flux2-qualification.json
+      capability_evidence_sha256: d4d9df778b5d6d2aa7fa87a8463dba14a4f005635939ae7b0f5fcf2e6bfcd82f
+      concurrency_evidence_path: ./runs/r2-wp3-flux-service/flux2-service-concurrency.json
+      concurrency_evidence_sha256: e1aaf4caea1f81e6a84be70548202fed793faf4f14987d4079bce7d7b8c99eb5
   local_services:
-    flux2-klein: *flux2_private_editor
+    flux2-klein: *flux2_editor
   services:
     flux2-klein:
       protocol: project_editor_v1
@@ -211,13 +211,11 @@ editor:
       enabled: true
       production_eligible: false
       evaluation_only: true
-      private_evaluation_enabled: true
-      private_reference_evaluation_enabled: false
-      private_license_ambiguity_acknowledged: true
-      private_http_evidence_path: null
-      private_http_evidence_sha256: null
+      reference_evaluation_enabled: false
+      http_evidence_path: ./runs/r2-wp3-flux-http-eval/flux2-http-qualification.json
+      http_evidence_sha256: c5c17c3c13e8bf46802ab8f923573c61c0d566b20c1bb05ffc41f9b4e839a45f
       http_qualification:
-        output_directory: ./runs/r1-private-flux-http-qualification
+        output_directory: ./runs/r2-wp3-flux-http-eval
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

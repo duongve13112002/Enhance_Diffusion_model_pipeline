@@ -43,6 +43,7 @@ from image_correction.editor_model_packages import (
     preflight_verified_flux2_klein_bundle,
     unsupported_descriptor,
 )
+from image_correction.flux2_editor import FLUX2_RUNTIME_REVISION
 
 _REVISION = "1" * 40
 _MANIFEST = "2" * 64
@@ -113,7 +114,7 @@ def _implemented(
         adapter=AdapterBinding(
             adapter_id="synthetic_adapter",
             runtime_revision="synthetic-runtime-v1",
-            qualification=QualificationStatus.PRIVATE_EVALUATION_ONLY,
+            qualification=QualificationStatus.EVIDENCE_BOUND,
         ),
     )
 
@@ -147,7 +148,7 @@ def test_current_flux2_klein_registration_binds_exact_manifests_and_adapter() ->
     result = registry.preflight(current_flux2_klein_inventory(descriptor))
 
     assert result.ready
-    assert result.qualification is QualificationStatus.PRIVATE_EVALUATION_ONLY
+    assert result.qualification is QualificationStatus.EVIDENCE_BOUND
     assert descriptor.identity == ModelPackageIdentity(
         family=ModelFamily.FLUX2,
         variant=ModelVariant.FLUX2_KLEIN_4B_DISTILLED,
@@ -160,7 +161,7 @@ def test_current_flux2_klein_registration_binds_exact_manifests_and_adapter() ->
     )
     assert descriptor.adapter is not None
     assert descriptor.adapter.adapter_id == "flux2_klein_native_mask"
-    assert descriptor.adapter.runtime_revision.endswith("-private-evaluation")
+    assert descriptor.adapter.runtime_revision == FLUX2_RUNTIME_REVISION
     assert {item.manifest_sha256 for item in descriptor.artifacts} == {
         FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256,
         FLUX2_KLEIN_TRANSFORMER_MANIFEST_SHA256,
@@ -169,7 +170,7 @@ def test_current_flux2_klein_registration_binds_exact_manifests_and_adapter() ->
     transformer = next(item for item in descriptor.artifacts if item.artifact_id == "transformer")
     assert transformer.quantization is Quantization.Q4_K_M
     assert transformer.tensor_contract == TensorContract(
-        "flux2-klein-4b-distilled-diffusers-0.40.0-transformer-169-bfl-time-in-v1",
+        "flux2-klein-4b-distilled-diffusers-0.41.0.dev0-transformer-169-bfl-weellm-flux2keymap-v2",
         169,
     )
 

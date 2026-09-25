@@ -1,4 +1,4 @@
-"""CPU contract tests for the private FLUX evaluation boundary."""
+"""CPU contract tests for the managed FLUX route binding and service boundary."""
 
 from __future__ import annotations
 
@@ -25,14 +25,14 @@ from image_correction.config import (
 )
 from image_correction.editor_client import _request_metadata
 from image_correction.editor_service import EditorServiceConfig, create_editor_app
-from image_correction.flux2_editor import FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
-from image_correction.flux2_service_concurrency_smoke import Flux2PrivateServiceReport
-from image_correction.flux2_smoke import Flux2PrivateQualificationReport
+from image_correction.flux2_editor import FLUX2_RUNTIME_REVISION
+from image_correction.flux2_service_concurrency_smoke import Flux2ServiceReport
+from image_correction.flux2_smoke import Flux2QualificationReport
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem
 from image_correction.private_flux_evaluation import (
-    PrivateFluxEvaluationError,
-    load_private_flux_evaluation_binding,
-    private_flux_service_from_settings,
+    FluxRouteError,
+    flux_service_from_settings,
+    load_flux_route_binding,
 )
 
 
@@ -46,13 +46,13 @@ def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str
 
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None and local.service is not None
-    base = Flux2PrivateQualificationReport.model_construct(
-        evidence_type="private_gpu_live",
+    base = Flux2QualificationReport.model_construct(
+        evidence_type="gpu_live",
         backend_id="flux2_klein_native_mask",
-        provider_id="weellm_diffusers_private_evaluation",
+        provider_id="weellm_diffusers",
         model_id="flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
-        runtime_revision=FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+        runtime_revision=FLUX2_RUNTIME_REVISION,
         mask_convention="white pixels identify editable source pixels",
         source_sha256="1" * 64,
         source_width=64,
@@ -62,8 +62,8 @@ def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str
             SimpleNamespace(name="batch_b", mask_sha256="3" * 64),
         ),
     )
-    concurrent = Flux2PrivateServiceReport.model_construct(
-        evidence_type="private_gpu_live",
+    concurrent = Flux2ServiceReport.model_construct(
+        evidence_type="gpu_live",
         backend_id=base.backend_id,
         provider_id=base.provider_id,
         model_id=base.model_id,
@@ -84,45 +84,164 @@ def _stubbed_reports(monkeypatch: pytest.MonkeyPatch, resolved: Any) -> dict[str
     )
     monkeypatch.setattr(
         private_module,
-        "validate_flux2_private_qualification_report",
+        "validate_flux2_qualification_report",
         lambda *_args: reports["base"],
     )
     monkeypatch.setattr(
         private_module,
-        "validate_flux2_private_service_concurrency_report",
+        "validate_flux2_service_concurrency_report",
         lambda *_args: reports["concurrent"],
     )
     monkeypatch.setattr(
-        Flux2PrivateQualificationReport,
+        Flux2QualificationReport,
         "model_validate_json",
         classmethod(lambda _cls, _raw: reports["base"]),
     )
     monkeypatch.setattr(
-        Flux2PrivateServiceReport,
+        Flux2ServiceReport,
         "model_validate_json",
         classmethod(lambda _cls, _raw: reports["concurrent"]),
     )
     return reports
 
 
-def test_private_route_requires_both_explicit_selectors(project_root: Path) -> None:
+def test_flux_route_is_a_normal_loopback_route_with_explicit_controls(
+    project_root: Path,
+) -> None:
     route = _profile(project_root).settings.editor.services["flux2-klein"]
-    payload = route.model_dump(mode="python")
-    for selector in (
+    # Start from an unbound HTTP pair so the pairing rules are exercised independently
+    # of whichever live report the checked-in profile currently binds.
+    payload = {
+        **route.model_dump(mode="python"),
+        "http_evidence_path": None,
+        "http_evidence_sha256": None,
+    }
+    for retired in (
         "private_evaluation_enabled",
         "private_license_ambiguity_acknowledged",
+        "private_reference_evaluation_enabled",
+        "private_http_evidence_path",
     ):
-        with pytest.raises(ValueError, match="explicit local evaluation policy"):
-            EditorServiceSelectionSettings.model_validate({**payload, selector: False})
+        with pytest.raises(ValueError, match="Extra inputs are not permitted"):
+            EditorServiceSelectionSettings.model_validate({**payload, retired: True})
+    production = EditorServiceSelectionSettings.model_validate(
+        {**payload, "production_eligible": True, "evaluation_only": False}
+    )
+    assert production.production_eligible and not production.evaluation_only
     with pytest.raises(ValueError, match="cannot be production eligible"):
-        EditorServiceSelectionSettings.model_validate({**payload, "production_eligible": True})
-    with pytest.raises(ValueError, match="explicit local evaluation policy"):
+        EditorServiceSelectionSettings.model_validate(
+            {**payload, "production_eligible": True, "evaluation_only": True}
+        )
+    for field in ("reference_evaluation_enabled", "http_evidence_path", "http_evidence_sha256"):
+        omitted = {key: value for key, value in payload.items() if key != field}
+        with pytest.raises(ValueError, match="must declare its reference and HTTP evidence"):
+            EditorServiceSelectionSettings.model_validate(omitted)
+    with pytest.raises(ValueError, match="loopback managed project editor route"):
         EditorServiceSelectionSettings.model_validate({**payload, "allow_remote_endpoint": True})
-    with pytest.raises(ValueError, match="cannot authorize another"):
-        EditorServiceSelectionSettings.model_validate({**payload, "backend": "sdxl_inpainting"})
+    with pytest.raises(ValueError, match="requires HTTP qualification settings"):
+        EditorServiceSelectionSettings.model_validate({**payload, "http_qualification": None})
+    with pytest.raises(ValueError, match="path and hash must be paired"):
+        EditorServiceSelectionSettings.model_validate(
+            {**payload, "http_evidence_path": "./runs/x/flux2-http-qualification.json"}
+        )
+    with pytest.raises(ValueError, match="HTTP evidence hash is invalid"):
+        EditorServiceSelectionSettings.model_validate(
+            {
+                **payload,
+                "http_evidence_path": "./runs/x/flux2-http-qualification.json",
+                "http_evidence_sha256": "Z" * 64,
+            }
+        )
+    sdxl = {
+        **{key: value for key, value in payload.items() if key != "http_qualification"},
+        "backend": "sdxl_inpainting",
+        "model_id": "sdxl-inpaint-0.1",
+        "http_evidence_path": None,
+        "http_evidence_sha256": None,
+    }
+    with pytest.raises(ValueError, match="only valid on a managed FLUX route"):
+        EditorServiceSelectionSettings.model_validate(
+            {**sdxl, "reference_evaluation_enabled": True}
+        )
+    with pytest.raises(ValueError, match="belongs only to a managed FLUX route"):
+        EditorServiceSelectionSettings.model_validate(
+            {**sdxl, "http_qualification": payload["http_qualification"]}
+        )
 
 
-def test_reviewable_two_route_example_is_local_and_evaluation_only(
+@pytest.mark.parametrize("provider", ["weellm_diffusers", "weellm_diffusers_private_evaluation"])
+def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) -> None:
+    with pytest.raises(ValueError, match="managed FLUX provider"):
+        EditorServiceSelectionSettings.model_validate(
+            {
+                "protocol": "project_editor_v1",
+                "backend": "external",
+                "model_id": "external-editor",
+                "base_url": "https://editor.example.test:8443/v1",
+                "allow_remote_endpoint": True,
+                "service_api_key_file": "./.secrets/editor.token",
+                "enabled": True,
+                "production_eligible": False,
+                "evaluation_only": True,
+                "resource_domain": "remote-editor",
+                "capability_evidence_path": "./runs/x/evidence.json",
+                "capability_evidence_sha256": "a" * 64,
+                "expected_backend_id": "flux2_klein_native_mask",
+                "expected_provider_id": provider,
+                "expected_model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
+                "expected_runtime_revision": FLUX2_RUNTIME_REVISION,
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        "configs/dev.yaml",
+        "configs/r1-c06-three-route-evaluation.example.yaml",
+        "configs/r1-private-flux-evaluation.example.yaml",
+    ],
+)
+def test_development_and_evaluation_profiles_order_flux_before_sdxl(
+    project_root: Path, profile: str
+) -> None:
+    settings = load_runtime_settings(profile, project_root).settings
+    assert settings.correction is not None
+    ordered = settings.correction.candidate_policy.ordered_service_ids
+    assert ordered[:2] == ("flux2-klein", "sdxl")
+    route = settings.editor.services["flux2-klein"]
+    local = settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.model_package_support_status == "implemented"
+    assert route.reference_evaluation_enabled is local.reference_evaluation_enabled
+    assert {"reference_evaluation_enabled", "http_evidence_path", "http_evidence_sha256"} <= (
+        route.model_fields_set
+    )
+
+
+def test_dev_profile_flux_route_is_production_eligible_and_reference_free(
+    project_root: Path,
+) -> None:
+    settings = load_runtime_settings("configs/dev.yaml", project_root).settings
+    route = settings.editor.services["flux2-klein"]
+    local = settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.service is not None
+    assert route.production_eligible and not route.evaluation_only
+    assert not route.reference_evaluation_enabled and local.reference_hard_limit == 0
+    assert settings.execution.max_edit_rounds >= 2
+    assert local.service.service_id == "flux2-klein-editor"
+    assert settings.editor.services["sdxl"].production_eligible
+
+
+def test_flux_route_reference_setting_must_match_its_local_binding(project_root: Path) -> None:
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["editor"]["services"]["flux2-klein"]["reference_evaluation_enabled"] = True
+    with pytest.raises(ValueError, match="reference setting differs from its local binding"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_reference_example_is_local_and_evaluation_only(
     project_root: Path,
 ) -> None:
     resolved = load_runtime_settings(
@@ -131,9 +250,10 @@ def test_reviewable_two_route_example_is_local_and_evaluation_only(
     settings = resolved.settings
     assert settings.correction is not None
     assert settings.correction.candidate_policy.ordered_service_ids == (
-        "sdxl",
         "flux2-klein",
+        "sdxl",
     )
+    assert settings.editor.services["flux2-klein"].reference_evaluation_enabled
     assert settings.editor.services["flux2-klein"].evaluation_only
     assert not settings.editor.services["flux2-klein"].production_eligible
     assert not settings.model_setup.download_missing
@@ -176,35 +296,35 @@ def test_direct_named_route_validates_selected_flux_without_rebinding_evidence_p
         return reports["concurrent"]
 
     monkeypatch.setattr(server_module, "_verified_evidence", verified_evidence)
+    monkeypatch.setattr(private_module, "validate_flux2_qualification_report", validate_base)
     monkeypatch.setattr(
-        private_module, "validate_flux2_private_qualification_report", validate_base
+        private_module, "validate_flux2_service_concurrency_report", validate_service
     )
-    monkeypatch.setattr(
-        private_module, "validate_flux2_private_service_concurrency_report", validate_service
-    )
-    binding = load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    binding = load_flux_route_binding(resolved, "flux2-klein")
     assert binding.route_id == "flux2-klein"
     assert verified_from == [resolved, resolved]
     assert len(validated_from) == 2 and validated_from[0] is validated_from[1]
 
-    with pytest.raises(PrivateFluxEvaluationError, match="no exact managed binding"):
-        load_private_flux_evaluation_binding(resolved, "missing")
+    with pytest.raises(FluxRouteError, match="no exact managed binding"):
+        load_flux_route_binding(resolved, "missing")
     reports["concurrent"] = reports["concurrent"].model_copy(
-        update={"base_report_sha256": "0" * 64}
+        update={"base_report_sha256": "f" * 64}
     )
-    with pytest.raises(PrivateFluxEvaluationError, match="measured capability differs"):
-        load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    with pytest.raises(FluxRouteError, match="measured capability differs"):
+        load_flux_route_binding(resolved, "flux2-klein")
 
 
-def test_private_loader_binds_both_live_reports_and_route_identity(
+def test_flux_loader_binds_both_live_reports_and_route_identity(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved = _profile(project_root)
     reports = _stubbed_reports(monkeypatch, resolved)
-    binding = load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    binding = load_flux_route_binding(resolved, "flux2-klein")
     capability = binding.capabilities
     assert binding.managed_service_id == "flux2-klein-editor"
-    assert capability.provider_id == "weellm_diffusers_private_evaluation"
+    assert capability.provider_id == "weellm_diffusers"
+    assert capability.capability_id.startswith("flux2-native-mask-")
+    assert capability.max_reference_images == 0
     assert capability.model_id == "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"
     assert capability.max_concurrent_requests == 2
     assert capability.mask_execution_evidence is not None
@@ -215,17 +335,15 @@ def test_private_loader_binds_both_live_reports_and_route_identity(
     reports["concurrent"] = reports["concurrent"].model_copy(
         update={"evidence_type": "cpu_contract"}
     )
-    with pytest.raises(PrivateFluxEvaluationError, match="both live qualification"):
-        load_private_flux_evaluation_binding(resolved, "flux2-klein")
-    reports["concurrent"] = reports["concurrent"].model_copy(
-        update={"evidence_type": "private_gpu_live"}
-    )
+    with pytest.raises(FluxRouteError, match="both live qualification"):
+        load_flux_route_binding(resolved, "flux2-klein")
+    reports["concurrent"] = reports["concurrent"].model_copy(update={"evidence_type": "gpu_live"})
     reports["base"] = reports["base"].model_copy(update={"evidence_type": "cpu_contract"})
-    with pytest.raises(PrivateFluxEvaluationError, match="both live qualification"):
-        load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    with pytest.raises(FluxRouteError, match="both live qualification"):
+        load_flux_route_binding(resolved, "flux2-klein")
 
 
-def test_private_loader_rejects_stale_or_changed_evidence(
+def test_flux_loader_rejects_stale_or_changed_evidence(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import image_correction.private_flux_evaluation as private_module
@@ -233,10 +351,10 @@ def test_private_loader_rejects_stale_or_changed_evidence(
     resolved = _profile(project_root)
     reports = _stubbed_reports(monkeypatch, resolved)
     reports["concurrent"] = reports["concurrent"].model_copy(
-        update={"base_report_sha256": "0" * 64}
+        update={"base_report_sha256": "f" * 64}
     )
-    with pytest.raises(PrivateFluxEvaluationError, match="measured capability differs"):
-        load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    with pytest.raises(FluxRouteError, match="measured capability differs"):
+        load_flux_route_binding(resolved, "flux2-klein")
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None and local.service is not None
     reports["concurrent"] = reports["concurrent"].model_copy(
@@ -244,22 +362,22 @@ def test_private_loader_rejects_stale_or_changed_evidence(
     )
     monkeypatch.setattr(
         private_module,
-        "validate_flux2_private_service_concurrency_report",
+        "validate_flux2_service_concurrency_report",
         lambda *_args: (_ for _ in ()).throw(ValueError("stale")),
     )
-    with pytest.raises(PrivateFluxEvaluationError, match="evidence is invalid"):
-        load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    with pytest.raises(FluxRouteError, match="evidence is invalid"):
+        load_flux_route_binding(resolved, "flux2-klein")
 
 
-def test_private_flux_cannot_be_exposed_as_normal_asgi_service(
+def test_flux_asgi_exposure_requires_the_evidence_bound_provider(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved = _profile(project_root)
     _stubbed_reports(monkeypatch, resolved)
-    capabilities = load_private_flux_evaluation_binding(resolved, "flux2-klein").capabilities
-    normal = capabilities.model_copy(update={"provider_id": "weellm_diffusers"})
-    fake = SimpleNamespace(_concurrency_qualification=False, capabilities=normal)
-    with pytest.raises(ValueError, match="explicit evaluation-only exposure"):
+    capabilities = load_flux_route_binding(resolved, "flux2-klein").capabilities
+    retired = capabilities.model_copy(update={"provider_id": "weellm_diffusers_private_evaluation"})
+    fake = SimpleNamespace(_concurrency_qualification=False, capabilities=retired)
+    with pytest.raises(ValueError, match="evidence-bound managed capability"):
         create_editor_app(fake)
 
 
@@ -281,14 +399,14 @@ class _SyntheticFluxBackend:
         self.unloaded = True
 
 
-def test_private_service_has_two_caller_raw_candidates_and_unloads(
+def test_flux_service_has_two_caller_raw_candidates_and_unloads(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import image_correction.editor_service as service_module
 
     resolved = _profile(project_root)
     _stubbed_reports(monkeypatch, resolved)
-    binding = load_private_flux_evaluation_binding(resolved, "flux2-klein")
+    binding = load_flux_route_binding(resolved, "flux2-klein")
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None
     route_settings = resolved.settings.model_copy(
@@ -319,10 +437,8 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
     batches: list[tuple[str, ...]] = []
     backends: list[_SyntheticFluxBackend] = []
 
-    def registry_factory(
-        _resolved: Any, *, private_evaluation_only: bool, resource_envelope: Any
-    ) -> Any:
-        assert private_evaluation_only and resource_envelope is None
+    def registry_factory(_resolved: Any, *, resource_envelope: Any) -> Any:
+        assert resource_envelope is None
 
         def make(_slot: int) -> EditorBackendRegistry:
             backend = _SyntheticFluxBackend(batches)
@@ -334,11 +450,9 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
         return make
 
     monkeypatch.setattr(service_module, "_registry_factory_from_settings", registry_factory)
-    service = private_flux_service_from_settings(route_resolved, "flux2-klein")
+    service = flux_service_from_settings(route_resolved, "flux2-klein")
     try:
-        with pytest.raises(ValueError, match="explicit evaluation-only exposure"):
-            create_editor_app(service)
-        app = create_editor_app(service, private_evaluation_only=True)
+        app = create_editor_app(service)
 
         async def info() -> dict[str, Any]:
             async with httpx.AsyncClient(
@@ -349,10 +463,9 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
                 return response.json()
 
         advertised = asyncio.run(info())
-        assert advertised["evaluation_only"] is True
-        assert advertised["production_eligible"] is False
+        assert "evaluation_only" not in advertised
         assert advertised["server_pid"] == os.getpid()
-        assert advertised["capabilities"]["provider_id"] == ("weellm_diffusers_private_evaluation")
+        assert advertised["capabilities"]["provider_id"] == "weellm_diffusers"
         assert advertised["recent_batches"] == []
 
         async def http_pair() -> tuple[int, int, int, dict[str, Any], dict[str, Any]]:
@@ -376,13 +489,13 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
                         ],
                     )
 
-                first, second = await asyncio.gather(send("private-http-a"), send("private-http-b"))
+                first, second = await asyncio.gather(send("flux-http-a"), send("flux-http-b"))
                 info_response = await client.get("/v1/service-info")
-                wrong = make_request("private-http-wrong", active_capabilities=binding.capabilities)
+                wrong = make_request("flux-http-wrong", active_capabilities=binding.capabilities)
                 wrong = wrong.model_copy(
                     update={
                         "capabilities": wrong.capabilities.model_copy(
-                            update={"capability_id": "private-http-wrong-capability"}
+                            update={"capability_id": "flux-http-wrong-capability"}
                         )
                     }
                 )
@@ -413,7 +526,7 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
         assert wrong_status == 422
         assert after_wrong["concurrency"] == http_info["concurrency"]
         assert any(
-            set(batch["request_ids"]) == {"private-http-a", "private-http-b"}
+            set(batch["request_ids"]) == {"flux-http-a", "flux-http-b"}
             for batch in http_info["recent_batches"]
         )
         barrier = Barrier(3)
@@ -423,16 +536,16 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
             return service.edit(make_request(request_id, active_capabilities=binding.capabilities))
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(call, "private-a-complete")
-            second = pool.submit(call, "private-b-complete")
+            first = pool.submit(call, "flux-a-complete")
+            second = pool.submit(call, "flux-b-complete")
             barrier.wait(timeout=3)
             results = (first.result(timeout=3), second.result(timeout=3))
         assert len(batches) == 2 and all(len(batch) == 2 for batch in batches)
         observed = asyncio.run(info())
         assert len(observed["recent_batches"]) == 2
         assert set(observed["recent_batches"][-1]["request_ids"]) == {
-            "private-a-complete",
-            "private-b-complete",
+            "flux-a-complete",
+            "flux-b-complete",
         }
         assert observed["concurrency"]["max_batch_size"] == 2
         assert all(result.provenance is not None for result in results)
@@ -440,17 +553,17 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
         assert results[0].candidate != results[1].candidate
         with pytest.raises(ServiceDeadlineError):
             service.edit(
-                make_request("private-cancelled", active_capabilities=binding.capabilities),
+                make_request("flux-cancelled", active_capabilities=binding.capabilities),
                 timeout_seconds=0.001,
             )
     finally:
         service.close()
     assert service.snapshot().worker_count == 0
     assert all(backend.unloaded for backend in backends)
-    restarted = private_flux_service_from_settings(route_resolved, "flux2-klein")
+    restarted = flux_service_from_settings(route_resolved, "flux2-klein")
     try:
         resumed = restarted.edit(
-            make_request("private-restarted-complete", active_capabilities=binding.capabilities)
+            make_request("flux-restarted-complete", active_capabilities=binding.capabilities)
         )
         assert resumed.provenance is not None and resumed.provenance.raw_candidate_retained
     finally:
@@ -458,13 +571,13 @@ def test_private_service_has_two_caller_raw_candidates_and_unloads(
     assert restarted.snapshot().worker_count == 0
 
 
-def test_private_service_rejects_capacity_or_route_mismatch(
+def test_flux_service_rejects_capacity_or_route_mismatch(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     resolved = _profile(project_root)
     _stubbed_reports(monkeypatch, resolved)
-    with pytest.raises(PrivateFluxEvaluationError, match="no exact managed binding"):
-        private_flux_service_from_settings(resolved, "another-editor")
+    with pytest.raises(FluxRouteError, match="no exact managed binding"):
+        flux_service_from_settings(resolved, "another-editor")
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None
     changed = local.model_copy(update={"gpu_ids": (0, 1), "gpu_count": 2, "max_gpu_workers": 2})
@@ -476,11 +589,11 @@ def test_private_service_rejects_capacity_or_route_mismatch(
         }
     )
     changed_resolved = resolve_runtime_settings(route_settings, project_root)
-    with pytest.raises(PrivateFluxEvaluationError, match="qualified topology differs"):
-        load_private_flux_evaluation_binding(changed_resolved, "flux2-klein")
+    with pytest.raises(FluxRouteError, match="qualified topology differs"):
+        load_flux_route_binding(changed_resolved, "flux2-klein")
 
 
-def test_private_route_stays_out_of_automatic_acceptance(
+def test_production_composition_selects_flux_first_only_with_current_evidence(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import image_correction.correction_production as production_module
@@ -489,43 +602,30 @@ def test_private_route_stays_out_of_automatic_acceptance(
         CandidateRouteCallbacks,
         candidate_routes_from_runtime,
     )
-    from image_correction.correction_production import _load_route_capabilities
+    from image_correction.correction_production import (
+        CorrectionProductionError,
+        _load_route_capabilities,
+    )
 
     dev = load_runtime_settings("configs/dev.yaml", project_root)
-    private = _profile(project_root)
-    dev_payload = dev.settings.model_dump(mode="python")
-    private_local = private.settings.editor.local_for_route("flux2-klein")
-    assert private_local is not None
-    dev_payload["editor"]["local_services"] = {
-        "sdxl": dev_payload["editor"]["local"],
-        "flux2-klein": private_local.model_dump(mode="python"),
-    }
-    dev_payload["editor"]["services"]["flux2-klein"] = private.settings.editor.services[
-        "flux2-klein"
-    ].model_dump(mode="python")
-    dev_payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
-        "sdxl",
-        "flux2-klein",
-    ]
-    dev_payload["correction"]["technical_verification"]["flux2-klein"] = dev_payload["correction"][
-        "technical_verification"
-    ]["sdxl"]
-    dev_payload["execution"]["max_edit_rounds"] = 2
-    dev_payload["correction"]["review"]["mode"] = "automatic"
-    with pytest.raises(ValueError, match="automatic review cannot use non-production"):
-        RuntimeSettings.model_validate(dev_payload)
-    dev_payload["correction"]["review"]["mode"] = "policy_selectable"
-    combined = resolve_runtime_settings(RuntimeSettings.model_validate(dev_payload), project_root)
+    payload = dev.settings.model_dump(mode="python")
+    payload["correction"]["review"]["mode"] = "automatic"
+    combined = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     _stubbed_reports(monkeypatch, combined)
-    binding = load_private_flux_evaluation_binding(combined, "flux2-klein")
+    binding = load_flux_route_binding(combined, "flux2-klein")
     monkeypatch.setattr(
         production_module,
-        "load_private_flux_evaluation_binding",
+        "load_flux_route_binding",
         lambda _resolved, _service_id: binding,
     )
-    with pytest.raises(Exception, match="private FLUX HTTP qualification"):
+
+    def stale(*_args: Any) -> None:
+        raise http_module.FluxHttpError("stale HTTP evidence")
+
+    monkeypatch.setattr(http_module, "validate_flux_http_report", stale)
+    with pytest.raises(CorrectionProductionError, match="evidence is unavailable or stale"):
         _load_route_capabilities(combined, "flux2-klein")
-    monkeypatch.setattr(http_module, "validate_private_flux_http_report", lambda *_args: object())
+    monkeypatch.setattr(http_module, "validate_flux_http_report", lambda *_args: object())
     loaded = _load_route_capabilities(combined, "flux2-klein")
     assert loaded == binding.capabilities
     callback = CandidateRouteCallbacks(
@@ -535,11 +635,40 @@ def test_private_route_stays_out_of_automatic_acceptance(
         cancel_and_cleanup=lambda _job_id: None,
     )
     routes = candidate_routes_from_runtime(combined, {"sdxl": callback, "flux2-klein": callback})
-    assert routes[1].evaluation_only is True
-    assert routes[1].production_eligible is False
+    assert [route.service_id for route in routes][:2] == ["flux2-klein", "sdxl"]
+    assert routes[0].production_eligible is True
+    assert routes[0].evaluation_only is False
 
 
-def test_named_server_uses_only_private_factory_and_closes_on_runner_failure(
+def test_evaluation_only_flux_route_stays_out_of_automatic_acceptance(
+    project_root: Path,
+) -> None:
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["editor"]["services"]["flux2-klein"]["production_eligible"] = False
+    payload["editor"]["services"]["flux2-klein"]["evaluation_only"] = True
+    payload["correction"]["review"]["mode"] = "automatic"
+    with pytest.raises(ValueError, match="automatic review cannot use non-production"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_reference_enabled_flux_route_is_refused_for_correction_routing(
+    project_root: Path,
+) -> None:
+    from image_correction.correction_production import (
+        CorrectionProductionError,
+        _load_route_capabilities,
+    )
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    with pytest.raises(CorrectionProductionError, match="not approved for correction routing"):
+        _load_route_capabilities(resolved, "flux2-klein")
+
+
+def test_named_server_uses_the_flux_factory_and_closes_on_runner_failure(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import image_correction.managed_service_server as server_module
@@ -561,15 +690,13 @@ def test_named_server_uses_only_private_factory_and_closes_on_runner_failure(
     )
     monkeypatch.setattr(
         server_module,
-        "private_flux_service_from_settings",
+        "flux_service_from_settings",
         lambda _resolved, route_id: events.append(("route", route_id)) or Service(),
     )
     monkeypatch.setattr(
         server_module,
         "create_editor_app",
-        lambda _service, *, private_evaluation_only: (
-            events.append(("evaluation", private_evaluation_only)) or FastAPI()
-        ),
+        lambda _service: events.append(("app", _service.__class__.__name__)) or FastAPI(),
     )
 
     def fail_runner(_app: FastAPI, **kwargs: Any) -> None:
@@ -581,4 +708,57 @@ def test_named_server_uses_only_private_factory_and_closes_on_runner_failure(
             resolved, service_id="flux2-klein-editor", run_server=fail_runner
         )
     assert events[0] == ("route", "flux2-klein")
-    assert events[1:] == [("evaluation", True), ("port", 8101), ("closed", 4)]
+    assert events[1:] == [("app", "Service"), ("port", 8101), ("closed", 4)]
+
+
+def test_reference_route_serve_requires_current_http_evidence_except_owned_child(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import image_correction.flux2_private_http as http_module
+    import image_correction.managed_service_server as server_module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    events: list[object] = []
+
+    class Service:
+        config = type("Config", (), {"max_concurrent_requests": 2, "shutdown_timeout_seconds": 4})()
+
+        def close(self, *, timeout_seconds: float) -> None:
+            events.append("closed")
+
+    monkeypatch.setattr(server_module, "managed_runtime_environment", lambda *_args: nullcontext())
+    monkeypatch.setattr(
+        server_module, "load_flux_route_binding", lambda *_args: events.append("binding")
+    )
+    monkeypatch.setattr(
+        server_module,
+        "flux_service_from_settings",
+        lambda *_args: events.append("service") or Service(),
+    )
+    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+
+    def stale(*_args: Any) -> None:
+        raise http_module.FluxHttpError("stale")
+
+    monkeypatch.setattr(http_module, "validate_flux_http_report", stale)
+    with pytest.raises(server_module.ManagedServiceServerError, match="route evidence is invalid"):
+        server_module.serve_editor_service(
+            resolved, service_id="flux2-klein-editor", run_server=lambda *_a, **_k: None
+        )
+    assert "service" not in events
+    server_module.serve_editor_service(
+        resolved,
+        service_id="flux2-klein-editor",
+        run_server=lambda *_a, **_k: None,
+        http_qualification_child=True,
+    )
+    assert events[-2:] == ["service", "closed"]
+    with pytest.raises(server_module.ManagedServiceServerError, match="child flag is invalid"):
+        server_module.serve_editor_service(
+            resolved,
+            service_id="flux2-klein-editor",
+            run_server=lambda *_a, **_k: None,
+            http_qualification_child=1,  # type: ignore[arg-type]
+        )

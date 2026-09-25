@@ -1,4 +1,4 @@
-"""Bounded CPU validation of the opt-in private FLUX reference probe."""
+"""Bounded CPU validation of the opt-in FLUX ordered-reference probe."""
 
 from __future__ import annotations
 
@@ -170,7 +170,6 @@ def _child_launch(project_tmp: Path) -> tuple[Path, Path]:
         vram_budget_gb=1.5,
         vram_reserve_gb=0.25,
         ram_budget_gb=4.0,
-        private_evaluation_only=True,
         reference_evaluation_enabled=True,
         reference_hard_limit=2,
         reference_soft_limit=1,
@@ -467,8 +466,7 @@ def _probe_setup(
         weellm_revision="test-runtime",
     )
     route = _Copyable(
-        private_evaluation_enabled=True,
-        private_reference_evaluation_enabled=True,
+        reference_evaluation_enabled=True,
         production_eligible=False,
         evaluation_only=True,
     )
@@ -506,8 +504,7 @@ def _probe_setup(
     )
     monkeypatch.setattr(probe, "_resources_returned", lambda _before, _after: True)
     args = argparse.Namespace(
-        confirm_private_evaluation=True,
-        acknowledge_license_ambiguity=True,
+        confirm_live=True,
         project_root=root,
         config=Path("configs/probe.yaml"),
         route_id="flux2",
@@ -555,7 +552,7 @@ def test_probe_parent_reports_cpu_contract_ablation_without_gpu(
     assert report["all_children_reaped"] and report["resource_returned"]
     assert report["ablation_mae"]["a_vs_b"] > 0
     assert report["production_capability_minted"] is False
-    assert (project_tmp / "runs" / "probe-output" / "flux2-multiref-private-live.json").is_file()
+    assert (project_tmp / "runs" / "probe-output" / "flux2-multiref-live.json").is_file()
 
 
 @pytest.mark.parametrize(
@@ -564,7 +561,9 @@ def test_probe_parent_reports_cpu_contract_ablation_without_gpu(
         ("duplicate", "distinct images"),
         ("tiny_pixels", "pixel budget"),
         ("tiny_body", "body limit"),
-        ("normal_route", "one-GPU private FLUX"),
+        ("normal_route", "one-GPU evaluation FLUX"),
+        ("production_route", "one-GPU evaluation FLUX"),
+        ("unconfirmed", "requires --confirm-live"),
     ],
 )
 def test_probe_parent_rejects_invalid_reference_or_route_before_gpu(
@@ -582,6 +581,14 @@ def test_probe_parent_rejects_invalid_reference_or_route_before_gpu(
         local.max_request_body_bytes = 1
     elif variant == "normal_route":
         local.reference_evaluation_enabled = False
+    elif variant == "production_route":
+        route = probe.load_runtime_settings(
+            args.config, args.project_root
+        ).settings.editor.services["flux2"]
+        route.production_eligible = True
+        route.evaluation_only = False
+    elif variant == "unconfirmed":
+        args.confirm_live = False
     monkeypatch.setattr(
         probe,
         "_run_case",
@@ -606,9 +613,9 @@ def test_probe_parent_records_failure_after_first_child(
         run_probe(args)
 
     failure = json.loads(
-        (
-            project_tmp / "runs" / "probe-output" / "flux2-multiref-private-live-failure.json"
-        ).read_text(encoding="utf-8")
+        (project_tmp / "runs" / "probe-output" / "flux2-multiref-live-failure.json").read_text(
+            encoding="utf-8"
+        )
     )
     assert failure["passed"] is False
     assert failure["completed_cases"] == []

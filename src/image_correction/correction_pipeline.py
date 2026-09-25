@@ -739,17 +739,28 @@ def _request_binding_problem(
     return None
 
 
+# Providers whose results must bind the ordered reference-input manifest. Other
+# editors (Gemini, OpenAI Images) do not emit one; their reference use is checked
+# by their own capability contract. Protocol-bound: equals flux2_editor.FLUX2_PROVIDER_ID.
+_REFERENCE_MANIFEST_PROVIDER_IDS = frozenset({"weellm_diffusers"})
+
+
 def _editor_result_problem(request: EditRequest, result: EditorResult) -> RegistryId | None:
     if result.request_id != request.request_id:
         return "editor_result_request_mismatch"
     if result.capability_id != request.capabilities.capability_id:
         return "editor_result_capability_mismatch"
+    binds_manifest = request.capabilities.provider_id in _REFERENCE_MANIFEST_PROVIDER_IDS or (
+        result.provenance is not None and bool(result.provenance.reference_inputs)
+    )
     if (
         result.status is EditorResultStatus.COMPLETED
-        and request.capabilities.capability_id.startswith("flux2-private-reference-experiment-")
-    ) and (
-        result.provenance is None
-        or result.provenance.reference_inputs != reference_input_manifest(request)
+        and bool(request.references)
+        and binds_manifest
+        and (
+            result.provenance is None
+            or result.provenance.reference_inputs != reference_input_manifest(request)
+        )
     ):
         return "editor_result_reference_manifest_mismatch"
     return None

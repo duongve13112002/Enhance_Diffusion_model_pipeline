@@ -251,6 +251,16 @@ def test_dev_configuration_resolves_without_reading_credentials(project_root: Pa
     assert resolved.component_paths["editor_artifact_manifest"].is_relative_to(project_root)
 
 
+def test_flux_support_status_rejects_the_retired_private_evaluation_value() -> None:
+    payload = _profile_payload("configs/flux2-klein-native-mask.example.yaml")
+    flux_local = payload["editor"]["local_services"]["flux2-klein"]
+    assert flux_local["model_package_support_status"] == "implemented"
+    flux_local["model_package_support_status"] = "implemented_private_evaluation"
+    payload["editor"]["local"] = flux_local
+    with pytest.raises(ValueError, match="model_package_support_status"):
+        RuntimeSettings.model_validate(payload)
+
+
 def test_flux_editor_profile_selects_exact_project_local_bundle(project_root: Path) -> None:
     resolved = load_runtime_settings("configs/flux2-klein-native-mask.example.yaml", project_root)
 
@@ -268,9 +278,7 @@ def test_flux_editor_profile_selects_exact_project_local_bundle(project_root: Pa
         "transformer-q4-k-m-text-encoder-q5-k-m"
     )
     assert resolved.settings.editor.local.model_source_key_convention == "bfl_flux2"
-    assert resolved.settings.editor.local.model_package_support_status == (
-        "implemented_private_evaluation"
-    )
+    assert resolved.settings.editor.local.model_package_support_status == "implemented"
     assert resolved.settings.editor.local.source_size_multiple == 16
     assert resolved.settings.editor.local.source_max_pixels == 1_048_576
     assert resolved.settings.editor.local.weellm_vram_budget_gb == 6.0

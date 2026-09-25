@@ -56,12 +56,13 @@ The report schemas bind these labels as `Literal` values, so every SDXL and FLUX
 
 Evidence comes from inspecting the Diffusers source (`git diff d035dcd7 e0118ade`, where `d035dcd7` is the v0.40.0 tag) and the WeeLLM source at the pinned commit.
 
-- `models/transformers/transformer_flux2.py` is byte-identical between the two versions. The FLUX tensor contract ID `flux2-klein-4b-distilled-diffusers-0.40.0-transformer-169-bfl-time-in-v1` therefore stays unchanged. Renaming it would falsely imply a new tensor review.
+- `models/transformers/transformer_flux2.py` is byte-identical between the two versions, so WP1 kept the FLUX tensor contract ID `flux2-klein-4b-distilled-diffusers-0.40.0-transformer-169-bfl-time-in-v1`. WP3 did review the tensor mapping again, because the WeeLLM key map changed (next bullets). It bumped the ID to `flux2-klein-4b-distilled-diffusers-0.41.0.dev0-transformer-169-bfl-weellm-flux2keymap-v2`.
 - The only change in `pipeline_flux2_klein_inpaint.py` is device placement: inputs move to the execution device of the text encoder or VAE, and latents move back to the pipeline device. The per-sample reference-latent semantics recorded for 0.40.0 are unchanged in source. They are not live-verified.
 - `pipeline_stable_diffusion_xl_inpaint.py` now sends text-encoder input IDs to that encoder's execution device. This affects the model CPU offload path used by the SDXL adapter, so WP2 must re-qualify SDXL.
 - `auto_pipeline.py` adds mappings, `single_file_model.py` adds a `QwenImage21Transformer2DModel` single-file converter, and GGUF `utils.py` only adds a user agent to the optional remote `kernels` download. The `kernels` package is not installed, so that path stays inactive.
 - `Flux2KleinInpaintPipeline.__call__` accepts `image`, `mask_image` and `image_reference`. `QwenImage21Pipeline.__call__` accepts `image` and has no `mask_image` parameter (signature dump in `runs/r2-wp1/09-verify-imports.json`).
 - WeeLLM `df785ea5` selects `Flux2KeyMap` for the local Klein Q4_K_M GGUF (`general.architecture = flux`, 149 tensors). That key map maps BFL `time_in.*` directly to `time_guidance_embed.timestep_embedder.*`, as shown by a header-only probe in `runs/r2-wp1/10-flux-keymap-probe.json`. The project's exact `time_in` alias bridge in `flux2_editor.py`, which was written for `0a60b4d`, will find no alias and fail closed with `unsupported_runtime`. WP3 must re-qualify the adapter on this revision rather than keep the old bridge.
+- WP3 result (2026-09-25): a header-only probe over the local Q4_K_M GGUF produced `runs/r2-wp3-keymap/keymap-probe.json` (SHA-256 `39abe973…cb0e6`). It found 149 GGUF tensors mapping to 169 target parameters with an exact cover: no missing, extra, duplicate or unmapped names and no shape mismatches. The difference comes from fused tensors that WeeLLM splits by `slice_info=(index, total)` along dimension 0. The bridge was removed. The loader now verifies this cover before compute from the pinned `GGUFSeeker._tensor_meta`/`weight_map`/`keymap_cls` metadata: key map `Flux2KeyMap`, 169 exact names and shapes, complete split groups, a weight map equal to the metadata, and every header tensor consumed exactly once. Silently overwritten duplicate targets are caught by the consumed-name check. `runs/r2-wp3-keymap/verifier-probe.json` (SHA-256 `49b23518…fe3b`) records the verifier passing on the real file and a negative control that fails with `unsupported_runtime`. The live base, service and HTTP qualifications on this revision passed (see [editors](../editors.md#flux2-klein-managed-route)).
 - With torchao installed, touching any Diffusers pipeline imports `diffusers.quantizers.torchao.torchao_quantizer`. That import:
   - loads torchao;
   - calls `torch.serialization.add_safe_globals` for the unsigned integer dtypes;
@@ -99,7 +100,7 @@ Then restore the changed source, test, profile and requirement files from Git. C
 ## Validation still required
 
 - WP2 must re-qualify SDXL and SAM 3 live on this stack.
-- WP3 must re-qualify FLUX.2 Klein on WeeLLM `df785ea5`, including the key-map change above.
+- WP3 re-qualified FLUX.2 Klein on WeeLLM `df785ea5` on Windows (done 2026-09-25); Linux FLUX live qualification remains `not_run`.
 - WP4 must re-derive its WeeLLM and Qwen-Image-2.1 identity.
 - The Ubuntu CPU CI job has not been run. Linux wheel resolution for `av` and `torchao` has not been run.
 - No GPU, model-load or image-quality claim follows from this note.

@@ -1,4 +1,4 @@
-"""CPU contracts for the unqualified private FLUX reference experiment."""
+"""CPU contracts for evidence-bound FLUX ordered-reference routing."""
 
 from __future__ import annotations
 
@@ -43,7 +43,10 @@ from image_correction.config import (
     LocalEditorSettings,
     load_runtime_settings,
 )
-from image_correction.correction_pipeline import _editor_result_problem
+from image_correction.correction_pipeline import (
+    _REFERENCE_MANIFEST_PROVIDER_IDS,
+    _editor_result_problem,
+)
 from image_correction.correction_production import (
     CorrectionProductionError,
     _load_route_capabilities,
@@ -73,7 +76,8 @@ from image_correction.editor_service import (
     create_editor_app,
 )
 from image_correction.flux2_editor import (
-    FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION,
+    FLUX2_PROVIDER_ID,
+    FLUX2_RUNTIME_REVISION,
     Flux2KleinNativeMaskBackend,
     Flux2RawInferenceItem,
 )
@@ -84,23 +88,23 @@ from image_correction.local_editor import (
     SdxlDiffusersBackend,
 )
 from image_correction.private_flux_evaluation import (
-    PrivateFluxEvaluationError,
-    load_private_flux_evaluation_binding,
+    FluxRouteError,
+    load_flux_route_binding,
 )
 from image_correction.references import ReferenceRole
 
 
 def _experimental_capabilities(count: int = 3) -> EditorCapabilities:
     payload = flux_capabilities().model_dump(mode="python")
-    payload["capability_id"] = "flux2-private-reference-experiment-test"
-    payload["provider_id"] = "weellm_diffusers_private_evaluation"
-    payload["runtime_revision"] = FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
+    payload["capability_id"] = "flux2-references-test"
+    payload["provider_id"] = "weellm_diffusers"
+    payload["runtime_revision"] = FLUX2_RUNTIME_REVISION
     payload["reference_support"] = (
         ReferenceSupport.MULTIPLE if count > 1 else ReferenceSupport.SINGLE
     )
     payload["max_reference_images"] = count
     for name in ("mask_execution_evidence", "concurrency_evidence"):
-        payload[name]["binding"]["runtime_revision"] = FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
+        payload[name]["binding"]["runtime_revision"] = FLUX2_RUNTIME_REVISION
     return EditorCapabilities.model_validate(payload)
 
 
@@ -188,7 +192,6 @@ def test_reference_order_and_warning_reach_exact_native_call(project_tmp: Path) 
     backend = Flux2KleinNativeMaskBackend(
         replace(
             backend_config(project_tmp),
-            private_evaluation_only=True,
             reference_evaluation_enabled=True,
             reference_hard_limit=3,
             reference_soft_limit=1,
@@ -216,7 +219,6 @@ def test_strict_hard_pixel_and_runtime_signature_stop_before_inference(project_t
     request = _reference_request(2)
     base = backend_config(project_tmp)
     policy = {
-        "private_evaluation_only": True,
         "reference_evaluation_enabled": True,
         "reference_hard_limit": 3,
         "reference_soft_limit": 1,
@@ -262,7 +264,6 @@ def test_reference_batch_count_hazards_fail_before_model_load(
     backend = Flux2KleinNativeMaskBackend(
         replace(
             backend_config(project_tmp),
-            private_evaluation_only=True,
             reference_evaluation_enabled=True,
             reference_hard_limit=3,
             reference_soft_limit=3,
@@ -416,7 +417,39 @@ def test_reference_manifest_serialization_and_replay_detects_order_tampering() -
         EditorResult.model_validate(tampered)
 
 
-def test_private_reference_mode_requires_exact_route_and_validated_profile(
+def test_reference_manifest_is_required_only_from_manifest_binding_providers() -> None:
+    """Gemini/OpenAI Images results carry no manifest; FLUX results must (QA finding, WP3)."""
+
+    assert frozenset({FLUX2_PROVIDER_ID}) == _REFERENCE_MANIFEST_PROVIDER_IDS
+    request = _reference_request(2)
+    assert request.capabilities.provider_id == FLUX2_PROVIDER_ID
+    without_manifest = completed_result(request)
+    assert without_manifest.provenance is not None
+    assert without_manifest.provenance.reference_inputs == ()
+    assert (
+        _editor_result_problem(request, without_manifest)
+        == "editor_result_reference_manifest_mismatch"
+    )
+
+    gemini_request = request.model_copy(
+        update={
+            "capabilities": request.capabilities.model_copy(update={"provider_id": "google_gemini"})
+        }
+    )
+    assert _editor_result_problem(gemini_request, without_manifest) is None
+    tampered = _completed_with_reference_manifest(request)
+    assert tampered.provenance is not None
+    wrong = tampered.provenance.reference_inputs[::-1]
+    emitted = tampered.model_copy(
+        update={"provenance": tampered.provenance.model_copy(update={"reference_inputs": wrong})}
+    )
+    assert (
+        _editor_result_problem(gemini_request, emitted)
+        == "editor_result_reference_manifest_mismatch"
+    )
+
+
+def test_reference_mode_requires_exact_route_and_validated_profile(
     project_root: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -426,17 +459,18 @@ def test_private_reference_mode_requires_exact_route_and_validated_profile(
     route = resolved.settings.editor.services["flux2-klein"]
     local = resolved.settings.editor.local_for_route("flux2-klein")
     assert local is not None
-    assert route.private_reference_evaluation_enabled
+    assert route.reference_evaluation_enabled
+    assert route.evaluation_only and not route.production_eligible
     assert (local.reference_soft_limit, local.reference_hard_limit) == (1, 3)
     assert local.max_total_reference_pixels == 3_145_728
-    with pytest.raises(CorrectionProductionError, match="not qualified for correction"):
+    with pytest.raises(CorrectionProductionError, match="not approved for correction routing"):
         _load_route_capabilities(resolved, "flux2-klein")
     _stubbed_reports(monkeypatch, resolved)
-    binding = load_private_flux_evaluation_binding(resolved, "flux2-klein")
-    assert binding.capabilities.capability_id.startswith("flux2-private-reference-experiment-")
+    binding = load_flux_route_binding(resolved, "flux2-klein")
+    assert binding.capabilities.capability_id.startswith("flux2-references-")
     assert binding.capabilities.max_reference_images == 3
     assert binding.capabilities.reference_support is ReferenceSupport.MULTIPLE
-    mismatched_route = route.model_copy(update={"private_reference_evaluation_enabled": False})
+    mismatched_route = route.model_copy(update={"reference_evaluation_enabled": False})
     mismatched_settings = resolved.settings.model_copy(
         update={
             "editor": resolved.settings.editor.model_copy(
@@ -450,8 +484,8 @@ def test_private_reference_mode_requires_exact_route_and_validated_profile(
         }
     )
     mismatched = replace(resolved, settings=mismatched_settings)
-    with pytest.raises(PrivateFluxEvaluationError, match="policy"):
-        load_private_flux_evaluation_binding(mismatched, "flux2-klein")
+    with pytest.raises(FluxRouteError, match="policy"):
+        load_flux_route_binding(mismatched, "flux2-klein")
     payload = local.model_dump(mode="python")
     with pytest.raises(ValueError, match="soft limit"):
         LocalEditorSettings.model_validate(
@@ -468,7 +502,7 @@ def test_private_reference_mode_requires_exact_route_and_validated_profile(
         ({"reference_overflow_mode": "ignore"}, "reference_overflow_mode"),
         ({"max_total_reference_pixels": 0}, "max_total_reference_pixels"),
         ({"worker_max_frame_bytes": 134_217_728}, "reference input batch"),
-        ({"reference_evaluation_enabled": False}, "explicit private evaluation"),
+        ({"reference_evaluation_enabled": False}, "require reference_evaluation_enabled"),
     ):
         with pytest.raises(ValueError, match=message):
             LocalEditorSettings.model_validate({**payload, **update})
@@ -482,7 +516,7 @@ def test_private_reference_mode_requires_exact_route_and_validated_profile(
     normal_route = normal.settings.editor.services["flux2-klein"]
     normal_local = normal.settings.editor.local_for_route("flux2-klein")
     assert normal_local is not None and normal_local.reference_hard_limit == 0
-    assert not normal_route.private_reference_evaluation_enabled
+    assert not normal_route.reference_evaluation_enabled
     with pytest.raises(ValueError, match="HTTP qualification"):
         EditorServiceSelectionSettings.model_validate(
             {**normal_route.model_dump(mode="python"), "http_qualification": None}
@@ -504,7 +538,7 @@ def test_reference_without_editor_role_is_rejected() -> None:
         {"role": ReferenceRole.NEGATIVE_EXAMPLE},
     ],
 )
-def test_direct_private_service_and_backend_reject_non_editor_reference_role(
+def test_direct_flux_service_and_backend_reject_non_editor_reference_role(
     project_tmp: Path, update: dict[str, object]
 ) -> None:
     original = _reference_request(1)
@@ -523,7 +557,6 @@ def test_direct_private_service_and_backend_reject_non_editor_reference_role(
     backend = Flux2KleinNativeMaskBackend(
         replace(
             backend_config(project_tmp),
-            private_evaluation_only=True,
             reference_evaluation_enabled=True,
             reference_hard_limit=3,
             reference_soft_limit=1,
@@ -534,7 +567,7 @@ def test_direct_private_service_and_backend_reject_non_editor_reference_role(
         backend.compatibility_key(request)
 
 
-def test_empty_property_copy_scope_is_valid_for_private_operator_evaluation(
+def test_empty_property_copy_scope_is_valid_for_operator_evaluation(
     project_tmp: Path,
 ) -> None:
     original = _reference_request(1)
@@ -550,7 +583,6 @@ def test_empty_property_copy_scope_is_valid_for_private_operator_evaluation(
     backend = Flux2KleinNativeMaskBackend(
         replace(
             backend_config(project_tmp),
-            private_evaluation_only=True,
             reference_evaluation_enabled=True,
             reference_hard_limit=3,
             reference_soft_limit=1,
@@ -637,7 +669,7 @@ async def test_v02_asgi_rejects_old_header_old_schema_and_swapped_parts() -> Non
             ),
         )
 
-    transport = httpx.ASGITransport(app=create_editor_app(service, private_evaluation_only=True))
+    transport = httpx.ASGITransport(app=create_editor_app(service))
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             info = await client.get("/v1/service-info")
@@ -709,7 +741,7 @@ def test_reference_capacity_rejects_second_caller_without_queueing() -> None:
     try:
         thread.start()
         assert started.wait(2)
-        with pytest.raises(ServiceBusyError, match="reference experiment capacity"):
+        with pytest.raises(ServiceBusyError, match="editor reference capacity"):
             service.edit(_reference_request(2))
         assert service.snapshot().queue_depth == 0
     finally:
@@ -718,10 +750,10 @@ def test_reference_capacity_rejects_second_caller_without_queueing() -> None:
         service.close()
 
 
-def test_reference_service_rejects_nonprivate_capability() -> None:
+def test_reference_service_rejects_non_flux_capability() -> None:
     service = _wire_service()
     try:
-        with pytest.raises(ValueError, match="exact private FLUX capability"):
+        with pytest.raises(ValueError, match="exact evidence-bound FLUX capability"):
             EditorManagedService(
                 service.config,
                 sdxl_capabilities(),

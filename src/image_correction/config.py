@@ -798,7 +798,7 @@ class LocalEditorSettings(FrozenConfigModel):
     model_primary_format: Literal["gguf"] | None = None
     model_quantization_profile: Literal["transformer-q4-k-m-text-encoder-q5-k-m"] | None = None
     model_source_key_convention: Literal["bfl_flux2"] | None = None
-    model_package_support_status: Literal["implemented_private_evaluation"] | None = None
+    model_package_support_status: Literal["implemented"] | None = None
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
     external_protocol: Literal["project_editor_v1"] | None = None
     base_url: str = "http://127.0.0.1:8100/v1"
@@ -938,11 +938,11 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.deployment_mode != "managed_local"
                 or self.reference_hard_limit == 0
             ):
-                raise ValueError("reference experiment requires managed FLUX")
+                raise ValueError("FLUX references require managed FLUX with a hard limit")
             if self.reference_hard_limit > 3:
                 raise ValueError("reference_hard_limit exceeds provisional FLUX ceiling")
         elif self.reference_hard_limit or self.reference_soft_limit:
-            raise ValueError("reference limits require explicit private evaluation mode")
+            raise ValueError("reference limits require reference_evaluation_enabled")
         if self.max_batch_size is not None and self.max_batch_size > self.max_concurrent_requests:
             raise ValueError("editor batch size cannot exceed concurrency")
         local_artifacts = (
@@ -1063,7 +1063,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     "gguf",
                     "transformer-q4-k-m-text-encoder-q5-k-m",
                     "bfl_flux2",
-                    "implemented_private_evaluation",
+                    "implemented",
                 )
                 or local_artifacts[:3]
                 != (
@@ -1310,8 +1310,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         return self
 
 
-class PrivateHttpQualificationSettings(FrozenConfigModel):
-    """Finite, project-local HTTP qualification lifecycle settings."""
+class HttpQualificationSettings(FrozenConfigModel):
+    """Finite, project-local HTTP qualification lifecycle settings for a managed FLUX route."""
 
     output_directory: str = Field(min_length=1)
     startup_timeout_seconds: StrictFloat = Field(gt=0, le=300)
@@ -1322,8 +1322,19 @@ class PrivateHttpQualificationSettings(FrozenConfigModel):
     @classmethod
     def require_finite_timeout(cls, value: float) -> float:
         if not math.isfinite(value):
-            raise ValueError("private HTTP timeout must be finite")
+            raise ValueError("HTTP qualification timeout must be finite")
         return value
+
+
+# FLUX route controls whose omission would silently change admission or evidence.
+_FLUX_ROUTE_EXPLICIT_FIELDS = frozenset(
+    {"reference_evaluation_enabled", "http_evidence_path", "http_evidence_sha256"}
+)
+# Managed-only provider identities that an external route may never claim: the current
+# WeeLLM provider and its retired R1 private-evaluation label (protocol-bound).
+MANAGED_ONLY_EDITOR_PROVIDER_IDS = frozenset(
+    {"weellm_diffusers", "weellm_diffusers_private_evaluation"}
+)
 
 
 class EditorServiceSelectionSettings(FrozenConfigModel):
@@ -1338,12 +1349,12 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     enabled: StrictBool
     production_eligible: StrictBool
     evaluation_only: StrictBool
-    private_evaluation_enabled: StrictBool = False
-    private_reference_evaluation_enabled: StrictBool = False
-    private_license_ambiguity_acknowledged: StrictBool = False
-    private_http_evidence_path: str | None = None
-    private_http_evidence_sha256: str | None = None
-    http_qualification: PrivateHttpQualificationSettings | None = None
+    # FLUX-only route controls. A FLUX route must declare each of them explicitly
+    # (``_FLUX_ROUTE_EXPLICIT_FIELDS``); every other route must leave them unset.
+    reference_evaluation_enabled: StrictBool = False
+    http_evidence_path: str | None = None
+    http_evidence_sha256: str | None = None
+    http_qualification: HttpQualificationSettings | None = None
     resource_domain: str = Field(min_length=1, max_length=128)
     capability_evidence_path: str | None = None
     capability_evidence_sha256: str | None = None
@@ -1375,41 +1386,34 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     def validate_route(self) -> EditorServiceSelectionSettings:
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only editor service cannot be production eligible")
-        private_policy = (
-            self.private_evaluation_enabled,
-            self.private_license_ambiguity_acknowledged,
-        )
         if self.backend == "flux2_klein_native_mask":
+            # WeeLLM is accepted as MIT (user decision, 2026-09-24); the route is a normal
+            # managed route whose admission depends on current hash-bound evidence.
+            if _FLUX_ROUTE_EXPLICIT_FIELDS.difference(self.model_fields_set):
+                raise ValueError("FLUX route must declare its reference and HTTP evidence settings")
             if (
                 self.protocol != "project_editor_v1"
-                or not all(private_policy)
-                or not self.evaluation_only
-                or self.production_eligible
                 or self.allow_remote_endpoint
                 or self.service_api_key_file is not None
             ):
-                raise ValueError("private FLUX route requires explicit local evaluation policy")
-            if self.private_reference_evaluation_enabled and not self.private_evaluation_enabled:
-                raise ValueError("reference experiment requires private FLUX evaluation")
+                raise ValueError("FLUX route is a loopback managed project editor route")
             if self.http_qualification is None:
-                raise ValueError("private FLUX route requires HTTP qualification settings")
-        elif self.private_reference_evaluation_enabled:
-            raise ValueError("reference experiment is only valid on private FLUX")
-        elif any(private_policy):
-            raise ValueError("private FLUX policy cannot authorize another editor route")
+                raise ValueError("FLUX route requires HTTP qualification settings")
+        elif self.reference_evaluation_enabled:
+            raise ValueError("reference evaluation is only valid on a managed FLUX route")
         elif (
-            self.private_http_evidence_path is not None
-            or self.private_http_evidence_sha256 is not None
+            self.http_evidence_path is not None
+            or self.http_evidence_sha256 is not None
             or self.http_qualification is not None
         ):
-            raise ValueError("private HTTP evidence belongs only to private FLUX")
-        if (self.private_http_evidence_path is None) != (self.private_http_evidence_sha256 is None):
-            raise ValueError("private HTTP evidence path and hash must be paired")
+            raise ValueError("HTTP qualification evidence belongs only to a managed FLUX route")
+        if (self.http_evidence_path is None) != (self.http_evidence_sha256 is None):
+            raise ValueError("HTTP evidence path and hash must be paired")
         if (
-            self.private_http_evidence_sha256 is not None
-            and re.fullmatch(r"[0-9a-f]{64}", self.private_http_evidence_sha256) is None
+            self.http_evidence_sha256 is not None
+            and re.fullmatch(r"[0-9a-f]{64}", self.http_evidence_sha256) is None
         ):
-            raise ValueError("private HTTP evidence hash is invalid")
+            raise ValueError("HTTP evidence hash is invalid")
         if self.protocol == "project_editor_v1":
             if self.backend not in {"sdxl_inpainting", "flux2_klein_native_mask", "external"}:
                 raise ValueError("project editor service backend is invalid")
@@ -1444,8 +1448,8 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
                     )
                 ):
                     raise ValueError("external project editor requires exact runtime identity")
-                if self.expected_provider_id == "weellm_diffusers_private_evaluation":
-                    raise ValueError("private FLUX provider is not an external route capability")
+                if self.expected_provider_id in MANAGED_ONLY_EDITOR_PROVIDER_IDS:
+                    raise ValueError("managed FLUX provider is not an external route capability")
             elif (
                 self.capability_evidence_path is not None
                 or self.capability_evidence_sha256 is not None
@@ -2433,6 +2437,11 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError(
                     "managed project editor route backend or model differs from binding"
                 )
+            if (
+                route.backend == "flux2_klein_native_mask"
+                and route.reference_evaluation_enabled != local.reference_evaluation_enabled
+            ):
+                raise ValueError("FLUX route reference setting differs from its local binding")
             if route.base_url is None:
                 raise ValueError("project editor route endpoint is missing")
             endpoint = validate_base_url(
@@ -2763,11 +2772,11 @@ def resolve_runtime_settings(
                 approved_directories={"runs"},
             )
             if not http_output.is_relative_to(managed["output_root"]):
-                raise ConfigurationError("private HTTP output must be under paths.output_root")
+                raise ConfigurationError("HTTP qualification output must be under output_root")
             components[f"editor_route:{service_id}:http_output"] = http_output
-        if service.private_http_evidence_path is not None:
-            components[f"editor_route:{service_id}:private_http_evidence"] = project_paths.resolve(
-                service.private_http_evidence_path,
+        if service.http_evidence_path is not None:
+            components[f"editor_route:{service_id}:http_evidence"] = project_paths.resolve(
+                service.http_evidence_path,
                 approved_directories={"runs"},
             )
         if service.capability_evidence_path is not None:

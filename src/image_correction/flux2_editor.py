@@ -37,6 +37,7 @@ from .editor_contracts import (
     ReferenceSupport,
     reference_input_manifest,
 )
+from .editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
@@ -56,26 +57,21 @@ from .runtime_pins import (
 
 FLUX2_BACKEND_ID = "flux2_klein_native_mask"
 FLUX2_MODEL_ID = "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"
-# Artifact-bound runtime labels: WeeLLM 0.1.0 at config.WEELLM_REVISION[:12] plus
+# Wire identity of the managed WeeLLM/Diffusers provider (protocol-bound).
+FLUX2_PROVIDER_ID = "weellm_diffusers"
+# Artifact-bound runtime label: WeeLLM 0.1.0 at config.WEELLM_REVISION[:12] plus
 # runtime_pins.DIFFUSERS_RUNTIME_LABEL. The full commits are enforced at load time.
 FLUX2_RUNTIME_REVISION = "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60"
-FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION = (
-    "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60-private-evaluation"
-)
-# Report-schema type for the private label; it must name the same exact string.
-Flux2PrivateEvaluationRuntimeRevision = Literal[
-    "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60-private-evaluation"
-]
+# Report-schema type for the runtime label; it must name the same exact string.
+Flux2RuntimeRevision = Literal["weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60"]
 _EXPECTED_WEELLM_VERSION = "0.1.0"
 _EXPECTED_WEELLM_URL = "https://github.com/Jit-Roy/WeeLLM"
-_FLUX2_KLEIN_GGUF_ALIASES = {
-    "time_text_embed.timestep_embedder.linear_1.weight": (
-        "time_guidance_embed.timestep_embedder.linear_1.weight"
-    ),
-    "time_text_embed.timestep_embedder.linear_2.weight": (
-        "time_guidance_embed.timestep_embedder.linear_2.weight"
-    ),
-}
+# Artifact-bound: the user accepted WeeLLM under the MIT license its package metadata
+# declares (R2 decision 2, 2026-09-24); the repository ships no LICENSE text file.
+_ACCEPTED_WEELLM_LICENSE = "MIT"
+_ACCEPTED_WEELLM_LICENSE_CLASSIFIER = "License :: OSI Approved :: MIT License"
+# Artifact-bound: the reviewed pinned WeeLLM key map for the BFL FLUX.2 Klein GGUF.
+_FLUX2_KLEIN_GGUF_KEYMAP = "Flux2KeyMap"
 _REQUIRED_CALL_PARAMETERS = frozenset(
     {
         "prompt",
@@ -135,7 +131,6 @@ class Flux2BackendConfig:
     vram_reserve_gb: float
     ram_budget_gb: float
     max_prompt_characters: int = 16_384
-    private_evaluation_only: bool = False
     reference_evaluation_enabled: bool = False
     reference_hard_limit: int = 0
     reference_soft_limit: int = 0
@@ -224,7 +219,6 @@ class Flux2BackendConfig:
                     self.enable_vae_slicing,
                     self.prefetch,
                     self.cache_to_ram,
-                    self.private_evaluation_only,
                     self.reference_evaluation_enabled,
                 )
             )
@@ -239,7 +233,7 @@ class Flux2BackendConfig:
             or type(self.max_total_reference_pixels) is not int
             or not 1 <= self.max_total_reference_pixels <= 67_108_864
             or self.reference_overflow_mode not in {"strict", "warning"}
-            or (self.reference_evaluation_enabled and not self.private_evaluation_only)
+            or (self.reference_evaluation_enabled and self.reference_hard_limit == 0)
             or (not self.reference_evaluation_enabled and self.reference_hard_limit != 0)
         ):
             raise ValueError("FLUX reference evaluation policy is invalid")
@@ -429,20 +423,10 @@ class Flux2KleinNativeMaskBackend:
         capabilities = request.capabilities
         if (
             capabilities.backend_id != self.backend_id
-            or capabilities.provider_id
-            != (
-                "weellm_diffusers_private_evaluation"
-                if self.config.private_evaluation_only
-                else "weellm_diffusers"
-            )
+            or capabilities.provider_id != FLUX2_PROVIDER_ID
             or capabilities.model_id != FLUX2_MODEL_ID
             or capabilities.model_revision != FLUX2_KLEIN_REVISION
-            or capabilities.runtime_revision
-            != (
-                FLUX2_PRIVATE_EVALUATION_RUNTIME_REVISION
-                if self.config.private_evaluation_only
-                else FLUX2_RUNTIME_REVISION
-            )
+            or capabilities.runtime_revision != FLUX2_RUNTIME_REVISION
             or capabilities.mask_transport is not MaskTransport.NATIVE_MASK
             or (
                 not self.config.reference_evaluation_enabled
@@ -716,10 +700,7 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
         raise LocalEditorError(
             "unsupported_runtime", "FLUX runtime versions are not pinned."
         ) from error
-    _verify_weellm_provenance(
-        distribution,
-        allow_missing_license_for_private_evaluation=config.private_evaluation_only,
-    )
+    _verify_weellm_provenance(distribution)
     if not module_is_from_distribution(weellm, distribution, "weellm/__init__.py"):
         raise LocalEditorError(
             "unsupported_runtime", "Imported WeeLLM is not the verified distribution."
@@ -756,7 +737,7 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
     pipeline = getattr(wrapper, "_pipeline", None)
     if pipeline is None or pipeline.__class__.__name__ != "Flux2KleinInpaintPipeline":
         raise LocalEditorError("unsupported_runtime", "WeeLLM did not construct native inpainting.")
-    _load_flux2_klein_gguf_aliases(pipeline, torch, device, getattr(torch, config.dtype))
+    _verify_flux2_klein_gguf_coverage(pipeline, config.transformer_gguf_path)
     _validate_native_inpaint_call(pipeline, require_references=config.reference_evaluation_enabled)
     vae = getattr(pipeline, "vae", None)
     for enabled, enable_name, disable_name in (
@@ -770,72 +751,109 @@ def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, Modul
     return pipeline, torch
 
 
-def _load_flux2_klein_gguf_aliases(
-    pipeline: Any, torch: ModuleType, device: str, dtype: Any
-) -> None:
-    """Bridge the WeeLLM FLUX.1 timestep name to Diffusers FLUX.2.
+def _verify_flux2_klein_gguf_coverage(pipeline: Any, gguf_path: Path) -> None:
+    """Prove that the pinned WeeLLM key map covers the Diffusers transformer exactly.
 
-    WeeLLM commit ``0a60b4d`` mapped the original BFL ``time_in`` tensors to
-    ``time_text_embed``, while Diffusers names the same FLUX.2 module
-    ``time_guidance_embed``. Without this exact bridge those parameters stay
-    on ``meta`` and inference can emit arbitrary or non-finite transformer data.
-    The currently pinned WeeLLM ``df785ea5ed87`` selects ``Flux2KeyMap`` for the
-    local Klein GGUF and emits ``time_guidance_embed`` directly (source and
-    header-only inspection), so this exact check fails closed until the adapter
-    is re-qualified on that revision (N031, R2 WP3).
+    WeeLLM ``df785ea5ed87`` selects ``Flux2KeyMap`` for the BFL FLUX.2 Klein GGUF and
+    maps ``time_in`` directly to ``time_guidance_embed``, so the project-side alias
+    bridge used with ``0a60b4d`` is retired (N031, R2 WP3). Before any inference this
+    check requires, from metadata only: the reviewed key-map class, exactly the
+    contracted number of transformer tensors, one mapped entry per expected
+    state-dict key with the same shape (fused tensors divided along dimension 0),
+    and every raw GGUF tensor consumed by complete split groups. Any gap, duplicate
+    or shape drift fails closed with ``unsupported_runtime`` before tensor data is read.
     """
 
     transformer = getattr(pipeline, "transformer", None)
     streamer = getattr(transformer, "_weellm_streamer", None)
     seeker = getattr(streamer, "seeker", None)
     weight_map = getattr(seeker, "weight_map", None)
+    tensor_meta = getattr(seeker, "_tensor_meta", None)
+    keymap = getattr(seeker, "keymap_cls", None)
     state_dict = getattr(transformer, "state_dict", None)
-    get_tensors = getattr(seeker, "get_tensors", None)
-    apply_state_dict = getattr(streamer, "apply_state_dict", None)
     if (
         not isinstance(weight_map, dict)
+        or not isinstance(tensor_meta, dict)
         or not callable(state_dict)
-        or not callable(get_tensors)
-        or not callable(apply_state_dict)
     ):
         raise LocalEditorError(
             "unsupported_runtime", "Pinned WeeLLM FLUX tensor metadata is unavailable."
         )
-
-    expected = set(state_dict())
-    available = set(weight_map)
-    aliases = {
-        source: target
-        for source, target in _FLUX2_KLEIN_GGUF_ALIASES.items()
-        if source in available and target in expected and target not in available
-    }
-    normalized = (available - aliases.keys()) | set(aliases.values())
-    if normalized != expected or aliases != _FLUX2_KLEIN_GGUF_ALIASES:
+    if getattr(keymap, "__name__", None) != _FLUX2_KLEIN_GGUF_KEYMAP:
+        raise LocalEditorError(
+            "unsupported_runtime", "Pinned WeeLLM selected an unreviewed FLUX key map."
+        )
+    try:
+        expected = {
+            str(name): tuple(int(value) for value in tensor.shape)
+            for name, tensor in state_dict().items()
+        }
+        observed, consumed = _flux2_gguf_mapped_shapes(tensor_meta)
+    except (AttributeError, TypeError, ValueError) as error:
+        raise LocalEditorError(
+            "unsupported_runtime", "FLUX GGUF tensors do not exactly cover the model."
+        ) from error
+    if (
+        len(expected) != FLUX2_TRANSFORMER_TENSOR_COUNT
+        or set(weight_map) != set(tensor_meta)
+        or observed != expected
+        or consumed != _gguf_tensor_names(gguf_path)
+    ):
         raise LocalEditorError(
             "unsupported_runtime", "FLUX GGUF tensors do not exactly cover the model."
         )
 
-    loaded = get_tensors(list(aliases), device=device, dtype=dtype)
-    if not isinstance(loaded, dict) or set(loaded) != set(aliases):
-        raise LocalEditorError(
-            "unsupported_runtime", "FLUX GGUF timestep tensors could not be loaded."
-        )
-    corrected = {aliases[name]: tensor for name, tensor in loaded.items()}
-    for tensor in corrected.values():
-        _require_finite(tensor, torch, "transformer")
+
+def _flux2_gguf_mapped_shapes(
+    tensor_meta: dict[Any, Any],
+) -> tuple[dict[str, tuple[int, ...]], frozenset[str]]:
+    """Return mapped shapes and the raw names consumed by complete split groups."""
+
+    shapes: dict[str, tuple[int, ...]] = {}
+    groups: dict[str, set[tuple[int, int] | None]] = {}
+    for name, meta in tensor_meta.items():
+        _qtype, shape, _offset, _size, slice_info, original = meta
+        dims = [int(value) for value in shape]
+        if slice_info is not None:
+            index, total = (int(value) for value in slice_info)
+            if not dims or total < 2 or not 0 <= index < total or dims[0] % total:
+                raise ValueError("invalid fused tensor split")
+            dims[0] //= total
+            slice_info = (index, total)
+        shapes[str(name)] = tuple(dims)
+        groups.setdefault(str(original), set()).add(slice_info)
+    for parts in groups.values():
+        if parts == {None}:
+            continue
+        splits = {part for part in parts if part is not None}
+        totals = {total for _index, total in splits}
+        if (
+            None in parts
+            or len(totals) != 1
+            or {index for index, _total in splits} != set(range(next(iter(totals))))
+        ):
+            raise ValueError("incomplete fused tensor split")
+    return shapes, frozenset(groups)
+
+
+def _gguf_tensor_names(path: Path) -> frozenset[str]:
+    """Read raw GGUF tensor names from the header without touching tensor data."""
+
     try:
-        apply_state_dict(corrected)
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        reader = importlib.import_module("gguf").GGUFReader(str(path))
+        names = [str(tensor.name) for tensor in reader.tensors]
+    except (ImportError, AttributeError, OSError, ValueError) as error:
         raise LocalEditorError(
-            "unsupported_runtime", "FLUX GGUF timestep tensors are incompatible."
+            "unsupported_runtime", "FLUX GGUF header could not be inspected."
         ) from error
+    finally:
+        reader = None
+    if len(names) != len(set(names)):
+        raise LocalEditorError("unsupported_runtime", "FLUX GGUF tensor names are not unique.")
+    return frozenset(names)
 
 
-def _verify_weellm_provenance(
-    distribution: importlib.metadata.Distribution,
-    *,
-    allow_missing_license_for_private_evaluation: bool = False,
-) -> None:
+def _verify_weellm_provenance(distribution: importlib.metadata.Distribution) -> None:
     try:
         data = json.loads(distribution.read_text("direct_url.json") or "")
         vcs = data["vcs_info"]
@@ -852,16 +870,15 @@ def _verify_weellm_provenance(
         or vcs.get("requested_revision") not in {None, WEELLM_REVISION}
     ):
         raise LocalEditorError("unsupported_runtime", "WeeLLM revision is not approved.")
-    distribution_files = tuple(distribution.files or ())
+    metadata = distribution.metadata
+    declared = str(metadata.get("License") or "").strip()
+    classifiers = metadata.get_all("Classifier") or []
     if (
-        not any(
-            Path(str(path)).name.casefold().startswith(("license", "copying"))
-            for path in distribution_files
-        )
-        and not allow_missing_license_for_private_evaluation
+        declared != _ACCEPTED_WEELLM_LICENSE
+        and _ACCEPTED_WEELLM_LICENSE_CLASSIFIER not in classifiers
     ):
         raise LocalEditorError(
-            "unsupported_runtime", "WeeLLM license text is unavailable; release use is blocked."
+            "unsupported_runtime", "WeeLLM package metadata does not declare the accepted license."
         )
 
 

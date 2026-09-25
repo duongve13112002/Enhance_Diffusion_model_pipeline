@@ -1,7 +1,8 @@
-"""Second-stage private FLUX service-concurrency qualification.
+"""Second-stage FLUX service-concurrency qualification.
 
-This evidence verifies service request admission only.  It never creates a
-normal FLUX capability or changes the production service admission gate.
+This evidence proves independent admission and one compatible two-request
+microbatch through a fresh qualification-only service. The FLUX route capability
+is minted later from the base and this report together (``private_flux_evaluation``).
 """
 
 from __future__ import annotations
@@ -49,36 +50,37 @@ from .editor_service import (
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
     FLUX2_MODEL_ID,
-    Flux2PrivateEvaluationRuntimeRevision,
+    FLUX2_PROVIDER_ID,
+    Flux2RuntimeRevision,
 )
 from .flux2_smoke import (
-    Flux2PrivateEvaluationError,
-    Flux2PrivateQualificationReport,
+    Flux2QualificationError,
+    Flux2QualificationReport,
     _read_bounded,
     _sha256,
     _write_new_bytes,
     _write_new_json,
-    validate_flux2_private_qualification_report,
+    validate_flux2_qualification_report,
 )
 from .image_headers import validate_encoded_image_header
 from .paths import ProjectPathError, resolve_project_path
 from .resource_envelope import ResourceInventoryProbe
 
-_REPORT = "flux2-private-service-concurrency.json"
-_FAILURE = "flux2-private-service-concurrency-failure.json"
+_REPORT = "flux2-service-concurrency.json"
+_FAILURE = "flux2-service-concurrency-failure.json"
 _MAX_REPORT_BYTES = 4 * 1024 * 1024
 _HAPPY_IDS = frozenset({"flux-service-concurrency-a", "flux-service-concurrency-b"})
 
 
 class Flux2ServiceConcurrencyError(RuntimeError):
-    """Redacted private-service qualification failure."""
+    """Redacted FLUX service-qualification failure."""
 
 
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
 
-class Flux2PrivateServiceResourceEvidence(_Model):
+class Flux2ServiceResourceEvidence(_Model):
     scheduler_worker_count_after: Literal[0]
     model_resident_after: Literal[False]
     service_closed: Literal[True]
@@ -86,19 +88,17 @@ class Flux2PrivateServiceResourceEvidence(_Model):
     resource_returned: Literal[True]
 
 
-class Flux2PrivateServiceReport(_Model):
+class Flux2ServiceReport(_Model):
     schema_version: Literal["0.1"]
-    evidence_type: Literal["private_gpu_live", "cpu_contract"]
-    test: Literal["flux2_private_service_concurrency"]
+    evidence_type: Literal["gpu_live", "cpu_contract"]
+    test: Literal["flux2_service_concurrency"]
     passed: Literal[True]
-    private_evaluation_only: Literal[True]
     production_capability_minted: Literal[False]
-    normal_service_enabled: Literal[False]
     backend_id: Literal["flux2_klein_native_mask"]
-    provider_id: Literal["weellm_diffusers_private_evaluation"]
+    provider_id: Literal["weellm_diffusers"]
     model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
     model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Flux2PrivateEvaluationRuntimeRevision
+    runtime_revision: Flux2RuntimeRevision
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     base_config_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -114,28 +114,28 @@ class Flux2PrivateServiceReport(_Model):
     scheduler_rejected: Literal[0]
     scheduler_max_active_batches: Literal[1]
     scheduler_max_batch_size: Literal[2]
-    resources: Flux2PrivateServiceResourceEvidence
+    resources: Flux2ServiceResourceEvidence
     cloud_called: Literal[False]
     credential_loaded: Literal[False]
 
     @model_validator(mode="after")
-    def validate_private_service_claim(self) -> Self:
+    def validate_service_claim(self) -> Self:
         callers = {item.request_id: item for item in self.callers}
         if set(callers) != _HAPPY_IDS or any(
             item.outcome != "completed" for item in callers.values()
         ):
-            raise ValueError("private FLUX callers are incomplete")
+            raise ValueError("FLUX callers are incomplete")
         overlap = min(item.completed_monotonic for item in callers.values()) - max(
             item.submitted_monotonic for item in callers.values()
         )
         if overlap <= 0:
-            raise ValueError("private FLUX callers did not overlap")
+            raise ValueError("FLUX callers did not overlap")
         if len(self.batches) != 1 or set(self.batches[0].request_ids) != _HAPPY_IDS:
-            raise ValueError("private FLUX service did not coalesce both requests")
+            raise ValueError("FLUX service did not coalesce both requests")
         if {item.request_id for item in self.candidates} != _HAPPY_IDS:
-            raise ValueError("private FLUX raw candidates are incomplete")
+            raise ValueError("FLUX raw candidates are incomplete")
         if len({item.candidate_image_id for item in self.candidates}) != 2:
-            raise ValueError("private FLUX candidates are not isolated")
+            raise ValueError("FLUX candidates are not isolated")
         return self
 
 
@@ -179,30 +179,28 @@ def _default_service_factory(
     )
 
 
-def run_flux2_private_service_concurrency_qualification(
+def run_flux2_service_concurrency_qualification(
     resolved: object,
     base_report_path: str | Path,
     output_directory: str | Path,
     *,
     service_factory: ServiceFactory | None = None,
-    evidence_type: Literal["private_gpu_live", "cpu_contract"] = "private_gpu_live",
+    evidence_type: Literal["gpu_live", "cpu_contract"] = "gpu_live",
     resource_inventory_probe: ResourceInventoryProbe | None = None,
-) -> Flux2PrivateServiceReport:
+) -> Flux2ServiceReport:
     """Exercise two independent requests through a fresh qualification-only service."""
 
     paths = getattr(resolved, "project_paths", None)
     local = getattr(getattr(getattr(resolved, "settings", None), "editor", None), "local", None)
     if paths is None or local is None or local.deployment_mode != "managed_local":
-        raise Flux2ServiceConcurrencyError("private FLUX service needs managed local settings")
+        raise Flux2ServiceConcurrencyError("FLUX service needs managed local settings")
     if (
         local.backend != "flux2_klein_native_mask"
         or local.max_concurrent_requests < 2
         or local.max_batch_size < 2
         or local.max_gpu_workers != 1
     ):
-        raise Flux2ServiceConcurrencyError(
-            "private FLUX service settings cannot form one microbatch"
-        )
+        raise Flux2ServiceConcurrencyError("FLUX service settings cannot form one microbatch")
     editor_resource_envelope_from_settings(
         resolved,
         resource_inventory_probe=resource_inventory_probe,
@@ -214,18 +212,16 @@ def run_flux2_private_service_concurrency_qualification(
         )
         output = resolve_project_path(paths.root, output_directory, approved_directories={"runs"})
     except ProjectPathError as error:
-        raise Flux2ServiceConcurrencyError(
-            "private FLUX service paths must be under runs"
-        ) from error
+        raise Flux2ServiceConcurrencyError("FLUX service paths must be under runs") from error
     if base_path.is_symlink() or not base_path.is_file():
-        raise Flux2ServiceConcurrencyError("private FLUX base evidence is not a regular file")
+        raise Flux2ServiceConcurrencyError("FLUX base evidence is not a regular file")
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
-        raise Flux2ServiceConcurrencyError("private FLUX service output must be empty")
+        raise Flux2ServiceConcurrencyError("FLUX service output must be empty")
     try:
-        base = validate_flux2_private_qualification_report(resolved, base_path)
-    except Flux2PrivateEvaluationError as error:
-        raise Flux2ServiceConcurrencyError("private FLUX base evidence is invalid") from error
+        base = validate_flux2_qualification_report(resolved, base_path)
+    except Flux2QualificationError as error:
+        raise Flux2ServiceConcurrencyError("FLUX base evidence is invalid") from error
     base_raw = _read_bounded(base_path)
     base_sha256 = _sha256(base_raw)
     capabilities = _qualification_capabilities(base, base_sha256)
@@ -297,9 +293,7 @@ def run_flux2_private_service_concurrency_qualification(
     if failure is not None:
         _write_failure(output, failure, service, lifecycle)
         if isinstance(failure, Exception):
-            raise Flux2ServiceConcurrencyError(
-                "private FLUX service qualification failed"
-            ) from failure
+            raise Flux2ServiceConcurrencyError("FLUX service qualification failed") from failure
         raise failure
     assert service is not None and lifecycle is not None and scheduler is not None
     try:
@@ -319,23 +313,23 @@ def run_flux2_private_service_concurrency_qualification(
             evidence_type=evidence_type,
         )
         _write_new_json(output / _REPORT, report.model_dump(mode="json"))
-        validate_flux2_private_service_concurrency_report(resolved, base_path, output / _REPORT)
+        validate_flux2_service_concurrency_report(resolved, base_path, output / _REPORT)
         return report
     except Exception as error:
         with suppress(Exception):
             _write_failure(output, error, service, lifecycle)
-        raise Flux2ServiceConcurrencyError("private FLUX service evidence failed") from error
+        raise Flux2ServiceConcurrencyError("FLUX service evidence failed") from error
 
 
-def validate_flux2_private_service_concurrency_report(
+def validate_flux2_service_concurrency_report(
     resolved: object, base_report_path: str | Path, report_path: str | Path
-) -> Flux2PrivateServiceReport:
-    """Validate private evidence only; deliberately return no normal capability."""
+) -> Flux2ServiceReport:
+    """Validate the service report against its current base report and implementation."""
 
     paths = getattr(resolved, "project_paths", None)
     if paths is None:
-        raise Flux2ServiceConcurrencyError("private FLUX report lacks project paths")
-    base = validate_flux2_private_qualification_report(resolved, base_report_path)
+        raise Flux2ServiceConcurrencyError("FLUX report lacks project paths")
+    base = validate_flux2_qualification_report(resolved, base_report_path)
     try:
         base_path = resolve_project_path(
             paths.root, base_report_path, approved_directories={"runs"}, require_exists=True
@@ -344,13 +338,13 @@ def validate_flux2_private_service_concurrency_report(
             paths.root, report_path, approved_directories={"runs"}, require_exists=True
         )
     except ProjectPathError as error:
-        raise Flux2ServiceConcurrencyError("private FLUX reports must be under runs") from error
+        raise Flux2ServiceConcurrencyError("FLUX reports must be under runs") from error
     if path.is_symlink() or not path.is_file() or path == base_path:
-        raise Flux2ServiceConcurrencyError("private FLUX service report is not independent")
+        raise Flux2ServiceConcurrencyError("FLUX service report is not independent")
     report_parent = path.parent
     raw = _read_bounded(path)
     if len(raw) > _MAX_REPORT_BYTES:
-        raise Flux2ServiceConcurrencyError("private FLUX service report exceeds its bound")
+        raise Flux2ServiceConcurrencyError("FLUX service report exceeds its bound")
     report = _read_report(raw)
     if (
         report.base_report_sha256 != _sha256(_read_bounded(base_path))
@@ -359,7 +353,7 @@ def validate_flux2_private_service_concurrency_report(
         or report.service_implementation_sha256 != _service_implementation_sha256()
         or report.service_config_sha256 != _service_config_sha256(resolved)
     ):
-        raise Flux2ServiceConcurrencyError("private FLUX service evidence is stale")
+        raise Flux2ServiceConcurrencyError("FLUX service evidence is stale")
     for candidate in report.candidates:
         path = resolve_project_path(
             paths.root,
@@ -373,7 +367,7 @@ def validate_flux2_private_service_concurrency_report(
             or len(data) != candidate.candidate_byte_count
             or _sha256(data) != candidate.candidate_sha256
         ):
-            raise Flux2ServiceConcurrencyError("private FLUX raw candidate changed")
+            raise Flux2ServiceConcurrencyError("FLUX raw candidate changed")
         validate_encoded_image_header(
             data,
             expected_sha256=candidate.candidate_sha256,
@@ -386,19 +380,19 @@ def validate_flux2_private_service_concurrency_report(
 
 
 def _qualification_capabilities(
-    base: Flux2PrivateQualificationReport, base_sha256: str
+    base: Flux2QualificationReport, base_sha256: str
 ) -> EditorCapabilities:
     binding = CapabilityEvidenceBinding(
-        evidence_id=f"flux2-private-mask-{base_sha256[:24]}",
+        evidence_id=f"flux2-mask-{base_sha256[:24]}",
         report_sha256=base_sha256,
         backend_id=FLUX2_BACKEND_ID,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
     )
     return EditorCapabilities(
-        capability_id=f"flux2-private-capacity-one-{base_sha256[:24]}",
+        capability_id=f"flux2-capacity-one-{base_sha256[:24]}",
         backend_id=FLUX2_BACKEND_ID,
-        provider_id="weellm_diffusers_private_evaluation",
+        provider_id=FLUX2_PROVIDER_ID,
         model_id=FLUX2_MODEL_ID,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
@@ -422,7 +416,7 @@ def _qualification_capabilities(
 
 def _retain_flux_candidate(output: Path, result: EditorResult) -> ServiceCandidateEvidence:
     if result.candidate is None or result.provenance is None:
-        raise Flux2ServiceConcurrencyError("private FLUX service did not retain a raw candidate")
+        raise Flux2ServiceConcurrencyError("FLUX service did not retain a raw candidate")
     candidate = result.candidate
     provenance = result.provenance
     if (
@@ -432,7 +426,7 @@ def _retain_flux_candidate(output: Path, result: EditorResult) -> ServiceCandida
         or provenance.raw_candidate_byte_count != len(candidate.data)
         or provenance.client_postprocessing != "none"
     ):
-        raise Flux2ServiceConcurrencyError("private FLUX candidate ownership changed")
+        raise Flux2ServiceConcurrencyError("FLUX candidate ownership changed")
     suffix = result.request_id.removeprefix("flux-")
     output_file = f"candidate-service-{suffix}.png"
     _write_new_bytes(output / output_file, candidate.data)
@@ -461,7 +455,7 @@ def _run_callers(
         or not math.isfinite(join_timeout_seconds)
         or join_timeout_seconds <= 0
     ):
-        raise ValueError("private FLUX caller join timeout is invalid")
+        raise ValueError("FLUX caller join timeout is invalid")
     barrier = threading.Barrier(len(requests))
     evidence: list[ServiceCallerEvidence] = []
     results: dict[str, EditorResult] = {}
@@ -475,7 +469,7 @@ def _run_callers(
             result = service.edit(request)
             ended = time.monotonic()
             if result.request_id != request.request_id or result.status.value != "completed":
-                raise Flux2ServiceConcurrencyError("private FLUX service result is invalid")
+                raise Flux2ServiceConcurrencyError("FLUX service result is invalid")
             with lock:
                 evidence.append(
                     ServiceCallerEvidence(
@@ -499,9 +493,9 @@ def _run_callers(
     for thread in threads:
         thread.join(timeout=join_timeout_seconds)
     if failures:
-        raise Flux2ServiceConcurrencyError("private FLUX caller failed") from failures[0]
+        raise Flux2ServiceConcurrencyError("FLUX caller failed") from failures[0]
     if any(thread.is_alive() for thread in threads) or len(evidence) != len(requests):
-        raise Flux2ServiceConcurrencyError("private FLUX caller threads did not drain")
+        raise Flux2ServiceConcurrencyError("FLUX caller threads did not drain")
     return tuple(evidence), results
 
 
@@ -525,7 +519,7 @@ def _qualification_timeouts(local: object) -> tuple[float, float]:
         or not math.isfinite(window_milliseconds)
         or window_milliseconds < 0
     ):
-        raise Flux2ServiceConcurrencyError("private FLUX service timeout settings are invalid")
+        raise Flux2ServiceConcurrencyError("FLUX service timeout settings are invalid")
     request_seconds = cast(float, request)
     shutdown_seconds = cast(float, shutdown)
     kill_seconds = cast(float, kill)
@@ -548,12 +542,12 @@ def _require_fresh_service(snapshot: ConcurrencySnapshot) -> None:
             snapshot.max_batch_size,
         )
     ):
-        raise Flux2ServiceConcurrencyError("private FLUX qualification needs a fresh service")
+        raise Flux2ServiceConcurrencyError("FLUX qualification needs a fresh service")
 
 
 def _build_report(
     *,
-    base: Flux2PrivateQualificationReport,
+    base: Flux2QualificationReport,
     base_sha256: str,
     callers: tuple[ServiceCallerEvidence, ...],
     observations: tuple[EditorBatchObservation, ...],
@@ -562,8 +556,8 @@ def _build_report(
     lifecycle: Mapping[str, Any],
     service: ServiceUnderQualification,
     resolved: object,
-    evidence_type: Literal["private_gpu_live", "cpu_contract"],
-) -> Flux2PrivateServiceReport:
+    evidence_type: Literal["gpu_live", "cpu_contract"],
+) -> Flux2ServiceReport:
     batches = tuple(
         ServiceBatchEvidence(
             slot=item.slot,
@@ -587,19 +581,15 @@ def _build_report(
         or scheduler.max_active_batches != 1
         or scheduler.max_batch_size != 2
     ):
-        raise Flux2ServiceConcurrencyError(
-            "private FLUX service cleanup or scheduler evidence is invalid"
-        )
-    return Flux2PrivateServiceReport(
+        raise Flux2ServiceConcurrencyError("FLUX service cleanup or scheduler evidence is invalid")
+    return Flux2ServiceReport(
         schema_version="0.1",
         evidence_type=evidence_type,
-        test="flux2_private_service_concurrency",
+        test="flux2_service_concurrency",
         passed=True,
-        private_evaluation_only=True,
         production_capability_minted=False,
-        normal_service_enabled=False,
         backend_id=cast(Literal["flux2_klein_native_mask"], FLUX2_BACKEND_ID),
-        provider_id="weellm_diffusers_private_evaluation",
+        provider_id=cast(Literal["weellm_diffusers"], FLUX2_PROVIDER_ID),
         model_id=cast(Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"], FLUX2_MODEL_ID),
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
@@ -618,7 +608,7 @@ def _build_report(
         scheduler_rejected=0,
         scheduler_max_active_batches=1,
         scheduler_max_batch_size=2,
-        resources=Flux2PrivateServiceResourceEvidence(
+        resources=Flux2ServiceResourceEvidence(
             scheduler_worker_count_after=0,
             model_resident_after=False,
             service_closed=True,
@@ -681,8 +671,8 @@ def _write_failure(
         output / _FAILURE,
         {
             "schema_version": "0.1",
-            "evidence_type": "private_gpu_live",
-            "test": "flux2_private_service_concurrency",
+            "evidence_type": "gpu_live",
+            "test": "flux2_service_concurrency",
             "passed": False,
             "error_type": type(failure).__name__,
             "service_closed": service.closed if service else False,
@@ -694,13 +684,11 @@ def _write_failure(
     )
 
 
-def _read_report(data: bytes) -> Flux2PrivateServiceReport:
+def _read_report(data: bytes) -> Flux2ServiceReport:
     try:
-        return Flux2PrivateServiceReport.model_validate(
-            json.loads(data, parse_constant=_reject_constant)
-        )
+        return Flux2ServiceReport.model_validate(json.loads(data, parse_constant=_reject_constant))
     except Exception as error:
-        raise Flux2ServiceConcurrencyError("private FLUX service report is invalid") from error
+        raise Flux2ServiceConcurrencyError("FLUX service report is invalid") from error
 
 
 def _reject_constant(value: str) -> None:

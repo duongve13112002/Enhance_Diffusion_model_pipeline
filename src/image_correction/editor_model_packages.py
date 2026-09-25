@@ -25,8 +25,12 @@ _IDENTIFIER = re.compile(r"^[a-z0-9][a-z0-9._+-]{0,127}$")
 _REPOSITORY = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,95})/[A-Za-z0-9](?:[A-Za-z0-9._-]{0,95})$"
 )
-_FLUX2_TRANSFORMER_CONTRACT = (
-    "flux2-klein-4b-distilled-diffusers-0.40.0-transformer-169-bfl-time-in-v1"
+# Artifact-bound tensor contract: the BFL FLUX.2 Klein 4B GGUF remapped by the pinned
+# WeeLLM ``Flux2KeyMap`` covers exactly this many Diffusers transformer tensors. v1 named
+# the retired project-side ``time_in`` alias bridge; v2 names the pinned key map (R2 WP3).
+FLUX2_TRANSFORMER_TENSOR_COUNT = 169
+FLUX2_TRANSFORMER_CONTRACT = (
+    "flux2-klein-4b-distilled-diffusers-0.41.0.dev0-transformer-169-bfl-weellm-flux2keymap-v2"
 )
 
 
@@ -108,7 +112,7 @@ class ImplementationStatus(StrEnum):
 
 
 class QualificationStatus(StrEnum):
-    PRIVATE_EVALUATION_ONLY = "private_evaluation_only"
+    EVIDENCE_BOUND = "evidence_bound"
     RELEASE_QUALIFIED = "release_qualified"
     NOT_APPLICABLE = "not_applicable"
 
@@ -565,7 +569,9 @@ def flux2_klein_gguf_descriptor(
             quantization=Quantization.Q4_K_M,
             key_convention=KeyConvention.BFL_FLUX2,
             provides=frozenset({CompanionRole.TRANSFORMER}),
-            tensor_contract=TensorContract(_FLUX2_TRANSFORMER_CONTRACT, 169),
+            tensor_contract=TensorContract(
+                FLUX2_TRANSFORMER_CONTRACT, FLUX2_TRANSFORMER_TENSOR_COUNT
+            ),
         ),
         ArtifactSpec(
             artifact_id="text_encoder",
@@ -600,10 +606,8 @@ def flux2_klein_gguf_descriptor(
         implementation_status=ImplementationStatus.IMPLEMENTED,
         adapter=AdapterBinding(
             adapter_id="flux2_klein_native_mask",
-            runtime_revision=(
-                "weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60-private-evaluation"
-            ),
-            qualification=QualificationStatus.PRIVATE_EVALUATION_ONLY,
+            runtime_revision="weellm-0.1.0-df785ea5ed87-diffusers-0.41.0.dev0-e0118ade2f60",
+            qualification=QualificationStatus.EVIDENCE_BOUND,
         ),
     )
 
