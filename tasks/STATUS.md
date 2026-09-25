@@ -1,5 +1,97 @@
 # Implementation Status
 
+## 2026-09-25 User decisions on open R2 questions
+
+These are user-confirmed requirements, answered in chat.
+
+1. **Qwen-Image-2.1 in dev:** stays out of `ordered_service_ids` until WP11 `deterministic_composite` exists. Revisit after WP11.
+2. **FLUX.2 Klein in dev:** keep `production_eligible: true` and `max_edit_rounds: 2`. This closes the WP3 PM decision.
+3. **P2-B editor deadline clamp:** batch it with P2-A, P3-8 and P3-A at the start of WP12, so editor GPU re-qualification is paid once. Until then, the strict-xfail pins the defect and the Windows FLUX two-caller test may flake for this known cause.
+4. **FLUX ordered-reference evaluation route:** raise the aggregate reference limit and qualify three references at 1536x1024 over HTTP on the GPU.
+   - PM scheduling: run it in the WP12 editor re-qualification pass, because WP12 edits `editor_service.py` and would stale an earlier run.
+   - Correction still rejects this route until the reference-rights gate closes.
+5. **Data boundary of `openai_images_edit` routes ([N034](../docs/note/N034-external-images-edit-data-boundary.md)):**
+   - Each route declares a required `data_boundary: self_hosted | third_party`, with no default.
+   - `self_hosted` needs no `allow_cloud` and uses the normal editor and verifier reference projections. It still needs HTTPS plus a service key on non-loopback endpoints.
+   - `third_party` keeps today's cloud handling.
+   - The three protocol-based `cloud_editor` sites read this field instead.
+6. **WP7 scope expanded:**
+   - WP7 wires `openai_images_edit` into the durable correction pipeline as a real candidate route (capability loading, reviewed authorization, verification, cancel and cleanup), in addition to the profiles and mocks.
+   - WP7 is re-rated hard: `opus-implementer-high` plus `opus-qa-high`.
+7. **WP12 addition:**
+   - `editor-serve` exposes an OpenAI-compatible `/v1/images/edits` endpoint for every local editor (SDXL, FLUX.2 Klein and Qwen-Image-2.1), not only Qwen.
+   - It is done in WP12 together with the editor GPU re-qualification.
+8. **Per-request extension fields on Images Edit routes (for example `seed` and `strength`):**
+   - Each route declares an explicit allowlist.
+   - A field is enabled only when the pinned runtime documents it and capability evidence proves it.
+   - The project `/v1/images/edits` endpoint accepts these as versioned extensions and still rejects unknown fields.
+9. **After WP12, correction reaches every local editor (SDXL, FLUX.2 Klein, Qwen-Image-2.1) only through `/v1/images/edits`:**
+   - It reuses the WP7 executor.
+   - `/v1/edit` remains only for internal qualification and smoke tools.
+   - Whether an editor is local or external becomes purely a configuration difference.
+10. **Mask encoding:**
+    - The project `/v1/images/edits` endpoint uses the OpenAI convention, strictly validated: a PNG whose alpha is only 0 or 255, where transparent means editable, at the same size as the source.
+    - Each external route declares the mask encoding its server accepts (`openai_alpha`, `binary` or `none`), backed by its own evidence. SGLang Qwen-Image-2.1 is `none`.
+
+## 2026-09-25 R2 flaky timing tests: one production race fixed, one hashed-file defect pinned
+
+- **State:** `REVIEWING` for the store fix. `BLOCKED` on a PM decision for the editor defect. Delegated Opus 5.5 implementer; nothing is committed or pushed. Task record: [R2 flaky timing tests](R2_FLAKY_TIMING_TESTS_TASK.md).
+- **Done:**
+  - **Coordinator sibling flake (Linux CI `36124887757`):**
+    - Root cause: a production race in `CorrectionJobStore`. A read's generation check raced a concurrent commit and falsely reported a rollback, so the sibling ended `candidate_outcome_ambiguous`.
+    - Fixed in `correction_jobs.py`, which is outside every evidence hash scope. The rollback floor is now captured before the read.
+    - Regression test `test_read_snapshot_older_than_a_concurrent_commit_is_not_a_rollback`.
+    - Widened-window reproduction: 35 of 50 failed before the fix, 0 of 50 after.
+  - **FLUX two-caller 422 flake (Windows CI for `5e1ad73`):**
+    - Root cause: a production defect in evidence-hashed `editor_service.py`. `/v1/edit` passes `deadline - loop.time()` to `edit()`, which rejects a value 1 ulp above `end_to_end_deadline_seconds`. This happens on the 15.625 ms Windows clock in CPython 3.12 when host uptime is just below 2^k seconds.
+    - Reproduced 27 of 200 times at an emulated uptime of 2,043 s, and 0 of 200 times at 2,040 s.
+    - **Not fixed.** Pinned by the strict-xfail `test_asgi_same_tick_deadline_rounding_is_not_an_invalid_request`.
+  - Both unchanged tests passed 200 times with no load, 200 times under 16 burners and 200 times under 20 burners.
+- **Gates:**
+  - Ruff, format, flake8, mypy, compileall and `cmp` are clean.
+  - Full suite run 2: 2,982 passed, 17 skipped, 1 xfailed, 85.68% coverage.
+  - Full suite run 1 had one out-of-scope failure (below).
+- **Open items:**
+  - **P2-B (user-confirmed: start of WP12):** clamp `timeout_seconds=min(remaining, end_to_end_deadline_seconds)` in `/v1/edit`, then remove the xfail.
+    - Cost: re-qualify the SDXL service concurrency, FLUX service concurrency and HTTP, and Qwen-Image-2.1 evidence that hashes `editor_service.py`.
+    - Batch it with P2-A and P3-8.
+  - **P3-C (new):** `test_api_request_deadline_cancels_slow_async_body` failed once in a full run (`elapsed` 0.318 s against a 0.15 s wall-clock bound). It passed 100 of 100 times in isolation. Not yet root-caused.
+  - **P3-D (new, test-host speed):** under 20 burners on 16 logical CPUs, the coordinator test timed out its sibling once in 1,000 runs (4.5 s test work deadline). No bound was changed.
+- **QA (Opus 5.5 agent, agent review under user delegation): APPROVE WITH FIXES.**
+  - The store fix is correct. Its regression test failed 50 of 50 on the old code and passed 200 of 200, also under 16 burners.
+  - The xfail pins exactly 422 `invalid_request` and XPASSes (strict) with the clamp.
+  - Full suite: 2,982 passed, 17 skipped, 1 xfailed, 85.69%.
+- **P1-A (open, existing race):** `gemini_call_ledger.py` has the same read-then-compare generation check. A false error can surface after an attempt is durably `dispatch_started`, which consumes a non-retryable Gemini attempt.
+- **P1-B (open, existing race):** the connection-opening path in `knowledge_store.py` has the same race and permanently poisons the store instance.
+- **P3 (open):**
+  - xfail without `raises=`;
+  - process-wide `BaseEventLoop.time` patch;
+  - stale 2026-09-20 implementation note;
+  - generation-reuse limitation to document.
+- **Follow-up done (delegated Opus 5.5 implementer, `opus-implementer-high`):**
+  - P1-A and P1-B fixed with a floor captured before the read.
+  - Each fix has a deterministic regression test that failed 200 of 200 on the old code and passed 200 of 200 on the fixed code.
+  - The xfail is narrowed with `raises=` and a running-loop-only clock patch.
+  - P3-1 (generation reuse) is documented as a design limitation.
+  - The implementation-notes correction is added.
+  - Full suite: 2,984 passed, 17 skipped, 1 xfailed, 85.68%.
+  - No evidence-hashed file changed.
+  - Details are in the task file's follow-up section.
+- **Open:** P3-1, a per-commit token to detect generation reuse. It is a design limitation that existed before, now documented; it is not scheduled.
+- **QA re-check (same Opus 5.5 QA agent, agent review under user delegation): APPROVE.**
+  - The old sibling-store code failed 30 of 30 with the exact errors.
+  - The fixed code passed 200 of 200, and 100 of 100 under 16 burners.
+  - Lock ordering is unchanged; `_identity_lock` is still a leaf lock and is not held across SQLite calls.
+  - The per-connection branch is confirmed safe.
+  - Full suite: 2,984 passed, 17 skipped, 1 xfailed, 85.68%.
+  - No evidence-hashed file changed.
+- **Open P3 items from the re-check (tracked, not blocking):**
+  - **P3-a:** any handler `ValueError` also maps to 422 `invalid_request`, so a drifted request fixture could keep the rounding xfail passing as XFAIL.
+    - When WP12 lands the P2-B clamp, remove the marker explicitly.
+    - Add a non-rounding control request (for example 2,040.0 s) that must return 200 before the rounding request.
+  - **P3-b:** the knowledge-store regression test patches `sqlite3.connect` process-wide for its duration. It is harmless (thread-filtered, restored at teardown); narrowing it to the store's `_connect` is optional.
+- **State:** `DONE` once pushed and CI passes. Next: WP7 ([task brief](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)).
+
 ## 2026-09-25 R2 WP6 done: editor capability table and switching recipe
 
 - **State:** `DONE` once CI passes for this change set. Independent Sonnet 5 QA (agent review under user delegation) approved it; the PM fixed a P3 wording issue. The implementer was a delegated Sonnet 5 agent (low effort) and the change is documentation plus one CPU test. Task record: [R2 WP6](R2_WP6_CAPABILITY_TABLE_TASK.md).
@@ -15,7 +107,7 @@
 ## 2026-09-25 R2 WP4 released after QA re-check (APPROVE)
 
 - **State:** WP4 is `DONE` once CI passes for this change set. The independent QA re-check (a separate Opus 5.5 agent, agent review under user delegation) verified every fix. Gates: 2,964 passed, 17 skipped, 85.67%. Tokenizer parity: 0 differences over 310 prompts and 360 chat templates. Every bound report hash is current.
-- **Awaiting user confirmation (PM decision):** Qwen stays out of the dev production order until WP11 `deterministic_composite` exists. Full-image regeneration would otherwise spend 6-13 GPU minutes per job on candidates that strict verification rejects. Reverting it is configuration only.
+- **User-confirmed on 2026-09-25 (was a PM decision):** Qwen stays out of the dev production order until WP11 `deterministic_composite` exists. Full-image regeneration would otherwise spend 6-13 GPU minutes per job on candidates that strict verification rejects. Reverting it is configuration only.
 - **Open items:**
   - **P2-A:** the Qwen HTTP micro-batch race failed 1 of 5 runs. The 10 ms `batch_window_milliseconds` is shorter than the HTTP arrival gap. FLUX has the same exposure.
     - Fix: record per-caller admission timestamps and the gap in the service and HTTP reports, then size the window from that measurement (for example 250 ms).
@@ -162,7 +254,7 @@
   - The GPU was at 0 MiB after every run.
   - The first dev HTTP attempt failed; the idle-teardown race was fixed and later runs passed.
 - **SDXL:** `editor_service.py` changes staled the WP2 SDXL service report. It was re-qualified live (`runs/r2-wp3-sdxl-service-requal/`, `bcf490dc…`) and rebound in eight profiles.
-- **Awaiting PM/user decisions:** FLUX `production_eligible: true` in dev; `max_edit_rounds` 1 → 2; naming debt in two module names.
+- **User-confirmed on 2026-09-25:** FLUX `production_eligible: true` in dev and `max_edit_rounds` 1 → 2. Still open: naming debt in two module names, deferred to the next FLUX HTTP re-qualification.
 - **Open gates:** reference-rights gate (correction refuses reference-enabled FLUX); `configs/linux-h200.yaml` SDXL evidence stale (`not_run`); no FLUX quality claim.
 - **Gates:** full suite 2,750 passed, 17 skipped, 85.40% branch coverage; `runs/` count unchanged by the suite. Ruff, format, Flake8, strict mypy, compileall, pip check and `cmp CLAUDE.md AGENTS.md` are clean. Doctor is ok on all nine changed profiles.
 - **Next:** PM review, then durable C06 and tags-mug E2E with FLUX, then WP5.

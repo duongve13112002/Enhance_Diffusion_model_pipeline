@@ -89,7 +89,7 @@ Agent definitions live in `.claude/agents/`; each fixes model, effort and preloa
 | WP5 SAM/editor startup deadlines | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Worker IPC and Windows Job/Linux process-group lifecycle |
 | WP4 Qwen-Image-2.1 backend | Hard | `opus-implementer-xhigh` (Opus 5.5, xhigh) | config-audit, gpu-live-run, handoff-report | New model family, key/shape closure, 8 GB budget |
 | WP6 capability table and switching recipe | Easy | `sonnet-implementer-low` (Sonnet 5, low) | config-audit, handoff-report | Documentation plus one profile-loading test |
-| WP7 external profiles and images-edit mocks | Medium | `sonnet-implementer-high` (Sonnet 5, high) | config-audit, handoff-report | Mock fidelity depends on careful reading of runtime docs |
+| WP7 external Images Edit correction executor, profiles and mocks | Hard (re-rated 2026-09-25 after the user expanded the scope, N034) | `opus-implementer-high` (Opus 5.5, high) | config-audit, handoff-report | New correction executor and data-boundary classification decide where private images go |
 | WP10 runtime parameter research | Medium | `sonnet-researcher-medium` (Sonnet 5, medium) | handoff-report | Documentation and pinned-source reading |
 | WP10 runtime adapter implementation | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Cross-runtime contract with fail-closed validation |
 | WP11 deterministic composite | Hard | `opus-implementer-high` (Opus 5.5, high) | config-audit, gpu-live-run, handoff-report | Exact-pixel provenance is safety-critical |
@@ -159,6 +159,15 @@ The PM may raise or lower an effort at dispatch when evidence justifies it, by a
 3. A test that loads each example profile and asserts the selected route and backend without code changes.
 
 ### WP7 Server route (vLLM-Omni / SGLang)
+
+Scope expanded by user decisions on 2026-09-25 ([N034](../docs/note/N034-external-images-edit-data-boundary.md); `tasks/STATUS.md` items 5-10):
+
+- a real durable-correction executor for `openai_images_edit`;
+- a required per-route `data_boundary: self_hosted | third_party`;
+- a per-route extension-field allowlist (for example `seed`);
+- per-route mask encoding (`openai_alpha | binary | none`).
+
+The detailed brief is [R2 WP7](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md). The steps below remain part of it.
 
 1. Keep the existing `openai_images_edit` external route; add example profiles for FLUX.2 Klein and Qwen-Image-2.1 endpoints with exact provider/runtime/model identity.
 2. Qualification needs a real endpoint; mark live results `not_run` until the user supplies one.
@@ -273,7 +282,13 @@ Steps:
    - Send concurrent correction jobs, then record per-service overlap, queueing, latency, peak VRAM and the final GPU baseline.
    - Stop every process.
    - A real multi-host run is `not_run`.
-9. **Documentation.** Write a deployment guide (topology, profiles, keys, TLS modes, GPU sharing, compose, scaling). Update `docs/architecture.md`, `docs/gpu-execution.md`, `configs/README.md` and README.
+9. **OpenAI Images Edit endpoint for every local editor** (user decision, 2026-09-25, N034).
+   - `editor-serve` exposes `/v1/images/edits` for SDXL, FLUX.2 Klein and Qwen-Image-2.1.
+   - It follows the OpenAI alpha mask convention, strictly validated, and accepts versioned extension fields only from the route's allowlist.
+   - Correction then reaches every local editor only through that endpoint and the WP7 executor. `/v1/edit` remains only for internal qualification and smoke tools.
+   - The P2-B deadline clamp, P2-A batch window, P3-8 literal and P3-A token fix land in the same change.
+   - The editor GPU re-qualification also qualifies the FLUX ordered-reference route with three references at 1536x1024 (user decision, 2026-09-25).
+10. **Documentation.** Write a deployment guide (topology, profiles, keys, TLS modes, GPU sharing, compose, scaling). Update `docs/architecture.md`, `docs/gpu-execution.md`, `configs/README.md` and README.
 
 Acceptance:
 

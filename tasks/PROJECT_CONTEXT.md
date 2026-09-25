@@ -29,8 +29,19 @@
   - Open items: P2-A batch-window race, P3-A, P3-B and P3-8 (see `tasks/STATUS.md`).
 - **Prompt-audit diff applied** (`5e1ad73`). The Linux-only Qwen acquisition test failure is fixed (`a2dee54`, CI green).
 - **WP6 done:** capability table in `docs/editors.md`, switching recipe in `configs/README.md`, and a route/backend contract test over every tracked profile.
-- **Open:** two flaky timing tests seen in CI, `test_candidate_coordinator.py::test_request_scoped_cancel_does_not_stop_same_service_sibling` (Linux) and `test_private_flux_evaluation.py::test_flux_service_has_two_caller_raw_candidates_and_unloads` (Windows, 422). Investigation is scheduled before WP7.
-- **Next:** flaky-test investigation, then WP7.
+- **Flaky-test task done** ([task file](R2_FLAKY_TIMING_TESTS_TASK.md), Opus QA APPROVE):
+  - The Linux coordinator flake was a real read-then-compare generation race. It is fixed in `correction_jobs.py`, `gemini_call_ledger.py` and `knowledge_store.py`, each with a deterministic test.
+  - The Windows FLUX 422 flake is a clock-rounding defect in evidence-hashed `editor_service.py`. It is pinned by a strict xfail; the clamp lands at the start of WP12 (user decision).
+- **User decisions on 2026-09-25** (`tasks/STATUS.md` items 1-10, [N034](../docs/note/N034-external-images-edit-data-boundary.md)):
+  - Qwen stays out of the dev production order until WP11.
+  - FLUX keeps `production_eligible: true` and `max_edit_rounds: 2`.
+  - The P2-B, P2-A, P3-8 and P3-A fixes, plus the FLUX 3-reference 1536x1024 qualification, run in WP12.
+  - `openai_images_edit` routes declare `data_boundary: self_hosted | third_party`.
+  - WP7 adds a real correction executor for `openai_images_edit` and is re-rated hard (Opus).
+  - WP12 adds `/v1/images/edits` to `editor-serve` for SDXL, FLUX and Qwen, and correction then uses only that endpoint.
+  - Images Edit routes use a per-route extension allowlist (for example `seed`) and per-route mask encoding.
+- **Evidence consequence (PM decision):** WP7 edits hashed `config.py`, `correction_production.py` and `candidate_coordinator.py`. FLUX HTTP and Qwen evidence goes stale until the single WP12 re-qualification pass, so the dev FLUX route cannot serve in between.
+- **Next:** WP7 ([brief](R2_WP7_EXTERNAL_IMAGES_EDIT_TASK.md)).
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.
