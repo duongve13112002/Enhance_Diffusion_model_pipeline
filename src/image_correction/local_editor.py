@@ -33,6 +33,7 @@ from .editor_contracts import (
     ReferenceSupport,
     RequirementDisposition,
 )
+from .image_headers import require_single_frame_image
 from .paths import resolve_project_path, resolve_project_root
 from .runtime_pins import verify_pinned_diffusers
 
@@ -542,6 +543,8 @@ class SdxlDiffusersBackend:
 
 
 def _decode_image(payload: ImagePayload, mode: str) -> Image.Image:
+    # An animated or multi-frame input is refused, never silently read as frame 0.
+    require_single_frame_image(payload.data)
     with Image.open(io.BytesIO(payload.data)) as loaded:
         loaded.load()
         if loaded.size != (payload.descriptor.size.width, payload.descriptor.size.height):

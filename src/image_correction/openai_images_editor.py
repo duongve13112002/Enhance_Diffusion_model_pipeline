@@ -56,7 +56,11 @@ from image_correction.editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
 )
-from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
+from image_correction.image_headers import (
+    read_encoded_image_header,
+    read_png_structure,
+    validate_encoded_image_header,
+)
 from image_correction.local_editor import sdxl_native_prompt
 from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.openai_transport_safety import (
@@ -1189,8 +1193,10 @@ def encode_route_mask(
 ) -> bytes:
     """Convert the project's binary support mask to one route's declared wire encoding.
 
-    The project mask is a single-channel PNG where 255 marks editable pixels. ``binary``
-    sends it unchanged after strict validation. ``openai_alpha`` sends an RGBA PNG whose
+    The project mask is a single-frame, single-channel PNG (mode ``L`` or ``1``) where
+    255 marks editable pixels. ``binary`` sends an 8-bit mode ``L`` PNG: the project
+    mask unchanged when it already is one, else re-encoded (a served endpoint accepts
+    only 8-bit ``L``; WP12-A2 hardening P3-a). ``openai_alpha`` sends an RGBA PNG whose
     alpha is exactly 0 on editable pixels and 255 on preserved pixels, at source size.
     """
 
@@ -1200,12 +1206,30 @@ def encode_route_mask(
         raise ValueError("route mask encoding is unsupported")
     validate_mask_png(project_mask_png, width=width, height=height)
     with Image.open(io.BytesIO(project_mask_png)) as decoded:
+        if decoded.format != "PNG" or getattr(decoded, "n_frames", 1) != 1:
+            raise MaskValidationError("project native mask must be a single-frame PNG")
         decoded.load()
-        if decoded.mode not in {"L", "1"}:
-            raise MaskValidationError("project native mask must be a single-channel PNG")
+        mode = decoded.mode
+        if mode not in {"L", "1"}:
+            raise MaskValidationError(
+                "project native mask must be a single-channel PNG (mode L or 1)"
+            )
         editable = decoded.convert("L")
+    try:
+        structure = read_png_structure(project_mask_png)
+    except ValueError as error:
+        raise MaskValidationError("project native mask PNG structure is invalid") from error
+    if structure.animated:
+        raise MaskValidationError("project native mask must be a single-frame PNG")
     if encoding == "binary":
-        return project_mask_png
+        if mode == "L" and structure.bit_depth == _WIRE_MASK_BIT_DEPTH:
+            return project_mask_png
+        buffer = io.BytesIO()
+        editable.save(buffer, format="PNG")
+        wire = buffer.getvalue()
+        # The re-encoded mask must still be the same validated binary mask.
+        validate_mask_png(wire, width=width, height=height)
+        return wire
     alpha = editable.point(lambda value: 0 if value == 255 else 255)
     rgba = Image.new("RGBA", (width, height), (0, 0, 0, 255))
     rgba.putalpha(alpha)
@@ -1269,6 +1293,8 @@ _HTTP_STATUS_REASONS = MappingProxyType(
 # a second reason code; anything else from a server is dropped, never echoed.
 _SERVER_ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 _SERVER_CODE_PREFIX = "openai_images_server_code_"
+# Protocol-bound: a served ``binary`` route accepts only an 8-bit mode ``L`` mask.
+_WIRE_MASK_BIT_DEPTH = 8
 
 
 def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:

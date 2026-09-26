@@ -201,9 +201,32 @@ These are user-confirmed requirements, answered in chat.
   - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
   - WP10 follows WP11, because both edit `config.py`.
 
+## 2026-09-26 R2 WP12-A2 hardening done: QA round-2 follow-ups
+
+- **State:** `DONE` once pushed and CI passes.
+  - Implemented by the same delegated Opus 5.5 agent (`opus-implementer-high`).
+  - Independent Sonnet 5 QA (`sonnet-qa-medium`, agent review under user delegation) returned APPROVE with two non-blocking P3 notes.
+- **Result:**
+  - **P3-a:** a `binary` route always sends an 8-bit mode `L` mask; a mode-`1` project mask is re-encoded, other modes are refused.
+  - **P3-c:** the dead `correction_production._RouteExecutor` path is removed. Correction accepts only `openai_images_edit` and `gemini_interactions` routes, checked before any store opens.
+  - **P3-d:** the evidence hash lists now cover the composite and restore code, and the served endpoint in the service lists. `tests/unit/test_evidence_hash_scopes.py` guards them.
+  - **P3-e:** `correction_pipeline.route_size_multiple` is the single size-multiple rule.
+  - **P3-f:** `image_headers.require_single_frame_image` refuses animated PNG and WebP sources and references (`image_not_single_frame`, HTTP 400) on `/v1/images/edits` and in the shared local-editor decoder.
+  - **R1 examples:** the four R1 examples that still order project routes carry a comment saying they no longer compose for durable correction.
+  - **Flaky test:** the pre-existing flake is fixed; 60 of 60 and then 30 of 30 fresh-process runs passed.
+- **Gates:** 3,900 passed, 28 skipped; coverage 86.85%. Lint, types, diff-check and LF are clean. 36 of 36 profiles load; `runs/` stays at 162. 79 implementer mutants and 3 independent QA mutants were all killed.
+- **Evidence staled** (WP12-B): FLUX and Qwen HTTP qualification, Qwen base qualification, the FLUX and local-editor service concurrency smokes, and the SDXL editor smoke.
+- **PM decisions pending user review:**
+  - the dead path is removed rather than kept as a raising branch;
+  - the new error code `image_not_single_frame`;
+  - a WebP whose animation flag is set is refused even with no animation chunks.
+- **Open P3 notes:**
+  - the 8-bit mask depth is two separate constants, on the client and on the endpoint;
+  - the rewritten flaky test keeps a wall-clock margin under extreme host load.
+
 ## 2026-09-26 R2 WP12-A2 done: served Images Edit endpoint and transport options
 
-- **State:** `DONE` once pushed and CI passes. This section is updated with the commit and CI run.
+- **State:** `DONE`. Commit `d9a50e4` was pushed to origin/main, and CI run 36222996349 passed on Ubuntu 24.04 and Windows.
   - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`) from the WP12-A2 brief in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
   - Independent Opus QA (`opus-qa-high`, agent review under user delegation) ran two rounds:
     1. APPROVE WITH FIXES: three P2 and ten P3.

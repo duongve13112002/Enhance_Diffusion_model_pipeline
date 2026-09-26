@@ -17,6 +17,7 @@ from image_correction.correction_pipeline import (
     TechnicalVerifier,
     VisualVerifier,
     route_capability_preflight,
+    route_size_multiple,
 )
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
@@ -469,10 +470,7 @@ class ReviewedCorrectionComposer:
             preservation=strategy,
             capability_preflight=route_capability_preflight(route.source_geometry),
             cancel_requested=cancel_requested,
-            # A route without a configured source envelope has no size multiple (1).
-            size_multiple=(
-                1 if route.source_geometry is None else route.source_geometry.size_multiple
-            ),
+            size_multiple=route_size_multiple(route.source_geometry),
         )
         return ReviewedCorrectionBinding(
             execution_id,

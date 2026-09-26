@@ -700,6 +700,10 @@ correction:
     recovery_policy: pause_incomplete
   review:
     mode: policy_selectable
+  # WP12-A2 (user decision 9): this order names project_editor_v1 routes, so the
+  # profile loads but durable correction refuses to compose it; correction reaches an
+  # editor only through an Images Edit (openai_images_edit) or Gemini route. WP8 uses
+  # the Images Edit routes instead.
   candidate_policy:
     mode: ordered
     ordered_service_ids: [flux2-klein, sdxl]

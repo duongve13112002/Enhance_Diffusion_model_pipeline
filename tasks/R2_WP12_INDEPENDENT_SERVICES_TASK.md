@@ -1044,3 +1044,65 @@ No new optional key and no hidden default: the round adds refusals, one example 
 - **What was already done:** the code, tests, example, docs (`docs/editors.md`, `configs/README.md`, N039 addendum and index row, `implementation-notes.md`) and this report. Scratch: `.tmp/wp12a2/r2/` (patch scripts, profile and LF checkers, logs) and `.tmp/wp12a2/mutants/` (`r2_mutants.py`).
 - **What the next agent must do:** QA re-check of round 2; record the PM decisions and stale lists in `tasks/STATUS.md` and `tasks/PROJECT_CONTEXT.md`; decide item 1 and then remove `_RouteExecutor`; WP12-B live qualification, including binding the listener's WeeLLM budgets in the served-endpoint evidence and a live vLLM/SGLang identity check.
 - **What must not be repeated:** do not re-bind evidence from CPU runs; do not trust Pillow's decoded mode or `n_frames` for structure checks; do not let the FLUX pipeline truncate a prompt; do not reintroduce a hand-written Qwen token list; do not order a `project_editor_v1` route for correction.
+
+## WP12-A2 hardening (after QA round 2 approval; base `d9a50e4`)
+
+### Configuration impact (written before the runtime edits)
+
+- **Assignee:** Claude Code, Claude Opus 5.5, `opus-implementer-high`, hard, effort high, skills `config-audit` and `handoff-report`. CPU only; nothing committed; no evidence re-bound.
+- **No new operator setting.** Every item is a refusal, an encoding fix, an evidence hash-scope change or a test fix:
+  - P3-a: the Images Edit client's `binary` mask transport (existing `editor.openai_images*.mask_encoding`) re-encodes a binary-valued project mask to 8-bit `L`; non-binary modes are refused. Protocol-bound.
+  - P3-c: removes the unreachable `correction_production._RouteExecutor` path; no setting reaches it since the QA P2-3 refusal.
+  - P3-d: evidence hash scopes (`flux2_private_http.IMPLEMENTATION_FILES`, `qwen21_qualification.HTTP_IMPLEMENTATION_FILES`, the FLUX and Qwen service lists, `editor_concurrency_smoke._service_implementation_sha256`). Artifact-bound.
+  - P3-e: the Gemini route's size multiple is derived from the route's `source_geometry` (as `correction_composition` does), not a literal. The Gemini route has no configured source envelope, so the effective value stays 1.
+  - P3-f: animated or multi-frame sources and references are refused on `/v1/images/edits` and in the local editor input decode. Safety-bound.
+  - R1 examples: comments only in the 4 tracked R1 example profiles.
+  - Flaky test: test-only timing.
+- **Profiles:** all 26 tracked and 10 ignored local profiles must keep loading; none gains a key.
+
+### WP12-A2 hardening report
+
+**Current status:** implemented and tested on CPU; not committed (as instructed). Base `d9a50e4`.
+
+**What was done:**
+- **P3-a** (`openai_images_editor.encode_route_mask`): `binary` sends an 8-bit mode `L` PNG; a mode `1` mask is re-encoded with the same pixels and re-validated; other modes and multi-frame or APNG masks are refused for both encodings.
+- **P3-c** (`correction_production`): `_RouteExecutor`, `_managed_source_geometry` and `_editor_client` removed with their five path-only tests (3 in `test_correction_production.py`, 2 in `test_r1_local_routes.py`). Composition admits only `_CORRECTION_ROUTE_PROTOCOLS` before any store opens.
+- **P3-d:** `deterministic_composite.py` and `correction_pipeline.py` added to `flux2_private_http.IMPLEMENTATION_FILES` and `qwen21_qualification.HTTP_IMPLEMENTATION_FILES`. `images_edit_endpoint.py` added to `qwen21_qualification.SERVICE_IMPLEMENTATION_FILES`, `flux2_service_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES` and `editor_concurrency_smoke.SERVICE_IMPLEMENTATION_FILES` (the smoke lists were lifted from local tuples to module constants; the hash material is otherwise built as before).
+- **P3-e:** `correction_pipeline.route_size_multiple(bounds)` is the one rule; `correction_composition` and the Gemini route both call it. The Gemini route's geometry is `None`, so its effective multiple stays 1.
+- **P3-f:** `image_headers.read_webp_animated` and `require_single_frame_image`; the served endpoint refuses an animated source or reference with `image_not_single_frame` (HTTP 400) before the service; `local_editor._decode_image` (shared by SDXL, FLUX.2 and Qwen-Image-2.1) raises `ValueError`, which each editor maps to `invalid_image`.
+- **R1 examples:** comment added above `candidate_policy` in `configs/r1-c06-three-route-evaluation.example.yaml`, `r1-gemini-planner-e2e.example.yaml`, `r1-private-flux-evaluation.example.yaml` and `r1-white-mug-e2e.example.yaml`.
+- **Flaky test:** see "Configuration audit" (test-only row). Outcomes are recorded instead of asserted inside threads, and the test now also asserts that the one started batch holds both requests.
+- **Docs:** `docs/editors.md` (client `binary` re-encode, frame refusal, correction switch wording), `implementation-notes.md`.
+
+### Configuration audit (WP12-A2 hardening)
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| `binary` wire mask depth 8 (`_WIRE_MASK_BIT_DEPTH`) | existing `editor.openai_images*.mask_encoding` selects `binary` | re-encoded mask re-validated by `validate_mask_png` | unchanged profiles | `test_binary_encoding_sends_a_one_bit_project_mask_as_8_bit_l` (mode `1` refused by the endpoint, accepted after encoding) | protocol-bound |
+| Project mask must be single-frame, mode `L` or `1` | none (refusal) | Pillow frame count plus `read_png_structure` chunk scan | none | `test_project_masks_must_be_single_frame_for_every_encoding` (2-frame APNG and an `n_frames == 1` APNG) | safety-bound |
+| Correction route protocols (`_CORRECTION_ROUTE_PROTOCOLS`) | `editor.services.<id>.protocol` via `correction.candidate_policy.ordered_service_ids` | refused before any store opens | R1 examples keep loading (comment added) | `test_managed_editor_project_route_is_refused_before_any_store_opens` | protocol-bound |
+| FLUX/Qwen HTTP hash scope | none | test pins required modules | none | `test_evidence_hash_scope_names_every_required_module[flux-http, qwen-http]` | artifact-bound |
+| FLUX/Qwen/local service hash scope | none | test pins `editor_service.py` and `images_edit_endpoint.py`; hash depends on the constant | none | `test_evidence_hash_scope_names_every_required_module[qwen-service, flux-service, local-service]`, `test_service_hash_reads_exactly_the_declared_scope` | artifact-bound |
+| Route size multiple (identity 1 without an envelope) | route `source_geometry` (from `editor.*.source_size_multiple` where configured) | `route_size_multiple` type check | Gemini has no envelope | `test_max_resolution_revalidates_the_reviewed_source[64-True-32]` (non-default geometry refuses the 64x48 downscale), `test_route_size_multiple_comes_only_from_the_route_geometry` | protocol-bound |
+| Single still frame for sources and references | none (refusal) | frame count, APNG chunks, VP8X flag `0x02`, `ANIM`/`ANMF` | none | `test_require_single_frame_refuses_every_animation`, `test_served_endpoint_refuses_an_animated_source`, `test_served_endpoint_refuses_an_animated_reference`, `test_local_editor_input_decode_refuses_animation`, `test_webp_structure_reader_walks_every_chunk_and_refuses_malformed_streams` | safety-bound (VP8X size 10, flag and chunk names protocol-bound) |
+| Served error code `image_not_single_frame` | none | fixed code, HTTP 400 | none | served endpoint tests above | protocol-bound |
+| R1 example comments | none | comment only | 4 R1 examples load (26 tracked + 10 local = 36) | profile loaders | not applicable |
+| Flaky-test timing (0.2 s window, 1.0 s short deadline, 3.0 s sibling) | test-local `EditorServiceConfig` | within `end_to_end_deadline_seconds` (4.0 s) | none | 60 of 60 fresh-process runs | test-only |
+
+No new operator setting; no profile gained or lost a key. No retained literal is classified as a defect.
+
+**Commands and results (CPU, `.venv`, TEMP/TMP under `.tmp/os-temp`):**
+- Full suite with coverage: 3,900 passed, 28 skipped, coverage 86.83% (gate 86.77%).
+- Mutants (`.tmp/wp12a2/mutants/run_mutants.py`, in-memory, nothing on disk changes): 79 mutants over 95 runs, each failing without its fix and passing clean. 14 are new (`h_p3a_reencode`, `h_p3a_single_frame`, `h_p3d_flux_http`, `h_p3d_qwen_http`, `h_p3d_qwen_service`, `h_p3d_flux_service`, `h_p3d_local_service`, `h_p3e_gemini_multiple`, `h_p3e_helper`, `h_p3f_png_structure`, `h_p3f_webp_structure`, `h_p3f_vp8x_flag`, `h_p3f_endpoint`, `h_p3f_local`). `correction_switch` and `r2_composition_external` were retargeted to the new allowlist line. In the first full run `h_p3a_single_frame` survived: the test's `acTL`-only APNG reports `n_frames == 2`, so Pillow already refused it. The test now uses `acTL` plus `fcTL`, asserts `n_frames == 1`, and the mutant fails.
+- Flaky test: `repeat_one.py ... 60` gave 0 failures of 60, with the mutant suite running in parallel.
+- Profiles: 26 tracked and 10 ignored local profiles load.
+- `ruff check`, `ruff format --check` (316 files), `flake8`, `mypy src` (137 files) and `compileall` are clean. `git diff --check` is clean, and no changed file has CR.
+- `fc /b AGENTS.md CLAUDE.md` shows no differences. `runs/` holds 162 entries and `models/editors` holds 4. No process was left running.
+
+**Stale evidence (expected; nothing re-bound):** the stale scan shows changed hashed files in FLUX HTTP, Qwen HTTP and base qualification, the FLUX service concurrency and local editor concurrency smokes, and the SDXL editor smoke (`local_editor.py`). All of these need live re-qualification before advertising capability.
+
+**Not run:** live GPU, network or paid calls; Linux CPU suite (Windows only here).
+
+**What the next agent must do:** review and commit this change set; live re-qualification of the stale evidence belongs to WP12-B or later. P3-g (`runs/` test writes) remains a separate task.
+
+**What must not be repeated:** do not restore `_RouteExecutor` or its tests. Do not trust Pillow `n_frames` for APNG or animated WebP; use `require_single_frame_image` or `read_png_structure`. Do not re-bind evidence to cover these hash changes.

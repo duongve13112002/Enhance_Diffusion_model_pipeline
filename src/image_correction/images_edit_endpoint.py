@@ -53,7 +53,11 @@ from .editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
-from .image_headers import read_encoded_image_header, read_png_structure
+from .image_headers import (
+    read_encoded_image_header,
+    read_png_structure,
+    require_single_frame_image,
+)
 from .masking import MaskValidationError, validate_mask_png
 from .references import ReferenceRole
 
@@ -512,6 +516,11 @@ def _image_payload(
         raise ImagesEditInputError("invalid_image") from None
     if header.media_type != media:
         raise ImagesEditInputError("image_media_type_mismatch")
+    try:
+        # An animated or multi-frame source or reference is never read as frame 0.
+        require_single_frame_image(data)
+    except ValueError:
+        raise ImagesEditInputError("image_not_single_frame") from None
     try:
         return ImagePayload(
             descriptor=ImageDescriptor(

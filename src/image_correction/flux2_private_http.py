@@ -130,6 +130,8 @@ IMPLEMENTATION_FILES = (
     "openai_images_correction_route.py",
     "composite_transport.py",
     "vlm_identity.py",
+    "deterministic_composite.py",
+    "correction_pipeline.py",
 )
 
 

@@ -14,6 +14,11 @@ MAX_EXIF_BYTES = 262_144
 # PNG wire constants (protocol-bound): the signature and the APNG chunk types.
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _APNG_CHUNKS = frozenset({b"acTL", b"fcTL", b"fdAT"})
+# WebP RIFF wire constants (protocol-bound): the VP8X animation flag and the
+# animation chunk types.
+_WEBP_ANIMATION_FLAG = 0x02
+_WEBP_ANIMATION_CHUNKS = frozenset({b"ANIM", b"ANMF"})
+_VP8X_BODY_BYTES = 10
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +91,71 @@ def read_png_structure(data: bytes) -> PngStructure:
         elif kind == b"IEND":
             return PngStructure(bit_depth=bit_depth, animated=animated)
         offset = body_end + 4
+
+
+def read_webp_animated(data: bytes) -> bool:
+    """Walk every WebP RIFF chunk; report a VP8X animation flag or any animation chunk.
+
+    Pillow reports ``n_frames == 1`` for an animated WebP holding one ``ANMF`` frame,
+    so the declared container structure is read here instead.
+    """
+
+    if type(data) is not bytes or len(data) < 12 or data[:4] != b"RIFF":
+        raise ValueError("WebP RIFF header is missing")
+    if data[8:12] != b"WEBP":
+        raise ValueError("WebP RIFF header is missing")
+    end = 8 + int.from_bytes(data[4:8], "little")
+    if end > len(data):
+        raise ValueError("WebP RIFF stream is truncated")
+    offset = 12
+    animated = False
+    while offset < end:
+        if offset + 8 > end:
+            raise ValueError("WebP chunk header is truncated")
+        kind = data[offset : offset + 4]
+        length = int.from_bytes(data[offset + 4 : offset + 8], "little")
+        body = offset + 8
+        if body + length > end:
+            raise ValueError("WebP chunk body is truncated")
+        if kind == b"VP8X":
+            if offset != 12 or length < _VP8X_BODY_BYTES:
+                raise ValueError("WebP VP8X chunk is invalid")
+            animated = animated or bool(data[body] & _WEBP_ANIMATION_FLAG)
+        elif kind in _WEBP_ANIMATION_CHUNKS:
+            animated = True
+        # RIFF chunk bodies are padded to an even length.
+        offset = body + length + (length & 1)
+    if offset == 12:
+        raise ValueError("WebP stream has no chunk")
+    return animated
+
+
+def require_single_frame_image(data: bytes) -> None:
+    """Refuse an animated or multi-frame image instead of silently reading frame 0.
+
+    Checks Pillow's frame count and, because Pillow hides a single-frame APNG or
+    animated WebP behind ``n_frames == 1``, the declared PNG or WebP structure.
+    """
+
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as opened:
+                image_format = opened.format
+                frames = getattr(opened, "n_frames", 1)
+    except (
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        OSError,
+        ValueError,
+    ) as error:
+        raise ValueError("image could not be decoded") from error
+    if (
+        frames != 1
+        or (image_format == "PNG" and read_png_structure(data).animated)
+        or (image_format == "WEBP" and read_webp_animated(data))
+    ):
+        raise ValueError("image must be a single still frame")
 
 
 def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedImageHeader:

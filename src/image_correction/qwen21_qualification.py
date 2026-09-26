@@ -204,6 +204,7 @@ BASE_IMPLEMENTATION_FILES = (
 SERVICE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
     "editor_service.py",
+    "images_edit_endpoint.py",
     "editor_process.py",
     "editor_worker.py",
     "concurrency.py",
@@ -241,6 +242,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "openai_images_correction_route.py",
     "composite_transport.py",
     "vlm_identity.py",
+    "deterministic_composite.py",
+    "correction_pipeline.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT

@@ -213,14 +213,24 @@ def test_qualification_only_authority_is_not_asgi_exposable() -> None:
 
 
 def test_active_timeout_keeps_admission_until_the_batch_really_drains() -> None:
+    """A caller that times out while its item is in an active batch keeps its admission.
+
+    Ordering is controlled rather than raced: the sibling is queued first, the short
+    caller joins inside the sibling's batch window, and the backend blocks until the short
+    caller has timed out. The short deadline exceeds the window by a wide margin, so the
+    item is always active (never still queued) when it expires.
+    """
+
     base = _capacity_one()
     started = threading.Event()
     release = threading.Event()
+    batches: list[set[str]] = []
 
     class BlockingBackend(TrackingBackend):
         def edit_batch(self, work_items):
+            batches.append({item.request.request_id for item in work_items})
             started.set()
-            assert release.wait(timeout=2)
+            assert release.wait(timeout=5)
             return tuple(completed_result(item.request) for item in work_items)
 
     def factory(slot: int) -> EditorBackendRegistry:
@@ -237,7 +247,8 @@ def test_active_timeout_keeps_admission_until_the_batch_really_drains() -> None:
             max_queue_size=4,
             max_batch_size=2,
             max_concurrent_requests=2,
-            batch_window_seconds=0.01,
+            # The window only has to cover the short caller joining the queued sibling.
+            batch_window_seconds=0.2,
             request_deadline_seconds=2,
             worker_startup_timeout_seconds=2.0,
             worker_count=1,
@@ -246,36 +257,41 @@ def test_active_timeout_keeps_admission_until_the_batch_really_drains() -> None:
         factory,
         batch_observer=lambda _batch: None,
     )
-    outcomes: list[str] = []
+    outcomes: dict[str, tuple[str, bool | None]] = {}
 
     def call(request_id: str, timeout: float) -> None:
+        # Record rather than assert here: an assertion in a thread would be lost.
         try:
             managed.edit(
                 make_request(request_id, active_capabilities=base),
                 timeout_seconds=timeout,
             )
-            outcomes.append(request_id)
+            outcomes[request_id] = ("completed", None)
         except ServiceDeadlineError as error:
-            assert error.work_continues
-            outcomes.append("deadline")
+            outcomes[request_id] = ("deadline", error.work_continues)
 
-    callers = [
-        threading.Thread(target=call, args=("active-short", 0.05)),
-        threading.Thread(target=call, args=("active-sibling", 1.0)),
-    ]
+    sibling = threading.Thread(target=call, args=("active-sibling", 3.0))
+    # Expires about 0.8 s after the batch starts at the end of the sibling's 0.2 s window.
+    short = threading.Thread(target=call, args=("active-short", 1.0))
     try:
-        for caller in callers:
-            caller.start()
-        assert started.wait(timeout=1)
-        callers[0].join(timeout=0.3)
-        assert "deadline" in outcomes
+        sibling.start()
+        queued_by = time.monotonic() + 2
+        while managed.snapshot().queue_depth != 1:
+            assert time.monotonic() < queued_by, "the sibling was never queued"
+            time.sleep(0.001)
+        short.start()
+        assert started.wait(timeout=2)
+        assert batches == [{"active-short", "active-sibling"}]
+        short.join(timeout=3)
+        assert not short.is_alive()
+        # The short caller expired while its item was active, so the work continues.
+        assert outcomes["active-short"] == ("deadline", True)
         with pytest.raises(ServiceBusyError):
             managed.edit(make_request("over-admission", active_capabilities=base))
         release.set()
-        for caller in callers:
-            caller.join(timeout=2)
-        assert not any(caller.is_alive() for caller in callers)
-        assert "active-sibling" in outcomes
+        sibling.join(timeout=3)
+        assert not sibling.is_alive()
+        assert outcomes["active-sibling"] == ("completed", None)
         recovered = managed.edit(make_request("after-drain", active_capabilities=base))
         assert recovered.request_id == "after-drain"
     finally:

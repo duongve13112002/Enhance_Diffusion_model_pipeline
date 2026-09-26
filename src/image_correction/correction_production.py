@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
-import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -20,7 +18,6 @@ from pydantic import BaseModel, ConfigDict
 from image_correction.audit_service import AuditInvocation
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
-    CandidateExecutionContext,
     CandidateRouteCallbacks,
     candidate_routes_from_runtime,
     candidate_settings_from_runtime,
@@ -34,11 +31,6 @@ from image_correction.config import (
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.correction_composition import (
-    CorrectionEditorRoute,
-    ReviewedCorrectionComposer,
-    TechnicalVerificationProfile,
-    adapt_contract_editor,
-    adapt_external_sam_executor,
     technical_profiles_from_runtime,
 )
 from image_correction.correction_gate import CorrectionGateInvocation
@@ -48,18 +40,12 @@ from image_correction.correction_jobs_api import (
     RequestAuthorizer,
     correction_jobs_app_from_runtime,
 )
-from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import (
     CorrectionSubmission,
     DurableCorrectionRuntime,
     _planning_request,
     correction_settings_from_runtime,
     correction_store_from_runtime,
-)
-from image_correction.editor_client import (
-    EditorExternalClient,
-    EditorExternalClientConfig,
-    editor_response_body_limit,
 )
 from image_correction.editor_contracts import (
     CanvasMode,
@@ -111,11 +97,12 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
-from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 from image_correction.vlm_prompts import ImageManifestEntry
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
 CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
+# Protocol-bound: the editor route protocols durable correction can execute.
+_CORRECTION_ROUTE_PROTOCOLS = frozenset({"openai_images_edit", "gemini_interactions"})
 
 
 class CorrectionProductionError(RuntimeError):
@@ -195,180 +182,6 @@ class CorrectionProductionComposition:
         return record.authorization_id, created
 
 
-class _RouteExecutor:
-    def __init__(
-        self,
-        *,
-        resolved: ResolvedRuntimeSettings,
-        service_id: str,
-        capabilities: EditorCapabilities,
-        registry: ReviewedExecutionRegistry,
-        technical_profile: TechnicalVerificationProfile,
-    ) -> None:
-        self._resolved = resolved
-        self._service_id = service_id
-        self._capabilities = capabilities
-        self._registry = registry
-        self._technical_profile = technical_profile
-        self._source_geometry = _managed_source_geometry(resolved, service_id)
-        self._lock = threading.Lock()
-        self._cleanup: dict[str, Callable[[], None]] = {}
-
-    def supports(self, job_id: str) -> bool:
-        authorization = self._registry.for_job_route(job_id, self._service_id)
-        capability_id = getattr(self._capabilities, "capability_id", None)
-        return authorization is not None and authorization.capability_id == capability_id
-
-    def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
-        authorization = self._registry.for_job_route(context.job_id, self._service_id)
-        if (
-            authorization is None
-            or authorization.authorization_id != context.authorization_id
-            or authorization.capability_id != context.capability_id
-            or authorization.capability_id != getattr(self._capabilities, "capability_id", None)
-        ):
-            raise CorrectionProductionError("candidate authorization changed before execution")
-        execution = self._resolved.settings.execution
-        if (
-            context.max_logical_calls != 1
-            or context.retry_ambiguous_outcomes
-            or context.max_safe_transport_attempts < 1
-            or context.gpu_ids != execution.gpu_ids
-            or context.max_gpu_workers != execution.max_gpu_workers
-        ):
-            raise CorrectionProductionError("candidate execution controls changed")
-        remaining = context.deadline_monotonic - time.monotonic()
-        support_remaining = context.support_deadline_monotonic - time.monotonic()
-        if remaining <= 0 or support_remaining <= 0 or context.cancel_requested():
-            raise CorrectionProductionError("candidate execution deadline is unavailable")
-        cleanup_lock = threading.Lock()
-        owned_cleanup: list[Callable[[], None]] = []
-        cleaned = False
-
-        def own(callback: Callable[[], None]) -> bool:
-            with cleanup_lock:
-                if not cleaned:
-                    owned_cleanup.append(callback)
-                    return True
-            callback()
-            return False
-
-        def cleanup() -> None:
-            nonlocal cleaned
-            with cleanup_lock:
-                if cleaned:
-                    return
-                cleaned = True
-                callbacks = tuple(reversed(owned_cleanup))
-                owned_cleanup.clear()
-            first_error: Exception | None = None
-            for callback in callbacks:
-                try:
-                    callback()
-                except Exception as error:
-                    if first_error is None:
-                        first_error = error
-            if first_error is not None:
-                raise first_error
-
-        with self._lock:
-            if context.job_id in self._cleanup:
-                raise CorrectionProductionError("candidate job already owns an editor request")
-            self._cleanup[context.job_id] = cleanup
-        try:
-            editor = _editor_client(
-                self._resolved,
-                self._service_id,
-                timeout_seconds=remaining,
-            )
-            if not own(editor.close):
-                raise CorrectionProductionError("candidate execution was cancelled during setup")
-            sam = _sam_client(self._resolved)
-            if not own(sam.close):
-                raise CorrectionProductionError("candidate execution was cancelled during setup")
-            visual = visual_pipeline_verifier_from_settings(
-                self._resolved,
-                context=authorization.visual_context,
-            )
-            if not own(visual.close):
-                raise CorrectionProductionError("candidate execution was cancelled during setup")
-            composer = ReviewedCorrectionComposer(
-                route_resolver=lambda capabilities: (
-                    CorrectionEditorRoute(
-                        capabilities=self._capabilities,
-                        editor=adapt_contract_editor(editor.edit),
-                        technical_profile=self._technical_profile,
-                        visual_verifier=visual,
-                        cancel_and_cleanup=editor.close,
-                        source_geometry=self._source_geometry,
-                    )
-                    if capabilities == self._capabilities
-                    else None
-                ),
-                sam_executor=adapt_external_sam_executor(sam.segment),
-            )
-            support_request = replace(
-                authorization.support_request,
-                sam_timeout_seconds=min(
-                    authorization.support_request.sam_timeout_seconds,
-                    support_remaining,
-                ),
-                deadline_monotonic=context.support_deadline_monotonic,
-            )
-            binding = composer.compose(
-                context.authorization_id,
-                support_request,
-                external_cancel_requested=context.cancel_requested,
-            )
-            binding_cleanup = getattr(binding, "cancel_and_cleanup", None)
-            if callable(binding_cleanup) and not own(binding_cleanup):
-                raise CorrectionProductionError("candidate execution was cancelled during setup")
-            return binding.runner(binding.work)
-        finally:
-            cleanup()
-            with self._lock:
-                self._cleanup.pop(context.job_id, None)
-
-    def cancel_and_cleanup(self, job_id: str) -> None:
-        with self._lock:
-            cleanup = self._cleanup.get(job_id)
-        if cleanup is not None:
-            cleanup()
-
-
-def _managed_source_geometry(
-    resolved: ResolvedRuntimeSettings, service_id: str
-) -> SourceGeometryBounds | None:
-    """Return a managed route's configured source envelope; external routes own theirs.
-
-    The same validated profile configures the managed editor service, so the correction
-    service can reject an out-of-envelope source before the call and let the candidate
-    policy advance. An external service's envelope is not described by this profile.
-    """
-
-    local = resolved.settings.editor.local_for_route(service_id)
-    if local is None or local.deployment_mode != "managed_local":
-        return None
-    values = (
-        local.source_min_side,
-        local.source_max_side,
-        local.source_max_pixels,
-        local.source_size_multiple,
-    )
-    if any(value is None for value in values):
-        raise CorrectionProductionError("managed editor route lacks source geometry bounds")
-    assert local.source_min_side is not None
-    assert local.source_max_side is not None
-    assert local.source_max_pixels is not None
-    assert local.source_size_multiple is not None
-    return SourceGeometryBounds(
-        min_side=local.source_min_side,
-        max_side=local.source_max_side,
-        max_pixels=local.source_max_pixels,
-        size_multiple=local.source_size_multiple,
-    )
-
-
 def correction_production_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
@@ -392,11 +205,12 @@ def correction_production_from_settings(
         )
     for service_id in correction.candidate_policy.ordered_service_ids:
         selected = settings.editor.services[service_id]
-        if selected.protocol == "project_editor_v1":
+        if selected.protocol not in _CORRECTION_ROUTE_PROTOCOLS:
             # R2 WP12-A2 (QA P2-3, user decision 9): correction reaches every editor,
             # managed or external, only through a served Images Edit endpoint (an
-            # ``openai_images_edit`` route); ``/v1/edit`` remains for editor-serve
-            # qualification and smoke tools. Refused before any store is opened.
+            # ``openai_images_edit`` route) or the evaluated Gemini route; ``/v1/edit``
+            # remains for editor-serve qualification and smoke tools. Refused before
+            # any store is opened, so no project-route executor exists (hardening P3-c).
             raise CorrectionProductionError(
                 "correction reaches an editor only through an Images Edit route"
             )
@@ -410,9 +224,7 @@ def correction_production_from_settings(
         selected = settings.editor.services[service_id]
         capabilities = _load_route_capabilities(resolved, service_id)
         capability_id = capabilities.capability_id
-        executor: (
-            _RouteExecutor | GeminiCorrectionRouteExecutor | OpenAIImagesCorrectionRouteExecutor
-        )
+        executor: GeminiCorrectionRouteExecutor | OpenAIImagesCorrectionRouteExecutor
         if selected.protocol == "openai_images_edit":
             images = settings.editor.openai_images_for_route(service_id)
             if images is None:
@@ -428,7 +240,8 @@ def correction_production_from_settings(
                 sam_client_factory=lambda: _sam_client(resolved),
                 credential_provider=openai_images_credential_provider(resolved, images),
             )
-        elif selected.protocol == "gemini_interactions":
+        else:
+            # The refusal above admits only the two protocols this loop builds.
             executor = GeminiCorrectionRouteExecutor(
                 resolved=resolved,
                 service_id=service_id,
@@ -437,14 +250,6 @@ def correction_production_from_settings(
                 runtime_loader=lambda: runtime,
                 technical_profile=technical[service_id],
                 sam_client_factory=lambda: _sam_client(resolved),
-            )
-        else:
-            executor = _RouteExecutor(
-                resolved=resolved,
-                service_id=service_id,
-                capabilities=capabilities,
-                registry=registry,
-                technical_profile=technical[service_id],
             )
         callbacks[service_id] = CandidateRouteCallbacks(
             capability_id=capability_id,
@@ -900,39 +705,6 @@ def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Pat
         return resolve_ca_bundle(resolved.project_paths, configured)
     except OutboundTlsError as error:
         raise CorrectionProductionError(str(error)) from None
-
-
-def _editor_client(
-    resolved: ResolvedRuntimeSettings,
-    service_id: str,
-    *,
-    timeout_seconds: float,
-) -> EditorExternalClient:
-    settings = resolved.settings
-    selected = settings.editor.services[service_id]
-    local = settings.editor.local_for_route(service_id)
-    if local is None or selected.base_url is None:
-        raise CorrectionProductionError("editor client settings are incomplete")
-    loopback = urlsplit(selected.base_url).hostname in {"127.0.0.1", "::1"}
-    return EditorExternalClient(
-        EditorExternalClientConfig(
-            base_url=selected.base_url,
-            authorization_value=_authorization_value(resolved, selected.service_api_key_file),
-            timeout_seconds=min(local.end_to_end_deadline_seconds, timeout_seconds),
-            max_image_bytes=local.max_image_bytes,
-            max_image_pixels=local.max_image_pixels,
-            max_request_body_bytes=local.max_request_body_bytes,
-            max_candidate_bytes=local.max_output_bytes,
-            max_response_bytes=editor_response_body_limit(local.max_output_bytes),
-            max_concurrent_requests=local.max_concurrent_requests,
-            max_prompt_characters=local.max_prompt_characters,
-            allow_loopback_http=loopback and not selected.allow_remote_endpoint,
-            reference_contract_version=("0.2" if selected.reference_evaluation_enabled else "0.1"),
-            reference_hard_limit=local.reference_hard_limit,
-            max_total_reference_pixels=local.max_total_reference_pixels,
-            tls_ca_bundle=_ca_bundle(resolved, selected.tls_ca_bundle_file),
-        )
-    )
 
 
 def _sam_client(resolved: ResolvedRuntimeSettings) -> Sam3ExternalClient:

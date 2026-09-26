@@ -4,19 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import threading
-import time
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_candidate_coordinator import passed_result
-from test_support_assembly import _capabilities, _request
+from test_support_assembly import _capabilities
 
 import image_correction.correction_production as production_module
 import image_correction.managed_service_server as managed_server_module
-from image_correction.candidate_coordinator import CandidateExecutionContext
-from image_correction.correction_composition import TechnicalVerificationProfile
 from image_correction.correction_production import (
     CorrectionProductionComposition,
     CorrectionProductionError,
@@ -25,13 +21,9 @@ from image_correction.correction_production import (
     _import_reviewed_authorization,
     _load_route_capabilities,
     _planning_invocation,
-    _RouteExecutor,
     correction_production_from_settings,
     correction_retention_plan,
     serve_correction_jobs,
-)
-from image_correction.deterministic_composite import (
-    NATIVE_ONLY_PRESERVATION,
 )
 from image_correction.paths import ProjectPaths
 
@@ -73,190 +65,6 @@ def test_production_composition_requires_injected_trusted_gateway_before_setup()
 
     with pytest.raises(CorrectionTrustedGatewayIntegrationRequiredError):
         correction_production_from_settings(resolved)  # type: ignore[arg-type]
-
-
-def test_route_executor_registers_cleanup_before_support_and_rebinds_deadline(
-    monkeypatch,
-) -> None:
-    capabilities = _capabilities()
-    support = _request(capabilities=capabilities)
-    authorization = SimpleNamespace(
-        authorization_id="authorization-1",
-        capability_id=capabilities.capability_id,
-        visual_context=object(),
-        support_request=support,
-    )
-    resolved = SimpleNamespace(
-        settings=SimpleNamespace(
-            execution=SimpleNamespace(gpu_ids=(0,), max_gpu_workers=1),
-            editor=SimpleNamespace(local_for_route=lambda _service_id: None),
-        )
-    )
-    editor = Closeable()
-    sam = Closeable()
-    visual = Closeable()
-    visual.__call__ = lambda *_args: None  # type: ignore[attr-defined]
-    entered = threading.Event()
-    captured: list[object] = []
-
-    class Composer:
-        def __init__(self, **_kwargs: object) -> None:
-            pass
-
-        def compose(
-            self,
-            _execution_id: str,
-            request: object,
-            *,
-            external_cancel_requested,
-        ) -> object:
-            captured.extend((request, external_cancel_requested))
-            entered.set()
-            sam.closed.wait(timeout=1.0)
-            return SimpleNamespace(
-                cancel_and_cleanup=lambda: None,
-                work=object(),
-                runner=lambda _work: passed_result("job-1"),
-            )
-
-    monkeypatch.setattr(production_module, "_editor_client", lambda *_a, **_k: editor)
-    monkeypatch.setattr(production_module, "_sam_client", lambda *_a, **_k: sam)
-    monkeypatch.setattr(
-        production_module,
-        "visual_pipeline_verifier_from_settings",
-        lambda *_a, **_k: visual,
-    )
-    monkeypatch.setattr(production_module, "ReviewedCorrectionComposer", Composer)
-    executor = _RouteExecutor(
-        resolved=resolved,  # type: ignore[arg-type]
-        service_id="sdxl",
-        capabilities=capabilities,
-        registry=Registry(authorization),  # type: ignore[arg-type]
-        technical_profile=TechnicalVerificationProfile(
-            max_candidate_bytes=1_000_000,
-            max_image_pixels=1_000,
-            preservation=NATIVE_ONLY_PRESERVATION,
-        ),
-    )
-    cancelled = threading.Event()
-    now = time.monotonic()
-    context = CandidateExecutionContext(
-        job_id="job-1",
-        ordinal=0,
-        service_id="sdxl",
-        capability_id=capabilities.capability_id,
-        authorization_id="authorization-1",
-        support_deadline_monotonic=now + 1.0,
-        deadline_monotonic=now + 2.0,
-        max_logical_calls=1,
-        max_safe_transport_attempts=3,
-        retry_ambiguous_outcomes=False,
-        gpu_ids=(0,),
-        max_gpu_workers=1,
-        cancel_requested=cancelled.is_set,
-    )
-    errors: list[Exception] = []
-
-    def run() -> None:
-        try:
-            executor.execute(context)
-        except Exception as error:
-            errors.append(error)
-
-    worker = threading.Thread(target=run)
-    worker.start()
-    assert entered.wait(timeout=1.0)
-
-    cancelled.set()
-    executor.cancel_and_cleanup("job-1")
-    worker.join(timeout=1.0)
-
-    assert not worker.is_alive()
-    assert editor.closed.is_set() and sam.closed.is_set() and visual.closed.is_set()
-    rebound = captured[0]
-    assert rebound.deadline_monotonic == context.support_deadline_monotonic
-    assert rebound.sam_timeout_seconds <= 1.0
-    assert captured[1]() is True
-    assert len(errors) == 1
-    assert isinstance(errors[0], CorrectionProductionError)
-
-
-def test_route_executor_closes_incrementally_owned_clients_on_constructor_failure(
-    monkeypatch,
-) -> None:
-    capabilities = _capabilities()
-    authorization = SimpleNamespace(
-        authorization_id="authorization-1",
-        capability_id=capabilities.capability_id,
-        visual_context=object(),
-        support_request=_request(capabilities=capabilities),
-    )
-    resolved = SimpleNamespace(
-        settings=SimpleNamespace(
-            execution=SimpleNamespace(gpu_ids=(0,), max_gpu_workers=1),
-            editor=SimpleNamespace(local_for_route=lambda _service_id: None),
-        )
-    )
-    now = time.monotonic()
-    context = CandidateExecutionContext(
-        job_id="job-1",
-        ordinal=0,
-        service_id="sdxl",
-        capability_id=capabilities.capability_id,
-        authorization_id="authorization-1",
-        support_deadline_monotonic=now + 1.0,
-        deadline_monotonic=now + 2.0,
-        max_logical_calls=1,
-        max_safe_transport_attempts=3,
-        retry_ambiguous_outcomes=False,
-        gpu_ids=(0,),
-        max_gpu_workers=1,
-        cancel_requested=lambda: False,
-    )
-    profile = TechnicalVerificationProfile(
-        max_candidate_bytes=1_000_000,
-        max_image_pixels=1_000,
-        preservation=NATIVE_ONLY_PRESERVATION,
-    )
-
-    first_editor = Closeable()
-    monkeypatch.setattr(production_module, "_editor_client", lambda *_a, **_k: first_editor)
-    monkeypatch.setattr(
-        production_module,
-        "_sam_client",
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("sam setup failed")),
-    )
-    executor = _RouteExecutor(
-        resolved=resolved,  # type: ignore[arg-type]
-        service_id="sdxl",
-        capabilities=capabilities,
-        registry=Registry(authorization),  # type: ignore[arg-type]
-        technical_profile=profile,
-    )
-    with pytest.raises(RuntimeError, match="sam setup failed"):
-        executor.execute(context)
-    assert first_editor.closed.is_set()
-
-    second_editor = Closeable()
-    sam = Closeable()
-    monkeypatch.setattr(production_module, "_editor_client", lambda *_a, **_k: second_editor)
-    monkeypatch.setattr(production_module, "_sam_client", lambda *_a, **_k: sam)
-    monkeypatch.setattr(
-        production_module,
-        "visual_pipeline_verifier_from_settings",
-        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("visual setup failed")),
-    )
-    executor = _RouteExecutor(
-        resolved=resolved,  # type: ignore[arg-type]
-        service_id="sdxl",
-        capabilities=capabilities,
-        registry=Registry(authorization),  # type: ignore[arg-type]
-        technical_profile=profile,
-    )
-    with pytest.raises(RuntimeError, match="visual setup failed"):
-        executor.execute(context)
-    assert second_editor.closed.is_set()
-    assert sam.closed.is_set()
 
 
 def test_capability_loader_uses_shared_exact_evidence_verifier(monkeypatch) -> None:
@@ -872,39 +680,3 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     monkeypatch.setattr(production_module, "technical_profiles_from_runtime", lambda _r: {})
     with pytest.raises(CorrectionProductionError, match="qualified production adapter"):
         correction_production_from_settings(enabled)  # type: ignore[arg-type]
-
-
-def test_managed_route_source_geometry_comes_from_its_own_validated_profile() -> None:
-    from image_correction.correction_pipeline import SourceGeometryBounds
-    from image_correction.correction_production import (
-        CorrectionProductionError,
-        _managed_source_geometry,
-    )
-
-    def resolved_with(local: object) -> SimpleNamespace:
-        return SimpleNamespace(
-            settings=SimpleNamespace(editor=SimpleNamespace(local_for_route=lambda _id: local))
-        )
-
-    managed = SimpleNamespace(
-        deployment_mode="managed_local",
-        source_min_side=32,
-        source_max_side=768,
-        source_max_pixels=393_216,
-        source_size_multiple=16,
-    )
-    assert _managed_source_geometry(resolved_with(managed), "flux") == SourceGeometryBounds(
-        min_side=32, max_side=768, max_pixels=393_216, size_multiple=16
-    )
-    external = SimpleNamespace(deployment_mode="external_service", source_max_pixels=None)
-    assert _managed_source_geometry(resolved_with(external), "flux") is None
-    assert _managed_source_geometry(resolved_with(None), "flux") is None
-    incomplete = SimpleNamespace(
-        deployment_mode="managed_local",
-        source_min_side=32,
-        source_max_side=None,
-        source_max_pixels=393_216,
-        source_size_multiple=16,
-    )
-    with pytest.raises(CorrectionProductionError, match="source geometry"):
-        _managed_source_geometry(resolved_with(incomplete), "flux")

@@ -19,7 +19,11 @@ from image_correction.correction_composition import (
     TechnicalVerificationProfile,
     adapt_external_sam_executor,
 )
-from image_correction.correction_pipeline import CorrectionPipelineResult
+from image_correction.correction_pipeline import (
+    CorrectionPipelineResult,
+    SourceGeometryBounds,
+    route_size_multiple,
+)
 from image_correction.correction_runtime import DurableCorrectionRuntime
 from image_correction.edit_compiler import CompiledEditorInstruction
 from image_correction.editor_contracts import (
@@ -186,6 +190,9 @@ class GeminiCorrectionRouteExecutor:
         self._registry = registry
         self._runtime_loader = runtime_loader
         self._technical_profile = technical_profile
+        # The Gemini route has no configured source envelope; its route and its
+        # sent-source check share this one geometry (WP12-A2 hardening P3-e).
+        self._source_geometry: SourceGeometryBounds | None = None
         self._sam_client_factory = sam_client_factory
         self._ledger = gemini_call_ledger_from_runtime(resolved)
         gemini_settings = resolved.settings.editor.gemini
@@ -275,13 +282,14 @@ class GeminiCorrectionRouteExecutor:
                 # Decision 35: a downscaling route sends a derived source; the durable
                 # store is always revalidated against the reviewed source digest, and
                 # QA P3-5 re-derives the planned downscale so no other image is sent.
-                # Without a configured source envelope the pipeline's multiple is 1.
+                # The size multiple comes from the route's source geometry, exactly as
+                # the pipeline derives it when planning the sent source.
                 reviewed_source = self._revalidate(authorization, source_sha256=source_sha256)
                 if not is_planned_sent_source(
                     request.source.data,
                     reviewed_source,
                     self._technical_profile.preservation,
-                    size_multiple=1,
+                    size_multiple=route_size_multiple(self._source_geometry),
                 ):
                     raise GeminiCorrectionRouteError("Gemini source changed")
                 if request.capabilities != self._capabilities:
@@ -354,6 +362,7 @@ class GeminiCorrectionRouteExecutor:
                         technical_profile=self._technical_profile,
                         visual_verifier=visual,
                         cancel_and_cleanup=owned.cancel,
+                        source_geometry=self._source_geometry,
                     )
                     if capabilities == self._capabilities
                     else None

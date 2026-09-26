@@ -660,19 +660,23 @@ def _service_config_sha256(resolved: object) -> str:
     )
 
 
+# Artifact-bound: every module whose bytes the service concurrency evidence binds.
+SERVICE_IMPLEMENTATION_FILES = (
+    "flux2_service_concurrency_smoke.py",
+    "flux2_smoke.py",
+    "editor_service.py",
+    "images_edit_endpoint.py",
+    "editor_process.py",
+    "editor_worker.py",
+    "concurrency.py",
+    "editor_contracts.py",
+    "flux2_editor.py",
+)
+
+
 def _service_implementation_sha256() -> str:
-    names = (
-        "flux2_service_concurrency_smoke.py",
-        "flux2_smoke.py",
-        "editor_service.py",
-        "editor_process.py",
-        "editor_worker.py",
-        "concurrency.py",
-        "editor_contracts.py",
-        "flux2_editor.py",
-    )
     material = bytearray()
-    for name in names:
+    for name in SERVICE_IMPLEMENTATION_FILES:
         material.extend(name.encode())
         material.extend(b"\0")
         material.extend(Path(__file__).with_name(name).read_bytes())

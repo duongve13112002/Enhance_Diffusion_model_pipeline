@@ -1530,6 +1530,27 @@ See the completion report for details. It includes a real loopback uvicorn TLS r
 
 **Follow-up:** `correction_production._RouteExecutor` is now unreachable in production; remove it once the PM confirms the switch.
 
+## 2026-09-26: R2 WP12-A2 hardening (after QA round 2 approval)
+
+**Task:** fix the small QA follow-ups on top of `d9a50e4` before WP12-B. Claude Code, Claude Opus 5.5, `opus-implementer-high`, effort high, skills config-audit and handoff-report. CPU only; nothing committed; no evidence re-bound. The report and Configuration audit are in [the WP12 task file](tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md) under "WP12-A2 hardening".
+
+**What changed:**
+- **P3-a client mask.** `openai_images_editor.encode_route_mask` sends a `binary` mask as an 8-bit mode `L` PNG: unchanged when it already is one, otherwise re-encoded from a mode `1` project mask with the same pixels and re-validated. Any other mode, and any multi-frame or APNG mask, is refused for both encodings. Before this, a mode `1` project mask reached the served endpoint, which refuses it.
+- **P3-c.** The unreachable `correction_production._RouteExecutor` path, its two helpers and five tests that exercised only that path were removed. Composition now admits only `openai_images_edit` and `gemini_interactions` routes, before any store opens.
+- **P3-d hash scope.** The FLUX and Qwen HTTP lists add `deterministic_composite.py` and `correction_pipeline.py`. The FLUX and Qwen service lists and the local editor concurrency smoke add `images_edit_endpoint.py`; the two smoke lists became module constants (`SERVICE_IMPLEMENTATION_FILES`) so a test can pin them.
+- **P3-e.** `correction_pipeline.route_size_multiple` derives every route's size multiple from its source geometry. The Gemini route stores its geometry (`None`) and uses it for both its `CorrectionEditorRoute` and its sent-source check.
+- **P3-f.** `image_headers.require_single_frame_image` refuses a Pillow frame count other than 1, any APNG chunk, a WebP VP8X animation flag and any `ANIM`/`ANMF` chunk. The served `/v1/images/edits` source and references (`image_not_single_frame`) and the shared SDXL/FLUX.2/Qwen input decode (`local_editor._decode_image`) use it.
+- **R1 examples.** The four tracked R1 examples that order project routes now say they load but do not compose for durable correction, and that WP8 uses Images Edit routes.
+- **Flaky test.** `test_active_timeout_keeps_admission_until_the_batch_really_drains` now orders its callers instead of racing them: the sibling is queued first, the short caller joins inside a 0.2 s batch window, and its 1.0 s deadline expires about 0.8 s after the batch starts. The old 0.05 s deadline could expire while the item was still queued.
+
+**Library facts (Pillow 12.3.0, probed in `.venv`):** an APNG with `acTL` and one `fcTL` reports `n_frames == 1`, but an `acTL`-only APNG with a default image reports `n_frames == 2`. An animated WebP with one `ANMF` frame reports `n_frames == 1` and decodes. `save_all` with one WebP frame writes a plain `VP8L` still.
+
+**Decisions (PM decisions pending user review):** removing the dead executor instead of keeping a raising branch (the first-loop allowlist makes it unreachable); the new served error code `image_not_single_frame`; refusing a WebP whose VP8X animation flag is set even without animation chunks.
+
+**Evidence:** full suite 3,900 passed, 28 skipped, coverage 86.83% (gate 86.77%); 79 mutants over 95 runs all fail without their fix (14 new, 2 retargeted); the fixed flaky test passed 60 of 60 fresh-process runs while the mutant suite ran in parallel; all 36 profiles load.
+
+**Stale evidence (expected, not re-bound):** FLUX and Qwen HTTP qualification, the FLUX and local service concurrency evidence, Qwen base qualification and the SDXL editor smoke now hash changed files. They need live re-qualification before those routes advertise capability again.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

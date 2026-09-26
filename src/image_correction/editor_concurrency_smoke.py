@@ -946,19 +946,23 @@ def _build_report(
     )
 
 
+# Artifact-bound: every module whose bytes the service concurrency evidence binds.
+SERVICE_IMPLEMENTATION_FILES = (
+    "concurrency.py",
+    "editor_concurrency_smoke.py",
+    "editor_contracts.py",
+    "editor_process.py",
+    "editor_service.py",
+    "images_edit_endpoint.py",
+    "editor_worker.py",
+    "editor_worker_protocol.py",
+    "local_editor.py",
+)
+
+
 def _service_implementation_sha256() -> str:
-    names = (
-        "concurrency.py",
-        "editor_concurrency_smoke.py",
-        "editor_contracts.py",
-        "editor_process.py",
-        "editor_service.py",
-        "editor_worker.py",
-        "editor_worker_protocol.py",
-        "local_editor.py",
-    )
     material = bytearray()
-    for name in names:
+    for name in SERVICE_IMPLEMENTATION_FILES:
         material.extend(name.encode())
         material.extend(b"\0")
         material.extend(Path(__file__).with_name(name).read_bytes())

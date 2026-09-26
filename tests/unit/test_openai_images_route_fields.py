@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import struct
+import zlib
 from typing import Any
 
 import pytest
@@ -60,6 +62,61 @@ def test_openai_alpha_conversion_is_exact_rgba_with_transparent_editable_pixels(
 def test_binary_encoding_passes_the_validated_project_mask_through_unchanged() -> None:
     project = mask_png((5, 4), box=(0, 0, 2, 2))
     assert encode_route_mask(project, encoding="binary", width=5, height=4) is project
+
+
+def test_binary_encoding_sends_a_one_bit_project_mask_as_8_bit_l() -> None:
+    """WP12-A2 hardening P3-a: the served endpoint accepts only 8-bit mode L."""
+
+    from image_correction.image_headers import read_png_structure
+    from image_correction.images_edit_endpoint import ImagesEditInputError, decode_route_mask
+
+    one_bit = Image.new("1", (5, 4), 0)
+    for xy in ((1, 1), (2, 1), (3, 2)):
+        one_bit.putpixel(xy, 1)
+    project = _png(one_bit)
+    assert read_png_structure(project).bit_depth == 1
+    # Before the fix the client forwarded this and the served endpoint refused it.
+    with pytest.raises(ImagesEditInputError):
+        decode_route_mask(project, encoding="binary", width=5, height=4)
+    wire = encode_route_mask(project, encoding="binary", width=5, height=4)
+    assert read_png_structure(wire).bit_depth == 8
+    with Image.open(io.BytesIO(wire)) as decoded:
+        assert decoded.mode == "L"
+        assert decoded.tobytes() == one_bit.convert("L").tobytes()
+    served = decode_route_mask(wire, encoding="binary", width=5, height=4)
+    with Image.open(io.BytesIO(served)) as decoded:
+        assert decoded.tobytes() == one_bit.convert("L").tobytes()
+
+
+def test_project_masks_must_be_single_frame_for_every_encoding() -> None:
+    first = Image.new("L", (5, 4), 0)
+    first.putpixel((1, 1), 255)
+    other = Image.new("L", (5, 4), 255)
+    with io.BytesIO() as output:
+        first.save(output, format="PNG", save_all=True, append_images=[other])
+        two_frames = output.getvalue()
+    single = _png(first)
+
+    # acTL plus one fcTL before IDAT: the default image is the only APNG frame, and
+    # Pillow 12.3.0 reports it as n_frames == 1, so only the chunk scan refuses it.
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        crc = zlib.crc32(kind + body).to_bytes(4, "big")
+        return len(body).to_bytes(4, "big") + kind + body + crc
+
+    control = chunk(b"acTL", struct.pack(">II", 1, 0))
+    frame = chunk(b"fcTL", struct.pack(">IIIIIHHBB", 0, 5, 4, 0, 0, 1, 1, 0, 0))
+    single_apng = single[:33] + control + frame + single[33:]
+    with Image.open(io.BytesIO(single_apng)) as opened:
+        assert getattr(opened, "n_frames", 1) == 1
+    for encoding in ("binary", "openai_alpha"):
+        for rejected in (two_frames, single_apng):
+            with pytest.raises(MaskValidationError, match="single-frame"):
+                encode_route_mask(
+                    rejected,
+                    encoding=encoding,  # type: ignore[arg-type]
+                    width=5,
+                    height=4,
+                )
 
 
 @pytest.mark.parametrize(

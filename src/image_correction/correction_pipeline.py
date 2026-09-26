@@ -390,6 +390,20 @@ class SourceGeometryBounds:
         )
 
 
+def route_size_multiple(bounds: SourceGeometryBounds | None) -> int:
+    """Return the route's source size multiple; a route without an envelope has none.
+
+    Without a configured source envelope every size is admissible, so the multiple is
+    the identity 1 (protocol-bound). Every route derives it here, never from a literal.
+    """
+
+    if bounds is None:
+        return 1
+    if not isinstance(bounds, SourceGeometryBounds):
+        raise TypeError("route source geometry bounds are invalid")
+    return bounds.size_multiple
+
+
 def route_capability_preflight(bounds: SourceGeometryBounds | None) -> CapabilityPreflight:
     """Return the contract preflight plus the route's source-geometry envelope, if known."""
 

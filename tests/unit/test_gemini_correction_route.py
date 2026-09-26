@@ -28,6 +28,7 @@ from image_correction.correction_composition import (
     PipelineTechnicalVerifier,
     TechnicalVerificationProfile,
 )
+from image_correction.correction_pipeline import SourceGeometryBounds
 from image_correction.correction_production import _load_route_capabilities
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
@@ -436,16 +437,26 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
 
 
 @pytest.mark.parametrize(
-    ("max_resolution", "planned"), [(None, False), (64, True), (64, False), (128, False)]
+    ("max_resolution", "planned", "multiple"),
+    [
+        (None, False, None),
+        (64, True, None),
+        (64, False, None),
+        (128, False, None),
+        (64, True, 16),
+        (64, True, 32),
+    ],
 )
 def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-untyped-def]
-    monkeypatch, max_resolution, planned
+    monkeypatch, max_resolution, planned, multiple
 ) -> None:
     """Decision 35: only a downscaling route may send a source other than the reviewed one.
 
     The durable store is then revalidated against the reviewed digest, never the sent one.
     QA P3-5: the sent source must be the planned downscale of the reviewed bytes; any
     other image, or any image on a route whose source already fits, is refused.
+    Hardening P3-e: the check uses the route's own source-geometry multiple, so a
+    64x48 downscale is refused when the route's geometry requires a multiple of 32.
     """
 
     import io
@@ -466,6 +477,12 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
     monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(large).hexdigest())
     monkeypatch.setattr(sys.modules[__name__], "SOURCE", large)
     executor, context, registry, capabilities = _executor(monkeypatch)
+    assert executor._source_geometry is None
+    if multiple is not None:
+        executor._source_geometry = SourceGeometryBounds(
+            min_side=1, max_side=4096, max_pixels=4_194_304, size_multiple=multiple
+        )
+    accepted = planned and multiple != 32
     executor._technical_profile = replace(
         executor._technical_profile,
         preservation=PreservationStrategy(
@@ -541,6 +558,8 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
             def run(work):  # type: ignore[no-untyped-def]
                 from image_correction.edit_compiler import compile_edit_instruction
 
+                # The route and its sent-source check share one geometry.
+                assert route.source_geometry is executor._source_geometry
                 try:
                     route.editor(work.edit_request, compile_edit_instruction(work.edit_request))
                 except Exception as error:  # the test records the route's refusal
@@ -563,7 +582,7 @@ def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-unty
     )
     monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
     assert executor.execute(context).job_id == "job-1"
-    if not planned:
+    if not accepted:
         assert [str(error) for error in raised] == ["Gemini source changed"]
         # Refused after the per-call revalidation and before any provider dispatch.
         assert dispatched == [] and registry.validations == 2

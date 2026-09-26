@@ -15,7 +15,6 @@ import image_correction.managed_service_server as managed_server_module
 from image_correction.config import RuntimeSettings, load_runtime_settings
 from image_correction.correction_production import (
     CorrectionProductionError,
-    _editor_client,
     _load_external_route_capabilities,
     _load_route_capabilities,
 )
@@ -68,70 +67,6 @@ def _two_local_routes() -> dict[str, object]:
     }
     execution["max_edit_rounds"] = 2
     return payload
-
-
-def test_named_local_routes_bind_distinct_endpoints_and_transport_limits(monkeypatch) -> None:
-    payload = _two_local_routes()
-    settings = RuntimeSettings.model_validate(payload)
-    assert settings.editor.local_for_route("sdxl-second").service.port == 8102
-    monkeypatch.setattr(
-        "image_correction.correction_production._authorization_value",
-        lambda *_args: None,
-    )
-    resolved = SimpleNamespace(settings=settings)
-    client = _editor_client(resolved, "sdxl-second", timeout_seconds=9.0)
-    try:
-        assert client.config.base_url == "http://127.0.0.1:8102/v1"
-        assert client.config.timeout_seconds == 9.0
-        assert client.config.max_concurrent_requests == 2
-    finally:
-        client.close()
-
-    second = payload["editor"]["local_services"]["sdxl-second"]
-    second["max_image_bytes"] = 8_388_608
-    settings = RuntimeSettings.model_validate(payload)
-    assert settings.editor.local_for_route("sdxl-second").max_image_bytes == 8_388_608
-    client = _editor_client(SimpleNamespace(settings=settings), "sdxl-second", timeout_seconds=9.0)
-    try:
-        assert client.config.max_image_bytes == 8_388_608
-    finally:
-        client.close()
-
-
-@pytest.mark.parametrize(
-    ("field", "override", "client_field"),
-    [
-        ("max_image_pixels", 8_388_608, "max_image_pixels"),
-        ("max_request_body_bytes", 33_554_432, "max_request_body_bytes"),
-        ("max_output_bytes", 8_388_608, "max_candidate_bytes"),
-        ("max_prompt_characters", 8_192, "max_prompt_characters"),
-        ("request_deadline_seconds", 35.0, "timeout_seconds"),
-        ("worker_startup_timeout_seconds", 45.0, "timeout_seconds"),
-        ("max_concurrent_requests", 3, "max_concurrent_requests"),
-    ],
-)
-def test_named_route_transport_overrides_reach_client(
-    monkeypatch, field: str, override: int | float, client_field: str
-) -> None:
-    payload = _two_local_routes()
-    second = payload["editor"]["local_services"]["sdxl-second"]
-    second[field] = override
-    settings = RuntimeSettings.model_validate(payload)
-    monkeypatch.setattr(
-        "image_correction.correction_production._authorization_value",
-        lambda *_args: None,
-    )
-    client = _editor_client(
-        SimpleNamespace(settings=settings), "sdxl-second", timeout_seconds=900.0
-    )
-    expected = override
-    if client_field == "timeout_seconds":
-        # A managed route's client covers a cold worker start plus inference.
-        expected = second["request_deadline_seconds"] + second["worker_startup_timeout_seconds"]
-    try:
-        assert getattr(client.config, client_field) == expected
-    finally:
-        client.close()
 
 
 def test_named_local_route_rejects_endpoint_backend_and_credential_mismatch() -> None:
