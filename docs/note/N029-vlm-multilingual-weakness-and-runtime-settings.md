@@ -79,3 +79,28 @@ The evidence is under `runs/wp9-gemini-diagnostic/<label>/`, which is ignored. T
   - This probably also explains N010's 400s on schema-bearing Flash-Lite planner requests. That is not re-verified.
 - **Fix:** `minItems`/`maxItems` are now local-only in the Gemini projection. They are re-checked on every arm after its stage validator (`check_structural_constraints`).
 - **Ledger:** 15 of 15 slots were used after these runs. The schema-arm re-run uses the raised ceiling of 25 (15 + 10).
+
+### Schema-arm re-run with the fix (`full-schema-fixed`, commit `66f46bc`, 10 calls, ledger 25 of 25)
+
+- **Live fix check:** all 10 Gemini calls with `provider_json_schema` returned valid replies. That is planner and audit for 5 cases, with no HTTP error.
+- **Planner requirement ledger complete**, identical in the `prompt_only` and fixed-schema runs:
+
+| Case | Qwen thinking off | Qwen thinking on (budget 1024) | Gemini Flash-Lite |
+|---|---|---|---|
+| vi-mug | no (`segment_not_atomic`) | yes | yes |
+| json-lake | yes | no (`segment_uncovered`) | yes |
+| zh-mug | no (`segment_not_atomic`) | no (`segment_not_atomic`) | yes |
+| xml-umbrella | yes | yes | yes |
+| tags-mug | yes | yes | yes |
+| **Total** | **3/5** | **3/5** | **5/5** |
+
+- **Audit stage:** every arm is schema-valid on every case. Whether the audit verdicts are correct was not scored by this driver.
+- **Cost of thinking:** Qwen with thinking on used about 1,080 to 1,150 output tokens, against 70 to 190 with thinking off.
+  - Planner latency rose from about 0.8–1.5 s to about 6.4–7.2 s, and audit latency from about 3.9 s to about 9.5 s.
+  - Thinking fixed vi-mug but broke json-lake, so it is not a reliable fix for the multilingual planner weakness.
+- **Gemini:** 1.3–2.3 s per planner call, 99–360 output tokens.
+- **Determinism:** the Qwen arms produced identical outcomes and output-token counts in both runs.
+- **Conclusion (evaluation only; Gemini is not a production fallback):**
+  - The multilingual planner weakness from N026 reproduces on Qwen3.5-2B: vi-mug and zh-mug are not atomic.
+  - A stronger model resolves it on these 5 cases. Thinking on Qwen does not.
+  - Qwen remains the first VLM (CLAUDE.md section 10). Any change of planner model or prompt is a user decision.

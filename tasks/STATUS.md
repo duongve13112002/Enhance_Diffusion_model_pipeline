@@ -308,9 +308,10 @@ These are user-confirmed requirements, answered in chat.
 
 ## 2026-09-26 R2 WP9-B: live runs, the schema rejection found and fixed
 
-- **State:** `IMPLEMENTING`. The PM did this work directly.
-  - The fix is CPU-tested.
-  - The VLM re-qualification (for the `config.py` ceiling change) and the Gemini schema-arm re-run are pending.
+- **State:** `DONE` for WP9. The PM did this work directly.
+  - The fix is live-verified: `full-schema-fixed` (`66f46bc`) returned 10 of 10 valid Gemini replies with `provider_json_schema`, and the ledger is at 25 of 25.
+  - Planner ledger complete: Qwen thinking off 3/5, Qwen thinking on 3/5 (5–6x the latency), Gemini 5/5. See N029.
+  - The VLM re-qualification for the `config.py` ceiling change is pending before WP12-B2.
 - **Live results:** see [N029](../docs/note/N029-vlm-multilingual-weakness-and-runtime-settings.md), under the addendum on the live runs and the schema rejection.
   - **Canary:** HTTP 400.
   - **Full `prompt_only` run:** 30 of 30 results valid.
