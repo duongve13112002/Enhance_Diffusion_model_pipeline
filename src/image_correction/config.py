@@ -1606,8 +1606,9 @@ class ManagedImagesEditSettings(FrozenConfigModel):
 
 # Keys added by WP12-A2 whose omission keeps the pre-A2 behavior (no served Images Edit
 # endpoint), so the ignored local evaluation profiles keep loading. Tracked profiles
-# declare them (``tests/unit/test_wp12_a2_profiles.py``).
-_LOCAL_EDITOR_OPTIONAL_KEYS = frozenset({"images_edit"})
+# declare them (``tests/unit/test_wp12_a2_profiles.py``). ``concurrency_mode`` (R2
+# WP12-B2b) is optional in the same way: its absence keeps the micro-batch listener.
+_LOCAL_EDITOR_OPTIONAL_KEYS = frozenset({"images_edit", "concurrency_mode"})
 
 
 class LocalEditorSettings(FrozenConfigModel):
@@ -1693,9 +1694,10 @@ class LocalEditorSettings(FrozenConfigModel):
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
-    max_queue_depth: StrictInt | None = Field(default=16, ge=2, le=1_024)
-    max_batch_size: StrictInt | None = Field(default=2, ge=2, le=8)
-    max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=32)
+    # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
+    max_queue_depth: StrictInt | None = Field(default=16, ge=1, le=1_024)
+    max_batch_size: StrictInt | None = Field(default=2, ge=1, le=8)
+    max_concurrent_requests: StrictInt = Field(default=2, ge=1, le=32)
     batch_window_milliseconds: StrictInt | None = Field(default=10, ge=0, le=1_000)
     request_deadline_seconds: StrictFloat = Field(default=300.0, gt=0, le=3_600)
     # Spawn-to-ready budget of one transient editor worker for this route. Every
@@ -1718,6 +1720,10 @@ class LocalEditorSettings(FrozenConfigModel):
     service: ManagedServiceApiSettings | None = None
     # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
     images_edit: ManagedImagesEditSettings | None = None
+    # R2 WP12-B2b decision 56: ``capacity_one`` serves one request at a time with no
+    # micro-batching and no concurrency evidence; a concurrent request is refused with
+    # 429 ``overloaded``. Optional key (``_LOCAL_EDITOR_OPTIONAL_KEYS``).
+    concurrency_mode: Literal["micro_batch", "capacity_one"] = "micro_batch"
 
     @model_validator(mode="before")
     @classmethod
@@ -1816,6 +1822,43 @@ class LocalEditorSettings(FrozenConfigModel):
         if self.guidance_scale is not None or self.strength is not None:
             raise ValueError("Qwen-Image-2.1 editor has no guidance or strength control")
 
+    def _validate_concurrency_mode(self) -> None:
+        """Keep micro-batch listeners at capacity 2+ and bound the capacity-one mode.
+
+        Decision 56: capacity one is admitted only for the managed single-GPU
+        Qwen-Image-2.1 Images Edit listener, whose 2048x2048 batch of two does not fit
+        the 8 GB profile. It has no queue beyond the admitted request, no batch window
+        and no references, and it binds only its base report.
+        """
+
+        if self.concurrency_mode == "micro_batch":
+            if (
+                self.max_concurrent_requests < 2
+                or (self.max_batch_size is not None and self.max_batch_size < 2)
+                or (self.max_queue_depth is not None and self.max_queue_depth < 2)
+            ):
+                raise ValueError(
+                    "a micro-batch editor needs a queue, batch and concurrency of at least 2"
+                )
+            return
+        if (
+            self.deployment_mode != "managed_local"
+            or self.backend != "qwen_image_2_1"
+            or self.device != "cuda"
+            or self.gpu_count != 1
+            or self.max_gpu_workers != 1
+            or self.max_concurrent_requests != 1
+            or self.max_batch_size != 1
+            or self.max_queue_depth != 1
+            or self.batch_window_milliseconds != 0
+            or self.reference_evaluation_enabled
+            or self.images_edit is None
+        ):
+            raise ValueError(
+                "a capacity-one editor must be a managed single-GPU Qwen-Image-2.1 Images "
+                "Edit listener with capacity, batch and queue 1, no window and no references"
+            )
+
     @model_validator(mode="after")
     def validate_tls_ca_bundle(self) -> LocalEditorSettings:
         validate_ca_bundle_setting(
@@ -1854,6 +1897,7 @@ class LocalEditorSettings(FrozenConfigModel):
             raise ValueError("reference limits require reference_evaluation_enabled")
         if self.max_batch_size is not None and self.max_batch_size > self.max_concurrent_requests:
             raise ValueError("editor batch size cannot exceed concurrency")
+        self._validate_concurrency_mode()
         local_artifacts = (
             self.artifact_repository,
             self.artifact_revision,
@@ -2184,10 +2228,24 @@ OpenAIImagesModelVariant = Literal[
 # How the correction client turns a reviewed request into the Images Edit ``prompt``
 # (R2 WP12-A2): the compiled V06 instruction, or the deterministic short projection an
 # SDXL CLIP encoder can read without truncation (``local_editor.sdxl_native_prompt``).
-ImagesEditPromptProjection = Literal["edit_instruction_v06", "sdxl_clip_v1"]
-# Keys added by WP12-A2 whose omission keeps the pre-A2 behavior (V06 prompt), so the
-# ignored local evaluation profiles keep loading. Tracked profiles declare them.
-_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection"})
+# R2 WP12-B2b decision 54 adds the compact FLUX reference projection
+# (``flux_reference_prompt``), which a FLUX.2 Klein reference route must use.
+ImagesEditPromptProjection = Literal[
+    "edit_instruction_v06", "sdxl_clip_v1", "flux_reference_compact_v1"
+]
+# Keys added by WP12-A2 and WP12-B2b whose omission keeps the earlier behavior (V06
+# prompt, no reference cap), so the ignored local evaluation profiles keep loading.
+# Tracked profiles declare them; a FLUX.2 Klein reference route must declare both.
+_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection", "reference_max_pixels"})
+# Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
+FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
+# Artifact-bound upper bound of a FLUX.2 Klein route's reference cap (decision 55): the
+# reference area the pinned ``Flux2KleinInpaintPipeline`` targets (1024 x 1024 pixels,
+# ``pipeline_flux2_klein_inpaint.py``). That pipeline's own resize is a no-op for the
+# managed adapter's list of references (``VaeImageProcessor.resize`` returns a list
+# unchanged, as for the source in N032), so on the managed route this correction-side
+# cap is what bounds the reference geometry the model sees (R2 WP12-B2b live finding).
+FLUX_REFERENCE_MAX_PIXELS = 1_048_576
 # Protocol-bound SDK credential for an unauthenticated loopback Images Edit binding: the
 # OpenAI SDK needs a non-empty key, and such a listener checks none (it is not a secret).
 OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY = "loopback-no-service-key"
@@ -2243,7 +2301,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     fixed_output_width: StrictInt | None
     fixed_output_height: StrictInt | None
     max_reference_images: StrictInt = Field(ge=0, le=64)
-    max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
+    # R2 WP12-B2b decision 55: the pixel cap the correction pipeline applies to every
+    # reference before transport (aspect kept, size multiple kept, never upscaled). Only
+    # a FLUX.2 Klein reference route may set it; null sends references as reviewed.
+    reference_max_pixels: StrictInt | None = None
+    # 1 only for a capacity-one endpoint (decision 56), whose evidence must say so.
+    max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
     request_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
     max_input_image_bytes: StrictInt = Field(ge=1, le=67_108_864)
     max_total_input_bytes: StrictInt = Field(ge=1, le=536_870_912)
@@ -2265,6 +2328,18 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         missing = set(cls.model_fields).difference(value) - _OPENAI_IMAGES_OPTIONAL_KEYS
         if missing:
             raise ValueError("OpenAI Images Edit profile must declare every setting explicitly")
+        references = value.get("max_reference_images")
+        if (
+            value.get("model_variant") in FLUX_IMAGES_MODEL_VARIANTS
+            and type(references) is int
+            and references >= 1
+            and not {"prompt_projection", "reference_max_pixels"}.issubset(value)
+        ):
+            # Omission would silently change the prompt or the sent reference size.
+            raise ValueError(
+                "a FLUX.2 Klein reference route must declare prompt_projection and "
+                "reference_max_pixels explicitly"
+            )
         return value
 
     @field_validator("transport_retries", mode="before")
@@ -2311,6 +2386,33 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             # SDXL reads 77 CLIP tokens; the V06 instruction would be refused as too long,
             # and the short projection is meaningless for an instruction-tuned editor.
             raise ValueError("Images Edit prompt projection does not fit the model variant")
+        flux_reference_route = (
+            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
+        )
+        if (self.prompt_projection == "flux_reference_compact_v1") != flux_reference_route:
+            # Decision 54: the V06 text with FLUX references exceeds the 512-token encoder
+            # and a FLUX runtime would truncate it; the compact text fits nothing else.
+            raise ValueError(
+                "the compact FLUX reference projection is required by, and only valid for, "
+                "a FLUX.2 Klein route that sends references"
+            )
+        if self.reference_max_pixels is not None:
+            if self.model_variant == "qwen-image-2.1":
+                raise ValueError(
+                    "reference_max_pixels is unsupported for qwen-image-2.1: its pipeline "
+                    "resizes every reference to the output area"
+                )
+            if not flux_reference_route:
+                raise ValueError(
+                    "reference_max_pixels applies only to a FLUX.2 Klein route that sends "
+                    "references"
+                )
+            if not (
+                self.source_size_multiple**2
+                <= self.reference_max_pixels
+                <= FLUX_REFERENCE_MAX_PIXELS
+            ):
+                raise ValueError("reference_max_pixels is outside its supported range")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
@@ -2720,6 +2822,10 @@ class EditorSettings(FrozenConfigModel):
                 raise ValueError("Images Edit binding differs from its managed editor endpoint")
             if (listener_key is None) != (images.service_api_key_file is None):
                 raise ValueError("Images Edit binding key differs from its managed listener")
+            if (images.max_concurrent_requests == 1) != (local.concurrency_mode == "capacity_one"):
+                # Decision 56: a capacity-one binding needs a capacity-one listener, and a
+                # capacity-one listener cannot back a binding that claims overlap.
+                raise ValueError("Images Edit binding capacity differs from its managed editor")
             served_references = (
                 local.reference_hard_limit if local.reference_evaluation_enabled else 0
             )
@@ -2749,6 +2855,36 @@ class EditorSettings(FrozenConfigModel):
         ]
         if len(managed_ids) != len(set(managed_ids)):
             raise ValueError("named managed editor service IDs must be unique")
+        return self
+
+    @model_validator(mode="after")
+    def validate_capacity_one_listeners(self) -> EditorSettings:
+        """A capacity-one listener is a named route bound to its base report alone.
+
+        Decision 56: it has no service-concurrency report because nothing overlaps, and
+        no ``project_editor_v1`` route, whose binding requires micro-batch evidence.
+        """
+
+        for route_id, local in self.local_services.items():
+            if local.concurrency_mode != "capacity_one":
+                continue
+            route = self.services.get(route_id)
+            if route is not None and route.protocol == "project_editor_v1":
+                raise ValueError("a capacity-one editor has no project_editor_v1 route")
+            if (
+                local.service is None
+                or local.service.capability_evidence_path is None
+                or local.service.concurrency_evidence_path is not None
+            ):
+                raise ValueError(
+                    "a capacity-one editor binds its base report and no concurrency report"
+                )
+        if (
+            self.local is not None
+            and self.local.concurrency_mode == "capacity_one"
+            and self.local not in self.local_services.values()
+        ):
+            raise ValueError("a capacity-one editor must be a named local_services entry")
         return self
 
 
@@ -4096,6 +4232,14 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("candidate policy references a disabled editor service")
         if set(ordered).difference(correction.technical_verification):
             raise ValueError("candidate policy lacks technical verification settings")
+        if any(
+            (images := self.editor.openai_images_for_route(service_id)) is not None
+            and images.max_concurrent_requests == 1
+            for service_id in ordered
+        ):
+            # Decision 56: concurrent correction jobs would receive 429 from a
+            # capacity-one endpoint instead of overlapping, so it is never ordered.
+            raise ValueError("candidate policy cannot order a capacity-one Images Edit route")
         if self.service_profile == "correction" and any(
             self.editor.services[service_id].protocol == "project_editor_v1"
             for service_id in ordered

@@ -222,8 +222,16 @@ _QWEN_GEOMETRY = (
     "      source_max_side: 1536\n"
     "      source_max_pixels: 1572864\n"
 )
-_QWEN_DEADLINE = "\n      request_deadline_seconds: 900.0\n"
-_QWEN_ROUTE_TIMEOUT = "\n      request_timeout_seconds: 1080.0\n"
+# Anchored on the comment above each value: since R2 WP12-B2b the capacity-one 2048x2048
+# listener and its route repeat the same deadline and timeout values.
+_QWEN_DEADLINE = (
+    "      # measured, roughly 420 s end to end) with about 2x margin (task record).\n"
+    "      request_deadline_seconds: 900.0\n"
+)
+_QWEN_ROUTE_TIMEOUT = (
+    "      # Covers the listener's end-to-end deadline (900 s request + 180 s startup).\n"
+    "      request_timeout_seconds: 1080.0\n"
+)
 
 
 def _dev_yaml_with(

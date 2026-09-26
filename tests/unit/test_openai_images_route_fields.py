@@ -312,12 +312,61 @@ async def test_a_client_never_forwards_a_received_transport_prompt() -> None:
 
 
 def test_prompt_projection_is_bound_to_the_model_variant() -> None:
-    sdxl = evidence(model_variant="sdxl-inpaint-0.1")
-    assert config(capability_evidence=sdxl, prompt_projection="sdxl_clip_v1").prompt_projection
+    # SDXL inpainting takes no references, so its route is reference-free.
+    sdxl = evidence(
+        model_variant="sdxl-inpaint-0.1",
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        observed_reference_images=0,
+    )
+    assert sdxl.reference_prompt_projection is None
+    assert config(
+        capability_evidence=sdxl, max_reference_images=0, prompt_projection="sdxl_clip_v1"
+    ).prompt_projection
     with pytest.raises(ValidationError, match="prompt projection does not fit"):
-        config(capability_evidence=sdxl, prompt_projection="edit_instruction_v06")
+        config(
+            capability_evidence=sdxl,
+            max_reference_images=0,
+            prompt_projection="edit_instruction_v06",
+        )
     with pytest.raises(ValidationError, match="prompt projection does not fit"):
         config(prompt_projection="sdxl_clip_v1")
+    # An SDXL route that claims a reference has no evidence of its projection: the
+    # evidence of a reference edit records V06, never the SDXL CLIP text.
+    with pytest.raises(ValidationError, match="projection lacks capability evidence"):
+        config(
+            capability_evidence=evidence(model_variant="sdxl-inpaint-0.1"),
+            prompt_projection="sdxl_clip_v1",
+        )
+    # Decision 54: a FLUX.2 Klein reference route uses the compact projection, and only it.
+    flux_reference = config()
+    assert flux_reference.prompt_projection == "flux_reference_compact_v1"
+    assert flux_reference.capability_evidence.reference_prompt_projection == (
+        "flux_reference_compact_v1"
+    )
+    with pytest.raises(ValidationError, match="prompt projection does not fit"):
+        config(prompt_projection="edit_instruction_v06")
+    flux_without_references = evidence(
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        observed_reference_images=0,
+    )
+    with pytest.raises(ValidationError, match="prompt projection does not fit"):
+        config(
+            capability_evidence=flux_without_references,
+            max_reference_images=0,
+            prompt_projection="flux_reference_compact_v1",
+        )
+    # The evidence must record the projection its reference edit exercised.
+    with pytest.raises(ValidationError, match="reference prompt projection does not fit"):
+        evidence(reference_prompt_projection="edit_instruction_v06")
+    with pytest.raises(ValidationError, match="reference prompt projection does not fit"):
+        evidence(
+            reference_support=ReferenceSupport.NONE,
+            max_reference_images=0,
+            observed_reference_images=0,
+            reference_prompt_projection="flux_reference_compact_v1",
+        )
 
 
 def test_allowlist_rejects_unknown_or_unproven_fields() -> None:

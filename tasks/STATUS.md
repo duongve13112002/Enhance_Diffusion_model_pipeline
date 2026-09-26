@@ -223,6 +223,42 @@ These are user-confirmed requirements, answered in chat.
 
     Otherwise keep V09 and report.
 58. **While the user is away (user, reconfirmed):** take the conservative, fail-closed option, record it as "PM decision pending user review" and continue. Stop only on a real `BLOCKED`.
+59. **r1-private reference size (user, 2026-09-27; confirms the PM decision):**
+    - The FLUX reference listener refuses any reference above its configured per-reference pixel cap. It fails closed and never resizes silently on the provider side.
+    - Correction and the qualification harness downscale references before sending them, and record that in provenance.
+    - Then r1-private is re-qualified at 1 MP (WP12-B2c).
+    - Correction of the premise of decision 55: the pinned `Flux2KleinPipeline` does not resize list inputs. The project cap is therefore the only reference-size limit (WP12-B2b finding).
+60. **Final FLUX reference cap (user):** decide after viewing images.
+    - WP12-B2c produces candidates at 1 MP and at 262,144 pixels (624x416 for a 3:2 reference). The PM views every image and reports a comparison.
+    - Until the user decides, profiles keep 1,048,576.
+61. **WP12-B2b implementer decisions (user):** all approved.
+    - No cap in `dev.yaml`: its FLUX route has no references, and config refuses a cap there.
+    - The Qwen 2048 route deadline is 900 s (672 s measured).
+    - The capacity-one listener reserves two server connection slots, so that it returns 429 and not 503.
+    - Decision 53's 15-minute bound applies per generation call, not per multi-round run. This confirms the PM interpretation.
+62. **Timing-flaky tests (user):** add a CPU-only task after WP12-B2c and before WP8.
+    - Make `test_managed_embeddings`, `test_editor_process`, `test_gemini_smoke` and the SAM 3 transient-child test deterministic, using events or barriers instead of wall-clock waits.
+    - Show that each change does not mask a real race: the test must still fail with the guarded behaviour removed.
+    - PM addition from WP12-B2b QA P3-8: `test_knowledge_index.py::test_close_cancels_build_and_drains_embedding_within_configured_bound` is in scope too.
+
+## 2026-09-27 R2 WP12-B2b done: compact FLUX reference prompt, reference cap, capacity-one Qwen 2048
+
+- **State:** `DONE`. The FLUX three-reference route stays `BLOCKED` on memory rather than prompt length, until WP12-B2c (decision 59).
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-xhigh`).
+  - Independent Opus QA (agent review under user delegation): PASS WITH FIXES, no P0 to P2. QA added tests and fixed a `configs/README.md` sentence. P3-1 to P3-6 go to WP12-B2c; P3-8 goes to the decision-62 task.
+  - Stale: the VLM manifest `af347642…` (the `config.py` bytes changed). WP13 re-qualifies it.
+  - Task record: [R2 WP12-B2b](R2_WP12_B2B_TASK.md).
+- **Done:** decisions 54 (compact reference prompt, 277 tokens for three references instead of 622), 55 (validated per-reference pixel cap with provenance) and 56 (a separate capacity-one Qwen-Image-2.1 2048x2048 listener and route with a real 429 `overloaded`). QA P3-2, P3-5 and P3-6 are closed.
+- **Live results on the 8 GB GPU** (0 MiB before and after every run), all bound and recomputed:
+  - the r1-private FLUX service report at the new 100 ms window;
+  - FLUX private HTTP for dev and the native-mask and C06 examples; Qwen private HTTP for dev;
+  - Qwen 2048 base (671 s, 33.6 s per step) and the capacity-one served run (429 `overloaded` observed, one request admitted and completed);
+  - served SDXL (5 of 5 rounds batched), FLUX (3 of 3) and Qwen at 1536x1024 (2 of 2).
+- **Blocked:** the r1-private three-reference FLUX route. The listener accepts full-size references, and three 1536x1024 references peak at 7,272 MiB against the 6,144 MiB budget. The correction-side 1 MP cap would fit (5,988 MiB in an unbound diagnostic; 4,298 MiB at 262,144 pixels), but nothing on the listener enforces it. The pinned pipeline's own 1 MP reference resize is a no-op for the adapter's list input, so decision 55's premise does not hold on the managed route. Needs a PM or user decision (options in the task record).
+- **Decisions pending PM review:** listed in the task record (no cap in dev, the 262,144 comparison, the `config.py` comment fix, the 900 s Qwen 2048 deadline).
+- **Stale, not re-run:** VLM manifest `af347642…` (hashes `config.py`), the r1-private HTTP binding and served placeholder, `configs/qwen-image-2-1.example.yaml`.
+- **Gates:** 4,430 passed, 28 skipped, coverage 87.33 % (an earlier run hit the known `test_gemini_smoke` overlap timing flake once; it passes alone). 7 of 7 mutants killed. 51 of 51 profiles load; every bound digest recomputes; every listener and route composes except the blocked r1-private pair. Lint, format, flake8 and mypy clean; `git diff --check` clean; LF on every changed file. GPU at 0 MiB.
+- **Not run:** the r1-private HTTP and served runs at a capped size; Linux and the H200.
 
 ## 2026-09-27 R2 WP12-B2 done: FLUX.2 Klein and Qwen-Image-2.1 live re-qualification
 

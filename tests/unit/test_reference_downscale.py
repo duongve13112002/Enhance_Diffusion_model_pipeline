@@ -1,0 +1,446 @@
+"""CPU tests of the correction-side per-reference pixel cap (R2 WP12-B2b decision 55)."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+from typing import Any
+
+import pytest
+from PIL import Image
+from test_correction_pipeline import (
+    CONFIG_SHA256,
+    PRESERVATIONS,
+    PROMPT,
+    PROMPT_SHA256,
+    REQUIREMENTS,
+    SOURCE_BYTES,
+    SOURCE_SHA256,
+    capabilities,
+    edit_plan_payload,
+    edit_request,
+    editor_result,
+    technical_report,
+    visual_report,
+)
+
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
+from image_correction.candidate_coordinator import _result_summary
+from image_correction.config import FLUX_REFERENCE_MAX_PIXELS
+from image_correction.contracts import ImageSize
+from image_correction.correction_pipeline import (
+    CorrectionPipeline,
+    CorrectionPipelineInput,
+    CorrectionPipelineResult,
+    PipelineStage,
+    PipelineStatus,
+    SupportStatus,
+    _with_sent_references,
+)
+from image_correction.deterministic_composite import (
+    NATIVE_ONLY_PRESERVATION,
+    PreservationStrategyName,
+)
+from image_correction.editor_contracts import (
+    EditorCapabilities,
+    EditorReferenceBinding,
+    EditorResult,
+    EditRequest,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
+    ReferenceSupport,
+    reference_input_manifest,
+)
+from image_correction.evaluation_replay import (
+    ReplayExpectations,
+    canonical_plan_sha256,
+    import_reviewed_plan_replay,
+)
+from image_correction.reference_downscale import (
+    REFERENCE_DOWNSCALE_UNSUPPORTED,
+    ReferenceCap,
+    ReferenceDownscaleError,
+    SentReferenceRecord,
+    cap_reference,
+    cap_request_references,
+    downscale_reference_png,
+    planned_reference_size,
+    sent_image_id,
+)
+from image_correction.references import ReferenceRole
+
+REFERENCE_ID = "reference-1"
+
+
+def _png(size: tuple[int, int], mode: str = "RGB", color: Any = (10, 120, 200)) -> bytes:
+    buffer = io.BytesIO()
+    image = Image.new(mode, size, color)
+    # A gradient, so a resize has real content to resample.
+    for x in range(size[0]):
+        image.putpixel((x, 0), (x % 256, 0, 0) if mode == "RGB" else (x % 256, 0, 0, 255))
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _cap(max_pixels: int, multiple: int = 16) -> ReferenceCap:
+    return ReferenceCap(max_pixels=max_pixels, size_multiple=multiple, max_decode_pixels=1 << 24)
+
+
+@pytest.mark.parametrize(
+    ("size", "cap", "multiple", "sent"),
+    [
+        ((32, 32), 1_024, 16, (32, 32)),
+        ((32, 32), 256, 16, (16, 16)),
+        # The r1-private served references (1536x1024) at 1 MP and at a 512x512 area.
+        ((1_536, 1_024), 1_048_576, 16, (1_248, 832)),
+        ((1_536, 1_024), 262_144, 16, (624, 416)),
+        ((2_048, 1_024), 1_048_576, 16, (1_440, 720)),
+        ((1_000, 1_000), 1_048_576, 16, (1_000, 1_000)),
+        # Independent QA: a reference exactly at the cap is sent unchanged, even when
+        # its sides are not multiples (it is never re-rounded).
+        ((1_000, 1_000), 1_000_000, 16, (1_000, 1_000)),
+    ],
+)
+def test_planned_size_keeps_aspect_and_multiple_and_never_upscales(
+    size: tuple[int, int], cap: int, multiple: int, sent: tuple[int, int]
+) -> None:
+    planned = planned_reference_size(*size, cap, multiple)
+    assert planned == sent
+    assert planned[0] * planned[1] <= max(cap, size[0] * size[1] if planned == size else 0)
+    if planned != size:
+        assert planned[0] % multiple == 0 and planned[1] % multiple == 0
+        assert planned[0] <= size[0] and planned[1] <= size[1]
+
+
+def test_planned_size_never_exceeds_the_cap_and_refuses_an_empty_side() -> None:
+    for width in range(17, 3_000, 97):
+        for height in (16, 17, 250, 999, 2_048):
+            if width * height <= 4_096:
+                continue
+            try:
+                sent = planned_reference_size(width, height, 4_096, 16)
+            except ReferenceDownscaleError:
+                continue
+            assert sent[0] * sent[1] <= 4_096 and min(sent) >= 16
+    with pytest.raises(ReferenceDownscaleError, match="empty canvas") as caught:
+        planned_reference_size(64, 16, 256, 16)
+    assert caught.value.code == REFERENCE_DOWNSCALE_UNSUPPORTED
+    for values in ((0, 16, 256, 16), (16, 16, True, 16), (16, 16.0, 256, 16)):
+        with pytest.raises(ValueError, match="positive integers"):
+            planned_reference_size(*values)  # type: ignore[arg-type]
+
+
+def test_downscale_is_a_deterministic_lossless_png_of_the_target_size() -> None:
+    original = _png((32, 32))
+    first = downscale_reference_png(original, (16, 16), max_decode_pixels=1 << 20)
+    assert first == downscale_reference_png(original, (16, 16), max_decode_pixels=1 << 20)
+    with Image.open(io.BytesIO(first)) as sent:
+        assert (sent.format, sent.size, sent.mode) == ("PNG", (16, 16), "RGB")
+    opaque = downscale_reference_png(
+        _png((32, 32), "RGBA", (1, 2, 3, 255)), (16, 16), max_decode_pixels=1 << 20
+    )
+    with Image.open(io.BytesIO(opaque)) as sent:
+        assert sent.mode == "RGBA"
+    for data, target, message in (
+        (original, (64, 64), "never upscaled"),
+        (b"not an image", (16, 16), "decoded unambiguously"),
+        (_png((32, 32), "RGBA", (1, 2, 3, 128)), (16, 16), "decoded unambiguously"),
+        (original, (16, 16), "decoded unambiguously"),
+    ):
+        bound = 16 if data is original and target == (16, 16) else 1 << 20
+        with pytest.raises(ReferenceDownscaleError, match=message):
+            downscale_reference_png(data, target, max_decode_pixels=bound)
+
+
+def test_downscale_resamples_with_lanczos_like_the_pinned_pipeline() -> None:
+    """Independent QA (WP12-B2b): pin the artifact-bound LANCZOS filter pixel for pixel.
+
+    A uniform image resamples identically under every filter, so the content is a
+    two-axis pattern whose downscale differs between LANCZOS, BICUBIC and BILINEAR.
+    """
+
+    image = Image.new("RGB", (64, 48))
+    image.putdata(
+        [
+            ((x * 37 + y * 11) % 256, (x * y) % 256, (x * 5 + y * 29) % 256)
+            for y in range(48)
+            for x in range(64)
+        ]
+    )
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    sent = downscale_reference_png(buffer.getvalue(), (32, 24), max_decode_pixels=1 << 20)
+    expected = image.resize((32, 24), Image.Resampling.LANCZOS)
+    others = [
+        image.resize((32, 24), resample).tobytes()
+        for resample in (Image.Resampling.BICUBIC, Image.Resampling.BILINEAR)
+    ]
+    with Image.open(io.BytesIO(sent)) as decoded:
+        assert decoded.size == (32, 24)
+        pixels = decoded.convert("RGB").tobytes()
+    assert pixels == expected.tobytes()
+    assert all(pixels != other for other in others)
+
+
+def test_cap_and_record_validate_their_bounds() -> None:
+    assert _cap(256).max_pixels == 256
+    for max_pixels, multiple in ((255, 16), (FLUX_REFERENCE_MAX_PIXELS + 1, 16), (True, 16)):
+        with pytest.raises(ValueError, match="reference cap"):
+            ReferenceCap(max_pixels=max_pixels, size_multiple=multiple, max_decode_pixels=1)
+    with pytest.raises(ValueError, match="positive integers"):
+        ReferenceCap(max_pixels=256, size_multiple=16, max_decode_pixels=0)
+    record = {
+        "reference_id": REFERENCE_ID,
+        "original_image_id": "reference-image",
+        "original_sha256": "a" * 64,
+        "original_width": 32,
+        "original_height": 32,
+        "original_byte_count": 100,
+        "sent_image_id": "reference-image.sent",
+        "sent_sha256": "b" * 64,
+        "sent_width": 16,
+        "sent_height": 16,
+        "sent_byte_count": 60,
+        "max_pixels": 256,
+    }
+    assert SentReferenceRecord.model_validate(record).downscaled is True
+    for changed, message in (
+        ({"sent_width": 32, "sent_height": 32, "max_pixels": 1_024}, "size and digest"),
+        ({"sent_width": 32}, "exceeds its cap"),
+        ({"original_width": 8, "sent_width": 16}, "never upscaled"),
+        ({"max_pixels": FLUX_REFERENCE_MAX_PIXELS + 1}, "less than or equal"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            SentReferenceRecord.model_validate({**record, **changed})
+
+
+def test_sent_image_id_stays_a_bounded_registry_id() -> None:
+    assert sent_image_id("reference-image") == "reference-image.sent"
+    long = "r" * 128
+    derived = sent_image_id(long)
+    assert len(derived) <= 128 and derived.endswith(".sent") and derived != sent_image_id("r" * 127)
+
+
+def _audit_context() -> AuditPlanValidationContext:
+    return AuditPlanValidationContext.model_validate(
+        {
+            "original_prompt": PROMPT,
+            "user_selection_sources": {},
+            "approved_standard_sources": {},
+            "system_default_sources": {},
+            "knowledge_candidate_ids": [],
+            "reference_ids": [REFERENCE_ID],
+            "reference_requirement_allowlist": {REFERENCE_ID: ["q1"]},
+            "policy": {},
+        }
+    )
+
+
+def _reference_replay() -> Any:
+    payload = edit_plan_payload()
+    payload["edits"][0]["reference_ids"] = [REFERENCE_ID]  # type: ignore[index]
+    context = _audit_context()
+    validated = AuditPlan.validate_payload(payload, context=context)
+    artifact = {
+        "plan": payload,
+        "provenance": {
+            "replay_id": "replay-1",
+            "plan_id": "plan-1",
+            "evidence_source": "qwen_live",
+            "planner_provider_id": "qwen",
+            "planner_model_id": "qwen3.5-2b",
+            "prompt_revision": "V06",
+            "prompt_sha256": PROMPT_SHA256,
+            "source_sha256": SOURCE_SHA256,
+            "config_sha256": CONFIG_SHA256,
+            "plan_sha256": canonical_plan_sha256(validated),
+            "reviewed": True,
+            "frozen": True,
+            "reviewed_by": "reviewer-1",
+        },
+    }
+    return import_reviewed_plan_replay(
+        artifact,
+        context=context,
+        expected=ReplayExpectations(
+            evidence_source="qwen_live",
+            planner_provider_id="qwen",
+            planner_model_id="qwen3.5-2b",
+            reviewed_by="reviewer-1",
+            prompt_revision="V06",
+            prompt_sha256=PROMPT_SHA256,
+            source_sha256=SOURCE_SHA256,
+            config_sha256=CONFIG_SHA256,
+        ),
+    )
+
+
+def _reference_capabilities() -> EditorCapabilities:
+    return EditorCapabilities.model_validate(
+        {
+            **capabilities().model_dump(mode="python"),
+            "reference_support": ReferenceSupport.SINGLE,
+            "max_reference_images": 1,
+        }
+    )
+
+
+def _reference_request(replay: Any, data: bytes, size: tuple[int, int]) -> EditRequest:
+    base = edit_request(replay)
+    reference = EditorReferenceBinding(
+        reference_id=REFERENCE_ID,
+        image=ImagePayload(
+            descriptor=ImageDescriptor(
+                image_id="reference-image",
+                role=ImageRole.REFERENCE,
+                sha256=hashlib.sha256(data).hexdigest(),
+                media_type=ImageMediaType.PNG,
+                size=ImageSize(width=size[0], height=size[1]),
+                byte_count=len(data),
+            ),
+            data=data,
+        ),
+        role=ReferenceRole.ILLUSTRATION,
+        role_description="Shows the requested cap color.",
+        requirement_ids=("q1",),
+        edit_ids=("ed1",),
+        region_ids=("r1",),
+        allowed_transfers=("color",),
+        do_not_transfer=("identity",),
+    )
+    payload = base.model_dump(mode="python")
+    payload["edits"][0]["reference_ids"] = (REFERENCE_ID,)
+    payload.update(
+        schema_version="0.2", references=(reference,), capabilities=_reference_capabilities()
+    )
+    return EditRequest.model_validate(payload)
+
+
+def _run(
+    data: bytes, size: tuple[int, int], cap: ReferenceCap | None
+) -> tuple[CorrectionPipelineResult, list[EditRequest]]:
+    replay = _reference_replay()
+    request = _reference_request(replay, data, size)
+    received: list[EditRequest] = []
+
+    def editor(sent: EditRequest, _instruction: Any) -> EditorResult:
+        received.append(sent)
+        result = editor_result()
+        assert result.provenance is not None
+        return result.model_copy(
+            update={
+                "provenance": result.provenance.model_copy(
+                    update={"reference_inputs": reference_input_manifest(sent)}
+                )
+            }
+        )
+
+    work = CorrectionPipelineInput(
+        job_id="job-1",
+        reviewed_plan=replay,
+        config_sha256=CONFIG_SHA256,
+        support_status=SupportStatus.READY,
+        support_reason_code=None,
+        edit_request=request,
+        requirements=REQUIREMENTS,
+        preservation_goals=PRESERVATIONS,
+        deadline_monotonic=None,
+        requested_preservation_mode="semantic",
+        preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
+    )
+    result = CorrectionPipeline(
+        editor=editor,
+        technical_verifier=lambda _request, _result: technical_report(),
+        visual_verifier=lambda _request, _result, _technical: visual_report(),
+        preservation=NATIVE_ONLY_PRESERVATION,
+        reference_cap=cap,
+    ).run(work)
+    return result, received
+
+
+def test_pipeline_sends_the_capped_reference_and_records_its_provenance() -> None:
+    original = _png((32, 32))
+    result, received = _run(original, (32, 32), _cap(256))
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    (sent_request,) = received
+    (sent,) = sent_request.references
+    assert sent.reference_id == REFERENCE_ID
+    assert (sent.image.descriptor.size.width, sent.image.descriptor.size.height) == (16, 16)
+    assert sent.image.descriptor.image_id == "reference-image.sent"
+    # The source is sent as reviewed; only the reference changed.
+    assert sent_request.source.data == SOURCE_BYTES
+    (record,) = result.sent_references
+    assert record.downscaled and record.max_pixels == 256
+    assert (record.original_width, record.original_height) == (32, 32)
+    assert record.original_sha256 == hashlib.sha256(original).hexdigest()
+    assert (record.sent_width, record.sent_height) == (16, 16)
+    assert record.sent_sha256 == sent.image.descriptor.sha256
+    # The compiled request and the candidate provenance bind the sent digest.
+    assert result.compiled_instruction is not None
+    compiled = [
+        entry.descriptor.sha256
+        for entry in result.compiled_instruction.images
+        if entry.label.startswith("REFERENCE:")
+    ]
+    assert compiled == [record.sent_sha256]
+    assert result.editor_result is not None and result.editor_result.provenance is not None
+    (manifest,) = result.editor_result.provenance.reference_inputs
+    assert manifest.sha256 == record.sent_sha256
+    summary = _result_summary(result, composite_artifact_id=None)
+    assert summary["sent_references"] == [record.model_dump(mode="json")]
+    # Records that name another request cannot be attached.
+    other = record.model_copy(update={"sent_sha256": "f" * 64})
+    stripped = CorrectionPipelineResult(
+        **{
+            **{name: getattr(result, name) for name in CorrectionPipelineResult.model_fields},
+            "sent_references": (),
+        }
+    )
+    with pytest.raises(ValueError, match="another compiled request"):
+        _with_sent_references(stripped, (other,))
+
+
+def test_a_non_default_cap_changes_what_is_sent() -> None:
+    original = _png((32, 32))
+    result, received = _run(original, (32, 32), _cap(1_024))
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    (record,) = result.sent_references
+    assert not record.downscaled and record.max_pixels == 1_024
+    assert received[0].references[0].image.data == original
+    uncapped, received = _run(original, (32, 32), None)
+    assert uncapped.sent_references == ()
+    assert received[0].references[0].image.data == original
+    assert "sent_references" not in _result_summary(uncapped, composite_artifact_id=None)
+
+
+def test_a_reference_that_cannot_be_capped_stops_before_the_editor() -> None:
+    result, received = _run(_png((64, 16)), (64, 16), _cap(256))
+    assert received == []
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.terminal_stage is PipelineStage.PREFLIGHT
+    assert result.reason_codes == (REFERENCE_DOWNSCALE_UNSUPPORTED,)
+    assert result.sent_references == ()
+
+
+def test_pipeline_and_request_cap_refuse_an_invalid_cap() -> None:
+    with pytest.raises(TypeError, match="ReferenceCap"):
+        CorrectionPipeline(
+            editor=lambda _request, _instruction: editor_result(),
+            technical_verifier=lambda _request, _result: technical_report(),
+            visual_verifier=lambda _request, _result, _technical: visual_report(),
+            preservation=NATIVE_ONLY_PRESERVATION,
+            reference_cap=256,  # type: ignore[arg-type]
+        )
+    replay = _reference_replay()
+    request = _reference_request(replay, _png((32, 32)), (32, 32))
+    with pytest.raises(TypeError, match="reference cap is invalid"):
+        cap_request_references(request, 256)  # type: ignore[arg-type]
+    unchanged, records = cap_request_references(request, _cap(1_024))
+    assert unchanged is request and not records[0].downscaled
+    capped, (record,) = cap_request_references(request, _cap(256))
+    assert capped.references[0].image.descriptor.sha256 == record.sent_sha256
+    sent, direct = cap_reference(request.references[0], _cap(256))
+    assert direct == record and sent == capped.references[0]
+    assert cap_request_references(edit_request(), _cap(256)) == (edit_request(), ())

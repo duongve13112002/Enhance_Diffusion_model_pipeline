@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from test_openai_images_editor import expected_reference_projection
 
 from image_correction.config import (
     WEELLM_REVISION,
@@ -33,7 +34,7 @@ from image_correction.openai_images_editor import (
 
 def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v3",
+        "evidence_revision": "openai_images_edit_probe_v4",
         "report_sha256": "a" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -69,9 +70,14 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
         "mask_source_canvas_tested": False,
         "observed_reference_images": 0,
         "observed_concurrent_requests": 2,
+        "capacity_rejection_observed": False,
         "managed_listener_budget": None,
     }
     payload.update(overrides)
+    payload.setdefault(
+        "reference_prompt_projection",
+        expected_reference_projection(payload["model_variant"], payload["max_reference_images"]),
+    )
     return payload
 
 

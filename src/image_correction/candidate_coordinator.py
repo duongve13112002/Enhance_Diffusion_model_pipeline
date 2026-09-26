@@ -1196,6 +1196,12 @@ def _result_summary(
         # QA P3-6: present only for a downscaling route, on success and failure alike,
         # so earlier summaries keep their shape.
         summary["sent_resize"] = asdict(result.sent_resize)
+    if result.sent_references:
+        # R2 WP12-B2b decision 55: present only on a capped reference route, so earlier
+        # summaries keep their shape.
+        summary["sent_references"] = [
+            record.model_dump(mode="json") for record in result.sent_references
+        ]
     return summary
 
 

@@ -385,3 +385,12 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Watch the child's shared usage with the read-only `\GPU Process Memory(*)\Shared Usage` counter while it runs.
   - Probe the batch size first with a short, watchdog-bounded diagnostic of two steps before starting a long qualification.
   - A passing single-request run does not show that a batch of two fits at the same size.
+
+### A pinned pipeline's resize branch does not run for list inputs
+
+- **Symptom:** in R2 WP12-B2b, the reference-cap design and user decision 55 assumed that the pinned FLUX.2 Klein pipeline already downscales references above 1 MP. It does not for the managed adapter: three 1536x1024 references reached the transformer at full size and peaked at 7,272 MiB. N032 had found the same no-op for the source in R2 WP5.
+- **Root cause:** the pipeline calls `VaeImageProcessor.resize` on its image argument, and that method returns a list unchanged. The adapter always passes lists, so the resize branch never applies. Reading only the pipeline's branch, not the called method, suggests a cap that does not exist.
+- **Prevention:**
+  - Before relying on any pinned-pipeline resize, clamp or cap, trace the call into the helper with the exact input type the adapter passes (list, tensor or image), and cite the lines.
+  - Treat "the library already does X" as an assumption until a CPU test or a live measurement with that input type confirms it.
+  - Check N032 before designing any geometry behaviour for FLUX.2 Klein.

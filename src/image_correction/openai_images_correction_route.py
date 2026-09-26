@@ -44,6 +44,7 @@ from image_correction.openai_images_editor import (
     openai_images_capabilities_from_config,
 )
 from image_correction.qwen_client import CredentialProvider
+from image_correction.reference_downscale import ReferenceCap
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
     ReviewedExecutionRegistry,
@@ -187,6 +188,8 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.extension_fields != frozenset(images.extension_fields)
             or config.source_size_multiple != images.source_size_multiple
             or config.max_input_pixels != images.max_input_pixels
+            or config.prompt_projection != images.prompt_projection
+            or config.reference_max_pixels != images.reference_max_pixels
             or config.production_qualification != images.production_qualification
             or capabilities != openai_images_capabilities_from_config(config)
         ):
@@ -218,6 +221,17 @@ class OpenAIImagesCorrectionRouteExecutor:
             # The adapter refuses any larger input image after it may already be
             # committed to this route; refusing here keeps the policy advanceable.
             max_reference_pixels=config.max_input_pixels,
+        )
+        # Decision 55: references above the route's cap are downscaled by the pipeline
+        # before transport, so a managed or remote provider receives the same bytes.
+        self._reference_cap = (
+            None
+            if config.reference_max_pixels is None
+            else ReferenceCap(
+                max_pixels=config.reference_max_pixels,
+                size_multiple=multiple,
+                max_decode_pixels=config.max_input_pixels,
+            )
         )
         if not callable(credential_provider) or not callable(adapter_factory):
             raise OpenAIImagesCorrectionRouteError("Images Edit route factories are invalid")
@@ -367,6 +381,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                         cancel_and_cleanup=owned.cancel,
                         verify_with_diagnostic_support=True,
                         source_geometry=self._source_geometry,
+                        reference_cap=self._reference_cap,
                     )
                     if capabilities == self._capabilities
                     else None

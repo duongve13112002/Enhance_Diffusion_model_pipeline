@@ -25,6 +25,7 @@ import pytest
 import yaml
 from PIL import Image
 from test_candidate_coordinator import job_store, queue_candidate, settings
+from test_openai_images_editor import expected_reference_projection
 from test_support_assembly import SOURCE, _request
 
 import image_correction.openai_images_correction_route as route_module
@@ -94,7 +95,7 @@ def evidence_document(
     **overrides: Any,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v3",
+        "evidence_revision": "openai_images_edit_probe_v4",
         "report_sha256": "d" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -130,9 +131,14 @@ def evidence_document(
         "mask_source_canvas_tested": False,
         "observed_reference_images": 3,
         "observed_concurrent_requests": 2,
+        "capacity_rejection_observed": False,
         "managed_listener_budget": None,
     }
     document.update(overrides)
+    document.setdefault(
+        "reference_prompt_projection",
+        expected_reference_projection(document["model_variant"], document["max_reference_images"]),
+    )
     return document
 
 
@@ -150,6 +156,7 @@ def resolved_for(
     model_variant: str = "flux2-klein-4b",
     model_license_acknowledgement: str | None = None,
     preservation: dict[str, Any] | None = None,
+    reference_max_pixels: int | None = None,
 ) -> Any:
     document = evidence_document(
         base_url,
@@ -174,6 +181,9 @@ def resolved_for(
     images["model_license_acknowledgement"] = model_license_acknowledgement
     if max_input_pixels is not None:
         images["max_input_pixels"] = max_input_pixels
+    if reference_max_pixels is not None:
+        # Decision 55: a non-default per-reference cap (the example declares 1048576).
+        images["reference_max_pixels"] = reference_max_pixels
     route = payload["editor"]["services"][ROUTE]
     route["production_eligible"] = production_eligible
     route["evaluation_only"] = not production_eligible

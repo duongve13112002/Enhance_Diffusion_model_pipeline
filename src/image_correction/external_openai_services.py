@@ -228,6 +228,7 @@ def openai_images_config_from_settings(
         output_format=settings.output_format,
         fixed_output_size=fixed_size,
         max_reference_images=settings.max_reference_images,
+        reference_max_pixels=settings.reference_max_pixels,
         max_concurrent_requests=settings.max_concurrent_requests,
         request_timeout_seconds=settings.request_timeout_seconds,
         max_input_image_bytes=settings.max_input_image_bytes,

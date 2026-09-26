@@ -16,7 +16,13 @@ from typing import Any
 import pytest
 from PIL import Image
 from pydantic import ValidationError
-from test_openai_images_editor import edit_request, image_payload, mask_payload
+from test_openai_images_editor import (
+    edit_request,
+    expected_reference_projection,
+    image_payload,
+    mask_payload,
+    route_projection,
+)
 
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -29,6 +35,7 @@ from image_correction.editor_contracts import (
     MaskTransport,
     NativeMaskBinding,
 )
+from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditCapabilityEvidence,
@@ -113,7 +120,7 @@ def route_config(
     reference_support = "none" if references == 0 else ("single" if references == 1 else "multiple")
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
-            "evidence_revision": "openai_images_edit_probe_v3",
+            "evidence_revision": "openai_images_edit_probe_v4",
             "report_sha256": hashlib.sha256(runtime.encode()).hexdigest(),
             "protocol": "openai_images_edit",
             "protocol_revision": "openai-3.13.0",
@@ -149,6 +156,10 @@ def route_config(
             "mask_source_canvas_tested": native,
             "observed_reference_images": references,
             "observed_concurrent_requests": 2,
+            "capacity_rejection_observed": False,
+            "reference_prompt_projection": expected_reference_projection(
+                spec["model_variant"], references
+            ),
             "managed_listener_budget": None,
         }
     )
@@ -182,7 +193,7 @@ def route_config(
             "max_prompt_characters": 16_384,
             "transport_retries": 0,
             "backend_extension_policy": "forbid",
-            "prompt_projection": "edit_instruction_v06",
+            "prompt_projection": route_projection(evidence),
             "capability_evidence": evidence,
         }
     )
@@ -264,7 +275,8 @@ async def test_vllm_omni_receives_ordered_source_and_references_with_proven_seed
     assert [part.data for part in images[1:]] == [item.image.data for item in request.references]
     fields = received.fields()
     assert fields == {
-        "prompt": [compile_edit_instruction(request).text],
+        # Decision 54: a FLUX.2 Klein reference route sends the compact projection.
+        "prompt": [compile_flux_reference_instruction(request)],
         "model": [spec["model"]],
         "n": ["1"],
         "output_format": ["png"],

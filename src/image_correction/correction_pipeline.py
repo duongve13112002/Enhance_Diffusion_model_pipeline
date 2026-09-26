@@ -56,6 +56,12 @@ from image_correction.editor_contracts import (
     reference_input_manifest,
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
+from image_correction.reference_downscale import (
+    ReferenceCap,
+    ReferenceDownscaleError,
+    SentReferenceRecord,
+    cap_request_references,
+)
 from image_correction.result_gate import (
     CandidateExecutionStatus,
     FinalResultDecision,
@@ -263,6 +269,9 @@ class CorrectionPipelineResult(PipelineModel):
     # Decision 35 / QA P3-6: the downscaled canvas this attempt sent (or would have
     # sent), on every terminal result after the plan, not only on a composite.
     sent_resize: CompositeResize | None = None
+    # R2 WP12-B2b decision 55: on a route with a reference cap, one record per reference
+    # (original and sent size and digest), on every terminal result after the cap ran.
+    sent_references: tuple[SentReferenceRecord, ...] = ()
 
     @field_validator("reason_codes")
     @classmethod
@@ -312,7 +321,27 @@ class CorrectionPipelineResult(PipelineModel):
                 or provenance.sent_height != self.sent_resize.sent_height
             ):
                 raise ValueError("the sent resize belongs to another composite")
+        if self.sent_references and self.compiled_instruction is not None:
+            compiled_references = [
+                entry.descriptor.sha256
+                for entry in self.compiled_instruction.images
+                if entry.label.startswith("REFERENCE:")
+            ]
+            if compiled_references != [item.sent_sha256 for item in self.sent_references]:
+                raise ValueError("sent references belong to another compiled request")
         return self
+
+
+def _with_sent_references(
+    result: CorrectionPipelineResult, records: tuple[SentReferenceRecord, ...]
+) -> CorrectionPipelineResult:
+    """Attach the reference-cap records to a terminal result that lacks them."""
+
+    if not records or result.sent_references:
+        return result
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    # Construction re-runs every validator, including the compiled-manifest binding.
+    return CorrectionPipelineResult(**{**fields, "sent_references": records})
 
 
 def _with_sent_resize(
@@ -485,12 +514,17 @@ class CorrectionPipeline:
         monotonic: Callable[[], float] = time.monotonic,
         cancel_requested: Callable[[], bool] = lambda: False,
         size_multiple: int = 1,
+        reference_cap: ReferenceCap | None = None,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
         if type(size_multiple) is not int or size_multiple < 1:
             raise ValueError("route size multiple must be a positive integer")
+        if reference_cap is not None and not isinstance(reference_cap, ReferenceCap):
+            raise TypeError("reference cap must be a ReferenceCap")
         self._preservation = preservation
+        # Decision 55: the route's per-reference pixel cap, applied before transport.
+        self._reference_cap = reference_cap
         # The route's source size multiple; a ``max_resolution`` downscale rounds to it.
         self._size_multiple = size_multiple
         self._editor = editor
@@ -649,7 +683,7 @@ class CorrectionPipeline:
         *,
         defer_preflight: bool,
     ) -> CorrectionPipelineResult:
-        """Run the planned request from compilation to the result gate."""
+        """Run the planned request: deferred preflight, reference cap, then the edit."""
 
         reviewed_request = request
         if sent is not None:
@@ -658,8 +692,78 @@ class CorrectionPipeline:
             refused = self._preflight_result(work, request, base_key, disposition)
             if refused is not None:
                 return refused
+        capped = self._cap_references(work, request, base_key, disposition)
+        if isinstance(capped, CorrectionPipelineResult):
+            return capped
+        edit_request, sent_references = capped
+        return _with_sent_references(
+            self._run_edit(
+                work,
+                reviewed_request,
+                request,
+                edit_request,
+                sent,
+                composite_mask,
+                base_key,
+                disposition,
+                replay,
+            ),
+            sent_references,
+        )
+
+    def _cap_references(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+        key: PipelineReplayKey,
+        disposition: ReplayDisposition,
+    ) -> tuple[EditRequest, tuple[SentReferenceRecord, ...]] | CorrectionPipelineResult:
+        """Bring every reference under the route's cap, or stop before the editor call."""
+
+        if self._reference_cap is None or not request.references:
+            return request, ()
         try:
-            compiled = self._compiler(request)
+            return cap_request_references(request, self._reference_cap)
+        except ReferenceDownscaleError as error:
+            return _result(
+                work,
+                PipelineStatus.UNSUPPORTED,
+                PipelineStage.PREFLIGHT,
+                (error.code,),
+                key,
+                disposition,
+            )
+        except Exception as error:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.PREFLIGHT,
+                ("reference_downscale_failed", *_failure_details("reference_error", error)),
+                key,
+                disposition,
+            )
+
+    def _run_edit(
+        self,
+        work: CorrectionPipelineInput,
+        reviewed_request: EditRequest,
+        request: EditRequest,
+        edit_request: EditRequest,
+        sent: SentEdit | None,
+        composite_mask: bytes | None,
+        base_key: PipelineReplayKey,
+        disposition: ReplayDisposition,
+        replay: PipelineReplayRecord | None,
+    ) -> CorrectionPipelineResult:
+        """Run the planned request from compilation to the result gate.
+
+        ``edit_request`` is what the editor receives: ``request`` with every reference
+        under the route's cap. Compilation, the replay key, the editor call and its
+        result binding use it; verification uses ``request``, whose source is the same.
+        """
+
+        try:
+            compiled = self._compiler(edit_request)
         except Exception:
             return _result(
                 work,
@@ -669,7 +773,7 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
-        if _compiled_instruction_problem(request, compiled) is not None:
+        if _compiled_instruction_problem(edit_request, compiled) is not None:
             return _result(
                 work,
                 PipelineStatus.FAILED,
@@ -678,7 +782,7 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
-        key = _replay_key(work, request=request, compiled=compiled)
+        key = _replay_key(work, request=edit_request, compiled=compiled)
         hit = _replay_hit(replay, key)
         if hit is not None:
             return hit
@@ -687,7 +791,7 @@ class CorrectionPipeline:
             return stop
 
         try:
-            editor_result = self._editor(request, compiled)
+            editor_result = self._editor(edit_request, compiled)
         except TimeoutError:
             return _result(
                 work,
@@ -718,7 +822,7 @@ class CorrectionPipeline:
                 disposition,
                 compiled=compiled,
             )
-        result_problem = _editor_result_problem(request, editor_result)
+        result_problem = _editor_result_problem(edit_request, editor_result)
         if result_problem is not None:
             return _result(
                 work,

@@ -4,8 +4,11 @@ CPU contract construction is not live qualification. Only a report produced by
 the owned HTTP runner with measured GPU and process teardown can pass this gate.
 When the route enables references, the same owned service must also complete one
 request carrying exactly ``reference_hard_limit`` ordered references; the report
-binds that exercised count and the route may never advertise more. The module name
-predates R2 WP3 (private evaluation) and is kept as recorded naming debt.
+binds that exercised count and the route may never advertise more. Since R2 WP12-B2b
+(decision 54, report 0.3) that request carries the compact FLUX reference projection as
+its transport prompt, as the served Images Edit endpoint passes a route's projected
+prompt; the listener counts its tokens with the pinned tokenizer and never truncates.
+The module name predates R2 WP3 (private evaluation) and is kept as recorded naming debt.
 """
 
 from __future__ import annotations
@@ -63,6 +66,10 @@ from .flux2_smoke import (
     _recompute_reported_resource_envelope,
     _resources_returned,
     validate_flux2_qualification_report,
+)
+from .flux_reference_prompt import (
+    FLUX_REFERENCE_PROMPT_PROJECTION,
+    compile_flux_reference_instruction,
 )
 from .image_headers import validate_encoded_image_header
 from .managed_service_server import ManagedServiceServerError, _verified_evidence
@@ -132,6 +139,9 @@ IMPLEMENTATION_FILES = (
     "vlm_identity.py",
     "deterministic_composite.py",
     "correction_pipeline.py",
+    # R2 WP12-B2b: the reference projection and the correction-side reference cap.
+    "flux_reference_prompt.py",
+    "reference_downscale.py",
 )
 
 
@@ -182,6 +192,10 @@ class HttpReferenceCase(_Evidence):
     submitted_monotonic: float
     completed_monotonic: float
     raw_candidate_retained: Literal[True]
+    # R2 WP12-B2b decision 54: the projection sent as the request's transport prompt.
+    prompt_projection: Literal["flux_reference_compact_v1"]
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prompt_characters: StrictInt = Field(ge=1)
 
     @model_validator(mode="after")
     def require_ordered_references(self) -> Self:
@@ -193,7 +207,8 @@ class HttpReferenceCase(_Evidence):
 
 
 class FluxHttpReport(_Evidence):
-    schema_version: Literal["0.2"]
+    # 0.3 (R2 WP12-B2b): the reference case records its compact transport prompt.
+    schema_version: Literal["0.3"]
     evidence_type: Literal["http_gpu_live"]
     test: Literal["flux2_two_http_callers"]
     passed: Literal[True]
@@ -810,7 +825,7 @@ def run_flux_http_qualification(
         )
         raise FluxHttpError("FLUX HTTP qualification failed") from failure
     payload = {
-        "schema_version": "0.2",
+        "schema_version": "0.3",
         "evidence_type": "http_gpu_live",
         "test": "flux2_two_http_callers",
         "passed": True,
@@ -1218,7 +1233,11 @@ def _reference_request(
     seed: int,
     count: int,
 ) -> EditRequest:
-    """Build one schema 0.2 request with exactly ``count`` ordered synthetic references."""
+    """Build one schema 0.2 request with exactly ``count`` ordered synthetic references.
+
+    Its transport prompt is the compact FLUX reference projection of its own bindings
+    (decision 54), which the served Images Edit endpoint would pass for the same request.
+    """
 
     if not 1 <= count <= len(_REFERENCE_TRANSPOSES):
         raise FluxHttpError("FLUX HTTP reference count is outside the exercised bound")
@@ -1271,7 +1290,14 @@ def _reference_request(
             "seed": seed,
         }
     )
-    return EditRequest.model_validate(changed.model_dump(mode="python"))
+    request = EditRequest.model_validate(changed.model_dump(mode="python"))
+    try:
+        prompt_text = compile_flux_reference_instruction(request)
+    except ValueError as error:
+        raise FluxHttpError("FLUX HTTP reference prompt cannot be projected") from error
+    return EditRequest.model_validate(
+        {**request.model_dump(mode="python"), "transport_prompt": prompt_text}
+    )
 
 
 def _exercise_reference_request(
@@ -1330,6 +1356,7 @@ def _exercise_reference_request(
         or reply.provenance.reference_inputs != reference_input_manifest(request)
         or request.native_mask is None
         or request.seed is None
+        or request.transport_prompt is None
     ):
         raise FluxHttpError("FLUX HTTP reference candidate or ordered provenance is invalid")
     output_file = f"candidate-{REFERENCE_REQUEST_ID}.png"
@@ -1354,6 +1381,9 @@ def _exercise_reference_request(
             "submitted_monotonic": started,
             "completed_monotonic": ended,
             "raw_candidate_retained": True,
+            "prompt_projection": FLUX_REFERENCE_PROMPT_PROJECTION,
+            "prompt_sha256": hashlib.sha256(request.transport_prompt.encode("utf-8")).hexdigest(),
+            "prompt_characters": len(request.transport_prompt),
         }
     )
 

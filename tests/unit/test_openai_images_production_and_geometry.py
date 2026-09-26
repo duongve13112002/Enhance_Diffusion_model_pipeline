@@ -596,6 +596,63 @@ async def test_reference_within_the_budget_still_reaches_the_server(
 
 
 @pytest.mark.asyncio
+async def test_reference_above_the_route_cap_is_downscaled_before_transport(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Decision 55 with a non-default cap: a 32x32 reference above the 256-pixel cap reaches
+    # the server as 16x16 bytes, and the result records the original and the sent image.
+    original = _png_bytes(32, 32)
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN,
+        served_model=MODEL,
+        expected_api_key=DUMMY_KEY,
+        candidate_factory=echo_candidate,
+    ) as mock:
+        executor, registry, _, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            source_size_multiple=1,
+            max_input_pixels=4_096,
+            reference_max_pixels=256,
+        )
+        assert executor._config.reference_max_pixels == 256
+        assert executor._reference_cap is not None
+        assert executor._reference_cap.max_pixels == 256
+        authorization = registry.for_job_route("reference-cap-job", ROUTE)
+        authorization.support_request = _with_reference(authorization.support_request, original)
+        _, calls, results = await _run_with_fallback(
+            project_tmp, executor, capabilities, "reference-cap-job"
+        )
+
+    assert calls[0] == ROUTE
+    (received,) = mock.requests
+    source_part, reference_part = received.image_parts()
+    with Image.open(io.BytesIO(reference_part.data)) as sent:
+        assert sent.size == (16, 16)
+    # The compact projection names the reference by its image number.
+    (prompt,) = received.fields()["prompt"]
+    assert "Use images 2." in prompt and "Image 2 (" in prompt
+    (result,) = results
+    (record,) = result.sent_references
+    assert record.original_sha256 == hashlib.sha256(original).hexdigest()
+    assert (record.original_width, record.original_height) == (32, 32)
+    assert (record.sent_width, record.sent_height, record.max_pixels) == (16, 16, 256)
+    assert record.sent_sha256 == hashlib.sha256(reference_part.data).hexdigest()
+    assert source_part.data != reference_part.data
+
+
+def test_route_executor_refuses_a_reference_cap_that_drifted_from_the_binding(
+    project_tmp: Path,
+) -> None:
+    resolved = resolved_for(project_tmp, LOOPBACK, source_size_multiple=1, max_input_pixels=4_096)
+    kwargs = _executor_kwargs(resolved)
+    kwargs["config"] = kwargs["config"].model_copy(update={"reference_max_pixels": 256})
+    with pytest.raises(OpenAIImagesCorrectionRouteError):
+        OpenAIImagesCorrectionRouteExecutor(**kwargs)
+
+
+@pytest.mark.asyncio
 async def test_source_above_the_pixel_cap_is_refused_and_the_next_route_runs(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

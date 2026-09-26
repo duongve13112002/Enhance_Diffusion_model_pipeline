@@ -42,7 +42,7 @@ def _report_payload() -> dict[str, object]:
     first = "flux-http-a"
     second = "flux-http-b"
     return {
-        "schema_version": "0.2",
+        "schema_version": "0.3",
         "evidence_type": "http_gpu_live",
         "test": "flux2_two_http_callers",
         "passed": True,
@@ -1984,6 +1984,15 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
     )
     assert request.schema_version == "0.2"
     assert request.request_id == module.REFERENCE_REQUEST_ID
+    # Decision 54: the transport prompt is the compact projection of the request's own
+    # bindings, naming every ordered reference image after the SOURCE.
+    from image_correction.flux_reference_prompt import compile_flux_reference_instruction
+
+    assert request.transport_prompt == compile_flux_reference_instruction(request)
+    assert "Use images 2, 3, 4." in request.transport_prompt
+    for ordinal in (2, 3, 4):
+        assert f"Image {ordinal} (" in request.transport_prompt
+    assert "reference-0" not in request.transport_prompt
     assert [item.reference_id for item in request.references] == [
         "reference-0",
         "reference-1",
@@ -2004,6 +2013,8 @@ def test_reference_request_carries_exact_ordered_hard_limit() -> None:
     assert [item.image.descriptor.sha256 for item in two.references] == [
         item.image.descriptor.sha256 for item in request.references[:2]
     ]
+    assert "Use images 2, 3." in two.transport_prompt
+    assert "Image 4 (" not in two.transport_prompt
     with pytest.raises(FluxHttpError, match="not distinct"):
         module._reference_request(
             png(64, 64, color=(15, 25, 35)),
@@ -2129,6 +2140,23 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
     assert case.reference_sha256s == tuple(
         item.image.descriptor.sha256 for item in request.references
     )
+    assert request.transport_prompt is not None
+    assert case.prompt_projection == "flux_reference_compact_v1"
+    assert case.prompt_sha256 == hashlib.sha256(request.transport_prompt.encode()).hexdigest()
+    assert case.prompt_characters == len(request.transport_prompt)
+    # A request without its compact transport prompt is not the exercised case.
+    with pytest.raises(FluxHttpError, match="ordered provenance"):
+        module._exercise_reference_request(
+            Client(result(reference_input_manifest(request))),
+            request.model_copy(update={"transport_prompt": None}),
+            project_tmp,
+            process,
+            None,
+            local,
+            [],
+            [],
+            poll_seconds=0.01,
+        )
     assert (project_tmp / case.output_file).read_bytes() == candidate_bytes
     binding = SimpleNamespace(
         capabilities=caps,
@@ -2183,6 +2211,9 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         "submitted_monotonic": 4.0,
         "completed_monotonic": 5.0,
         "raw_candidate_retained": True,
+        "prompt_projection": "flux_reference_compact_v1",
+        "prompt_sha256": "8" * 64,
+        "prompt_characters": 900,
     }
     valid = {
         **_report_payload(),
@@ -2199,6 +2230,10 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         {"production_eligible": True, "evaluation_only": True},
         {"reference_case": {**reference_case, "completed_monotonic": 3.0}},
         {"reference_case": {**reference_case, "reference_sha256s": ["x" * 64]}},
+        {"reference_case": {**reference_case, "prompt_projection": "edit_instruction_v06"}},
+        {"reference_case": {**reference_case, "prompt_sha256": "short"}},
+        {"reference_case": {**reference_case, "prompt_characters": 0}},
+        {"schema_version": "0.2"},
     ):
         with pytest.raises(ValueError):
             FluxHttpReport.model_validate({**valid, **changed})

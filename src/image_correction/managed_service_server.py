@@ -13,6 +13,7 @@ from typing import Any, Protocol
 
 import uvicorn
 
+from .editor_contracts import ConcurrencyMode
 from .editor_service import EditorManagedService, create_editor_app, editor_service_from_settings
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import slot_gpu_leases_from_settings
@@ -36,6 +37,15 @@ class ManagedServiceServerError(RuntimeError):
 
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 4 * 1024 * 1024
+# Protocol-bound uvicorn slots above the service's request capacity. Uvicorn answers 503
+# once its open-connection or task count reaches ``limit_concurrency``, and the arriving
+# connection is already counted, so a limit of ``n`` serves ``n - 1`` connections at once.
+# One slot keeps the configured request capacity reachable. A capacity-one editor (R2
+# WP12-B2b decision 56) reserves a second slot: beside its one admitted request, one more
+# connection is served, so a status read, or a concurrent second request, reaches the
+# application; the second request receives its 429 ``overloaded`` refusal, not a 503.
+LISTENER_RESERVED_SLOTS = 1
+CAPACITY_ONE_LISTENER_RESERVED_SLOTS = 2
 
 
 class ManagedServiceRunner(Protocol):
@@ -224,6 +234,10 @@ def serve_editor_service(
                 raise ManagedServiceServerError("Qwen-Image requires a named editor route")
             if not isinstance(resolved, ResolvedRuntimeSettings):
                 raise ManagedServiceServerError("Qwen-Image requires resolved project settings")
+            from .qwen21_capacity_one import (
+                Qwen21CapacityOneError,
+                qwen21_capacity_one_service_from_settings,
+            )
             from .qwen21_qualification import (
                 Qwen21QualificationError,
                 load_qwen21_route_binding,
@@ -232,13 +246,18 @@ def serve_editor_service(
             )
 
             try:
-                if local.reference_evaluation_enabled and not http_qualification_child:
-                    # Only the HTTP report exercised the advertised reference count.
-                    validate_qwen21_http_report(
-                        resolved, load_qwen21_route_binding(resolved, selected_route_id)
-                    )
-                service = qwen21_service_from_settings(resolved, selected_route_id)
-            except Qwen21QualificationError as error:
+                if local.concurrency_mode == "capacity_one":
+                    # Decision 56: admitted from its base report alone; it has no
+                    # references, so no HTTP report applies.
+                    service = qwen21_capacity_one_service_from_settings(resolved, selected_route_id)
+                else:
+                    if local.reference_evaluation_enabled and not http_qualification_child:
+                        # Only the HTTP report exercised the advertised reference count.
+                        validate_qwen21_http_report(
+                            resolved, load_qwen21_route_binding(resolved, selected_route_id)
+                        )
+                    service = qwen21_service_from_settings(resolved, selected_route_id)
+            except (Qwen21QualificationError, Qwen21CapacityOneError) as error:
                 raise ManagedServiceServerError("Qwen-Image route evidence is invalid") from error
         else:
             capabilities = _load_editor_capabilities(resolved, local, api)
@@ -378,9 +397,9 @@ def _run_composition(
             workers=_required_attr(api, "server_workers"),
             backlog=_required_attr(api, "server_backlog"),
             # Uvicorn rejects when its current connection/task count is greater
-            # than or equal to this value. Reserve one protocol bookkeeping slot
-            # so the application's configured request capacity remains reachable.
-            limit_concurrency=composition.service.config.max_concurrent_requests + 1,
+            # than or equal to this value (see LISTENER_RESERVED_SLOTS).
+            limit_concurrency=composition.service.config.max_concurrent_requests
+            + _reserved_slots(composition.service),
             timeout_keep_alive=_required_attr(api, "keep_alive_timeout_seconds"),
             timeout_graceful_shutdown=_required_attr(api, "graceful_shutdown_seconds"),
             access_log=_required_attr(api, "access_log_enabled"),
@@ -396,6 +415,17 @@ def _run_composition(
         composition.service.close(
             timeout_seconds=composition.service.config.shutdown_timeout_seconds
         )
+
+
+def _reserved_slots(service: Sam3ManagedService | EditorManagedService) -> int:
+    """Return the uvicorn slots reserved above the service's request capacity."""
+
+    if (
+        isinstance(service, EditorManagedService)
+        and service.capabilities.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
+    ):
+        return CAPACITY_ONE_LISTENER_RESERVED_SLOTS
+    return LISTENER_RESERVED_SLOTS
 
 
 @contextmanager

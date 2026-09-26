@@ -31,6 +31,8 @@ from pydantic import (
 )
 
 from image_correction.config import (
+    FLUX_IMAGES_MODEL_VARIANTS,
+    FLUX_REFERENCE_MAX_PIXELS,
     OPENAI_IMAGES_EXTENSION_FIELDS,
     WEELLM_EDITOR_BACKENDS,
     WEELLM_RUNTIME_LABEL_PREFIX,
@@ -60,6 +62,7 @@ from image_correction.editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
 )
+from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.image_headers import (
     read_encoded_image_header,
     read_png_structure,
@@ -77,9 +80,11 @@ from image_correction.qwen_client import CredentialProvider, validate_base_url
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
 OPENAI_IMAGES_EDIT_ROUTE: Literal["/images/edits"] = "/images/edits"
-# v3 (R2 WP12-B2) adds ``managed_listener_budget``; a v2 document fails closed.
-OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v3"] = (
-    "openai_images_edit_probe_v3"
+# v3 (R2 WP12-B2) added ``managed_listener_budget``. v4 (R2 WP12-B2b) adds the
+# capacity-one form (``capacity_rejection_observed``) and the projection the reference
+# edit exercised (``reference_prompt_projection``); a v3 document fails closed.
+OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v4"] = (
+    "openai_images_edit_probe_v4"
 )
 # Human-readable mask conventions recorded in native-mask capability evidence.
 _MASK_CONVENTIONS = MappingProxyType(
@@ -99,7 +104,7 @@ DataBoundary = Literal["self_hosted", "third_party"]
 ModelVariant = Literal[
     "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "sdxl-inpaint-0.1", "operator-declared"
 ]
-PromptProjection = Literal["edit_instruction_v06", "sdxl_clip_v1"]
+PromptProjection = Literal["edit_instruction_v06", "sdxl_clip_v1", "flux_reference_compact_v1"]
 ExtensionValue = int | float
 ProductionQualification = Literal["none", "live_endpoint"]
 # ``contract_probe`` records a reviewed request-shape probe; ``live_endpoint`` records a
@@ -185,7 +190,7 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    evidence_revision: Literal["openai_images_edit_probe_v3"]
+    evidence_revision: Literal["openai_images_edit_probe_v4"]
     report_sha256: Sha256Digest
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -221,6 +226,12 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     mask_source_canvas_tested: StrictBool
     observed_reference_images: StrictInt
     observed_concurrent_requests: StrictInt
+    # True only for capacity-one evidence: a concurrent second request was refused with
+    # HTTP 429 ``overloaded`` while the first was in flight (decision 56).
+    capacity_rejection_observed: StrictBool
+    # The projection that compiled the exercised reference edit's prompt; null when the
+    # endpoint advertises no references (decision 54).
+    reference_prompt_projection: PromptProjection | None
     # Required key: the budgets of a managed WeeLLM listener, null for any other runtime.
     managed_listener_budget: ManagedListenerBudget | None
 
@@ -285,10 +296,23 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
             raise ValueError("OpenAI Images Edit transport does not advertise cancellation")
         if self.idempotency is not IdempotencySupport.NONE:
             raise ValueError("OpenAI Images Edit transport does not send an idempotency key")
-        if self.concurrency_mode is not ConcurrencyMode.REQUEST_OVERLAP or not (
-            2 <= self.observed_concurrent_requests <= 1_024
+        if self.concurrency_mode is ConcurrencyMode.CAPACITY_ONE:
+            if self.observed_concurrent_requests != 1 or not self.capacity_rejection_observed:
+                raise ValueError("capacity-one evidence requires one request and a 429 refusal")
+        elif (
+            self.concurrency_mode is not ConcurrencyMode.REQUEST_OVERLAP
+            or not 2 <= self.observed_concurrent_requests <= 1_024
+            or self.capacity_rejection_observed
         ):
             raise ValueError("OpenAI Images Edit requires exercised request overlap")
+        if self.max_reference_images == 0:
+            expected_projection: str | None = None
+        elif self.model_variant in FLUX_IMAGES_MODEL_VARIANTS:
+            expected_projection = "flux_reference_compact_v1"
+        else:
+            expected_projection = "edit_instruction_v06"
+        if self.reference_prompt_projection != expected_projection:
+            raise ValueError("reference prompt projection does not fit the exercised endpoint")
         if CanvasMode.FIXED_SIZE in self.canvas_modes:
             if self.fixed_output_size is None:
                 raise ValueError("fixed-size evidence requires its exercised geometry")
@@ -321,6 +345,8 @@ class OpenAIImagesEditConfig(BaseModel):
     output_format: OutputFormat
     fixed_output_size: ImageSize | None
     max_reference_images: StrictInt
+    # Decision 55: the largest reference the client sends; null for no cap.
+    reference_max_pixels: StrictInt | None = None
     max_concurrent_requests: StrictInt
     request_timeout_seconds: StrictFloat
     max_input_image_bytes: StrictInt
@@ -351,7 +377,7 @@ class OpenAIImagesEditConfig(BaseModel):
     def validate_operational_bounds(self) -> OpenAIImagesEditConfig:
         integer_bounds = {
             "max_reference_images": (self.max_reference_images, 0, 64),
-            "max_concurrent_requests": (self.max_concurrent_requests, 2, 1_024),
+            "max_concurrent_requests": (self.max_concurrent_requests, 1, 1_024),
             "max_input_image_bytes": (self.max_input_image_bytes, 1, MAX_SOURCE_IMAGE_BYTES),
             "max_total_input_bytes": (self.max_total_input_bytes, 1, 536_870_912),
             "max_input_pixels": (self.max_input_pixels, 1, 268_435_456),
@@ -384,6 +410,18 @@ class OpenAIImagesEditConfig(BaseModel):
             raise ValueError("extension field is not a supported Images Edit extension")
         if (self.model_variant == "sdxl-inpaint-0.1") != (self.prompt_projection == "sdxl_clip_v1"):
             raise ValueError("Images Edit prompt projection does not fit the model variant")
+        flux_reference_route = (
+            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
+        )
+        if (self.prompt_projection == "flux_reference_compact_v1") != flux_reference_route:
+            raise ValueError("Images Edit prompt projection does not fit the model variant")
+        if self.reference_max_pixels is not None and (
+            not flux_reference_route
+            or not self.source_size_multiple**2
+            <= self.reference_max_pixels
+            <= FLUX_REFERENCE_MAX_PIXELS
+        ):
+            raise ValueError("reference pixel cap does not fit the Images Edit route")
 
         evidence = self.capability_evidence
         identity = (
@@ -412,6 +450,13 @@ class OpenAIImagesEditConfig(BaseModel):
             raise ValueError("production qualification disagrees with capability evidence")
         if evidence.observed_concurrent_requests < self.max_concurrent_requests:
             raise ValueError("configured concurrency exceeds observed capability evidence")
+        if (self.max_concurrent_requests == 1) != (
+            evidence.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
+        ):
+            raise ValueError("configured concurrency disagrees with capability evidence")
+        expected_projection = None if self.max_reference_images == 0 else self.prompt_projection
+        if evidence.reference_prompt_projection != expected_projection:
+            raise ValueError("configured prompt projection lacks capability evidence")
         return self
 
 
@@ -813,6 +858,13 @@ class AsyncOpenAIImagesEditorAdapter:
             return "openai_images_visual_guide_unsupported"
         if len(request.references) > self._config.max_reference_images:
             return "openai_images_reference_limit_exceeded"
+        cap = self._config.reference_max_pixels
+        if cap is not None and any(
+            reference.image.descriptor.size.width * reference.image.descriptor.size.height > cap
+            for reference in request.references
+        ):
+            # The correction pipeline downscales references to the cap before transport.
+            return "openai_images_reference_too_large"
         if request.canvas.mode not in evidence.canvas_modes:
             return "openai_images_canvas_unsupported"
         if request.preservation_mode is not PreservationMode.SEMANTIC:
@@ -837,6 +889,11 @@ class AsyncOpenAIImagesEditorAdapter:
         if self._config.prompt_projection == "sdxl_clip_v1":
             try:
                 prompt = sdxl_native_prompt(request)
+            except (TypeError, ValueError):
+                return "openai_images_instruction_invalid"
+        elif self._config.prompt_projection == "flux_reference_compact_v1":
+            try:
+                prompt = compile_flux_reference_instruction(request)
             except (TypeError, ValueError):
                 return "openai_images_instruction_invalid"
         else:
@@ -1197,7 +1254,10 @@ def _capability_identity_matches(
         or capabilities.concurrency_mode is not evidence.concurrency_mode
     ):
         return False
-    if (
+    if evidence.concurrency_mode is ConcurrencyMode.CAPACITY_ONE:
+        if capabilities.max_concurrent_requests != 1:
+            return False
+    elif (
         capabilities.max_concurrent_requests < 2
         or capabilities.max_concurrent_requests > evidence.observed_concurrent_requests
     ):
@@ -1248,10 +1308,15 @@ def openai_images_capabilities_from_config(config: OpenAIImagesEditConfig) -> Ed
         max_concurrent_requests=config.max_concurrent_requests,
         raw_candidate_output=True,
         mask_execution_evidence=mask_evidence,
-        concurrency_evidence=ConcurrencyEvidence(
-            binding=binding,
-            mode=ConcurrencyMode.REQUEST_OVERLAP,
-            observed_concurrent_requests=evidence.observed_concurrent_requests,
+        # A capacity-one endpoint advertises no concurrency evidence (decision 56).
+        concurrency_evidence=(
+            None
+            if evidence.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
+            else ConcurrencyEvidence(
+                binding=binding,
+                mode=ConcurrencyMode.REQUEST_OVERLAP,
+                observed_concurrent_requests=evidence.observed_concurrent_requests,
+            )
         ),
     )
 

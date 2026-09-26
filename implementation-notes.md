@@ -1767,6 +1767,32 @@ The first full-suite run had one timing failure in `test_knowledge_index.py::tes
   - PowerShell 5.1 ends a wrapper on the first native stderr line.
   - Windows VRAM oversubscription shows up as a slowdown, not an out-of-memory error.
 
+## 2026-09-27: R2 WP12-B2b compact FLUX reference prompt, reference pixel cap and capacity-one Qwen 2048
+
+**Task:** implement user decisions 54, 55 and 56, set the r1-private FLUX window from measured gaps, close WP12-B2 QA P3-2, P3-5 and P3-6, then re-run exactly the evidence those changes stale. Claude Code, Claude Opus 5.5, `opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report. Windows 11, RTX 5070 Laptop 8 GB. Nothing committed. The record, digests and Configuration audit are in [the task file](tasks/R2_WP12_B2B_TASK.md).
+
+**Code changes:**
+- **Decision 54, compact prompt.** New projection `flux_reference_compact_v1` (`flux_reference_prompt.py`) for FLUX.2 Klein bindings with references, and required there. The shared V06 compiler is unchanged, so every other route sends the same bytes. Three references now take 277 tokens instead of 622 (limit 512). Nothing truncates; the listener still refuses `prompt_too_long`.
+- **Decision 55, reference cap.** `reference_max_pixels` on FLUX Images Edit bindings (`reference_downscale.py`, applied in the correction pipeline before transport). It keeps the aspect ratio, rounds down to the size multiple, never upscales and records the original and sent size and SHA-256. It is refused for Qwen-Image-2.1, SDXL, `operator-declared` and routes without references.
+- **Decision 56, capacity one.** `LocalEditorSettings.concurrency_mode: capacity_one` for a separate Qwen-Image-2.1 2048x2048 listener (`qwen21_capacity_one.py`). It admits one request and refuses a concurrent one with 429 `overloaded`. New driver `images_edit_capacity_one_qualification.py`, outside the micro-batch driver's hash scope. Config refuses a capacity-one route in the correction order.
+- **Evidence.** `openai_images_edit_probe_v4` adds `reference_prompt_projection` and `capacity_rejection_observed`. The served report v3 adds per-case worker startup, inference and GPU peaks (P3-2). The FLUX HTTP report `0.3` records the reference prompt's projection, SHA-256 and length.
+- **P3-6.** A test injects a wrong served backend into the refactored runner; the `served_backend_id_unchecked` mutant is killed.
+
+**Finding that corrects decision 55's premise (code inspection plus live):** the pinned FLUX.2 Klein pipeline's resize of references above 1 MP is a no-op for the managed adapter, which passes a list (`VaeImageProcessor.resize` returns a list unchanged, as N032 found for the source). Every reference is then conditioned at the first reference's size. So the correction-side cap is the only bound on reference geometry on the managed route. The `config.py` comment, the r1-private example, `docs/editors.md`, `configs/README.md` and the task record say so.
+
+**Live phase (0 MiB before and after every step):**
+- **Bound:** the r1-private FLUX service report at the 100 ms window (P3-5); the FLUX private HTTP reports for dev and the native-mask and C06 examples; the Qwen private HTTP report for dev; the Qwen 2048 base report and capacity-one served evidence (a real 429 `overloaded` 0.547 s into the held edit); and the SDXL, FLUX and Qwen served dev evidence.
+- **Blocked: the r1-private three-reference route.** The prompt now fits, but the listener accepts full-size references: three 1536x1024 references peak at 7,272 MiB against the 6,144 MiB budget, so the HTTP harness fails. Unbound diagnostics: 5,988 MiB at a 1 MP cap and 4,298 MiB at 262,144 pixels. Qualifying the capped size needs a listener-side per-reference bound and a harness that sends capped references. That is a PM decision.
+- **Qwen 2048 deadline:** 900 s, decision 53's bound, about 1.3x over the measured 672 s (33.6 s per step).
+- **The machine ran slower than in WP12-B2** (FLUX HTTP batch 135 s instead of 89-92 s), and served arrival gaps grew to 31-62 ms against the 100 ms windows. Recorded as measured.
+- **Served dev re-runs** (v4 evidence, v3 reports with per-case startup, inference and GPU peaks): SDXL 5 of 5 rounds batched, FLUX 3 of 3 with every round candidate local, Qwen 2 of 2 (22.3 s per step in a batch against 14.6 s single).
+
+**Gates:** full suite 4,430 passed, 28 skipped, coverage 87.33 % (one earlier run hit the known `test_gemini_smoke` overlap timing flake, which passes alone); 7 of 7 mutants killed on isolated copies; 51 of 51 profiles load; every bound digest recomputes; ruff, format, flake8 and mypy clean.
+
+**Stale and not re-run:** the VLM manifest `af347642…` (it hashes `config.py`; not re-run by instruction), the r1-private HTTP binding (WP4) and its served placeholder, and `configs/qwen-image-2-1.example.yaml` (WP4).
+
+**Decisions pending PM review:** no reference cap in `configs/dev.yaml` (its FLUX route has no references); the 512x512 comparison run as a 262,144-pixel, aspect-preserving cap; the `config.py` comment fix after the first snapshot; the 900 s Qwen 2048 deadline; the r1-private route options.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

@@ -35,6 +35,7 @@ from image_correction.editor_contracts import (
     ImagePayload,
     RegionSupportKind,
 )
+from image_correction.reference_downscale import ReferenceCap
 from image_correction.sam3_contracts import SamResponse, SamWorkItem
 from image_correction.support_assembly import (
     SamSupportExecutor,
@@ -290,10 +291,14 @@ class CorrectionEditorRoute:
     # An instruction-only route has no native mask; its outside-support check then uses
     # the assembled diagnostic support mask instead of reporting it unverifiable.
     verify_with_diagnostic_support: bool = False
+    # R2 WP12-B2b decision 55: the route's per-reference pixel cap, or None.
+    reference_cap: ReferenceCap | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
             raise TypeError("route capabilities are invalid")
+        if self.reference_cap is not None and not isinstance(self.reference_cap, ReferenceCap):
+            raise TypeError("route reference cap is invalid")
         if type(self.verify_with_diagnostic_support) is not bool:
             raise TypeError("route diagnostic-support flag is invalid")
         if self.source_geometry is not None and not isinstance(
@@ -471,6 +476,7 @@ class ReviewedCorrectionComposer:
             capability_preflight=route_capability_preflight(route.source_geometry),
             cancel_requested=cancel_requested,
             size_multiple=route_size_multiple(route.source_geometry),
+            reference_cap=route.reference_cap,
         )
         return ReviewedCorrectionBinding(
             execution_id,

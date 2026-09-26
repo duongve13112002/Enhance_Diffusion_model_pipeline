@@ -21,6 +21,7 @@ from PIL import Image
 from pydantic import ValidationError
 
 from image_correction import openai_images_editor as images_module
+from image_correction.config import FLUX_IMAGES_MODEL_VARIANTS
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -57,6 +58,7 @@ from image_correction.openai_images_editor import (
     OpenAIImagesEditConfig,
     OpenAIImagesEditorAdapter,
     OpenAIImagesLifecycleError,
+    openai_images_capabilities_from_config,
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
 from image_correction.references import ReferenceRole
@@ -136,7 +138,7 @@ def mask_payload(
 
 def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
     values: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v3",
+        "evidence_revision": "openai_images_edit_probe_v4",
         "report_sha256": REPORT_SHA256,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -172,12 +174,33 @@ def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
         "mask_source_canvas_tested": True,
         "observed_reference_images": 1,
         "observed_concurrent_requests": 2,
+        "capacity_rejection_observed": False,
         "managed_listener_budget": None,
     }
     if overrides.get("mask_transport") is MaskTransport.NONE:
         values["mask_encoding"] = "none"
     values.update(overrides)
+    values.setdefault(
+        "reference_prompt_projection",
+        expected_reference_projection(values["model_variant"], values["max_reference_images"]),
+    )
     return OpenAIImagesEditCapabilityEvidence.model_validate(values)
+
+
+def expected_reference_projection(model_variant: str, max_reference_images: int) -> str | None:
+    """Return the projection v4 evidence binds for this variant and reference limit."""
+
+    if max_reference_images == 0:
+        return None
+    if model_variant in FLUX_IMAGES_MODEL_VARIANTS:
+        return "flux_reference_compact_v1"
+    return "edit_instruction_v06"
+
+
+def route_projection(selected: OpenAIImagesEditCapabilityEvidence) -> str:
+    """Return the route projection that the selected evidence exercised."""
+
+    return selected.reference_prompt_projection or "edit_instruction_v06"
 
 
 def config(**overrides: Any) -> OpenAIImagesEditConfig:
@@ -213,7 +236,7 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "max_prompt_characters": 16_384,
         "transport_retries": 0,
         "backend_extension_policy": "forbid",
-        "prompt_projection": "edit_instruction_v06",
+        "prompt_projection": route_projection(selected_evidence),
         "capability_evidence": selected_evidence,
     }
     values.update(overrides)
@@ -849,6 +872,69 @@ async def test_unsupported_profiles_stop_before_transport() -> None:
         assert result.status is EditorResultStatus.UNSUPPORTED
         assert result.reason_codes == (reason,)
     assert not transport.calls
+
+
+def test_evidence_binds_the_capacity_rejection_to_the_concurrency_mode() -> None:
+    """Independent QA (WP12-B2b): the evidence model itself, not only the driver.
+
+    Capacity-one evidence needs an observed 429; overlap evidence must not claim one.
+    A capacity-one endpoint advertises one request and no concurrency evidence.
+    """
+
+    capacity_one = evidence(
+        concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
+        observed_concurrent_requests=1,
+        capacity_rejection_observed=True,
+    )
+    assert capacity_one.capacity_rejection_observed is True
+    advertised = openai_images_capabilities_from_config(
+        config(capability_evidence=capacity_one, max_concurrent_requests=1)
+    )
+    assert advertised.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
+    assert advertised.max_concurrent_requests == 1
+    assert advertised.concurrency_evidence is None
+    overlap = openai_images_capabilities_from_config(config())
+    assert overlap.concurrency_evidence is not None
+    assert overlap.concurrency_evidence.observed_concurrent_requests == 2
+    for overrides in (
+        {
+            "concurrency_mode": ConcurrencyMode.CAPACITY_ONE,
+            "observed_concurrent_requests": 1,
+            "capacity_rejection_observed": False,
+        },
+        {
+            "concurrency_mode": ConcurrencyMode.CAPACITY_ONE,
+            "observed_concurrent_requests": 2,
+            "capacity_rejection_observed": True,
+        },
+        {"capacity_rejection_observed": True},
+    ):
+        with pytest.raises(ValidationError):
+            evidence(**overrides)
+
+
+@pytest.mark.asyncio
+async def test_reference_above_the_client_cap_is_refused_before_transport() -> None:
+    """Independent QA (WP12-B2b): the adapter's own cap check, not only the pipeline's.
+
+    The pipeline downscales first, so the pipeline tests never reach this refusal. The
+    4x3 reference (12 pixels) is refused under an 11-pixel cap and sent under a 12-pixel one.
+    A reference above the cap means the pipeline skipped its downscale, so it is a failure.
+    """
+
+    request = edit_request()
+    transport = FakeTransport()
+    refused = await adapter(transport, settings=config(reference_max_pixels=11)).edit(
+        request, compile_edit_instruction(request)
+    )
+    assert refused.status is EditorResultStatus.FAILED
+    assert refused.reason_codes == ("openai_images_reference_too_large",)
+    assert not transport.calls
+
+    await adapter(transport, settings=config(reference_max_pixels=12)).edit(
+        request, compile_edit_instruction(request)
+    )
+    assert len(transport.calls) == 1
 
 
 @pytest.mark.asyncio

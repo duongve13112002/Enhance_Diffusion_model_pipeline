@@ -205,10 +205,11 @@ def test_tracked_profiles_name_only_the_current_runtime_pins() -> None:
             if value != expected[kind]:
                 mismatches.append(f"{relative}:{location} = {value}")
     assert mismatches == []
-    # The check is not vacuous: dev writes two WeeLLM route labels and two local
-    # services, and each FLUX or Qwen example writes its local service once. The
-    # three-reference example also labels its served route (R2 WP12-B2).
-    assert written_pins["configs/dev.yaml"] == 4
+    # The check is not vacuous: dev writes three WeeLLM route labels and three local
+    # services (R2 WP12-B2b added the capacity-one Qwen 2048 listener and route), and
+    # each FLUX or Qwen example writes its local service once. The three-reference
+    # example also labels its served route (R2 WP12-B2).
+    assert written_pins["configs/dev.yaml"] == 6
     assert written_pins["configs/r1-private-flux-evaluation.example.yaml"] == 2
     for example in (
         "configs/flux2-klein-native-mask.example.yaml",

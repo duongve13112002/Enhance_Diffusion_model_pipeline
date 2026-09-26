@@ -1185,14 +1185,23 @@ def _editor_serve(args: argparse.Namespace) -> int:
 def _flux_route_settings(
     args: argparse.Namespace, backend: str = "flux2_klein_native_mask"
 ) -> ResolvedRuntimeSettings:
-    """Resolve the profile with ``editor.local`` bound to the selected managed route."""
+    """Resolve the profile with ``editor.local`` bound to the selected managed route.
+
+    A capacity-one listener (R2 WP12-B2b decision 56) has no ``project_editor_v1``
+    route; it is selected by its ``local_services`` key alone.
+    """
 
     resolved = load_runtime_settings(args.config, args.project_root)
     _require_project_environment(resolved)
     editor = resolved.settings.editor
     route = editor.services.get(args.route_id)
     local = editor.local_for_route(args.route_id)
-    if route is None or local is None or route.backend != backend or local.backend != backend:
+    capacity_one = route is None and local is not None and local.concurrency_mode == "capacity_one"
+    if (
+        local is None
+        or local.backend != backend
+        or (not capacity_one and (route is None or route.backend != backend))
+    ):
         raise ConfigurationError("selected route is not the requested managed WeeLLM route")
     route_settings = resolved.settings.model_copy(
         update={"editor": editor.model_copy(update={"local": local})}

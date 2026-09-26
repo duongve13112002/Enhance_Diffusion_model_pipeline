@@ -220,8 +220,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "c44fc12a4671c9e14e473c3cd126a32f3a8d3cf2bf9747ea604183495e719bf5"
+      capability_evidence_path: ./runs/r2-wp12b2b/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "c5a78febd12a7f8a17d264e3e66031b12a90f3d08561beae6ce4a7025ae85777"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -257,8 +257,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2/flux-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "d4941070f1f1d721c67b4c242f4438b255f95caeb6bc3cc82db4db7bd8ac8d55"
+      capability_evidence_path: ./runs/r2-wp12b2b/flux-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "27f3889685ae21831f7fc96b60ba0705e3c9d381385099912d7cf3b7a8ece0a1"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -295,8 +295,50 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2/qwen-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "ce4d4ae8091178ac8e69af627383fe7c39d4b7cdeee9a325372284a74fa72d06"
+      capability_evidence_path: ./runs/r2-wp12b2b/qwen-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "c5fd4db83cb93aac1eb0333eafd6a7b06e36c296cd66eeeb9e7310ad74b0d23b"
+    # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
+    # not in the correction candidate order (config refuses a capacity-one route there);
+    # its evidence comes from images_edit_capacity_one_qualification.
+    qwen-image-2048-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8103/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
+      mask_encoding: none
+      extension_fields: [seed]
+      prompt_projection: edit_instruction_v06
+      source_size_multiple: 32
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      max_concurrent_requests: 1
+      # Covers the listener's end-to-end deadline (900 s request plus 180 s worker
+      # startup; the measured startup was 28.5-96.5 s).
+      request_timeout_seconds: 1080.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/r2-wp12b2b/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "9e661a9d5f2a50513175e00bd3d652323c8cd1176942787853e53a386ec8e763"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -382,6 +424,7 @@ editor:
     max_batch_size: 2
     max_concurrent_requests: 2
     # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
+    # R2 WP12-B2b re-run: 32-62 ms, 5 of 5 batched (about 1.6x headroom).
     batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
@@ -501,6 +544,7 @@ editor:
       max_concurrent_requests: 2
       # R2 WP12-B2: served HTTP arrival gaps measured 15-31 ms (3 of 3 rounds batched);
       # the window keeps about 3x the largest gap and adds under 0.2 % to a 50-90 s edit.
+      # R2 WP12-B2b re-run: 31-62 ms, 3 of 3 batched (about 1.6x headroom).
       batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
@@ -633,6 +677,7 @@ editor:
       max_concurrent_requests: 2
       # R2 WP12-B2: served HTTP arrival gaps measured 0-32 ms (2 of 2 rounds batched);
       # the window adds about 0.1 % to a 250-430 s edit and absorbs slower callers.
+      # R2 WP12-B2b re-run: 15-16 ms, 2 of 2 batched.
       batch_window_milliseconds: 500
       # Covers one two-request batch at 1536x1024 (about 19 s per denoising step
       # measured, roughly 420 s end to end) with about 2x margin (task record).
@@ -681,6 +726,145 @@ editor:
         capability_evidence_sha256: 0171f57b94d698b5da8f2b2a84f10d7648aeeae6d1ccc1093efb9e7d74c9c9e8
         concurrency_evidence_path: ./runs/r2-wp12b2/qwen-service-1536x1024/qwen21-service-concurrency.json
         concurrency_evidence_sha256: 187aac8ef9e6da5690fcf1c277939bc8063cedebe1bf9d929e29fb0e0eda697b
+    qwen-image-2048:
+      backend: qwen_image_2_1
+      model_package_id: qwen-image-2.1-weellm-components-v1
+      model_family: qwen_image
+      model_variant: qwen_image_2_1
+      model_task: reference_edit
+      model_package_layout: architecture_components
+      model_primary_format: gguf
+      model_quantization_profile: transformer-q4-k-m-text-encoder-int8-convrot-vae-f32
+      model_source_key_convention: diffusers_qwen21_comfy_qwen3vl
+      model_package_support_status: implemented
+      deployment_mode: managed_local
+      external_protocol: null
+      base_url: http://127.0.0.1:8103/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      artifact_repository: Qwen/Qwen-Image-2.1
+      artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-official-metadata-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+      model_snapshot_path: ./models/editors/qwen-image-2.1/official
+      transformer_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+      transformer_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+      transformer_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-transformer-q4-k-m-9413f0d899d055df39504a93561ca4671d11e3b6.json
+      transformer_gguf_path: ./models/editors/qwen-image-2.1/transformer/qwen-image-2.1-Q4_K_M.gguf
+      text_encoder_artifact_repository: null
+      text_encoder_artifact_revision: null
+      text_encoder_artifact_manifest_path: null
+      text_encoder_gguf_path: null
+      weellm_revision: de0fa799329d24448fbdad65fcea57eaa6d653ba
+      qwen_image:
+        text_encoder_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
+        text_encoder_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6
+        text_encoder_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-text-encoder-int8-convrot-9413f0d899d055df39504a93561ca4671d11e3b6.json
+        text_encoder_directory: ./models/editors/qwen-image-2.1/text_encoder
+        vae_artifact_repository: Qwen/Qwen-Image-2.1
+        vae_artifact_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+        vae_artifact_manifest_path: ./configs/artifacts/qwen-image-2.1-vae-f32-b3179ad355be050328e483a9dfdd9e60cd62adfa.json
+        vae_directory: ./models/editors/qwen-image-2.1/vae
+        condition_resolution: 1024
+        use_kv_cache: false
+        max_prompt_tokens: 2048
+      local_files_only: true
+      offline_only_startup: true
+      mask_white_means_edit: true
+      device: cuda
+      dtype: bfloat16
+      source_min_side: 256
+      # R2 WP12-B2b decision 56: a separate listener that serves 2048x2048 one request
+      # at a time. A batch of two thrashed at this size on the 8 GB profile (WP12-B2),
+      # so this listener has capacity one and no micro-batching; qwen-image keeps the
+      # 1536x1024 two-request batch.
+      source_max_side: 2048
+      source_max_pixels: 4194304
+      source_size_multiple: 32
+      inference_steps: 20
+      guidance_scale: null
+      strength: null
+      enable_model_cpu_offload: false
+      enable_vae_tiling: true
+      enable_vae_slicing: false
+      weellm_prefetch: true
+      weellm_cache_to_ram: false
+      weellm_vram_budget_gb: 6.0
+      weellm_vram_reserve_gb: 1.0
+      weellm_ram_budget_gb: 16.0
+      minimum_host_ram_gb: 4.0
+      minimum_device_vram_gb: 1.0
+      maximum_ram_fraction: 0.85
+      maximum_vram_fraction: 0.85
+      resource_probe_timeout_seconds: 5.0
+      max_image_bytes: 16777216
+      max_image_pixels: 16777216
+      max_request_body_bytes: 67108864
+      reference_evaluation_enabled: false
+      reference_hard_limit: 0
+      reference_soft_limit: 0
+      reference_overflow_mode: strict
+      max_total_reference_pixels: 1
+      max_output_bytes: 16777216
+      max_prompt_characters: 16384
+      # Capacity one (decision 56): one admitted request, no queue beyond it, no batch
+      # and no window. A concurrent second request is refused with 429 overloaded.
+      max_queue_depth: 1
+      max_batch_size: 1
+      max_concurrent_requests: 1
+      batch_window_milliseconds: 0
+      # Decision 53 bound: 15 minutes per generation. WP12-B2b measured one 2048x2048
+      # request at 671-672 s of inference (about 33.6 s per step) in both the base and
+      # the served run, so 900 s keeps about 1.3x margin; it stops a request whose step
+      # time exceeds 45 s, inside the 3x per-step rule (task record).
+      request_deadline_seconds: 900.0
+      worker_startup_timeout_seconds: 180.0
+      gpu_ids: [0]
+      gpu_count: 1
+      max_gpu_workers: 1
+      max_cpu_workers: 1
+      worker_shutdown_seconds: 5.0
+      worker_kill_seconds: 5.0
+      worker_max_frame_bytes: 134217728
+      worker_cpu_threads: 2
+      resource_residency: unload_when_idle
+      idle_grace_seconds: 0
+      allow_warm_pool: false
+      gpu_sharing:
+        mode: host_lease
+        lease_directory: ./.tmp/gpu-leases
+        lease_timeout_seconds: 120.0
+        host_service_set: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      images_edit:
+        mask_encoding: none
+        extension_fields: [seed]
+      concurrency_mode: capacity_one
+      service:
+        service_id: qwen-image-2048-editor
+        bind_host: 127.0.0.1
+        port: 8103
+        allow_remote_bind: false
+        server_workers: 1
+        server_backlog: 256
+        keep_alive_timeout_seconds: 5
+        graceful_shutdown_seconds: 20
+        access_log_enabled: true
+        proxy_headers_enabled: false
+        inbound_api_key_file: null
+        tls:
+          mode: none
+          certificate_file: null
+          private_key_file: null
+          trusted_proxy_addresses: []
+        server_header_enabled: false
+        # Capacity one binds its base report alone; nothing overlaps, so there is no
+        # service-concurrency report (decision 56).
+        capability_evidence_path: ./runs/r2-wp12b2b/qwen-base-2048/qwen21-qualification.json
+        capability_evidence_sha256: "105c4c821e959768f8d33bc158a0011c899d22ef9dcad42cd9baa87380aba199"
+        concurrency_evidence_path: null
+        concurrency_evidence_sha256: null
   services:
     flux2-klein:
       protocol: project_editor_v1
@@ -694,10 +878,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2/flux-http-dev/flux2-http-qualification.json
-      http_evidence_sha256: 758e30c6e3f16d45688d518bca2198ef01830e6aea8d2766796344b9f4def0c4
+      http_evidence_path: ./runs/r2-wp12b2b/flux-http-dev/flux2-http-qualification.json
+      http_evidence_sha256: 8479046b821d2a4f4e39dad2336a3d53a574a727f642f5f746d9e692fa3fc83f
       http_qualification:
-        output_directory: ./runs/r2-wp12b2/flux-http-dev
+        output_directory: ./runs/r2-wp12b2b/flux-http-dev
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -726,10 +910,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2/qwen-http-dev/qwen21-http-qualification.json
-      http_evidence_sha256: 278de5ce3db8b9bc9fd81af9ce45dfe647064a4d47a88092328c88264f3fb564
+      http_evidence_path: ./runs/r2-wp12b2b/qwen-http-dev/qwen21-http-qualification.json
+      http_evidence_sha256: d5ae0abb7d2c50a48cff4f959a922695aee328df91339d060765318baf7c52b2
       http_qualification:
-        output_directory: ./runs/r2-wp12b2/qwen-http-dev
+        output_directory: ./runs/r2-wp12b2b/qwen-http-dev
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -759,6 +943,18 @@ editor:
       evaluation_only: false
       resource_domain: gpu-0-editors
     qwen-image-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image-2048-images-edit:
       protocol: openai_images_edit
       backend: external
       model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32

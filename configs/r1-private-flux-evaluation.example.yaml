@@ -197,13 +197,21 @@ editor:
       runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
       mask_encoding: openai_alpha
       extension_fields: [seed]
-      prompt_projection: edit_instruction_v06
+      # R2 WP12-B2b decision 54: the compact ordered-reference text fits the pinned
+      # 512-token FLUX.2 Klein encoder with three references; V06 does not.
+      prompt_projection: flux_reference_compact_v1
       source_size_multiple: 16
       production_qualification: live_endpoint
       output_format: png
       fixed_output_width: null
       fixed_output_height: null
       max_reference_images: 3
+      # R2 WP12-B2b decision 55: the correction pipeline downscales every larger reference
+      # to this area before transport (aspect and size multiple kept, never upscaled) and
+      # records the original and sent size and digest. 1048576 is the reference area the
+      # pinned pipeline targets; its own resize is a no-op for the adapter's list input, so
+      # this cap is what bounds the reference geometry. The user chooses the final value.
+      reference_max_pixels: 1048576
       max_concurrent_requests: 2
       request_timeout_seconds: 480.0
       max_input_image_bytes: 16777216
@@ -422,9 +430,10 @@ editor:
       max_queue_depth: 16
       max_batch_size: 2
       max_concurrent_requests: 2
-      # R2 WP12-B2: provisional. The three-reference served run is blocked (task record),
-      # so no arrival gap was measured on this listener.
-      batch_window_milliseconds: 500
+      # R2 WP12-B2b: 100 ms, from the B2 dev FLUX served arrival gaps (31, 16 and 15 ms
+      # at the 15.625 ms Windows timer tick) with margin; the r1-private served run
+      # records its own gaps (tasks/R2_WP12_B2B_TASK.md).
+      batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
       gpu_ids: [0]
@@ -463,8 +472,8 @@ editor:
         server_header_enabled: false
         capability_evidence_path: ./runs/r2-wp12b2/flux-base-reference/flux2-qualification.json
         capability_evidence_sha256: f682397f672d927df53e0b2affa2f7a7ef660a0e6d3ff4f212b5f4db6b199c52
-        concurrency_evidence_path: ./runs/r2-wp12b2/flux-service-reference/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 694019e15d9602bfd14ac80a82802724af4c349d7b51a56a553a782a34686504
+        concurrency_evidence_path: ./runs/r2-wp12b2b/flux-service-reference/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 5e566fbfd6770b8c3b030822f70f844c4a285bafe75e40bcac1a2a51a7338735
   services:
     sdxl:
       protocol: project_editor_v1
@@ -493,7 +502,7 @@ editor:
       http_evidence_path: ./runs/r2-wp4-flux-http-reference-v2/flux2-http-qualification.json
       http_evidence_sha256: 5a55d7d46e9e069185eeee5cf49a499563edd73897cc648e782aeba359f6b763
       http_qualification:
-        output_directory: ./runs/r2-wp12b2/flux-http-reference
+        output_directory: ./runs/r2-wp12b2b/flux-http-reference
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

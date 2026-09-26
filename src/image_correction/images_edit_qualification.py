@@ -1,9 +1,10 @@
 """Live qualification of one managed ``editor-serve`` OpenAI Images Edit endpoint.
 
-R2 WP12-B1, extended to the WeeLLM FLUX.2 Klein and Qwen-Image-2.1 listeners in WP12-B2.
-A correction ``openai_images_edit`` route that targets a managed, loopback ``editor-serve``
-binds ``openai_images_edit_probe_v3`` capability evidence of that exact endpoint. This
-driver produces it only from observed behavior:
+R2 WP12-B1, extended to the WeeLLM FLUX.2 Klein and Qwen-Image-2.1 listeners in WP12-B2
+and to the reference pixel cap and prompt projections in WP12-B2b. A correction
+``openai_images_edit`` route that targets a managed, loopback ``editor-serve`` binds
+``openai_images_edit_probe_v4`` capability evidence of that exact endpoint. This driver
+produces it only from observed behavior:
 
 * it starts the real configured ``editor-serve`` as an owned child (a Windows Job holds the
   whole process tree, as in the FLUX HTTP harness), after checking that the listener port
@@ -12,6 +13,12 @@ driver produces it only from observed behavior:
 * it calls ``POST /v1/images/edits`` through the pinned OpenAI SDK with the same request
   shape and extension-field projection as the correction adapter, uploading the source and
   every ordered reference as image bytes;
+* it sends each operator reference as the correction pipeline would: under the binding's
+  ``reference_max_pixels`` a larger reference is downscaled first (``reference_downscale``),
+  and the report records its original and sent size and digest (decision 55);
+* the reference edit's prompt is the binding's projection (``flux_reference_compact_v1`` or
+  ``edit_instruction_v06``) of a test-owned request built from the operator prompt and the
+  ordered references, so the evidence names the projection it exercised (decision 54);
 * it exercises the refusals (wrong model, a size other than the source's, one reference
   more than the listener serves, and either the empty-mask and mask-geometry refusals of a
   native-mask route or the mask refusal of an instruction-only route), the edits (full and
@@ -20,9 +27,14 @@ driver produces it only from observed behavior:
   rounds of concurrent requests whose service admission times give the P2-A arrival gaps;
   every partial-mask candidate, including each round candidate, must stay local to its
   mask, and every instruction-only candidate must visibly differ from the source;
+* after each settled edit and round it records the served worker's startup and inference
+  seconds and the GPU peak sampled while that case ran (QA P3-2);
 * it waits for the served scheduler to drain and release the model, stops the tree,
   confirms the endpoint is gone and the GPU returned to its baseline, and only then writes
   the full report and the evidence that binds the report's SHA-256.
+
+The capacity-one listener of decision 56 is qualified through the same runner by
+``images_edit_capacity_one_qualification`` (``ServedQualificationMode``).
 
 A run that does not pass writes a fixed-code failure record and no evidence. Live runs are
 Windows-only; other platforms fail closed before any process starts, because the plain
@@ -47,8 +59,9 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -69,14 +82,31 @@ from .config import (
     resolve_runtime_settings,
     validate_weellm_runtime_label,
 )
+from .contracts import ImageSize
+from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
     CancellationSupport,
     CanvasMode,
+    CanvasRequest,
     ConcurrencyMode,
+    EditBinding,
     EditorCapabilities,
+    EditorReferenceBinding,
+    EditRequest,
     IdempotencySupport,
+    ImageDescriptor,
+    ImageMediaType,
+    ImagePayload,
+    ImageRole,
     MaskTransport,
+    NativeMaskBinding,
+    PreservationBinding,
+    PreservationMode,
     ReferenceSupport,
+    RegionBinding,
+    RegionSupportKind,
+    RequirementBinding,
+    RequirementDisposition,
 )
 from .editor_process import (
     EditorProcessConfig,
@@ -99,6 +129,10 @@ from .flux2_editor import (
     _verify_weellm_provenance,
 )
 from .flux2_private_http import service_settle_failures
+from .flux_reference_prompt import (
+    FLUX_REFERENCE_PROMPT_PROJECTION,
+    compile_flux_reference_instruction,
+)
 from .image_headers import read_encoded_image_header
 from .local_editor import LocalEditorError
 from .openai_images_editor import (
@@ -114,6 +148,8 @@ from .openai_transport_safety import reject_ambient_openai_configuration
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
+from .reference_downscale import downscale_reference_png, planned_reference_size
+from .references import ReferenceRole
 from .runtime_pins import (
     DIFFUSERS_COMMIT,
     DIFFUSERS_DISTRIBUTION,
@@ -131,8 +167,10 @@ EVIDENCE_NAME = "images-edit-capability.json"
 FAILURE_NAME = "images-edit-failure.json"
 SERVER_LOG_NAME = "editor-serve.log"
 # v2 (R2 WP12-B2): references, the size and reference refusals, maskless routes and the
-# listener's WeeLLM budgets.
-REPORT_SCHEMA_VERSION = "images_edit_served_qualification_v2"
+# listener's WeeLLM budgets. v3 (R2 WP12-B2b): original and sent references, the reference
+# prompt projection, the listener mode, and per-case worker timings and GPU peaks.
+REPORT_SCHEMA_VERSION = "images_edit_served_qualification_v3"
+REPORT_TEST = "managed_images_edit_endpoint"
 # Protocol-bound parser limits of this driver's own inputs and service-info reads.
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 MAX_SERVICE_INFO_BYTES = 4 * 1024 * 1024
@@ -151,6 +189,13 @@ PARTIAL_MARGIN_DIVISOR = 4
 # reads it before it closes the connection, and the client receives the 400 response.
 OVERFLOW_REFERENCE_SIDE = 16
 _EXTENSION_FIELDS: tuple[ExtensionField, ...] = ("seed", "strength")
+# Test-owned identifiers and cues of the reference case's structured request. Only its
+# projected text is sent, as the ``prompt`` field; none of these is a wire field.
+_REFERENCE_CASE = "images-edit-reference-case"
+_REFERENCE_CASE_ALLOWED = ("color", "lighting", "material")
+_REFERENCE_CASE_FORBIDDEN = ("identity", "new objects", "source layout")
+_REFERENCE_CASE_KEEP = "Keep every part of the source outside the edited area unchanged."
+_V06_PROJECTION = "edit_instruction_v06"
 # Served ``capabilities.backend_id`` of each listener backend (protocol-bound names).
 _SERVED_BACKEND_IDS = {
     "sdxl_inpainting": "sdxl_inpaint",
@@ -190,6 +235,11 @@ IMPLEMENTATION_FILES = (
     "editor_worker_protocol.py",
     "concurrency.py",
     "local_editor.py",
+    # R2 WP12-B2b: the reference downscale and the prompt projections this driver applies.
+    "reference_downscale.py",
+    "deterministic_composite.py",
+    "flux_reference_prompt.py",
+    "edit_compiler.py",
 )
 
 
@@ -201,9 +251,9 @@ class ImagesEditQualificationError(RuntimeError):
 class EndpointProbe:
     """Everything the endpoint exercise needs; built and validated by the plan.
 
-    ``references`` are the operator's ordered reference PNGs (as many as the binding
-    advertises); ``served_reference_limit`` is what the listener serves, so the overflow
-    probe sends one more than that.
+    ``references`` are the ordered reference PNGs as sent, after the binding's downscale
+    (as many as the binding advertises); ``served_reference_limit`` is what the listener
+    serves, so the overflow probe sends one more than that.
     """
 
     base_url: str
@@ -225,6 +275,8 @@ class EndpointProbe:
     api_key: str
     references: tuple[bytes, ...] = ()
     served_reference_limit: int = 0
+    # The binding's projection of the reference edit's prompt; None without references.
+    reference_prompt_projection: str | None = None
 
     @property
     def native_mask(self) -> bool:
@@ -233,13 +285,21 @@ class EndpointProbe:
 
 @dataclass(frozen=True, slots=True)
 class ReferenceInput:
-    """One validated operator reference: its project-relative file and geometry."""
+    """One validated operator reference: its file and geometry, and what is sent.
+
+    Under the binding's ``reference_max_pixels`` a larger reference is sent as the
+    correction pipeline's downscale; otherwise the sent values equal the original ones.
+    """
 
     path: Path
     sha256: str
     width: int
     height: int
     byte_count: int
+    sent_sha256: str
+    sent_width: int
+    sent_height: int
+    sent_byte_count: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -277,6 +337,8 @@ class RoundObservation:
     batch_seconds: tuple[float, ...]
     # Per caller, the candidate's difference from the source (R2 WP12-B2 round check).
     candidate_metrics: tuple[dict[str, float], ...] = ()
+    # The served worker's startup and inference seconds of the round (QA P3-2).
+    worker_timings: tuple[dict[str, Any], ...] = ()
 
 
 @dataclass(slots=True)
@@ -291,24 +353,91 @@ class ExerciseResult:
     observed_reference_images: int = 0
     service_info_before: dict[str, Any] = field(default_factory=dict)
     service_info_after: dict[str, Any] = field(default_factory=dict)
+    # Capacity one: a concurrent second request was refused with 429 ``overloaded``.
+    capacity_rejection_observed: bool = False
+    # Projection, digest and length of the reference edit's prompt; None without one.
+    reference_prompt: dict[str, Any] | None = None
+
+    @property
+    def reference_prompt_projection(self) -> str | None:
+        return None if self.reference_prompt is None else self.reference_prompt["projection"]
 
 
-def implementation_files_sha256() -> dict[str, str]:
-    """Return each served-path file's SHA-256 (the report binds the exact code)."""
+@dataclass(slots=True)
+class CaseTimings:
+    """Serving-side timings of what completed since the previous service-info reading.
+
+    Each served batch runs in a fresh worker generation (load on demand, unload when
+    idle), so a worker's ``last_*_seconds`` belong to its newest generation. When a
+    reading shows more than one new generation, only the last one's timings remain, and
+    ``generations_started`` says so.
+    """
+
+    generations: dict[int, int] = field(default_factory=dict)
+    batches: set[tuple[str, ...]] = field(default_factory=set)
+
+    def observe(self, info: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
+        batches: list[dict[str, Any]] = []
+        for batch in info.get("recent_batches", ()):
+            ids = tuple(batch["request_ids"])
+            if ids in self.batches:
+                continue
+            self.batches.add(ids)
+            started = float(batch["started_monotonic"])
+            batches.append(
+                {
+                    "size": len(ids),
+                    "outcome": batch.get("outcome"),
+                    "batch_seconds": round(float(batch["ended_monotonic"]) - started, 3),
+                    "admission_to_start_seconds": [
+                        round(started - float(value), 3)
+                        for value in batch.get("admitted_monotonic", ())
+                    ],
+                }
+            )
+        workers: list[dict[str, Any]] = []
+        lifecycle = info.get("lifecycle")
+        for item in lifecycle.get("workers", ()) if isinstance(lifecycle, Mapping) else ():
+            slot, generation = item.get("slot"), item.get("generation")
+            if type(slot) is not int or type(generation) is not int:
+                raise ImagesEditQualificationError("service-info worker timing is invalid")
+            previous = self.generations.get(slot, 0)
+            if generation == previous:
+                continue
+            self.generations[slot] = generation
+            workers.append(
+                {
+                    "slot": slot,
+                    "generation": generation,
+                    "generations_started": generation - previous,
+                    "startup_seconds": _seconds(item.get("last_startup_seconds")),
+                    "inference_seconds": _seconds(item.get("last_inference_seconds")),
+                }
+            )
+        return {"batches": batches, "worker_timings": workers}
+
+
+def _seconds(value: Any) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+        raise ImagesEditQualificationError("service-info worker timing is invalid")
+    return round(float(value), 3)
+
+
+def implementation_files_sha256(files: Sequence[str] = IMPLEMENTATION_FILES) -> dict[str, str]:
+    """Return each driver-scope file's SHA-256 (the report binds the exact code)."""
 
     here = Path(__file__).parent
-    return {
-        name: hashlib.sha256((here / name).read_bytes()).hexdigest()
-        for name in IMPLEMENTATION_FILES
-    }
+    return {name: hashlib.sha256((here / name).read_bytes()).hexdigest() for name in files}
 
 
-def implementation_sha256() -> str:
-    """Bind the served endpoint, its scheduler and this driver, not mutable Git state."""
+def implementation_sha256(files: Sequence[str] = IMPLEMENTATION_FILES) -> str:
+    """Bind the served endpoint, its scheduler and the driver, not mutable Git state."""
 
     digest = hashlib.sha256()
     here = Path(__file__).parent
-    for name in IMPLEMENTATION_FILES:
+    for name in files:
         digest.update(name.encode("ascii") + b"\0")
         digest.update((here / name).read_bytes() + b"\0")
     return digest.hexdigest()
@@ -410,15 +539,25 @@ def plan_images_edit_qualification(
     concurrent_rounds: int,
     poll_milliseconds: int,
     references: Sequence[tuple[Path, str]] = (),
+    listener_mode: str = "micro_batch",
 ) -> ImagesEditQualificationPlan:
     """Validate every operator input and profile setting before any process starts.
 
     ``references`` are the ordered ``(path, sha256)`` reference PNGs under ``runs/``; the
-    reference edit sends exactly the binding's ``max_reference_images``.
+    reference edit sends exactly the binding's ``max_reference_images``, each downscaled
+    first when the binding sets ``reference_max_pixels``. ``listener_mode`` is the
+    listener ``concurrency_mode`` the calling qualification exercises.
     """
 
     binding, local = select_served_binding(resolved.settings, route_id)
     assert local.service is not None and local.images_edit is not None
+    if local.concurrency_mode != listener_mode:
+        raise ImagesEditQualificationError(
+            "listener concurrency mode is not the one this qualification exercises"
+        )
+    projection = binding.prompt_projection if binding.max_reference_images else None
+    if projection not in {None, FLUX_REFERENCE_PROMPT_PROJECTION, _V06_PROJECTION}:
+        raise ImagesEditQualificationError("the binding's reference projection is not exercised")
     paths = resolved.project_paths
     if type(concurrent_rounds) is not int or not 1 <= concurrent_rounds <= MAX_CONCURRENT_ROUNDS:
         raise ImagesEditQualificationError("concurrent round count is outside its bound")
@@ -474,6 +613,9 @@ def plan_images_edit_qualification(
             raise ImagesEditQualificationError("reference image cannot be read") from error
         if header.media_type != "image/png":
             raise ImagesEditQualificationError("reference image must be a PNG")
+        sent, sent_width, sent_height = _sent_reference(binding, data, header.width, header.height)
+        if len(sent) > byte_limit:
+            raise ImagesEditQualificationError("sent reference exceeds the byte bound")
         reference_inputs.append(
             ReferenceInput(
                 path=reference_file,
@@ -481,11 +623,15 @@ def plan_images_edit_qualification(
                 width=header.width,
                 height=header.height,
                 byte_count=len(data),
+                sent_sha256=hashlib.sha256(sent).hexdigest(),
+                sent_width=sent_width,
+                sent_height=sent_height,
+                sent_byte_count=len(sent),
             )
         )
-        reference_bytes.append(data)
+        reference_bytes.append(sent)
     if reference_inputs and (
-        sum(item.width * item.height for item in reference_inputs)
+        sum(item.sent_width * item.sent_height for item in reference_inputs)
         > local.max_total_reference_pixels
     ):
         raise ImagesEditQualificationError("references exceed the listener's reference pixels")
@@ -524,6 +670,7 @@ def plan_images_edit_qualification(
         api_key=OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
         references=tuple(reference_bytes),
         served_reference_limit=served_reference_limit(local),
+        reference_prompt_projection=projection,
     )
     return ImagesEditQualificationPlan(
         route_id=route_id,
@@ -570,6 +717,28 @@ def _read_run_input(
     except (OSError, ValueError) as error:
         raise ImagesEditQualificationError(f"{label} is invalid or its hash differs") from error
     return resolved_path, data
+
+
+def _sent_reference(
+    binding: OpenAIImagesEditorSettings, data: bytes, width: int, height: int
+) -> tuple[bytes, int, int]:
+    """Return one reference as the correction pipeline sends it under the binding's cap.
+
+    The cap, size multiple and decode bound are the ones ``openai_images_correction_route``
+    gives ``reference_downscale``; a reference that already fits is sent unchanged.
+    """
+
+    cap = binding.reference_max_pixels
+    if cap is None:
+        return data, width, height
+    try:
+        target = planned_reference_size(width, height, cap, binding.source_size_multiple)
+        if target == (width, height):
+            return data, width, height
+        sent = downscale_reference_png(data, target, max_decode_pixels=binding.max_input_pixels)
+    except ValueError as error:
+        raise ImagesEditQualificationError("reference cannot be brought under the cap") from error
+    return sent, target[0], target[1]
 
 
 def validate_source_geometry(
@@ -683,25 +852,40 @@ def require_visible_edit(metrics: Mapping[str, float]) -> None:
         raise ImagesEditQualificationError("instruction edit did not change the source")
 
 
-def check_candidate(
+def candidate_metrics(
     probe: EndpointProbe, candidate: bytes, *, full_mask: bool = False
 ) -> dict[str, float]:
-    """Measure one candidate and apply the check its route and mask call for.
+    """Measure one candidate as its route and mask call for, without applying a bound.
 
-    A full-mask edit has no locality bound. An instruction-only candidate records only
-    its whole-canvas difference.
+    An instruction-only candidate records only its whole-canvas difference.
     """
 
     width, height = probe.width, probe.height
     if not probe.native_mask:
         metrics = difference_metrics(probe.source, candidate, (0, 0, width, height))
-        result = {"overall_mae": metrics["overall_mae"]}
-        require_visible_edit(result)
-        return result
-    if full_mask:
-        return difference_metrics(probe.source, candidate, (0, 0, width, height))
-    metrics = difference_metrics(probe.source, candidate, partial_box(width, height))
-    require_mask_locality(metrics)
+        return {"overall_mae": metrics["overall_mae"]}
+    box = (0, 0, width, height) if full_mask else partial_box(width, height)
+    return difference_metrics(probe.source, candidate, box)
+
+
+def require_candidate(
+    probe: EndpointProbe, metrics: Mapping[str, float], *, full_mask: bool = False
+) -> None:
+    """Apply the check a candidate's route and mask call for; a full mask has no bound."""
+
+    if not probe.native_mask:
+        require_visible_edit(metrics)
+    elif not full_mask:
+        require_mask_locality(metrics)
+
+
+def check_candidate(
+    probe: EndpointProbe, candidate: bytes, *, full_mask: bool = False
+) -> dict[str, float]:
+    """Measure one candidate and apply the check its route and mask call for."""
+
+    metrics = candidate_metrics(probe, candidate, full_mask=full_mask)
+    require_candidate(probe, metrics, full_mask=full_mask)
     return metrics
 
 
@@ -849,11 +1033,13 @@ def _call_edit(
     extension: Mapping[str, int | float],
     references: Sequence[bytes] = (),
     size: str | None = None,
+    prompt: str | None = None,
 ) -> tuple[int, str | None, bytes | None, float]:
     """One SDK call with the correction adapter's request shape; returns status and body.
 
     The source is the first ``image[]`` part and the references follow it in order, as
     image bytes. ``size`` defaults to the source size; the canvas refusal overrides it.
+    ``prompt`` defaults to the operator prompt; the reference edit sends its projection.
     """
 
     import openai
@@ -864,7 +1050,7 @@ def _call_edit(
     )
     kwargs: dict[str, Any] = {
         "image": images,
-        "prompt": probe.prompt,
+        "prompt": probe.prompt if prompt is None else prompt,
         "model": model,
         "n": 1,
         "output_format": "png",
@@ -914,21 +1100,144 @@ def _write_new(path: Path, data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def exercise_images_edit_endpoint(
-    probe: EndpointProbe,
-    output: Path,
-    *,
-    fetch: Callable[[], dict[str, Any]],
-    check_alive: Callable[[], None] = lambda: None,
-) -> ExerciseResult:
-    """Exercise refusals, edits, references, extensions and concurrent rounds.
+CaseScope = Callable[[str], AbstractContextManager[None]]
 
-    ``fetch`` reads the endpoint's service-info; ``check_alive`` raises when the owned
-    server died. Images are written to ``output`` as they arrive, before any report.
+
+def _no_case_scope(_label: str) -> AbstractContextManager[None]:
+    return nullcontext()
+
+
+def _image_payload(
+    image_id: str, role: ImageRole, data: bytes, width: int, height: int
+) -> ImagePayload:
+    return ImagePayload(
+        descriptor=ImageDescriptor(
+            image_id=image_id,
+            role=role,
+            sha256=hashlib.sha256(data).hexdigest(),
+            media_type=ImageMediaType.PNG,
+            size=ImageSize(width=width, height=height),
+            byte_count=len(data),
+        ),
+        data=data,
+    )
+
+
+def reference_case_request(probe: EndpointProbe, capabilities: EditorCapabilities) -> EditRequest:
+    """Build the test-owned request whose projection is the reference edit's prompt.
+
+    It has the shape a reviewed correction plan hands the Images Edit client: the operator
+    prompt as the one required outcome and change, one kept item, one visible region (the
+    partial box of a native-mask route, else the whole canvas) and the probe's ordered
+    references as illustrations. Only the projected text reaches the endpoint.
     """
 
-    result = ExerciseResult()
-    before = fetch()
+    width, height = probe.width, probe.height
+    requirement, keep, region, edit = (
+        f"{_REFERENCE_CASE}-{name}" for name in ("requirement", "keep", "region", "edit")
+    )
+    source = _image_payload(
+        f"{_REFERENCE_CASE}-source", ImageRole.SOURCE, probe.source, width, height
+    )
+    references = []
+    for index, data in enumerate(probe.references):
+        header = read_encoded_image_header(data, max_image_pixels=probe.max_image_pixels)
+        references.append(
+            EditorReferenceBinding(
+                reference_id=f"{_REFERENCE_CASE}-reference-{index}",
+                image=_image_payload(
+                    f"{_REFERENCE_CASE}-reference-image-{index}",
+                    ImageRole.REFERENCE,
+                    data,
+                    header.width,
+                    header.height,
+                ),
+                role=ReferenceRole.ILLUSTRATION,
+                role_description="An operator reference image that supplies appearance cues.",
+                requirement_ids=(requirement,),
+                edit_ids=(edit,),
+                region_ids=(region,),
+                allowed_transfers=_REFERENCE_CASE_ALLOWED,
+                do_not_transfer=_REFERENCE_CASE_FORBIDDEN,
+            )
+        )
+    native_mask = None
+    if probe.native_mask:
+        mask = wire_mask("binary", width, height, partial_box(width, height))
+        native_mask = NativeMaskBinding(
+            image=_image_payload(
+                f"{_REFERENCE_CASE}-mask", ImageRole.NATIVE_MASK, mask, width, height
+            ),
+            region_ids=(region,),
+            edit_ids=(edit,),
+        )
+    return EditRequest(
+        schema_version="0.2",
+        request_id=_REFERENCE_CASE,
+        plan_id=f"{_REFERENCE_CASE}-plan",
+        plan_sha256=hashlib.sha256(probe.prompt.encode("utf-8")).hexdigest(),
+        source=source,
+        requirements=(
+            RequirementBinding(
+                requirement_id=requirement,
+                text=probe.prompt,
+                disposition=RequirementDisposition.REPAIR,
+                mandatory=True,
+            ),
+        ),
+        preservation=(
+            PreservationBinding(preservation_id=keep, text=_REFERENCE_CASE_KEEP, mandatory=True),
+        ),
+        regions=(
+            RegionBinding(
+                region_id=region,
+                support_kind=RegionSupportKind.VISIBLE,
+                requirement_ids=(requirement,),
+                edit_ids=(edit,),
+                source_sha256=source.descriptor.sha256,
+                description="The area the operator prompt edits.",
+            ),
+        ),
+        edits=(
+            EditBinding(
+                edit_id=edit,
+                requirement_ids=(requirement,),
+                region_ids=(region,),
+                preservation_ids=(keep,),
+                change_instruction=probe.prompt,
+                reference_ids=tuple(item.reference_id for item in references),
+            ),
+        ),
+        references=tuple(references),
+        selected_mask_transport=(
+            MaskTransport.NATIVE_MASK if probe.native_mask else MaskTransport.NONE
+        ),
+        native_mask=native_mask,
+        preservation_mode=PreservationMode.SEMANTIC,
+        canvas=CanvasRequest(mode=CanvasMode.SOURCE_SIZE),
+        capabilities=capabilities,
+        seed=probe.seed,
+    )
+
+
+def reference_case_prompt(probe: EndpointProbe, capabilities: EditorCapabilities) -> str:
+    """Project the reference case's request with the binding's prompt projection."""
+
+    projection = probe.reference_prompt_projection
+    if projection not in {FLUX_REFERENCE_PROMPT_PROJECTION, _V06_PROJECTION}:
+        raise ImagesEditQualificationError("reference prompt projection is not exercised here")
+    try:
+        request = reference_case_request(probe, capabilities)
+        if projection == FLUX_REFERENCE_PROMPT_PROJECTION:
+            return compile_flux_reference_instruction(request)
+        return compile_edit_instruction(request).text
+    except ValueError as error:
+        raise ImagesEditQualificationError("reference case request cannot be projected") from error
+
+
+def require_fresh_service(probe: EndpointProbe, before: Mapping[str, Any]) -> None:
+    """Refuse a service that already ran work or that serves another endpoint shape."""
+
     concurrency = before.get("concurrency")
     if (
         before.get("status") != "configured"
@@ -947,7 +1256,17 @@ def exercise_images_edit_endpoint(
         raise ImagesEditQualificationError("served extension fields differ from the plan")
     if advertised.get("max_reference_images") != probe.served_reference_limit:
         raise ImagesEditQualificationError("served reference limit differs from the plan")
-    result.service_info_before = before
+
+
+def write_exercise_inputs(
+    probe: EndpointProbe, output: Path
+) -> tuple[dict[str, bytes], bytes | None]:
+    """Write the source, the sent references and the wire masks; return the masks.
+
+    The second value is the mask every edit and refusal carries: the partial mask of a
+    native-mask route, or None for an instruction-only route.
+    """
+
     width, height = probe.width, probe.height
     if probe.native_mask:
         masks = {
@@ -971,49 +1290,152 @@ def exercise_images_edit_endpoint(
     _write_new(output / "source.png", probe.source)
     for index, data in enumerate(probe.references):
         _write_new(output / f"reference-{index}.png", data)
+    return masks, edit_mask
+
+
+def run_refusals(
+    client: Any,
+    probe: EndpointProbe,
+    masks: Mapping[str, bytes],
+    edit_mask: bytes | None,
+    result: ExerciseResult,
+    *,
+    check_alive: Callable[[], None],
+) -> None:
+    """Send every refusal probe and require its fixed HTTP 400 code and no candidate."""
+
+    width, height = probe.width, probe.height
     overflow = tuple(overflow_reference() for _ in range(probe.served_reference_limit + 1))
+    refusals: list[tuple[str, dict[str, Any], str]] = [
+        ("wrong_model", {"mask": edit_mask, "model": WRONG_MODEL}, "model_mismatch"),
+    ]
+    if probe.native_mask:
+        refusals += [
+            ("empty_mask", {"mask": masks["empty"]}, "mask_invalid"),
+            ("mask_geometry", {"mask": masks["geometry"]}, "mask_geometry_mismatch"),
+        ]
+    else:
+        refusals.append(("mask_unsupported", {"mask": masks["refused"]}, "mask_unsupported"))
+    refusals += [
+        (
+            "size_mismatch",
+            {"mask": edit_mask, "size": f"{width // 2}x{height // 2}"},
+            "size_mismatch",
+        ),
+        (
+            "reference_overflow",
+            {"mask": edit_mask, "references": overflow},
+            "reference_limit_exceeded",
+        ),
+    ]
+    for name, call, expected_code in refusals:
+        check_alive()
+        status, code, candidate, elapsed = _call_edit(
+            client, probe, **{"model": probe.model, "extension": {"seed": probe.seed}, **call}
+        )
+        if status != 400 or code != expected_code or candidate is not None:
+            raise ImagesEditQualificationError(f"{name} was not refused as {expected_code}")
+        result.cases.append(
+            {"case": name, "status": status, "code": code, "elapsed_seconds": round(elapsed, 3)}
+        )
+
+
+def record_edit_case(
+    probe: EndpointProbe,
+    output: Path,
+    result: ExerciseResult,
+    timings: CaseTimings,
+    *,
+    name: str,
+    outcome: tuple[int, str | None, bytes | None, float],
+    extension: Mapping[str, int | float],
+    references: Sequence[bytes],
+    fetch: Callable[[], dict[str, Any]],
+) -> tuple[dict[str, Any], dict[str, float]]:
+    """Retain one completed edit, settle the scheduler and record the case with timings.
+
+    The case and its measurements are recorded before the caller applies the candidate
+    check, so a run that fails that check keeps them (QA P3-2).
+    """
+
+    status, code, candidate, elapsed = outcome
+    if status != 200 or candidate is None:
+        raise ImagesEditQualificationError(f"{name} edit failed with {status} {code}")
+    digest = _write_new(output / f"candidate-{name}.png", candidate)
+    metrics = candidate_metrics(probe, candidate, full_mask=name == "full")
+    result.completed_requests += 1
+    result.extension_fields_tested.update(extension)
+    result.observed_reference_images = max(result.observed_reference_images, len(references))
+    info = _settled(
+        fetch,
+        result.completed_requests,
+        settle_seconds=probe.settle_timeout_seconds,
+        poll_seconds=probe.poll_seconds,
+    )
+    case = {
+        "case": name,
+        "status": status,
+        "elapsed_seconds": round(elapsed, 3),
+        "extension_fields": sorted(extension),
+        "reference_count": len(references),
+        "candidate_file": f"candidate-{name}.png",
+        "candidate_sha256": digest,
+        "candidate_bytes": len(candidate),
+        **metrics,
+        **timings.observe(info),
+        "candidate_check_passed": False,
+    }
+    result.cases.append(case)
+    return case, metrics
+
+
+def exercise_images_edit_endpoint(
+    probe: EndpointProbe,
+    output: Path,
+    *,
+    fetch: Callable[[], dict[str, Any]],
+    check_alive: Callable[[], None] = lambda: None,
+    case_scope: CaseScope = _no_case_scope,
+    result: ExerciseResult | None = None,
+) -> ExerciseResult:
+    """Exercise refusals, edits, references, extensions and concurrent rounds.
+
+    ``fetch`` reads the endpoint's service-info; ``check_alive`` raises when the owned
+    server died; ``case_scope(name)`` brackets each edit and round (the runner's GPU
+    sampler). Images are written to ``output`` as they arrive, and each case is recorded
+    in ``result`` as it completes, so a failing run keeps what it measured.
+    """
+
+    result = ExerciseResult() if result is None else result
+    before = fetch()
+    require_fresh_service(probe, before)
+    result.service_info_before = before
+    timings = CaseTimings()
+    timings.observe(before)
+    masks, edit_mask = write_exercise_inputs(probe, output)
+    reference_prompt: str | None = None
+    if probe.references:
+        try:
+            served = EditorCapabilities.model_validate(before["capabilities"])
+        except (KeyError, ValueError) as error:
+            raise ImagesEditQualificationError("served capabilities are invalid") from error
+        reference_prompt = reference_case_prompt(probe, served)
+        result.reference_prompt = {
+            "projection": probe.reference_prompt_projection,
+            "sha256": hashlib.sha256(reference_prompt.encode("utf-8")).hexdigest(),
+            "characters": len(reference_prompt),
+        }
     client = _openai_client(probe)
     try:
-        refusals: list[tuple[str, dict[str, Any], str]] = [
-            ("wrong_model", {"mask": edit_mask, "model": WRONG_MODEL}, "model_mismatch"),
-        ]
-        if probe.native_mask:
-            refusals += [
-                ("empty_mask", {"mask": masks["empty"]}, "mask_invalid"),
-                ("mask_geometry", {"mask": masks["geometry"]}, "mask_geometry_mismatch"),
-            ]
-        else:
-            refusals.append(("mask_unsupported", {"mask": masks["refused"]}, "mask_unsupported"))
-        refusals += [
-            (
-                "size_mismatch",
-                {"mask": edit_mask, "size": f"{width // 2}x{height // 2}"},
-                "size_mismatch",
-            ),
-            (
-                "reference_overflow",
-                {"mask": edit_mask, "references": overflow},
-                "reference_limit_exceeded",
-            ),
-        ]
-        for name, call, expected_code in refusals:
-            check_alive()
-            status, code, candidate, elapsed = _call_edit(
-                client, probe, **{"model": probe.model, "extension": {"seed": probe.seed}, **call}
-            )
-            if status != 400 or code != expected_code or candidate is not None:
-                raise ImagesEditQualificationError(f"{name} was not refused as {expected_code}")
-            result.cases.append(
-                {"case": name, "status": status, "code": code, "elapsed_seconds": round(elapsed, 3)}
-            )
+        run_refusals(client, probe, masks, edit_mask, result, check_alive=check_alive)
         after_refusals = fetch()
         if after_refusals.get("concurrency", {}).get("admitted") != 0:
             raise ImagesEditQualificationError("a refused request reached the scheduler")
-        edits: list[tuple[str, bytes | None, dict[str, int | float], tuple[bytes, ...]]]
+        edits: list[tuple[str, bytes | None, dict[str, int | float], tuple[bytes, ...], str | None]]
         if probe.native_mask:
             edits = [
-                ("full", masks["full"], {"seed": probe.seed}, ()),
-                ("partial", masks["partial"], {"seed": probe.seed}, ()),
+                ("full", masks["full"], {"seed": probe.seed}, (), None),
+                ("partial", masks["partial"], {"seed": probe.seed}, (), None),
             ]
             if probe.strength is not None:
                 edits.append(
@@ -1022,50 +1444,40 @@ def exercise_images_edit_endpoint(
                         masks["partial"],
                         {"seed": probe.seed, "strength": probe.strength},
                         (),
+                        None,
                     )
                 )
         else:
-            edits = [("instruction", None, {"seed": probe.seed}, ())]
+            edits = [("instruction", None, {"seed": probe.seed}, (), None)]
         if probe.references:
-            edits.append(("reference", edit_mask, {"seed": probe.seed}, probe.references))
-        for name, mask, extension, references in edits:
+            edits.append(
+                ("reference", edit_mask, {"seed": probe.seed}, probe.references, reference_prompt)
+            )
+        for name, mask, extension, references, prompt in edits:
             check_alive()
-            status, code, candidate, elapsed = _call_edit(
-                client,
-                probe,
-                mask=mask,
-                model=probe.model,
-                extension=extension,
-                references=references,
-            )
-            if status != 200 or candidate is None:
-                raise ImagesEditQualificationError(f"{name} edit failed with {status} {code}")
-            digest = _write_new(output / f"candidate-{name}.png", candidate)
-            metrics = check_candidate(probe, candidate, full_mask=name == "full")
-            result.completed_requests += 1
-            result.extension_fields_tested.update(extension)
-            result.observed_reference_images = max(
-                result.observed_reference_images, len(references)
-            )
-            _settled(
-                fetch,
-                result.completed_requests,
-                settle_seconds=probe.settle_timeout_seconds,
-                poll_seconds=probe.poll_seconds,
-            )
-            result.cases.append(
-                {
-                    "case": name,
-                    "status": status,
-                    "elapsed_seconds": round(elapsed, 3),
-                    "extension_fields": sorted(extension),
-                    "reference_count": len(references),
-                    "candidate_file": f"candidate-{name}.png",
-                    "candidate_sha256": digest,
-                    "candidate_bytes": len(candidate),
-                    **metrics,
-                }
-            )
+            with case_scope(name):
+                outcome = _call_edit(
+                    client,
+                    probe,
+                    mask=mask,
+                    model=probe.model,
+                    extension=extension,
+                    references=references,
+                    prompt=prompt,
+                )
+                case, metrics = record_edit_case(
+                    probe,
+                    output,
+                    result,
+                    timings,
+                    name=name,
+                    outcome=outcome,
+                    extension=extension,
+                    references=references,
+                    fetch=fetch,
+                )
+            require_candidate(probe, metrics, full_mask=name == "full")
+            case["candidate_check_passed"] = True
     finally:
         client.close()
     seen: set[tuple[str, ...]] = {
@@ -1073,40 +1485,49 @@ def exercise_images_edit_endpoint(
     }
     for round_index in range(probe.rounds):
         check_alive()
-        elapsed_seconds, metrics_list = _concurrent_round(probe, output, round_index, edit_mask)
-        result.completed_requests += probe.concurrency
-        info = _settled(
-            fetch,
-            result.completed_requests,
-            settle_seconds=probe.settle_timeout_seconds,
-            poll_seconds=probe.poll_seconds,
-        )
+        with case_scope(f"round{round_index}"):
+            elapsed_seconds, candidates = _concurrent_round(probe, output, round_index, edit_mask)
+            result.completed_requests += probe.concurrency
+            info = _settled(
+                fetch,
+                result.completed_requests,
+                settle_seconds=probe.settle_timeout_seconds,
+                poll_seconds=probe.poll_seconds,
+            )
         fresh = [
             batch
             for batch in info.get("recent_batches", ())
             if tuple(batch["request_ids"]) not in seen
         ]
         seen.update(tuple(batch["request_ids"]) for batch in fresh)
+        metrics_list = [candidate_metrics(probe, candidate) for candidate in candidates]
+        observation = analyze_round(
+            round_index,
+            fresh,
+            expected_requests=probe.concurrency,
+            client_elapsed_seconds=elapsed_seconds,
+            candidate_metrics=metrics_list,
+        )
         result.rounds.append(
-            analyze_round(
-                round_index,
-                fresh,
-                expected_requests=probe.concurrency,
-                client_elapsed_seconds=elapsed_seconds,
-                candidate_metrics=metrics_list,
+            replace(
+                observation,
+                worker_timings=tuple(timings.observe(info)["worker_timings"]),
             )
         )
+        for metrics in metrics_list:
+            require_candidate(probe, metrics)
     result.service_info_after = fetch()
     return result
 
 
 def _concurrent_round(
     probe: EndpointProbe, output: Path, round_index: int, mask: bytes | None
-) -> tuple[list[float], list[dict[str, float]]]:
+) -> tuple[list[float], list[bytes]]:
     """Send ``probe.concurrency`` identical-shape requests at once from separate clients.
 
-    Rounds carry no references. Each candidate is written first and then held to the
-    same check as the single edits (R2 WP12-B2 closes the B1 known gap).
+    Rounds carry no references. Each candidate is written first; the caller records the
+    round and then holds every candidate to the single edits' check (R2 WP12-B2 closes
+    the B1 known gap).
     """
 
     barrier = threading.Barrier(probe.concurrency)
@@ -1154,8 +1575,7 @@ def _concurrent_round(
         elapsed.append(seconds)
     for index, candidate in enumerate(candidates):
         _write_new(output / f"candidate-round{round_index}-caller{index}.png", candidate)
-    metrics = [check_candidate(probe, candidate) for candidate in candidates]
-    return elapsed, metrics
+    return elapsed, candidates
 
 
 def _reference_support(count: int) -> ReferenceSupport:
@@ -1172,7 +1592,7 @@ def build_capability_evidence(
     report_sha256: str,
     listener_budget: ManagedListenerBudget | None,
 ) -> OpenAIImagesEditCapabilityEvidence:
-    """Derive the v3 evidence from the exercised behavior; never from the profile alone.
+    """Derive the v4 evidence from the exercised behavior; never from the profile alone.
 
     ``listener_budget`` is the WeeLLM budget of the listener that served the exercise
     (``managed_listener_budget``), and None for any other backend.
@@ -1209,6 +1629,10 @@ def build_capability_evidence(
     observed = max(item.concurrently_admitted for item in exercise.rounds)
     if observed < plan_binding.max_concurrent_requests:
         raise ImagesEditQualificationError("observed concurrency is below the binding")
+    projection = exercise.reference_prompt_projection
+    if projection != (plan_binding.prompt_projection if references else None):
+        # Decision 54: the evidence names the projection its reference edit exercised.
+        raise ImagesEditQualificationError("exercised reference prompt projection differs")
     try:
         return OpenAIImagesEditCapabilityEvidence(
             evidence_revision=OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
@@ -1249,6 +1673,8 @@ def build_capability_evidence(
             mask_source_canvas_tested=native,
             observed_reference_images=exercise.observed_reference_images,
             observed_concurrent_requests=observed,
+            capacity_rejection_observed=False,
+            reference_prompt_projection=projection,
             managed_listener_budget=listener_budget,
         )
     except ValueError as error:
@@ -1495,6 +1921,10 @@ class _Sampler:
         self.cpu_percent: list[float] = []
         self.samples = 0
         self.errors = 0
+        # Per case label (``case``), the GPU peaks sampled while that case ran.
+        self.case_peak_mib: dict[str, dict[int, int]] = {}
+        self._label: str | None = None
+        self._lock = threading.Lock()
         self._thread = threading.Thread(target=self._run, daemon=True)
 
     def start(self) -> None:
@@ -1511,11 +1941,37 @@ class _Sampler:
             except Exception:
                 self.errors += 1
 
+    @contextmanager
+    def case(self, label: str) -> Iterator[None]:
+        """Attribute the GPU samples taken while ``label`` runs to that case."""
+
+        with self._lock:
+            self._label = label
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._label = None
+
+    def case_peaks(self) -> dict[str, dict[str, int]]:
+        with self._lock:
+            return {
+                label: {str(index): used for index, used in sorted(peaks.items())}
+                for label, peaks in self.case_peak_mib.items()
+            }
+
     def sample_once(self) -> None:
+        readings: list[tuple[int, int]] = []
         for item in _gpu_memory_snapshot(self._gpu_ids):
             index = int(item["index"])  # type: ignore[call-overload]
             used = int(item["memory_used_mib"])  # type: ignore[call-overload]
+            readings.append((index, used))
             self.gpu_peak_mib[index] = max(self.gpu_peak_mib.get(index, 0), used)
+        with self._lock:
+            if self._label is not None:
+                peaks = self.case_peak_mib.setdefault(self._label, {})
+                for index, used in readings:
+                    peaks[index] = max(peaks.get(index, 0), used)
         rss = _process_tree_rss_bytes(self._owned_ids())
         if rss is not None:
             self.rss_peak_bytes = max(self.rss_peak_bytes, rss)
@@ -1601,11 +2057,111 @@ def wait_for_port_release(
         time.sleep(poll_seconds)
 
 
+@dataclass(frozen=True, slots=True)
+class ServedQualificationMode:
+    """One served qualification kind: what it exercises, derives and binds.
+
+    The micro-batch kind (``MICRO_BATCH_MODE``) and the capacity-one kind of decision 56
+    (``images_edit_capacity_one_qualification``) share the owned-process runner, its idle,
+    identity and teardown checks and the report layout; each binds its own driver files,
+    exercise and evidence rule.
+    """
+
+    listener_mode: str
+    schema_version: str
+    test: str
+    implementation_files: tuple[str, ...]
+    exercise: Callable[..., ExerciseResult]
+    build_evidence: Callable[..., OpenAIImagesEditCapabilityEvidence]
+
+
+MICRO_BATCH_MODE = ServedQualificationMode(
+    listener_mode="micro_batch",
+    schema_version=REPORT_SCHEMA_VERSION,
+    test=REPORT_TEST,
+    implementation_files=IMPLEMENTATION_FILES,
+    exercise=exercise_images_edit_endpoint,
+    build_evidence=build_capability_evidence,
+)
+
+
+def verify_served_exercise(
+    plan: ImagesEditQualificationPlan,
+    exercise: ExerciseResult,
+    *,
+    listener_budget: ManagedListenerBudget | None,
+    mode: ServedQualificationMode,
+) -> EditorCapabilities:
+    """Check the drained service, the served identity and a dry evidence derivation.
+
+    The runner calls it before any report is written, so a non-qualifying exercise, a
+    service left resident or a served backend other than the listener's fails closed.
+    """
+
+    after = exercise.service_info_after
+    scheduler = after["concurrency"]
+    strict = [
+        name
+        for name, passed in (
+            ("admitted", scheduler["admitted"] == exercise.completed_requests),
+            ("completed", scheduler["completed"] == exercise.completed_requests),
+            ("rejected", scheduler["rejected"] == 0),
+            ("worker_count", scheduler["worker_count"] == 0),
+            ("model_resident", after["model_resident"] is False),
+            ("cleanup_verified", after["lifecycle"]["cleanup_verified"] is True),
+        )
+        if not passed
+    ]
+    if strict:
+        raise ImagesEditQualificationError("final idle check failed: " + ", ".join(strict))
+    capabilities = EditorCapabilities.model_validate(exercise.service_info_before["capabilities"])
+    if capabilities.backend_id != _SERVED_BACKEND_IDS.get(str(plan.local.backend)):
+        raise ImagesEditQualificationError("served backend differs from the listener")
+    verify_runtime_identity(plan.binding, capabilities)
+    # Dry-derive the evidence so a non-qualifying exercise fails before any report.
+    mode.build_evidence(
+        plan.binding,
+        capabilities,
+        exercise,
+        report_sha256="0" * 64,
+        listener_budget=listener_budget,
+    )
+    return capabilities
+
+
+def timing_summary(exercise: ExerciseResult, inference_steps: int | None) -> dict[str, Any]:
+    """Seconds per denoising step of every served generation the exercise timed.
+
+    A worker's inference seconds run from its readiness to its result, so they include
+    text encoding, VAE decoding and PNG encoding as well as the denoising steps.
+    """
+
+    labelled = [(str(case["case"]), case.get("worker_timings", ())) for case in exercise.cases]
+    labelled += [(f"round{item.round_index}", item.worker_timings) for item in exercise.rounds]
+    entries: list[dict[str, Any]] = []
+    for label, workers in labelled:
+        for worker in workers:
+            inference = worker.get("inference_seconds")
+            per_step = None
+            if inference is not None and inference_steps and worker["generations_started"] == 1:
+                per_step = round(inference / inference_steps, 3)
+            entries.append({"case": label, **worker, "seconds_per_step": per_step})
+    return {
+        "inference_steps": inference_steps,
+        "note": (
+            "inference seconds run from worker readiness to its result and include text "
+            "encoding, VAE decoding and PNG encoding as well as the denoising steps"
+        ),
+        "entries": entries,
+    }
+
+
 def run_images_edit_qualification(
     resolved: ResolvedRuntimeSettings,
     plan: ImagesEditQualificationPlan,
     *,
     config_path: Path,
+    mode: ServedQualificationMode = MICRO_BATCH_MODE,
 ) -> dict[str, Any]:
     """Run the owned endpoint, publish the report and evidence, and return a summary."""
 
@@ -1614,6 +2170,10 @@ def run_images_edit_qualification(
             "live Images Edit qualification needs Windows Job ownership of editor-serve"
         )
     local = plan.local
+    if local.concurrency_mode != mode.listener_mode:
+        raise ImagesEditQualificationError(
+            "listener concurrency mode is not the one this qualification exercises"
+        )
     if plan.binding.runtime_revision != expected_binding_runtime_revision(local.backend):
         raise ImagesEditQualificationError(
             f"binding runtime revision is not the pinned {_runtime_name(local.backend)}"
@@ -1639,7 +2199,9 @@ def run_images_edit_qualification(
     process: WindowsOwnedProcess | None = None
     sampler: _Sampler | None = None
     log = None
-    exercise: ExerciseResult | None = None
+    # Filled case by case, so a failing run still records what it measured (QA P3-2).
+    exercise = ExerciseResult()
+    exercised = False
     failure: BaseException | None = None
     reaped = tree_reaped = endpoint_gone = False
     try:
@@ -1669,7 +2231,9 @@ def run_images_edit_qualification(
             cleanup_timeout_seconds=plan.teardown_timeout_seconds,
         )
         owned_job = job
-        sampler = _Sampler(plan.gpu_ids, lambda: owned_job.process_ids(), plan.probe.poll_seconds)
+        owned_sampler = sampler = _Sampler(
+            plan.gpu_ids, lambda: owned_job.process_ids(), plan.probe.poll_seconds
+        )
         sampler.start()
         owned_process = process
 
@@ -1693,39 +2257,16 @@ def run_images_edit_qualification(
                 if time.monotonic() >= deadline:
                     raise ImagesEditQualificationError("editor-serve readiness expired") from error
                 time.sleep(plan.probe.poll_seconds)
-        exercise = exercise_images_edit_endpoint(
-            plan.probe, output, fetch=fetch, check_alive=check_alive
+        mode.exercise(
+            plan.probe,
+            output,
+            fetch=fetch,
+            check_alive=check_alive,
+            case_scope=owned_sampler.case,
+            result=exercise,
         )
-        after = exercise.service_info_after
-        scheduler = after["concurrency"]
-        strict = [
-            name
-            for name, passed in (
-                ("admitted", scheduler["admitted"] == exercise.completed_requests),
-                ("completed", scheduler["completed"] == exercise.completed_requests),
-                ("rejected", scheduler["rejected"] == 0),
-                ("worker_count", scheduler["worker_count"] == 0),
-                ("model_resident", after["model_resident"] is False),
-                ("cleanup_verified", after["lifecycle"]["cleanup_verified"] is True),
-            )
-            if not passed
-        ]
-        if strict:
-            raise ImagesEditQualificationError("final idle check failed: " + ", ".join(strict))
-        capabilities = EditorCapabilities.model_validate(
-            exercise.service_info_before["capabilities"]
-        )
-        if capabilities.backend_id != _SERVED_BACKEND_IDS.get(str(local.backend)):
-            raise ImagesEditQualificationError("served backend differs from the listener")
-        verify_runtime_identity(plan.binding, capabilities)
-        # Dry-derive the evidence so a non-qualifying exercise fails before any report.
-        build_capability_evidence(
-            plan.binding,
-            capabilities,
-            exercise,
-            report_sha256="0" * 64,
-            listener_budget=listener_budget,
-        )
+        exercised = True
+        verify_served_exercise(plan, exercise, listener_budget=listener_budget, mode=mode)
     except BaseException as error:
         failure = error
     finally:
@@ -1764,13 +2305,13 @@ def run_images_edit_qualification(
     if (
         failure is not None
         or not (reaped and tree_reaped and endpoint_gone and returned)
-        or (exercise is None)
+        or not exercised
     ):
         _write_new(
             output / FAILURE_NAME,
             _json_bytes(
                 {
-                    "schema_version": REPORT_SCHEMA_VERSION,
+                    "schema_version": mode.schema_version,
                     "passed": False,
                     "error_type": type(failure).__name__ if failure is not None else "teardown",
                     # Only this module's fixed messages are kept; other text may carry detail.
@@ -1785,19 +2326,21 @@ def run_images_edit_qualification(
                     "endpoint_probe_attempts": endpoint_attempts,
                     "endpoint_last_probe": endpoint_last,
                     "resource_returned": returned,
-                    "completed_cases": []
-                    if exercise is None
-                    else [c["case"] for c in exercise.cases],
-                    # Measured rounds are kept so a non-batching run still sizes the window.
-                    "rounds": []
-                    if exercise is None
-                    else [asdict(item) for item in exercise.rounds],
+                    "completed_cases": [case["case"] for case in exercise.cases],
+                    # Every measured case and round is kept, so a failed run still sizes
+                    # the window and records its timings (QA P3-2).
+                    "cases": exercise.cases,
+                    "rounds": [asdict(item) for item in exercise.rounds],
                     "arrival_gaps": None
-                    if exercise is None or local.batch_window_milliseconds is None
+                    if not exercise.rounds or local.batch_window_milliseconds is None
                     else arrival_gap_summary(exercise.rounds, local.batch_window_milliseconds),
+                    "reference_prompt": exercise.reference_prompt,
+                    "capacity_rejection_observed": exercise.capacity_rejection_observed,
+                    "timings": timing_summary(exercise, local.inference_steps),
                     "gpu_peak_used_mib": None
                     if sampler is None
                     else {str(k): v for k, v in sorted(sampler.gpu_peak_mib.items())},
+                    "gpu_case_peak_used_mib": None if sampler is None else sampler.case_peaks(),
                     "host_cpu": None if sampler is None else sampler.cpu_summary(),
                 }
             ),
@@ -1810,13 +2353,14 @@ def run_images_edit_qualification(
     gap_summary = arrival_gap_summary(exercise.rounds, local.batch_window_milliseconds)
     width, height = plan.probe.width, plan.probe.height
     report = {
-        "schema_version": REPORT_SCHEMA_VERSION,
+        "schema_version": mode.schema_version,
         "evidence_type": "http_gpu_live",
-        "test": "managed_images_edit_endpoint",
+        "test": mode.test,
         "passed": True,
         "cloud_called": False,
         "credential_loaded": False,
         "route_id": plan.route_id,
+        "listener_mode": local.concurrency_mode,
         "binding": plan.binding.model_dump(mode="json"),
         "listener": local.model_dump(mode="json"),
         "managed_listener_budget": None
@@ -1840,8 +2384,8 @@ def run_images_edit_qualification(
             "runtime_settings_sha256": runtime_settings_sha256(resolved),
         },
         "runtime": runtime_pins(),
-        "implementation_sha256": implementation_sha256(),
-        "implementation_files": implementation_files_sha256(),
+        "implementation_sha256": implementation_sha256(mode.implementation_files),
+        "implementation_files": implementation_files_sha256(mode.implementation_files),
         "source": {
             "path": plan.source_path.relative_to(paths.root).as_posix(),
             "sha256": plan.source_sha256,
@@ -1849,6 +2393,8 @@ def run_images_edit_qualification(
             "height": height,
             "byte_count": len(plan.probe.source),
         },
+        "reference_max_pixels": plan.binding.reference_max_pixels,
+        # ``file`` is the retained sent image; ``path`` and ``sha256`` name the original.
         "references": [
             {
                 "file": f"reference-{index}.png",
@@ -1857,9 +2403,15 @@ def run_images_edit_qualification(
                 "width": item.width,
                 "height": item.height,
                 "byte_count": item.byte_count,
+                "sent_sha256": item.sent_sha256,
+                "sent_width": item.sent_width,
+                "sent_height": item.sent_height,
+                "sent_byte_count": item.sent_byte_count,
+                "downscaled": item.sent_sha256 != item.sha256,
             }
             for index, item in enumerate(plan.references)
         ],
+        "reference_prompt": exercise.reference_prompt,
         "overflow_reference_count": plan.probe.served_reference_limit + 1,
         "mask_encoding": plan.probe.mask_encoding,
         "prompt_sha256": hashlib.sha256(plan.probe.prompt.encode("utf-8")).hexdigest(),
@@ -1869,9 +2421,12 @@ def run_images_edit_qualification(
         "cases": exercise.cases,
         "rounds": [asdict(item) for item in exercise.rounds],
         "arrival_gaps": gap_summary,
+        "capacity_rejection_observed": exercise.capacity_rejection_observed,
+        "timings": timing_summary(exercise, local.inference_steps),
         "gpu": {
             "baseline": baseline,
             "peak_used_mib": {str(k): v for k, v in sorted(sampler.gpu_peak_mib.items())},
+            "case_peak_used_mib": sampler.case_peaks(),
             "after": after_gpu,
             "samples": sampler.samples,
             "sample_errors": sampler.errors,
@@ -1894,7 +2449,7 @@ def run_images_edit_qualification(
     if len(encoded) > MAX_REPORT_BYTES:
         raise ImagesEditQualificationError("report exceeds its protocol bound")
     report_sha256 = _write_new(output / REPORT_NAME, encoded)
-    evidence = build_capability_evidence(
+    evidence = mode.build_evidence(
         plan.binding,
         capabilities,
         exercise,
