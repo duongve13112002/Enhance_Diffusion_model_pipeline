@@ -18,7 +18,11 @@ from pathlib import Path
 
 import pytest
 
-from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.config import (
+    RuntimeSettings,
+    load_runtime_settings,
+    resolve_runtime_settings,
+)
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
@@ -110,9 +114,14 @@ def test_dev_profile_qwen_route_is_defined_but_not_ordered(project_root: Path) -
     assert settings.editor.local_services["qwen-image"].backend == "qwen_image_2_1"
 
 
-# Served Images Edit routes whose live endpoint evidence is bound (R2 WP12-B1, Windows
-# RTX 5070). Every other ordered route keeps its fail-closed placeholder digest.
-_LIVE_BOUND_ROUTES = {("configs/dev.yaml", "sdxl-images-edit")}
+# Served Images Edit routes whose live endpoint evidence is bound (R2 WP12-B1 for SDXL,
+# WP12-B2 for FLUX.2 Klein and Qwen-Image-2.1; Windows RTX 5070). Every other ordered
+# route keeps its fail-closed placeholder digest.
+_LIVE_BOUND_ROUTES = {
+    ("configs/dev.yaml", "sdxl-images-edit"),
+    ("configs/dev.yaml", "flux2-klein-images-edit"),
+    ("configs/dev.yaml", "qwen-image-images-edit"),
+}
 
 
 @pytest.mark.parametrize("profile_path", ["configs/dev.yaml", "configs/linux-h200.yaml"])
@@ -154,6 +163,72 @@ def test_correction_reaches_managed_editors_only_through_images_edit(
         assert local.images_edit is not None
         assert local.images_edit.mask_encoding == binding.mask_encoding
         assert binding.request_timeout_seconds >= local.end_to_end_deadline_seconds
+
+
+@pytest.mark.parametrize(
+    "route_id",
+    sorted(route for profile, route in _LIVE_BOUND_ROUTES if profile == "configs/dev.yaml"),
+)
+def test_bound_served_evidence_refuses_a_mismatched_digest(
+    project_root: Path, route_id: str
+) -> None:
+    """R2 WP12-B2: one changed hex digit in a bound served-evidence digest fails closed."""
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    binding = payload["editor"]["openai_images_routes"][route_id]
+    bound = binding["capability_evidence_sha256"]
+    assert bound != "0" * 64
+    binding["capability_evidence_sha256"] = ("1" if bound[0] == "0" else "0") + bound[1:]
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    # The evidence lives under the ignored runs/; without it the load fails earlier.
+    present = (project_root / binding["capability_evidence_path"]).is_file()
+    message = "hash does not match configuration" if present else "could not be loaded"
+    with pytest.raises(ExternalServiceConfigurationError, match=message):
+        openai_images_config_from_settings(resolved, route_id)
+
+
+def test_reference_example_images_edit_route_fails_closed_until_bound(project_root: Path) -> None:
+    """R2 WP12-B2 QA: the three-reference served route stays evaluation-only and unbound.
+
+    Its private HTTP run is blocked by the 512-token FLUX prompt limit, so the placeholder
+    digest must keep the route from composing. Its transport timeout and bounds are still
+    validated against the listener it targets.
+    """
+
+    route_id = "flux2-klein-images-edit"
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    editor = resolved.settings.editor
+    binding = editor.openai_images_routes[route_id]
+    local = editor.local_services["flux2-klein"]
+    assert editor.services[route_id].evaluation_only
+    assert not editor.services[route_id].production_eligible
+    assert binding.capability_evidence_sha256 == "0" * 64
+    assert binding.max_reference_images == local.reference_hard_limit == 3
+    assert local.images_edit is not None
+    assert local.images_edit.mask_encoding == binding.mask_encoding
+    assert binding.request_timeout_seconds >= local.end_to_end_deadline_seconds
+    with pytest.raises(ExternalServiceConfigurationError):
+        openai_images_config_from_settings(resolved, route_id)
+    for field, value, message in (
+        (
+            "request_timeout_seconds",
+            local.end_to_end_deadline_seconds - 1.0,
+            "timeout undercuts its managed editor",
+        ),
+        (
+            "max_concurrent_requests",
+            local.max_concurrent_requests + 1,
+            "bounds exceed its managed editor",
+        ),
+    ):
+        payload = resolved.settings.model_dump(mode="python")
+        payload["editor"]["openai_images_routes"][route_id][field] = value
+        with pytest.raises(ValueError, match=message):
+            RuntimeSettings.model_validate(payload)
 
 
 def test_removing_an_ordered_route_fails_with_the_existing_message(project_root: Path) -> None:

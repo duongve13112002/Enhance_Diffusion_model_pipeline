@@ -104,7 +104,17 @@
     - User decision 47: capture Google's error, then bisect. Three probes showed that Gemini rejects `minItems`/`maxItems`, although they are documented; integer `enum` is fine.
     - Fix: array bounds are local-only. The ceiling goes from 15 to 22 in `config.py`, so the VLM re-qualification re-runs, and then the Gemini schema arm re-runs (at most 10 calls).
   - Bash is broken in this session since the desktop-app update, so agents use PowerShell. Agent definitions that preload `code-review` or `security-review` fail to start; run them as general-purpose agents that follow the definition.
-- **Next:** the VLM re-qualification (running), WP12-B2 (FLUX.2 Klein, then Qwen-Image-2.1), the planner prompt task (decision 52) with its VLM re-qualification, WP12-B3, WP8 (decisions 46 and 49-51), and the final report.
+  - WP12-B2 done (2026-09-27, QA PASS WITH FIXES):
+    - FLUX.2 Klein is qualified at 1536x1024.
+    - Qwen-Image-2.1 is qualified at 1536x1024 with a batch of two. 2048x2048 passed single-request only; a batch of two at that size thrashes.
+    - SDXL served was re-run.
+    - Windows: FLUX 100 ms, Qwen 500 ms.
+    - The FLUX three-reference route is BLOCKED (622 tokens against the 512 limit).
+    - User decisions 53-58.
+- **Next:**
+  1. WP12-B2b: FLUX reference instruction compaction (decision 54), the reference downscale setting (decision 55), the Qwen 2048x2048 single-request listener (decision 56), and re-qualification of what they stale.
+  2. The planner prompt task WP13 (decisions 52 and 57, brief in `.tmp/planner_prompt_brief.md` until committed), then the VLM re-qualification. All `config.py` edits land before it.
+  3. WP12-B3, WP8 (decisions 46 and 49-51), and the final report.
   - WP9 is done: the schema fix was live-verified at 10 of 10, and the ledger is at 25 of 25.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**

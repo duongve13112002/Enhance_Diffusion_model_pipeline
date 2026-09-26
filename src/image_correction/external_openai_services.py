@@ -12,6 +12,8 @@ from pydantic import ValidationError
 
 from image_correction.config import (
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
+    EditorSettings,
+    LocalEditorSettings,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
 )
@@ -26,9 +28,14 @@ from image_correction.openai_images_editor import (
     OpenAIImagesEditCapabilityEvidence,
     OpenAIImagesEditConfig,
     OpenAIImagesEditorAdapter,
+    managed_listener_budget,
 )
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
-from image_correction.qwen_client import CredentialProvider, ProjectSecretCredentialProvider
+from image_correction.qwen_client import (
+    CredentialProvider,
+    ProjectSecretCredentialProvider,
+    validate_base_url,
+)
 from image_correction.secrets import SecretLoader
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
@@ -186,6 +193,15 @@ def openai_images_config_from_settings(
         evidence_path,
         expected_sha256=settings.capability_evidence_sha256,
     )
+    listener = managed_listener_for(resolved.settings.editor, settings.base_url)
+    if listener is not None and evidence.managed_listener_budget != managed_listener_budget(
+        listener
+    ):
+        # R2 WP12-B2: the endpoint was qualified with other streaming budgets than the
+        # listener this profile would run, so its evidence does not describe it.
+        raise ExternalServiceConfigurationError(
+            "OpenAI Images Edit capability evidence was recorded with other listener budgets"
+        )
     fixed_size = None
     if settings.fixed_output_width is not None:
         assert settings.fixed_output_height is not None
@@ -226,6 +242,22 @@ def openai_images_config_from_settings(
         capability_evidence=evidence,
         tls_ca_bundle=_ca_bundle(resolved, settings.tls_ca_bundle_file),
     )
+
+
+def managed_listener_for(editor: EditorSettings, base_url: str) -> LocalEditorSettings | None:
+    """Return the profile's managed ``editor-serve`` behind ``base_url``, if it defines one.
+
+    Profile validation already allows at most one managed block per listener URL; an
+    endpoint on another host, or one this profile does not run, returns None.
+    """
+
+    target = validate_base_url(base_url, allow_remote_endpoint=True)
+    for local in (editor.local, *editor.local_services.values()):
+        if local is None or local.deployment_mode != "managed_local" or not local.base_url:
+            continue
+        if validate_base_url(local.base_url, allow_remote_endpoint=True) == target:
+            return local
+    return None
 
 
 def openai_images_editor_from_settings(

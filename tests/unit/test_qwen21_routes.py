@@ -16,6 +16,7 @@ import image_correction.managed_service_server as server_module
 import image_correction.qwen21_qualification as q
 from image_correction.cli import main
 from image_correction.config import (
+    ConfigurationError,
     RuntimeSettings,
     load_runtime_settings,
     resolve_runtime_settings,
@@ -49,8 +50,17 @@ def _with_qwen_ordered(payload: dict[str, Any]) -> dict[str, Any]:
     ]
     payload["execution"]["max_edit_rounds"] = 3
     service = payload["correction"]["service"]
-    service["candidate_timeout_seconds"] = 1100.0
-    service["job_timeout_seconds"] = 3600.0
+    route = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    # R2 WP12-B2: the budgets follow the Qwen route's transport timeout, which covers the
+    # listener's end-to-end deadline at the qualified size.
+    service["candidate_timeout_seconds"] = (
+        service["support_timeout_seconds"]
+        + route["request_timeout_seconds"]
+        + service["cleanup_timeout_seconds"]
+    )
+    service["job_timeout_seconds"] = (
+        service["planning_timeout_seconds"] + 3 * service["candidate_timeout_seconds"] + 60.0
+    )
     return payload
 
 
@@ -71,7 +81,8 @@ def test_dev_profile_defines_qwen_outside_the_production_order(project_root: Pat
     assert local.qwen_image.condition_resolution == 1024
     assert local.qwen_image.max_prompt_tokens == 2048
     assert local.worker_startup_timeout_seconds == 180.0
-    assert local.request_deadline_seconds == 600.0
+    # R2 WP12-B2: one two-request batch at 1536x1024 with margin (task record).
+    assert local.request_deadline_seconds == 900.0
     assert (local.max_batch_size, local.max_concurrent_requests) == (2, 2)
     assert local.reference_evaluation_enabled is False
     service = settings.correction.service
@@ -189,17 +200,134 @@ def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path)
 
 def test_candidate_budget_must_cover_the_slowest_editor_route(project_root: Path) -> None:
     payload = _dev_payload(project_root)
-    payload["editor"]["local_services"]["qwen-image"]["request_deadline_seconds"] = 900.0
+    local = payload["editor"]["local_services"]["qwen-image"]
+    binding = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    end_to_end = local["worker_startup_timeout_seconds"] + local["request_deadline_seconds"]
+    binding["request_timeout_seconds"] = end_to_end - 60.0
     # R2 WP12-A2: the Images Edit binding must cover the listener's startup plus deadline.
     with pytest.raises(ValueError, match="timeout undercuts its managed editor"):
         RuntimeSettings.model_validate(payload)
-    binding = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
-    binding["request_timeout_seconds"] = 1080.0
+    binding["request_timeout_seconds"] = end_to_end
     # An unordered route does not raise the candidate budget.
     RuntimeSettings.model_validate(payload)
     _with_qwen_ordered(payload)
+    RuntimeSettings.model_validate(payload)
+    payload["correction"]["service"]["candidate_timeout_seconds"] -= 1.0
     with pytest.raises(ValueError, match="candidate stage must cover support"):
         RuntimeSettings.model_validate(payload)
+
+
+_QWEN_GEOMETRY = (
+    "      # so it does not fit the 8 GB profile (H200 follow-up; task record).\n"
+    "      source_max_side: 1536\n"
+    "      source_max_pixels: 1572864\n"
+)
+_QWEN_DEADLINE = "\n      request_deadline_seconds: 900.0\n"
+_QWEN_ROUTE_TIMEOUT = "\n      request_timeout_seconds: 1080.0\n"
+
+
+def _dev_yaml_with(
+    project_root: Path, tmp_path: Path, *replacements: tuple[str, str]
+) -> tuple[Path, Path]:
+    """Copy configs/dev.yaml into a throwaway root with exact, counted replacements."""
+
+    text = (project_root / "configs" / "dev.yaml").read_text(encoding="utf-8")
+    for old, new in replacements:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    root = tmp_path / "project"
+    (root / "configs").mkdir(parents=True)
+    profile = root / "configs" / "dev.yaml"
+    profile.write_text(text, encoding="utf-8", newline="\n")
+    return root, profile
+
+
+def test_qwen_geometry_and_deadline_overrides_load_through_the_yaml_loader(
+    project_root: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 WP12-B2: the 8 GB size and deadline are profile values, not source defaults."""
+
+    dev = load_runtime_settings("configs/dev.yaml", project_root).settings
+    dev_local = dev.editor.local_services["qwen-image"]
+    assert (dev_local.source_max_side, dev_local.source_max_pixels) == (1536, 1536 * 1024)
+    assert dev_local.end_to_end_deadline_seconds == 1080.0
+    root, profile = _dev_yaml_with(
+        project_root,
+        tmp_path,
+        (
+            _QWEN_GEOMETRY,
+            _QWEN_GEOMETRY.replace("1536\n", "1024\n").replace("1572864", "1048576"),
+        ),
+        (_QWEN_DEADLINE, _QWEN_DEADLINE.replace("900.0", "600.0")),
+        (_QWEN_ROUTE_TIMEOUT, _QWEN_ROUTE_TIMEOUT.replace("1080.0", "780.0")),
+    )
+    resolved = load_runtime_settings(profile, root)
+    local = resolved.settings.editor.local_services["qwen-image"]
+    route = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]
+    assert (local.source_max_side, local.source_max_pixels) == (1024, 1024 * 1024)
+    assert local.request_deadline_seconds == 600.0
+    assert local.end_to_end_deadline_seconds == route.request_timeout_seconds == 780.0
+    # The other WeeLLM listener keeps its own geometry.
+    assert resolved.settings.editor.local_services["flux2-klein"].source_max_side == 1536
+    captured: dict[str, Any] = {}
+
+    class CaptureError(Exception):
+        pass
+
+    def capture(**values: Any) -> None:
+        captured.update(values)
+        raise CaptureError
+
+    import image_correction.editor_service as editor_service_module
+
+    monkeypatch.setattr(editor_service_module, "Qwen21BackendConfig", capture)
+    bundle = SimpleNamespace(
+        official_snapshot=Path("unused"),
+        transformer_gguf=Path("unused"),
+        text_encoder=Path("unused"),
+        vae=Path("unused"),
+    )
+    with pytest.raises(CaptureError):
+        qwen21_backend_config_from_settings(
+            root,
+            bundle,  # type: ignore[arg-type]
+            local,
+            gpu_id=0,
+            effective_vram_budget_gb=6.0,
+            effective_ram_budget_gb=16.0,
+        )
+    assert (captured["source_max_side"], captured["source_max_pixels"]) == (1024, 1_048_576)
+
+
+@pytest.mark.parametrize(
+    ("replacement", "cause"),
+    [
+        # The deadline outgrows the route's transport timeout (1,080 s covers 900 + 180).
+        (
+            (_QWEN_DEADLINE, _QWEN_DEADLINE.replace("900.0", "1000.0")),
+            "timeout undercuts its managed editor",
+        ),
+        # Startup plus deadline must stay inside the process adapters' 3,600 s bound.
+        (
+            (_QWEN_DEADLINE, _QWEN_DEADLINE.replace("900.0", "3500.0")),
+            "startup plus request deadline exceeds 3600",
+        ),
+        (
+            (
+                _QWEN_GEOMETRY,
+                _QWEN_GEOMETRY.replace("source_max_side: 1536", "source_max_side: 8193"),
+            ),
+            "source_max_side",
+        ),
+    ],
+)
+def test_qwen_geometry_and_deadline_failures_are_refused_at_load(
+    project_root: Path, tmp_path: Path, replacement: tuple[str, str], cause: str
+) -> None:
+    root, profile = _dev_yaml_with(project_root, tmp_path, replacement)
+    with pytest.raises(ConfigurationError, match="did not pass validation") as caught:
+        load_runtime_settings(profile, root)
+    assert cause in str(caught.value.__cause__)
 
 
 def test_bundle_helper_rejects_incomplete_settings(project_root: Path) -> None:

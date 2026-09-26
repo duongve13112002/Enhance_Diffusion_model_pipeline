@@ -69,10 +69,18 @@ def _gpu(_ids: Sequence[int]) -> list[dict[str, object]]:
     ]
 
 
-def _png(color: tuple[int, int, int], size: int = 1024) -> bytes:
+def _png(color: tuple[int, int, int], size: int | tuple[int, int] = 1024) -> bytes:
+    width, height = (size, size) if isinstance(size, int) else size
     buffer = io.BytesIO()
-    Image.new("RGB", (size, size), color).save(buffer, format="PNG")
+    Image.new("RGB", (width, height), color).save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _profile_size(resolved: Any) -> tuple[int, int]:
+    """The profile's Qwen geometry ceiling, which a base source must reach."""
+
+    local = resolved.settings.editor.local
+    return local.source_max_side, local.source_max_pixels // local.source_max_side
 
 
 class FakeAdapter:
@@ -84,11 +92,13 @@ class FakeAdapter:
         self.closed = False
 
     def _backend(self) -> Qwen21ReferenceEditBackend:
+        # The double admits the largest size the 8 GB profile tries (decision 28);
+        # the profile's own ceiling is enforced by _normalize_source.
         config = qwen_config(
             self.root,
             source_min_side=256,
-            source_max_side=1024,
-            source_max_pixels=1_048_576,
+            source_max_side=2048,
+            source_max_pixels=4_194_304,
             condition_resolution=1024,
             max_prompt_tokens=2048,
             max_prompt_characters=16384,
@@ -307,7 +317,7 @@ def test_base_service_and_route_binding_contract(
 ) -> None:
     source = project_root / run_dir / "input" / "source.png"
     source.parent.mkdir(parents=True)
-    source.write_bytes(_png((40, 80, 120)))
+    source.write_bytes(_png((40, 80, 120), size=_profile_size(qwen_resolved)))
 
     base = q.run_qwen21_live_qualification(
         qwen_resolved,
@@ -323,7 +333,7 @@ def test_base_service_and_route_binding_contract(
     assert [case.name for case in base.cases] == ["instruction"]
     assert base.cases[0].mean_absolute_error > q._EDIT_MAE_FLOOR
     assert base.cases[0].peak_process_tree_rss_bytes == 1_000_000
-    assert (base.source_width, base.source_height) == (1024, 1024)
+    assert (base.source_width, base.source_height) == _profile_size(qwen_resolved)
     assert base.use_kv_cache is False and base.condition_resolution == 1024
     assert fakes[0].closed and fakes[0].generation == 1
     base_path = project_root / run_dir / "base" / q.BASE_REPORT
@@ -468,7 +478,7 @@ def _write_http_report(
     route = resolved.settings.editor.services[binding.route_id]
     candidates = []
     for index, request_id in enumerate(sorted(q.HTTP_CALLER_IDS)):
-        source = _png((40, 80, 120))
+        source = _png((40, 80, 120), size=(binding.source_width, binding.source_height))
         assert hashlib.sha256(source).hexdigest() == binding.source_sha256
         request = q.qwen21_request(
             request_id,
@@ -844,7 +854,7 @@ def test_base_runner_records_a_case_failure_and_closes_the_adapter(
     monkeypatch.setattr(q, "_run_base_case", failing_case)
     source = project_root / run_dir / "input" / "source.png"
     source.parent.mkdir(parents=True)
-    source.write_bytes(_png((40, 80, 120)))
+    source.write_bytes(_png((40, 80, 120), size=_profile_size(qwen_resolved)))
     with pytest.raises(q.Qwen21QualificationError, match="base qualification failed"):
         q.run_qwen21_live_qualification(
             qwen_resolved,
@@ -962,7 +972,7 @@ def _bound_qwen_route(
 
     source = project_root / run_dir / "input" / "source.png"
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_bytes(_png((40, 80, 120)))
+    source.write_bytes(_png((40, 80, 120), size=_profile_size(qwen_resolved)))
     q.run_qwen21_live_qualification(
         qwen_resolved,
         f"{run_dir}/input/source.png",
@@ -1143,7 +1153,12 @@ def test_report_file_validators_fail_closed_on_stale_or_foreign_evidence(
     local = qwen_resolved.settings.editor.local
     wider = q._route_resolved(
         qwen_resolved,
-        local.model_copy(update={"source_max_side": 2048, "source_max_pixels": 4_194_304}),
+        local.model_copy(
+            update={
+                "source_max_side": local.source_max_side + local.source_size_multiple,
+                "source_max_pixels": local.source_max_pixels * 2,
+            }
+        ),
     )
     with pytest.raises(q.Qwen21QualificationError, match="geometry exceeds"):
         q.validate_qwen21_qualification_report(wider, base_path)

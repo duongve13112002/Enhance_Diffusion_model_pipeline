@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from image_correction.config import (
+    WEELLM_REVISION,
     EditorSettings,
     OpenAIImagesEditorSettings,
     RetrievalSettings,
@@ -21,13 +22,18 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     embedding_config_from_settings,
     load_openai_images_capability_evidence,
+    managed_listener_for,
     openai_images_config_from_settings,
+)
+from image_correction.openai_images_editor import (
+    OpenAIImagesEditCapabilityEvidence,
+    managed_listener_budget,
 )
 
 
 def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v2",
+        "evidence_revision": "openai_images_edit_probe_v3",
         "report_sha256": "a" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -63,6 +69,7 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
         "mask_source_canvas_tested": False,
         "observed_reference_images": 0,
         "observed_concurrent_requests": 2,
+        "managed_listener_budget": None,
     }
     payload.update(overrides)
     return payload
@@ -364,3 +371,138 @@ def test_openai_images_central_schema_cross_field_failures(
 ) -> None:
     with pytest.raises((ValueError, ValidationError), match=message):
         image_settings(**updates)
+
+
+WEELLM_LABEL = f"weellm:{WEELLM_REVISION}"
+BUDGET = {
+    "backend": "flux2_klein_native_mask",
+    "weellm_vram_budget_gb": 6.0,
+    "weellm_vram_reserve_gb": 1.0,
+    "weellm_ram_budget_gb": 16.0,
+    "weellm_prefetch": False,
+    "weellm_cache_to_ram": False,
+}
+
+
+def weellm_payload(**overrides: Any) -> dict[str, Any]:
+    """A self-hosted WeeLLM evidence document; the budget is required (R2 WP12-B2)."""
+
+    values: dict[str, Any] = {
+        "backend_id": "flux2_klein_native_mask",
+        "runtime_revision": WEELLM_LABEL,
+        "managed_listener_budget": dict(BUDGET),
+    }
+    values.update(overrides)
+    return evidence_payload(**values)
+
+
+def test_weellm_evidence_records_the_listener_budget() -> None:
+    evidence = OpenAIImagesEditCapabilityEvidence.model_validate(weellm_payload())
+    assert evidence.managed_listener_budget is not None
+    assert evidence.managed_listener_budget.weellm_ram_budget_gb == 16.0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"evidence_revision": "openai_images_edit_probe_v2"}, "evidence_revision"),
+        ({"managed_listener_budget": None}, "requires the listener budget"),
+        # The prefix is compared without case, as validate_weellm_runtime_label does.
+        (
+            {"runtime_revision": "WeeLLM:other", "managed_listener_budget": None},
+            "requires the listener budget",
+        ),
+        ({"runtime_revision": "weellm"}, "requires the listener budget"),
+        ({"runtime_revision": "reviewed-runtime-revision"}, "requires the listener budget"),
+        ({"backend_id": "qwen_image_2_1"}, "another backend"),
+        (
+            {"data_boundary": "third_party", "model_variant": "operator-declared"},
+            "another backend or data boundary",
+        ),
+        ({"managed_listener_budget": {**BUDGET, "weellm_vram_budget_gb": 0.5}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "weellm_vram_reserve_gb": 5.5}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "weellm_ram_budget_gb": 3.0}}, "range"),
+        ({"managed_listener_budget": {**BUDGET, "weellm_cache_to_ram": True}}, "cache_to_ram"),
+        ({"managed_listener_budget": {**BUDGET, "weellm_prefetch": "no"}}, "weellm_prefetch"),
+        ({"managed_listener_budget": {**BUDGET, "backend": "sdxl_inpainting"}}, "backend"),
+    ],
+)
+def test_listener_budget_is_required_exactly_for_a_weellm_label(
+    overrides: dict[str, Any], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        OpenAIImagesEditCapabilityEvidence.model_validate(weellm_payload(**overrides))
+
+
+def test_evidence_without_the_budget_key_fails_closed(project_tmp: Path) -> None:
+    payload = evidence_payload()
+    del payload["managed_listener_budget"]
+    encoded = json.dumps(payload).encode()
+    path = project_tmp / "no-budget.json"
+    path.write_bytes(encoded)
+    with pytest.raises(ExternalServiceConfigurationError, match="invalid"):
+        load_openai_images_capability_evidence(
+            path, expected_sha256=hashlib.sha256(encoded).hexdigest()
+        )
+
+
+def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """The A2 gap: a route to a managed listener checks the budgets it was qualified with."""
+
+    dev = load_runtime_settings("configs/dev.yaml", project_root)
+    editor = dev.settings.editor
+    route = "flux2-klein-images-edit"
+    binding = editor.openai_images_routes[route]
+    listener = editor.local_services["flux2-klein"]
+    budget = managed_listener_budget(listener)
+    assert budget is not None and budget.backend == "flux2_klein_native_mask"
+    assert managed_listener_for(editor, binding.base_url) == listener
+    assert managed_listener_for(editor, "http://127.0.0.1:8199/v1") is None
+    assert managed_listener_budget(editor.local_services["sdxl"]) is None
+    documents = [0]
+
+    def resolved_for(recorded: dict[str, Any]) -> Any:
+        payload = weellm_payload(
+            base_url=binding.base_url,
+            model=binding.model,
+            model_variant=binding.model_variant,
+            provider_id=binding.provider_id,
+            runtime_id=binding.runtime_id,
+            runtime_revision=binding.runtime_revision,
+            mask_transport="native_mask",
+            mask_encoding=binding.mask_encoding,
+            source_size_multiple=binding.source_size_multiple,
+            qualification_kind="live_endpoint",
+            production_qualified=True,
+            mask_empty_full_partial_tested=True,
+            mask_source_canvas_tested=True,
+            managed_listener_budget=recorded,
+        )
+        encoded = json.dumps(payload).encode()
+        documents[0] += 1
+        path = project_tmp / f"flux-evidence-{documents[0]}.json"
+        path.write_bytes(encoded)
+        bound = binding.model_copy(
+            update={"capability_evidence_sha256": hashlib.sha256(encoded).hexdigest()}
+        )
+        routes = {**editor.openai_images_routes, route: bound}
+        return SimpleNamespace(
+            settings=SimpleNamespace(
+                editor=editor.model_copy(update={"openai_images_routes": routes})
+            ),
+            component_paths={f"openai_images_route:{route}:capability_evidence": path},
+        )
+
+    recorded = budget.model_dump(mode="json")
+    mapped = openai_images_config_from_settings(resolved_for(recorded), route)
+    assert mapped.capability_evidence.managed_listener_budget == budget
+    for change in (
+        {"weellm_vram_budget_gb": 5.0},
+        {"weellm_vram_reserve_gb": 1.5},
+        {"weellm_ram_budget_gb": 24.0},
+        {"weellm_prefetch": True},
+    ):
+        with pytest.raises(ExternalServiceConfigurationError, match="other listener budgets"):
+            openai_images_config_from_settings(resolved_for({**recorded, **change}), route)

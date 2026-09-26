@@ -136,7 +136,7 @@ def mask_payload(
 
 def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
     values: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v2",
+        "evidence_revision": "openai_images_edit_probe_v3",
         "report_sha256": REPORT_SHA256,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -172,6 +172,7 @@ def evidence(**overrides: Any) -> OpenAIImagesEditCapabilityEvidence:
         "mask_source_canvas_tested": True,
         "observed_reference_images": 1,
         "observed_concurrent_requests": 2,
+        "managed_listener_budget": None,
     }
     if overrides.get("mask_transport") is MaskTransport.NONE:
         values["mask_encoding"] = "none"

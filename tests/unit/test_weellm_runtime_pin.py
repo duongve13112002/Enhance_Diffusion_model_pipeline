@@ -206,13 +206,14 @@ def test_tracked_profiles_name_only_the_current_runtime_pins() -> None:
                 mismatches.append(f"{relative}:{location} = {value}")
     assert mismatches == []
     # The check is not vacuous: dev writes two WeeLLM route labels and two local
-    # services, and each FLUX or Qwen example writes its local service once.
+    # services, and each FLUX or Qwen example writes its local service once. The
+    # three-reference example also labels its served route (R2 WP12-B2).
     assert written_pins["configs/dev.yaml"] == 4
+    assert written_pins["configs/r1-private-flux-evaluation.example.yaml"] == 2
     for example in (
         "configs/flux2-klein-native-mask.example.yaml",
         "configs/qwen-image-2-1.example.yaml",
         "configs/r1-c06-three-route-evaluation.example.yaml",
-        "configs/r1-private-flux-evaluation.example.yaml",
     ):
         assert written_pins[example] == 1, example
 
@@ -321,7 +322,19 @@ def test_images_edit_route_with_a_superseded_weellm_label_is_refused_by_its_evid
     profile that still names an old commit cannot compose with it.
     """
 
-    current = images_evidence(runtime_revision=f"weellm:{WEELLM_REVISION}")
+    # A WeeLLM label requires the listener budget in v3 evidence (R2 WP12-B2).
+    current = images_evidence(
+        runtime_revision=f"weellm:{WEELLM_REVISION}",
+        backend_id="flux2_klein_native_mask",
+        managed_listener_budget={
+            "backend": "flux2_klein_native_mask",
+            "weellm_vram_budget_gb": 6.0,
+            "weellm_vram_reserve_gb": 1.0,
+            "weellm_ram_budget_gb": 16.0,
+            "weellm_prefetch": False,
+            "weellm_cache_to_ram": False,
+        },
+    )
     accepted = images_config(capability_evidence=current, runtime_revision=current.runtime_revision)
     assert accepted.runtime_revision == f"weellm:{APPROVED_WEELLM_COMMIT}"
     with pytest.raises(ValidationError, match="belongs to another endpoint"):

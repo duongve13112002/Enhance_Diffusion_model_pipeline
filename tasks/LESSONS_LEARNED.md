@@ -81,6 +81,16 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Root cause:** the directory did not exist when the session started, and this host did not pick it up later, although the documentation says definitions are detected within seconds.
 - **Prevention:** create or change agent definitions, then start a new session before relying on them. Run a smoke delegation that reports model ID and preloaded skill headings before the first real dispatch. See [implementation-notes.md](../implementation-notes.md) (2026-09-25 entry).
 
+### A preloaded skill with a shell-command pattern kills the agent when the shell is broken
+
+- **Symptom:** a dispatch to `opus-qa-high` ended at startup with "Shell command failed for pattern ``!`git diff origin/HEAD...` ``". The Bash tool in this Windows session reports an `unexpected EOF`. It happened in earlier QA rounds too, and again on 2026-09-26 (WP12-B2 QA).
+- **Root cause:** one of the definition's preloaded review skills expands a `` !`...` `` shell command before the agent runs. That command runs through Bash, not PowerShell. When Bash is unavailable, the whole agent fails before it reads its prompt.
+- **Prevention:**
+  - While Bash is broken, dispatch QA as `general-purpose` with `model: opus`.
+  - Tell the agent to read and adopt `.claude/agents/opus-qa-high.md`, and to apply its review skills manually with PowerShell `git diff`.
+  - Record that substitution in the assignment.
+  - Before relying on any other definition, check whether one of its preloaded skills contains `` !` `` shell expansions.
+
 ### Tests that must write under `runs/` have to clean up after themselves
 
 - **Symptom:** 1,396 `runs/r1-cli-artifact-test-*` directories (about 405 MB) accumulated in the real project folder (found in R2 WP0, 2026-09-25).
@@ -359,3 +369,19 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - A port counts as free only on `ConnectionRefusedError`; any timeout or other error counts as in use (fail closed). Use a timeout of several seconds.
   - Every CPU test module that imports a live runner installs an autouse fixture that replaces its process factory (for example `WindowsJob`) with one that raises.
   - Do not run another agent's test file while a live run is active. Coordinate with `--ignore` when two agents share one checkout.
+
+### PowerShell 5.1 ends a live-run wrapper on the first native stderr line
+
+- **Symptom:** in R2 WP12-B2, a live-step wrapper with `$ErrorActionPreference = "Stop"` died as soon as the Python child wrote a traceback to stderr. It never logged the exit code or the after-run GPU state.
+- **Root cause:** Windows PowerShell 5.1 wraps each native stderr line redirected with `2>&1` in an error record. Under `Stop`, the first record is a terminating error.
+- **Prevention:** switch to `$ErrorActionPreference = "Continue"` around the native call, read `$LASTEXITCODE` right after it, then switch back. The wrapper must always log the exit code and the after-run `nvidia-smi` state.
+
+### On Windows, VRAM oversubscription shows up as a 40x slowdown, not an out-of-memory error
+
+- **Symptom:** in R2 WP12-B2, the Qwen-Image-2.1 two-request batch at 2048x2048 ran at 1,035-1,215 s per step instead of about 29 s per single-request step. It ran for 3,516 s and failed on its deadline, with no CUDA out-of-memory error.
+- **Root cause:** the WDDM driver pages device allocations to shared system memory once dedicated VRAM is full. The compute child held 7,779 MiB dedicated plus 974 MiB shared. A bounded probe at the smallest WeeLLM budget the schema admits still reserved 8,188-8,414 MiB and ran at 213 s per step. The batch working set, not the WeeLLM weight budget, did not fit.
+- **Prevention:**
+  - Bound every heavy batch attempt (user decision 53): stop it when its per-step time exceeds three times the single-request per-step time at the same size, or after 15 minutes.
+  - Watch the child's shared usage with the read-only `\GPU Process Memory(*)\Shared Usage` counter while it runs.
+  - Probe the batch size first with a short, watchdog-bounded diagnostic of two steps before starting a long qualification.
+  - A passing single-request run does not show that a batch of two fits at the same size.

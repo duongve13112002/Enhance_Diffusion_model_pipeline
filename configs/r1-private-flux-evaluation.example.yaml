@@ -176,8 +176,47 @@ segmentation:
     concurrency_evidence_sha256: null
 editor:
   openai_images: null
-  # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
-  openai_images_routes: {}
+  # R2 WP12-B2: the three-reference FLUX.2 Klein listener's served Images Edit route
+  # (decision 4: three ordered references at 1536x1024). Evaluation only, like the
+  # listener's project_editor_v1 route; the all-zero digest fails closed until bound.
+  openai_images_routes:
+    flux2-klein-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+      model_variant: flux2-klein-4b
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
+      mask_encoding: openai_alpha
+      extension_fields: [seed]
+      prompt_projection: edit_instruction_v06
+      source_size_multiple: 16
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 3
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/capability-evidence/flux2-klein-images-edit.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -321,8 +360,11 @@ editor:
       model_package_support_status: implemented
       deployment_mode: managed_local
       external_protocol: null
-      # R2 WP12-A2: null serves no /v1/images/edits endpoint.
-      images_edit: null
+      # R2 WP12-B2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits for the flux2-klein-images-edit route.
+      images_edit:
+        mask_encoding: openai_alpha
+        extension_fields: [seed, strength]
       base_url: http://127.0.0.1:8101/v1
       tls_ca_bundle_file: null
       allow_remote_endpoint: false
@@ -347,8 +389,9 @@ editor:
       device: cuda
       dtype: bfloat16
       source_min_side: 64
-      source_max_side: 1024
-      source_max_pixels: 1048576
+      # R2 WP12-B2 (decision 4): three ordered references at 1536x1024.
+      source_max_side: 1536
+      source_max_pixels: 1572864
       source_size_multiple: 16
       inference_steps: 4
       guidance_scale: 8.0
@@ -373,13 +416,15 @@ editor:
       reference_hard_limit: 3
       reference_soft_limit: 1
       reference_overflow_mode: warning
-      max_total_reference_pixels: 3145728
+      max_total_reference_pixels: 4718592
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
       max_batch_size: 2
       max_concurrent_requests: 2
-      batch_window_milliseconds: 10
+      # R2 WP12-B2: provisional. The three-reference served run is blocked (task record),
+      # so no arrival gap was measured on this listener.
+      batch_window_milliseconds: 500
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
       gpu_ids: [0]
@@ -416,10 +461,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-wp5-flux-base-reference-v2/flux2-qualification.json
-        capability_evidence_sha256: 51ebc37cd4483061666c7cb7329719395b652ff28de7fde01aa0dd02a25eb2da
-        concurrency_evidence_path: ./runs/r2-wp4-flux-service-reference/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 200db03ba825e62b54c18d008f7df0a1d974488962215f4c90b23e384d7424c5
+        capability_evidence_path: ./runs/r2-wp12b2/flux-base-reference/flux2-qualification.json
+        capability_evidence_sha256: f682397f672d927df53e0b2affa2f7a7ef660a0e6d3ff4f212b5f4db6b199c52
+        concurrency_evidence_path: ./runs/r2-wp12b2/flux-service-reference/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 694019e15d9602bfd14ac80a82802724af4c349d7b51a56a553a782a34686504
   services:
     sdxl:
       protocol: project_editor_v1
@@ -448,10 +493,22 @@ editor:
       http_evidence_path: ./runs/r2-wp4-flux-http-reference-v2/flux2-http-qualification.json
       http_evidence_sha256: 5a55d7d46e9e069185eeee5cf49a499563edd73897cc648e782aeba359f6b763
       http_qualification:
-        output_directory: ./runs/r2-wp4-flux-http-reference-v2
+        output_directory: ./runs/r2-wp12b2/flux-http-reference
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
+      resource_domain: gpu-0-editors
+    flux2-klein-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: false
+      evaluation_only: true
       resource_domain: gpu-0-editors
 requirement_planner:
   enabled: true

@@ -1,8 +1,9 @@
-"""CPU tests of the served Images Edit qualification driver (R2 WP12-B1).
+"""CPU tests of the served Images Edit qualification driver (R2 WP12-B1 and WP12-B2).
 
 The endpoint under test is the real ``create_editor_app`` route served by uvicorn on a
-loopback port, with a recording test double in place of the SDXL backend. No GPU, model or
-``editor-serve`` process is used; the live run is reported separately.
+loopback port, with a recording test double in place of the SDXL, FLUX.2 Klein or
+Qwen-Image-2.1 backend. No GPU, model or ``editor-serve`` process is used; the live runs
+are reported separately.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ import dataclasses
 import hashlib
 import io
 import json
+import os
 import socket
 import subprocess
 import sys
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import httpx
@@ -26,9 +29,11 @@ from PIL import Image
 from test_images_edit_endpoint import (
     BEARER,
     KEY,
+    RecordingBackend,
     Settings,
     _alpha_mask,
     _form,
+    _qwen_capabilities,
     _record,
     _service,
 )
@@ -36,14 +41,26 @@ from test_local_editor import capabilities as sdxl_capabilities
 from wp12_tls_material import free_port, loopback_server
 
 from image_correction.config import (
+    WEELLM_REVISION,
     ConfigurationError,
     load_runtime_settings,
     resolve_runtime_settings,
 )
 from image_correction.editor_concurrency_smoke import _service_config_sha256
-from image_correction.editor_contracts import EditorCapabilities
-from image_correction.editor_service import create_editor_app, editor_service_config_from_settings
+from image_correction.editor_contracts import EditorCapabilities, MaskTransport, ReferenceSupport
+from image_correction.editor_service import (
+    EditorManagedService,
+    EditorServiceConfig,
+    create_editor_app,
+    editor_service_config_from_settings,
+)
 from image_correction.external_openai_services import load_openai_images_capability_evidence
+from image_correction.flux2_editor import (
+    FLUX2_BACKEND_ID,
+    FLUX2_MODEL_ID,
+    FLUX2_PROVIDER_ID,
+    FLUX2_RUNTIME_REVISION,
+)
 from image_correction.images_edit_qualification import (
     EndpointProbe,
     ExerciseResult,
@@ -54,30 +71,40 @@ from image_correction.images_edit_qualification import (
     analyze_round,
     arrival_gap_summary,
     build_capability_evidence,
+    check_candidate,
     difference_metrics,
     exercise_images_edit_endpoint,
+    expected_binding_runtime_revision,
     fetch_service_info,
     implementation_files_sha256,
     implementation_sha256,
+    listener_process_config,
     main,
+    overflow_reference,
     partial_box,
     plan_images_edit_qualification,
     port_is_free,
     require_mask_locality,
+    require_owned_server,
+    require_visible_edit,
     run_images_edit_qualification,
     select_served_binding,
+    served_reference_limit,
     validate_source_geometry,
     verify_runtime_identity,
     wait_for_port_release,
     wire_mask,
 )
-from image_correction.local_editor import SDXL_MODEL_ID
-from image_correction.openai_images_editor import OpenAIImagesEditConfig
+from image_correction.local_editor import SDXL_MODEL_ID, EditorBackendRegistry
+from image_correction.openai_images_editor import OpenAIImagesEditConfig, managed_listener_budget
 from image_correction.paths import ProjectPaths
+from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
 
 ROOT = Path(__file__).resolve().parents[2]
 ROUTE = "sdxl-images-edit"
+FLUX_ROUTE = "flux2-klein-images-edit"
+QWEN_ROUTE = "qwen-image-images-edit"
 WIDTH, HEIGHT = 96, 64  # inside the dev listener envelope (minimum side 64, multiple 8)
 OUTSIDE = (9, 8, 7)  # the recording backend's candidate color
 INSIDE = (200, 100, 50)
@@ -149,8 +176,103 @@ def _probe(base_url: str, **changes: Any) -> EndpointProbe:
     return EndpointProbe(**values)
 
 
-def _served_app(record: dict[str, Any], *, window: float) -> tuple[Any, Any]:
-    managed = _service(record, sdxl_capabilities(), batch_window_seconds=window)
+def _reference_png(color: tuple[int, int, int], size: tuple[int, int] = (32, 32)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+REFERENCES = (_reference_png((10, 200, 30)), _reference_png((30, 10, 200)))
+
+
+def _flux_capabilities(max_references: int = 2) -> EditorCapabilities:
+    """A FLUX-like native-mask identity whose endpoint serves ordered references."""
+
+    payload = sdxl_capabilities().model_dump(mode="python")
+    for name in ("mask_execution_evidence", "concurrency_evidence"):
+        payload[name]["binding"].update(
+            backend_id=FLUX2_BACKEND_ID,
+            model_revision="flux2-served-test-revision",
+            runtime_revision=FLUX2_RUNTIME_REVISION,
+        )
+    payload.update(
+        capability_id="flux2-references-served-test",
+        backend_id=FLUX2_BACKEND_ID,
+        provider_id=FLUX2_PROVIDER_ID,
+        model_id=FLUX2_MODEL_ID,
+        model_revision="flux2-served-test-revision",
+        runtime_revision=FLUX2_RUNTIME_REVISION,
+        reference_support=ReferenceSupport.MULTIPLE,
+        max_reference_images=max_references,
+    )
+    return EditorCapabilities.model_validate(payload)
+
+
+def _qwen_without_references() -> EditorCapabilities:
+    payload = _qwen_capabilities().model_dump(mode="python")
+    payload.update(
+        capability_id="qwen21-served-test",
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+    )
+    return EditorCapabilities.model_validate(payload)
+
+
+def _managed_service(
+    record: dict[str, Any],
+    capabilities: EditorCapabilities,
+    *,
+    window: float,
+    max_batch_size: int = 2,
+    references: int = 0,
+) -> EditorManagedService:
+    """``test_images_edit_endpoint._service`` with a chosen identity and batch size."""
+
+    def factory(_slot: int) -> EditorBackendRegistry:
+        registry = EditorBackendRegistry()
+        registry.register(RecordingBackend(capabilities.backend_id, record))
+        return registry
+
+    return EditorManagedService(
+        EditorServiceConfig(
+            max_image_bytes=100_000,
+            max_image_pixels=1_000_000,
+            max_request_body_bytes=400_000,
+            max_output_bytes=100_000,
+            max_queue_size=8,
+            max_batch_size=max_batch_size,
+            max_concurrent_requests=2,
+            batch_window_seconds=window,
+            request_deadline_seconds=5.0,
+            worker_startup_timeout_seconds=5.0,
+            worker_count=1,
+            reference_evaluation_enabled=references > 0,
+            reference_hard_limit=references,
+            reference_soft_limit=references,
+            max_total_reference_pixels=1_000_000,
+        ),
+        capabilities,
+        factory,
+    )
+
+
+def _served_app(
+    record: dict[str, Any],
+    *,
+    window: float,
+    capabilities: EditorCapabilities | None = None,
+    images_edit: Settings | None = None,
+    max_batch_size: int = 2,
+    references: int = 0,
+) -> tuple[Any, Any]:
+    managed = _managed_service(
+        record,
+        capabilities or sdxl_capabilities(),
+        window=window,
+        max_batch_size=max_batch_size,
+        references=references,
+    )
+    endpoint = images_edit or Settings("openai_alpha", ("seed", "strength"))
     original = managed.lifecycle_snapshot
 
     def lifecycle_snapshot() -> dict[str, Any]:
@@ -164,7 +286,7 @@ def _served_app(record: dict[str, Any], *, window: float) -> tuple[Any, Any]:
     app = create_editor_app(
         managed,
         authorization_value=None,
-        images_edit=Settings("openai_alpha", ("seed", "strength")),  # type: ignore[arg-type]
+        images_edit=endpoint,  # type: ignore[arg-type]
     )
     return app, managed
 
@@ -174,16 +296,18 @@ def _exercise(
     *,
     window: float,
     fetch_hook: Any = None,
+    app: dict[str, Any] | None = None,
     **changes: Any,
 ) -> tuple[ExerciseResult, dict]:
     """Run the exercise against the real endpoint; ``fetch_hook(call_index, info)`` may
-    rewrite a service-info reading to simulate a misbehaving service."""
+    rewrite a service-info reading to simulate a misbehaving service, and ``app`` holds
+    the served identity (``_served_app`` keywords)."""
 
     record = _record()
-    app, managed = _served_app(record, window=window)
+    served, managed = _served_app(record, window=window, **(app or {}))
     calls = [0]
     try:
-        with loopback_server(app) as base:
+        with loopback_server(served) as base:
             probe = _probe(base, **changes)
 
             def fetch() -> dict[str, Any]:
@@ -249,6 +373,9 @@ def test_exercise_against_the_real_endpoint_derives_valid_evidence(tmp_path: Pat
     assert cases["wrong_model"]["code"] == "model_mismatch"
     assert cases["empty_mask"]["code"] == "mask_invalid"
     assert cases["mask_geometry"]["code"] == "mask_geometry_mismatch"
+    # R2 WP12-B2: a canvas other than the source's and one reference too many are refused.
+    assert cases["size_mismatch"]["code"] == "size_mismatch"
+    assert cases["reference_overflow"]["code"] == "reference_limit_exceeded"
     assert {name for name, case in cases.items() if case["status"] == 200} == {
         "full",
         "partial",
@@ -262,27 +389,43 @@ def test_exercise_against_the_real_endpoint_derives_valid_evidence(tmp_path: Pat
     assert strengths == [None, None, 0.6, None, None, None, None]
     assert all(item.micro_batched and item.concurrently_admitted == 2 for item in result.rounds)
     assert all(len(item.arrival_gaps_ms) == 1 for item in result.rounds)
-    assert result.completed_requests == 7
+    # Every round candidate is held to the partial-mask locality bound (R2 WP12-B2).
+    assert [len(item.candidate_metrics) for item in result.rounds] == [2, 2]
+    assert all(
+        metrics["outside_mae"] == 0.0 and metrics["inside_mae"] > 0
+        for item in result.rounds
+        for metrics in item.candidate_metrics
+    )
+    assert result.completed_requests == 7 and result.observed_reference_images == 0
     for name in ("source.png", "mask-partial.png", "candidate-partial.png"):
         assert (tmp_path / name).is_file()
     assert (tmp_path / "candidate-round1-caller1.png").is_file()
 
     binding, _local = select_served_binding(dev.settings, ROUTE)
     capabilities = EditorCapabilities.model_validate(result.service_info_before["capabilities"])
-    evidence = build_capability_evidence(binding, capabilities, result, report_sha256="a" * 64)
+    evidence = build_capability_evidence(
+        binding, capabilities, result, report_sha256="a" * 64, listener_budget=None
+    )
     assert evidence.observed_concurrent_requests == 2
     assert evidence.extension_fields_tested == frozenset({"seed", "strength"})
     assert evidence.production_qualified and evidence.qualification_kind == "live_endpoint"
-    # The derived document loads with the production loader and fits the route binding.
+    assert evidence.managed_listener_budget is None
+    assert evidence.reference_support is ReferenceSupport.NONE
+    _load_with_binding(tmp_path, binding, evidence)
+    summary = arrival_gap_summary(result.rounds, 500)
+    assert summary["micro_batched_rounds"] == 2 and summary["gaps_within_window"] == 2
+
+
+def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIImagesEditConfig:
+    """Load derived evidence with the production loader and fit it to the route binding."""
+
     encoded = json.dumps(evidence.model_dump(mode="json"), sort_keys=True).encode()
     path = tmp_path / "evidence.json"
     path.write_bytes(encoded)
-    import hashlib
-
     loaded = load_openai_images_capability_evidence(
         path, expected_sha256=hashlib.sha256(encoded).hexdigest()
     )
-    OpenAIImagesEditConfig(
+    return OpenAIImagesEditConfig(
         protocol=binding.protocol,
         protocol_revision=binding.protocol_revision,
         endpoint_route=binding.endpoint_route,
@@ -314,22 +457,185 @@ def test_exercise_against_the_real_endpoint_derives_valid_evidence(tmp_path: Pat
         backend_extension_policy=binding.backend_extension_policy,
         capability_evidence=loaded,
     )
-    summary = arrival_gap_summary(result.rounds, 500)
-    assert summary["micro_batched_rounds"] == 2 and summary["gaps_within_window"] == 2
 
 
 def test_serial_rounds_are_measured_but_never_qualify(tmp_path: Path, dev) -> None:
-    """A zero window runs the concurrent callers one-by-one: gaps are recorded, no evidence."""
+    """A service that runs the concurrent callers one-by-one: gaps recorded, no evidence.
 
-    result, record = _exercise(tmp_path, window=0.0, rounds=1)
+    R2 WP12-B2 (windows-latest run 36239810244): a zero batch window alone does not make
+    the service serial, because its scheduler may still find both callers queued and
+    batch them. The serial service is made deterministic with a batch size of one.
+    """
+
+    result, record = _exercise(tmp_path, window=0.0, rounds=1, app={"max_batch_size": 1})
     (observation,) = result.rounds
-    assert [len(batch) for batch in record["batches"]][-2:] == [1, 1]
+    assert [len(batch) for batch in record["batches"]] == [1, 1, 1, 1, 1]
     assert not observation.micro_batched and observation.batch_sizes == (1, 1)
     assert observation.max_arrival_gap_ms >= 0
     binding, _local = select_served_binding(dev.settings, ROUTE)
     capabilities = EditorCapabilities.model_validate(result.service_info_before["capabilities"])
     with pytest.raises(ImagesEditQualificationError, match="micro-batched"):
-        build_capability_evidence(binding, capabilities, result, report_sha256="a" * 64)
+        build_capability_evidence(
+            binding, capabilities, result, report_sha256="a" * 64, listener_budget=None
+        )
+
+
+def _qwen_binding(dev: Any, references: int) -> Any:
+    return dev.settings.editor.openai_images_routes[QWEN_ROUTE].model_copy(
+        update={"max_reference_images": references}
+    )
+
+
+def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, dev) -> None:
+    """Qwen-Image: instruction-only refusals and edit, ordered references, listener budget."""
+
+    result, record = _exercise(
+        tmp_path,
+        window=0.5,
+        app={
+            "capabilities": _qwen_capabilities(2),
+            "images_edit": Settings("none", ("seed",)),
+            "references": 2,
+        },
+        model=QWEN21_MODEL_ID,
+        mask_encoding="none",
+        strength=None,
+        references=REFERENCES,
+        served_reference_limit=2,
+    )
+    cases = {case["case"]: case for case in result.cases}
+    assert [case["case"] for case in result.cases] == [
+        "wrong_model",
+        "mask_unsupported",
+        "size_mismatch",
+        "reference_overflow",
+        "instruction",
+        "reference",
+    ]
+    assert cases["mask_unsupported"]["code"] == "mask_unsupported"
+    assert cases["reference_overflow"]["code"] == "reference_limit_exceeded"
+    assert cases["instruction"]["overall_mae"] >= 0.5
+    assert "inside_mae" not in cases["instruction"]
+    assert cases["reference"]["reference_count"] == 2
+    # One instruction edit, one reference edit, then two co-batched rounds.
+    assert [len(batch) for batch in record["batches"]] == [1, 1, 2, 2]
+    (reference_request,) = record["batches"][1]
+    assert [item.image.data for item in reference_request.references] == list(REFERENCES)
+    assert reference_request.native_mask is None
+    assert all(not request.references for batch in record["batches"][2:] for request in batch)
+    assert all(
+        set(metrics) == {"overall_mae"}
+        for item in result.rounds
+        for metrics in item.candidate_metrics
+    )
+    assert (tmp_path / "reference-1.png").read_bytes() == REFERENCES[1]
+    assert (tmp_path / "mask-refused.png").is_file()
+    assert result.observed_reference_images == 2
+
+    binding = _qwen_binding(dev, 2)
+    budget = managed_listener_budget(dev.settings.editor.local_services["qwen-image"])
+    assert budget is not None and budget.backend == "qwen_image_2_1"
+    capabilities = EditorCapabilities.model_validate(result.service_info_before["capabilities"])
+    evidence = build_capability_evidence(
+        binding, capabilities, result, report_sha256="a" * 64, listener_budget=budget
+    )
+    assert evidence.mask_transport is MaskTransport.NONE and evidence.mask_encoding == "none"
+    assert evidence.reference_support is ReferenceSupport.MULTIPLE
+    assert (evidence.max_reference_images, evidence.observed_reference_images) == (2, 2)
+    assert not evidence.mask_empty_full_partial_tested
+    assert not evidence.mask_source_canvas_tested
+    assert evidence.managed_listener_budget == budget
+    config = _load_with_binding(tmp_path, binding, evidence)
+    assert config.capability_evidence.managed_listener_budget == budget
+    # A WeeLLM label cannot publish evidence without the listener budget.
+    with pytest.raises(ImagesEditQualificationError, match="does not form evidence"):
+        build_capability_evidence(
+            binding, capabilities, result, report_sha256="a" * 64, listener_budget=None
+        )
+    # A binding that advertises one reference is exercised with exactly one.
+    with pytest.raises(ImagesEditQualificationError, match="reference count differs"):
+        build_capability_evidence(
+            _qwen_binding(dev, 1),
+            capabilities,
+            result,
+            report_sha256="a" * 64,
+            listener_budget=budget,
+        )
+
+
+def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path, dev) -> None:
+    """FLUX.2 Klein: the reference edit carries the partial mask and every reference."""
+
+    result, record = _exercise(
+        tmp_path,
+        window=0.5,
+        rounds=1,
+        app={
+            "capabilities": _flux_capabilities(2),
+            "images_edit": Settings("openai_alpha", ("seed",)),
+            "references": 2,
+        },
+        model=FLUX2_MODEL_ID,
+        strength=None,
+        references=REFERENCES,
+        served_reference_limit=2,
+    )
+    cases = {case["case"]: case for case in result.cases}
+    assert cases["reference"]["reference_count"] == 2
+    assert cases["reference"]["outside_mae"] == 0.0 and cases["reference"]["inside_mae"] > 0
+    assert [len(batch) for batch in record["batches"]] == [1, 1, 1, 2]
+    (reference_request,) = record["batches"][2]
+    assert [item.image.data for item in reference_request.references] == list(REFERENCES)
+    assert reference_request.native_mask is not None
+    binding = dev.settings.editor.openai_images_routes[FLUX_ROUTE].model_copy(
+        update={"max_reference_images": 2}
+    )
+    budget = managed_listener_budget(dev.settings.editor.local_services["flux2-klein"])
+    capabilities = EditorCapabilities.model_validate(result.service_info_before["capabilities"])
+    evidence = build_capability_evidence(
+        binding, capabilities, result, report_sha256="a" * 64, listener_budget=budget
+    )
+    assert evidence.mask_transport is MaskTransport.NATIVE_MASK
+    assert evidence.reference_support is ReferenceSupport.MULTIPLE
+    assert evidence.managed_listener_budget == budget and budget is not None
+    _load_with_binding(tmp_path, binding, evidence)
+
+
+def test_instruction_candidate_that_equals_its_source_is_refused(tmp_path: Path) -> None:
+    """A maskless candidate must visibly differ from the source; it is kept for review."""
+
+    solid = io.BytesIO()
+    Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
+    with pytest.raises(ImagesEditQualificationError, match="did not change the source"):
+        _exercise(
+            tmp_path,
+            window=0.0,
+            app={
+                "capabilities": _qwen_without_references(),
+                "images_edit": Settings("none", ("seed",)),
+            },
+            model=QWEN21_MODEL_ID,
+            mask_encoding="none",
+            strength=None,
+            source=solid.getvalue(),
+        )
+    assert (tmp_path / "candidate-instruction.png").is_file()
+
+
+def test_candidate_checks_follow_the_route_mask() -> None:
+    solid = io.BytesIO()
+    Image.new("RGB", (WIDTH, HEIGHT), OUTSIDE).save(solid, format="PNG")
+    maskless = _probe("http://127.0.0.1:1", mask_encoding="none")
+    assert set(check_candidate(maskless, solid.getvalue())) == {"overall_mae"}
+    native = _probe("http://127.0.0.1:1")
+    assert check_candidate(native, solid.getvalue())["outside_mae"] == 0.0
+    full = check_candidate(native, solid.getvalue(), full_mask=True)
+    assert full["inside_mae"] == full["overall_mae"]
+    require_visible_edit({"overall_mae": 0.5})
+    with pytest.raises(ImagesEditQualificationError, match="did not change"):
+        require_visible_edit({"overall_mae": 0.49})
+    with Image.open(io.BytesIO(overflow_reference())) as tiny:
+        assert (tiny.format, tiny.size) == ("PNG", (16, 16))
 
 
 def test_exercise_refuses_a_service_that_is_not_fresh(tmp_path: Path) -> None:
@@ -356,6 +662,7 @@ def test_exercise_refuses_a_service_that_is_not_fresh(tmp_path: Path) -> None:
         ({"model": "another-model"}, "model differs"),
         ({"mask_encoding": "binary"}, "mask encoding differs"),
         ({"strength": None}, "extension fields differ"),
+        ({"served_reference_limit": 1}, "reference limit differs"),
     ],
 )
 def test_exercise_refuses_an_endpoint_that_differs_from_the_plan(
@@ -404,7 +711,7 @@ def test_exercise_refuses_a_refusal_that_reached_the_scheduler(tmp_path: Path) -
     """QA P3-2 (m4): the three refusals must be rejected before admission."""
 
     def admitted_refusal(call: int, info: dict[str, Any]) -> dict[str, Any]:
-        if call == 2:  # the reading taken right after the three refusals
+        if call == 2:  # the reading taken right after the refusals
             info["concurrency"]["admitted"] = 1
         return info
 
@@ -438,13 +745,11 @@ def test_exercise_refuses_a_partial_edit_that_changes_pixels_outside_its_mask(
     assert not (tmp_path / "candidate-partial_strength.png").exists()
 
 
-def test_round_candidates_are_not_locality_checked_known_gap(tmp_path: Path, monkeypatch) -> None:
-    """QA P3-1: pins a known gap of the WP12-B1 driver (recorded in the task record).
+def test_round_candidates_are_locality_checked(tmp_path: Path, monkeypatch) -> None:
+    """QA P3-1, closed in R2 WP12-B2: a round candidate that repaints outside its mask fails.
 
-    Only the single full/partial edits are held to the mask-locality bound; the
-    concurrent-round candidates are written without it. Changing the driver now would
-    stale the bound HTTP evidence, so this test documents the current behavior and must
-    be inverted when the driver adds the round check.
+    The single edits pass. Each concurrent-round candidate is written for review and then
+    held to the same partial-mask bound, so the exercise stops at the first round.
     """
 
     import test_images_edit_endpoint as endpoint_tests
@@ -458,13 +763,12 @@ def test_round_candidates_are_not_locality_checked_known_gap(tmp_path: Path, mon
         return original_png(size, color if calls[0] <= 3 else (240, 240, 240), image_format)
 
     monkeypatch.setattr(endpoint_tests, "_png", png)
-    result, _ = _exercise(tmp_path, window=0.5, rounds=1)
-    assert [case["case"] for case in result.cases][-3:] == ["full", "partial", "partial_strength"]
-    assert result.rounds[0].micro_batched
+    with pytest.raises(ImagesEditQualificationError, match="not local to its mask"):
+        _exercise(tmp_path, window=0.5, rounds=1)
+    assert (tmp_path / "candidate-partial_strength.png").is_file()
     round_candidate = (tmp_path / "candidate-round0-caller0.png").read_bytes()
     metrics = difference_metrics(_source(), round_candidate, partial_box(WIDTH, HEIGHT))
-    with pytest.raises(ImagesEditQualificationError, match="not local to its mask"):
-        require_mask_locality(metrics)
+    assert metrics["outside_mae"] > 12.0
 
 
 def _batch(ids: tuple[str, ...], admitted: tuple[float, ...], start: float, end: float) -> dict:
@@ -560,6 +864,28 @@ def test_dev_route_selects_its_managed_sdxl_listener(dev) -> None:
     assert binding.model == SDXL_MODEL_ID
     assert local.service is not None and local.service.service_id == "sdxl-editor"
     assert local.images_edit is not None
+    assert expected_binding_runtime_revision(local.backend) == binding.runtime_revision
+    assert managed_listener_budget(local) is None
+
+
+@pytest.mark.parametrize(
+    ("route", "service_id", "mask_encoding"),
+    [
+        (FLUX_ROUTE, "flux2-klein-editor", "openai_alpha"),
+        (QWEN_ROUTE, "qwen-image-editor", "none"),
+    ],
+)
+def test_dev_weellm_routes_select_their_named_listeners(
+    dev, route: str, service_id: str, mask_encoding: str
+) -> None:
+    binding, local = select_served_binding(dev.settings, route)
+    assert local.service is not None and local.service.service_id == service_id
+    assert binding.mask_encoding == mask_encoding
+    assert served_reference_limit(local) == binding.max_reference_images
+    assert expected_binding_runtime_revision(local.backend) == f"weellm:{WEELLM_REVISION}"
+    assert binding.runtime_revision == expected_binding_runtime_revision(local.backend)
+    budget = managed_listener_budget(local)
+    assert budget is not None and budget.backend == local.backend
 
 
 def _with_binding(dev: Any, **changes: Any) -> Any:
@@ -586,8 +912,10 @@ def _with_listener(dev: Any, **changes: Any) -> Any:
         ({"data_boundary": "third_party"}, "keyless loopback"),
         ({"allow_remote_endpoint": True}, "keyless loopback"),
         ({"service_api_key_file": ".secrets/editor.key"}, "keyless loopback"),
-        ({"max_reference_images": 1}, "does not exercise"),
-        ({"mask_encoding": "none"}, "does not exercise"),
+        ({"max_reference_images": 1}, "references exceed the managed listener"),
+        ({"mask_encoding": "none"}, "differs from its managed"),
+        ({"output_format": "jpeg"}, "canvas or output format"),
+        ({"fixed_output_width": 64, "fixed_output_height": 64}, "canvas or output format"),
         ({"base_url": "http://127.0.0.1:8199/v1"}, "exactly one managed listener"),
         ({"base_url": "https://editor.example:8443/v1"}, "not loopback"),
         ({"extension_fields": ("seed", "strength", "steps")}, "differs from its managed"),
@@ -601,13 +929,25 @@ def test_binding_selection_refuses_what_the_driver_cannot_qualify(
         select_served_binding(_with_binding(dev, **changes), ROUTE)
 
 
-def test_binding_selection_refuses_a_keyed_or_non_sdxl_listener(dev) -> None:
+def test_binding_selection_refuses_a_keyed_or_unknown_listener(dev) -> None:
     service = dev.settings.editor.local.service
     keyed = service.model_copy(update={"inbound_api_key_file": ".secrets/editor.key"})
     with pytest.raises(ImagesEditQualificationError, match="without a key"):
         select_served_binding(_with_listener(dev, service=keyed), ROUTE)
-    with pytest.raises(ImagesEditQualificationError, match="sdxl_inpainting only"):
-        select_served_binding(_with_listener(dev, backend="flux2_klein_native_mask"), ROUTE)
+    with pytest.raises(ImagesEditQualificationError, match="not qualified here"):
+        select_served_binding(_with_listener(dev, backend=None), ROUTE)
+    # A WeeLLM listener that is not a named route cannot be served by editor-serve.
+    editor = dev.settings.editor
+    unnamed = editor.model_copy(
+        update={
+            "local": editor.local.model_copy(update={"backend": "flux2_klein_native_mask"}),
+            "local_services": {
+                key: value for key, value in editor.local_services.items() if key != "sdxl"
+            },
+        }
+    )
+    with pytest.raises(ImagesEditQualificationError, match="named editor route"):
+        select_served_binding(dev.settings.model_copy(update={"editor": unnamed}), ROUTE)
     with pytest.raises(ImagesEditQualificationError, match="CUDA"):
         select_served_binding(_with_listener(dev, device="cpu"), ROUTE)
     with pytest.raises(ImagesEditQualificationError, match="not an enabled"):
@@ -699,13 +1039,15 @@ def _dev_with_sdxl_window(tmp_path: Path, value: str) -> tuple[Path, Path]:
     """Copy configs/dev.yaml into a throwaway root with the SDXL anchor window replaced."""
 
     text = (ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8")
-    old = "    batch_window_milliseconds: 100\n"  # the &sdxl_editor anchor (WP12-B1)
+    # The &sdxl_editor anchor (WP12-B1); the leading newline excludes the FLUX
+    # listener's six-space line with the same value.
+    old = "\n    batch_window_milliseconds: 100\n"
     assert text.count(old) == 1
     root = tmp_path / "project"
     (root / "configs").mkdir(parents=True)
     profile = root / "configs" / "dev.yaml"
     profile.write_text(
-        text.replace(old, f"    batch_window_milliseconds: {value}\n"),
+        text.replace(old, f"\n    batch_window_milliseconds: {value}\n"),
         encoding="utf-8",
         newline="\n",
     )
@@ -720,7 +1062,7 @@ def test_sdxl_batch_window_non_default_loads_through_the_yaml_loader(tmp_path: P
     editor = resolved.settings.editor
     assert editor.local.batch_window_milliseconds == 250
     assert editor.local_services["sdxl"].batch_window_milliseconds == 250
-    assert editor.local_services["flux2-klein"].batch_window_milliseconds == 10
+    assert editor.local_services["flux2-klein"].batch_window_milliseconds == 100
     assert editor_service_config_from_settings(resolved).batch_window_seconds == 0.25
 
 
@@ -745,6 +1087,53 @@ def test_sdxl_batch_window_invalid_values_fail_through_the_yaml_loader(
         load_runtime_settings(profile, root)
     # The chained validation error names this cause, not some unrelated setup problem.
     assert cause in str(caught.value.__cause__)
+
+
+@pytest.mark.parametrize(
+    ("service_id", "measured", "override"),
+    [("flux2-klein", 100, 250), ("qwen-image", 500, 750)],
+)
+def test_weellm_batch_windows_load_through_the_yaml_loader(
+    tmp_path: Path, service_id: str, measured: int, override: int
+) -> None:
+    """R2 WP12-B2: each WeeLLM listener window is its own profile value and reaches its service."""
+
+    text = (ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8")
+    # Six-space listener lines; the SDXL anchor window is indented by four.
+    old = f"\n      batch_window_milliseconds: {measured}\n"
+    assert text.count(old) == 1
+    root = tmp_path / "project"
+    (root / "configs").mkdir(parents=True)
+    profile = root / "configs" / "dev.yaml"
+    profile.write_text(
+        text.replace(old, f"\n      batch_window_milliseconds: {override}\n"),
+        encoding="utf-8",
+        newline="\n",
+    )
+    windows = {}
+    for label, resolved in (
+        ("dev", load_runtime_settings(ROOT / "configs" / "dev.yaml", ROOT)),
+        ("override", load_runtime_settings(profile, root)),
+    ):
+        editor = resolved.settings.editor
+        scoped = resolve_runtime_settings(
+            resolved.settings.model_copy(
+                update={
+                    "editor": editor.model_copy(update={"local": editor.local_services[service_id]})
+                }
+            ),
+            resolved.project_paths.root,
+        )
+        windows[label] = (
+            editor.local_services[service_id].batch_window_milliseconds,
+            editor_service_config_from_settings(scoped).batch_window_seconds,
+            editor.local.batch_window_milliseconds,
+        )
+    # The SDXL anchor keeps its own value in both profiles.
+    assert windows == {
+        "dev": (measured, measured / 1_000, 100),
+        "override": (override, override / 1_000, 100),
+    }
 
 
 def test_host_cpu_discards_inconsistent_counter_pairs() -> None:
@@ -811,48 +1200,245 @@ def test_runtime_identity_binds_the_pinned_diffusers(dev) -> None:
         )
 
 
+def test_runtime_identity_binds_the_pinned_weellm(dev, monkeypatch) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    installed: list[str] = []
+    monkeypatch.setattr(driver, "_verify_installed_weellm", lambda: installed.append("weellm"))
+    monkeypatch.setattr(
+        driver, "_verify_installed_diffusers", lambda: installed.append("diffusers")
+    )
+    binding, _local = select_served_binding(dev.settings, FLUX_ROUTE)
+    capabilities = _flux_capabilities()
+    verify_runtime_identity(binding, capabilities)
+    assert installed == ["weellm", "diffusers"]
+    served = capabilities.model_copy(update={"runtime_revision": DIFFUSERS_RUNTIME_LABEL})
+    with pytest.raises(ImagesEditQualificationError, match="served runtime revision is not") as err:
+        verify_runtime_identity(binding, served)
+    assert str(err.value).endswith("pinned WeeLLM")
+    for label in ("weellm:" + "0" * 40, "WEELLM:" + WEELLM_REVISION, "diffusers:abc"):
+        message = "binding runtime revision is not the pinned WeeLLM"
+        with pytest.raises(ImagesEditQualificationError, match=message):
+            verify_runtime_identity(
+                binding.model_copy(update={"runtime_revision": label}), capabilities
+            )
+    assert installed == ["weellm", "diffusers"]
+
+
+def test_installed_weellm_must_be_the_pinned_build(monkeypatch) -> None:
+    import image_correction.images_edit_qualification as driver
+
+    def missing(name: str) -> Any:
+        raise driver.importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(driver.importlib.metadata, "distribution", missing)
+    with pytest.raises(ImagesEditQualificationError, match="installed WeeLLM"):
+        driver._verify_installed_weellm()
+    with pytest.raises(ImagesEditQualificationError, match="installed Diffusers"):
+        driver._verify_installed_diffusers()
+
+    class _Distribution:
+        def __init__(self, version: str) -> None:
+            self.version = version
+
+        def read_text(self, name: str) -> str | None:
+            return None
+
+    for version in ("0.2.0", driver._EXPECTED_WEELLM_VERSION):
+        monkeypatch.setattr(
+            driver.importlib.metadata, "distribution", lambda name, v=version: _Distribution(v)
+        )
+        with pytest.raises(ImagesEditQualificationError, match="installed WeeLLM"):
+            driver._verify_installed_weellm()
+
+
+def test_served_process_must_belong_to_the_owned_job() -> None:
+    require_owned_server({}, (), required=False)
+    require_owned_server({"server_pid": 42}, (7, 42), required=True)
+    for info, owned, required, message in (
+        ({}, (42,), True, "does not name"),
+        ({"server_pid": 43}, (42,), True, "not the owned server"),
+        ({"server_pid": 43}, (42,), False, "not the owned server"),
+        ({"server_pid": "42"}, (42,), True, "not the owned server"),
+        ({"server_pid": True}, (1,), True, "not the owned server"),
+    ):
+        with pytest.raises(ImagesEditQualificationError, match=message):
+            require_owned_server(info, owned, required=required)
+
+
 def test_evidence_requires_every_case_and_bound_extension(dev) -> None:
     binding, _local = select_served_binding(dev.settings, ROUTE)
     capabilities = sdxl_capabilities()
     together = RoundObservation(0, 2, (2,), True, 2, (3.0,), 3.0, (1.0, 1.0), (1.0,))
+    names = (
+        "wrong_model",
+        "empty_mask",
+        "mask_geometry",
+        "size_mismatch",
+        "reference_overflow",
+        "full",
+        "partial",
+    )
     complete = ExerciseResult(
-        cases=[
-            {"case": name}
-            for name in ("wrong_model", "empty_mask", "mask_geometry", "full", "partial")
-        ],
+        cases=[{"case": name} for name in names],
         rounds=[together],
         extension_fields_tested={"seed"},
     )
-    evidence = build_capability_evidence(binding, capabilities, complete, report_sha256="b" * 64)
+
+    def build(exercise: Any, *, target: Any = binding, served: Any = capabilities) -> Any:
+        return build_capability_evidence(
+            target, served, exercise, report_sha256="b" * 64, listener_budget=None
+        )
+
+    evidence = build(complete)
     assert evidence.extension_fields_tested == frozenset({"seed"})
-    missing_case = dataclasses.replace(complete, cases=complete.cases[:-1])
+    for name in names:
+        without = [case for case in complete.cases if case["case"] != name]
+        with pytest.raises(ImagesEditQualificationError, match="missing a required case"):
+            build(dataclasses.replace(complete, cases=without))
     no_seed = dataclasses.replace(complete, extension_fields_tested=set())
     alone = dataclasses.replace(
         complete, rounds=[dataclasses.replace(together, concurrently_admitted=1)]
     )
+    referenced = dataclasses.replace(complete, observed_reference_images=1)
     for exercise, message in (
-        (missing_case, "missing a required case"),
         (no_seed, "extension field"),
         (alone, "below the binding"),
+        (referenced, "reference count differs"),
     ):
         with pytest.raises(ImagesEditQualificationError, match=message):
-            build_capability_evidence(binding, capabilities, exercise, report_sha256="b" * 64)
+            build(exercise)
     wrong_model = capabilities.model_copy(update={"model_id": "another-model"})
     with pytest.raises(ImagesEditQualificationError, match="model identity"):
-        build_capability_evidence(binding, wrong_model, complete, report_sha256="b" * 64)
+        build(complete, served=wrong_model)
+    with pytest.raises(ImagesEditQualificationError, match="mask transport differs"):
+        build(complete, target=binding.model_copy(update={"mask_encoding": "none"}))
+    with pytest.raises(ImagesEditQualificationError, match="fewer references"):
+        build(complete, target=binding.model_copy(update={"max_reference_images": 2}))
 
 
-def _tmp_project(dev: Any, tmp_path: Path) -> tuple[Any, str]:
+def _tmp_project(
+    dev: Any, tmp_path: Path, *, source: bytes | None = None, settings: Any = None
+) -> tuple[Any, str]:
     """A throwaway project root with the dev profile and a source under ``runs/``."""
 
     root = tmp_path / "project"
     (root / "runs").mkdir(parents=True)
     (root / "configs").mkdir()
     (root / "configs" / "dev.yaml").write_bytes((ROOT / "configs" / "dev.yaml").read_bytes())
-    source = _source()
-    (root / "runs" / "source.png").write_bytes(source)
-    resolved = dataclasses.replace(dev, project_paths=ProjectPaths(root))
-    return resolved, hashlib.sha256(source).hexdigest()
+    data = _source() if source is None else source
+    (root / "runs" / "source.png").write_bytes(data)
+    resolved = dataclasses.replace(
+        dev, project_paths=ProjectPaths(root), settings=settings or dev.settings
+    )
+    return resolved, hashlib.sha256(data).hexdigest()
+
+
+def _qwen_source(side: int = 256) -> bytes:
+    """A source inside the Qwen-Image listener envelope (minimum side 256, multiple 32)."""
+
+    image = Image.new("RGB", (side, side), OUTSIDE)
+    image.paste(INSIDE, partial_box(side, side))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _qwen_with_references(dev: Any, references: int, **listener: Any) -> Any:
+    """Dev settings whose Qwen-Image listener and route serve ``references`` references."""
+
+    editor = dev.settings.editor
+    local = editor.local_services["qwen-image"].model_copy(
+        update={
+            "reference_evaluation_enabled": True,
+            "reference_hard_limit": references,
+            "reference_soft_limit": references,
+            "max_total_reference_pixels": 4_096,
+            **listener,
+        }
+    )
+    routes = {**editor.openai_images_routes, QWEN_ROUTE: _qwen_binding(dev, references)}
+    services = {**editor.local_services, "qwen-image": local}
+    return dev.settings.model_copy(
+        update={
+            "editor": editor.model_copy(
+                update={"local_services": services, "openai_images_routes": routes}
+            )
+        }
+    )
+
+
+def _write_references(resolved: Any, images: tuple[bytes, ...]) -> list[tuple[Path, str]]:
+    inputs = []
+    for index, data in enumerate(images):
+        name = Path("runs") / f"reference-{index}.png"
+        (resolved.project_paths.root / name).write_bytes(data)
+        inputs.append((name, hashlib.sha256(data).hexdigest()))
+    return inputs
+
+
+def test_plan_binds_ordered_references_for_a_maskless_route(dev, tmp_path: Path) -> None:
+    resolved, sha256 = _tmp_project(
+        dev, tmp_path, source=_qwen_source(), settings=_qwen_with_references(dev, 2)
+    )
+    references = _write_references(resolved, REFERENCES)
+    plan = plan_images_edit_qualification(
+        resolved,
+        **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references),
+    )
+    assert plan.probe.references == REFERENCES
+    assert plan.probe.served_reference_limit == 2 and plan.probe.mask_encoding == "none"
+    assert plan.probe.strength is None and plan.service_id == "qwen-image-editor"
+    assert [item.sha256 for item in plan.references] == [digest for _path, digest in references]
+    assert [(item.width, item.height) for item in plan.references] == [(32, 32), (32, 32)]
+    root = resolved.project_paths.root
+    assert [item.path.relative_to(root).as_posix() for item in plan.references] == [
+        "runs/reference-0.png",
+        "runs/reference-1.png",
+    ]
+
+
+def test_plan_refuses_references_the_route_cannot_carry(dev, tmp_path: Path) -> None:
+    settings = _qwen_with_references(dev, 2)
+    resolved, sha256 = _tmp_project(dev, tmp_path, source=_qwen_source(), settings=settings)
+    good = _write_references(resolved, REFERENCES)
+    jpeg = io.BytesIO()
+    Image.new("RGB", (32, 32)).save(jpeg, format="JPEG")
+    (resolved.project_paths.root / "runs" / "reference.jpg").write_bytes(jpeg.getvalue())
+    jpeg_input = (Path("runs/reference.jpg"), hashlib.sha256(jpeg.getvalue()).hexdigest())
+
+    def plan(target: Any, references: list[tuple[Path, str]], **changes: Any) -> Any:
+        values = {"route_id": QWEN_ROUTE, "strength": None, "references": references}
+        return plan_images_edit_qualification(target, **_plan_inputs(sha256, **values | changes))
+
+    for references, message in (
+        (good[:1], "reference count must equal"),
+        ([good[0], (good[1][0], "0" * 64)], "reference image is invalid or its hash differs"),
+        ([good[0], (good[1][0], "abc")], "reference image SHA-256 is invalid"),
+        ([good[0], jpeg_input], "must be a PNG"),
+    ):
+        with pytest.raises(ImagesEditQualificationError, match=message):
+            plan(resolved, references)
+    with pytest.raises(ImagesEditQualificationError, match="does not accept strength"):
+        plan(resolved, good, strength=0.6)
+    tight = dataclasses.replace(
+        resolved, settings=_qwen_with_references(dev, 2, max_total_reference_pixels=2_047)
+    )
+    with pytest.raises(ImagesEditQualificationError, match="reference pixels"):
+        plan(tight, good)
+    editor = settings.editor
+    small = editor.openai_images_routes[QWEN_ROUTE].model_copy(
+        update={"max_total_input_bytes": len(_qwen_source()) + len(REFERENCES[0])}
+    )
+    routes = {**editor.openai_images_routes, QWEN_ROUTE: small}
+    narrow = dataclasses.replace(
+        resolved,
+        settings=settings.model_copy(
+            update={"editor": editor.model_copy(update={"openai_images_routes": routes})}
+        ),
+    )
+    with pytest.raises(ImagesEditQualificationError, match="exceed the binding's bytes"):
+        plan(narrow, good)
 
 
 def _plan_inputs(sha256: str, **changes: Any) -> dict[str, Any]:
@@ -937,11 +1523,18 @@ _BOARD = {
 }
 
 
-def _in_process_job(port: int, *, serve: bool) -> type:
+def _in_process_job(
+    port: int,
+    *,
+    serve: bool,
+    app: dict[str, Any] | None = None,
+    owned: tuple[int, ...] = (),
+) -> type:
     """Test double for WindowsJob: "spawning" serves the real endpoint app in a thread.
 
     With ``serve=False`` the owned process is already dead, so the runner's failure path
-    runs. Nothing outside this test process is started either way.
+    runs. ``app`` holds the served identity and ``owned`` the job's process IDs. Nothing
+    outside this test process is started either way.
     """
 
     class _Process:
@@ -967,15 +1560,21 @@ def _in_process_job(port: int, *, serve: bool) -> type:
         def __init__(self) -> None:
             self._server: uvicorn.Server | None = None
             self._managed: Any = None
+            self._terminated = False
 
         def spawn_project_python(self, **kwargs: Any) -> _Process:
             _Job.spawned.append(kwargs)
             if not serve:
                 return _Process(None)
-            app, self._managed = _served_app(_record(), window=0.5)
+            served, self._managed = _served_app(_record(), window=0.5, **(app or {}))
             self._server = uvicorn.Server(
                 uvicorn.Config(
-                    app, host="127.0.0.1", port=port, log_level="warning", lifespan="off", ws="none"
+                    served,
+                    host="127.0.0.1",
+                    port=port,
+                    log_level="warning",
+                    lifespan="off",
+                    ws="none",
                 )
             )
             thread = threading.Thread(target=self._server.run, daemon=True)
@@ -983,9 +1582,11 @@ def _in_process_job(port: int, *, serve: bool) -> type:
             return _Process(thread)
 
         def process_ids(self) -> tuple[int, ...]:
-            return ()
+            # A terminated job holds no process, so the runner's tree-reaped check passes.
+            return () if self._terminated else owned
 
         def terminate(self) -> None:
+            self._terminated = True
             if self._server is not None:
                 self._server.should_exit = True
 
@@ -996,11 +1597,30 @@ def _in_process_job(port: int, *, serve: bool) -> type:
     return _Job
 
 
-def _runner_plan(dev: Any, tmp_path: Path, monkeypatch, *, serve: bool) -> tuple[Any, Any, type]:
+def _runner_plan(
+    dev: Any,
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    serve: bool,
+    qwen: bool = False,
+    owned: tuple[int, ...] = (),
+) -> tuple[Any, Any, type]:
     import image_correction.images_edit_qualification as driver
 
-    resolved, sha256 = _tmp_project(dev, tmp_path)
-    plan = plan_images_edit_qualification(resolved, **_plan_inputs(sha256))
+    app: dict[str, Any] | None = None
+    if qwen:
+        resolved, sha256 = _tmp_project(dev, tmp_path, source=_qwen_source())
+        plan = plan_images_edit_qualification(
+            resolved, **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None)
+        )
+        app = {
+            "capabilities": _qwen_without_references(),
+            "images_edit": Settings("none", ("seed",)),
+        }
+    else:
+        resolved, sha256 = _tmp_project(dev, tmp_path)
+        plan = plan_images_edit_qualification(resolved, **_plan_inputs(sha256))
     port = free_port()
     url = f"http://127.0.0.1:{port}/v1"
     plan = dataclasses.replace(
@@ -1011,8 +1631,11 @@ def _runner_plan(dev: Any, tmp_path: Path, monkeypatch, *, serve: bool) -> tuple
         teardown_timeout_seconds=8.0,
         probe=dataclasses.replace(plan.probe, base_url=url, settle_timeout_seconds=5.0),
     )
-    job = _in_process_job(port, serve=serve)
+    job = _in_process_job(port, serve=serve, app=app, owned=owned)
     monkeypatch.setattr(driver, "WindowsJob", job)
+    # The WeeLLM preflight and installed-build checks need real artifacts and packages.
+    monkeypatch.setattr(driver, "_weellm_process_config", lambda resolved, local: None)
+    monkeypatch.setattr(driver, "_verify_installed_weellm", lambda: None)
     monkeypatch.setattr(driver, "_verify_configured_snapshot", lambda paths, local: None)
     monkeypatch.setattr(driver, "_backend_config", lambda root, snapshot, local: None)
     monkeypatch.setattr(driver, "_process_config", lambda root, backend, local: None)
@@ -1049,6 +1672,116 @@ def test_live_runner_publishes_a_report_and_evidence_through_an_in_process_endpo
     assert evidence["report_sha256"] == summary["report_sha256"]
     assert evidence["observed_concurrent_requests"] == 2
     assert not (plan.output_directory / "images-edit-failure.json").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
+def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
+    dev, tmp_path: Path, monkeypatch
+) -> None:
+    """A Qwen-Image listener: the owned server process, maskless cases and the budget."""
+
+    resolved, plan, job = _runner_plan(
+        dev, tmp_path, monkeypatch, serve=True, qwen=True, owned=(os.getpid(),)
+    )
+    summary = run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    assert summary["status"] == "passed"
+    assert job.spawned[0]["argv"][-1] == "qwen-image-editor"
+    root = resolved.project_paths.root
+    report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
+    assert report["schema_version"] == "images_edit_served_qualification_v2"
+    assert report["served"]["server_pid_checked"] is True
+    assert report["mask_encoding"] == "none" and report["partial_box"] is None
+    assert report["managed_listener_budget"]["backend"] == "qwen_image_2_1"
+    assert report["overflow_reference_count"] == 1 and report["references"] == []
+    assert [case["case"] for case in report["cases"]][-1] == "instruction"
+    evidence = json.loads((root / summary["evidence"]).read_text(encoding="utf-8"))
+    assert evidence["managed_listener_budget"] == report["managed_listener_budget"]
+    assert evidence["mask_transport"] == MaskTransport.NONE.value
+    assert evidence["evidence_revision"] == "openai_images_edit_probe_v3"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
+def test_live_runner_refuses_a_weellm_endpoint_served_by_another_process(
+    dev, tmp_path: Path, monkeypatch
+) -> None:
+    resolved, plan, _job = _runner_plan(dev, tmp_path, monkeypatch, serve=True, qwen=True)
+    with pytest.raises(ImagesEditQualificationError, match="qualification failed"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_text("utf-8"))
+    assert failure["error_reason"] == "served endpoint is not the owned server"
+    assert failure["completed_cases"] == []
+    assert not (plan.output_directory / "images-edit-capability.json").exists()
+
+
+class _FakePaths:
+    """Test double for ProjectPaths: resolves any configured path to a name under runs/."""
+
+    root = ROOT
+
+    def resolve(self, path: Any, **kwargs: Any) -> Path:
+        assert kwargs == {"approved_directories": {"runs"}, "require_exists": True}
+        return ROOT / "runs" / Path(path).name
+
+
+def test_weellm_process_config_runs_the_route_preflight(dev, monkeypatch) -> None:
+    """FLUX and Qwen-Image build the owned child's settings from a current base report."""
+
+    import image_correction.flux2_artifacts as flux2_artifacts
+    import image_correction.flux2_smoke as flux2_smoke
+    import image_correction.qwen21_qualification as qwen21_qualification
+
+    calls: list[tuple[str, Any]] = []
+    envelope = SimpleNamespace(
+        per_worker_host_ram_bytes=8 * 1024**3, effective_device_vram_bytes=4 * 1024**3
+    )
+
+    def validated(route_resolved: Any, path: Path) -> Any:
+        calls.append(("report", (route_resolved.settings.editor.local.backend, path.name)))
+        return SimpleNamespace(resource_envelope="reported")
+
+    def bundle(paths: Any, **kwargs: Any) -> str:
+        calls.append(("bundle", sorted(kwargs)))
+        return "bundle"
+
+    def flux_backend(root: Path, verified: Any, local: Any, **budgets: float) -> str:
+        calls.append(("backend", (verified, budgets)))
+        return "backend"
+
+    def recompute(local: Any, reported: Any) -> Any:
+        assert reported == "reported"
+        return envelope
+
+    monkeypatch.setattr(flux2_smoke, "validate_flux2_qualification_report", validated)
+    monkeypatch.setattr(flux2_artifacts, "verify_flux2_artifact_bundle", bundle)
+    monkeypatch.setattr(flux2_smoke, "_recompute_reported_resource_envelope", recompute)
+    monkeypatch.setattr(flux2_smoke, "_backend_config", flux_backend)
+    monkeypatch.setattr(
+        flux2_smoke, "_process_config", lambda root, backend, local: ("flux", backend)
+    )
+    resolved = dataclasses.replace(dev, project_paths=_FakePaths())
+    flux = dev.settings.editor.local_services["flux2-klein"]
+    assert listener_process_config(resolved, flux) == ("flux", "backend")
+    assert calls == [
+        ("report", ("flux2_klein_native_mask", Path(flux.service.capability_evidence_path).name)),
+        ("bundle", ["component_snapshot_path", "text_encoder_gguf_path", "transformer_gguf_path"]),
+        ("backend", ("bundle", {"effective_ram_budget_gb": 8.0, "effective_vram_budget_gb": 4.0})),
+    ]
+    calls.clear()
+    monkeypatch.setattr(qwen21_qualification, "validate_qwen21_qualification_report", validated)
+    monkeypatch.setattr(qwen21_qualification, "_recompute_envelope", recompute)
+    monkeypatch.setattr(
+        qwen21_qualification, "_backend_config", lambda root, paths, local, env: "qwen-backend"
+    )
+    monkeypatch.setattr(
+        qwen21_qualification,
+        "_process_config",
+        lambda root, backend, local, env: ("qwen", backend, env is envelope),
+    )
+    qwen = dev.settings.editor.local_services["qwen-image"]
+    assert listener_process_config(resolved, qwen) == ("qwen", "qwen-backend", True)
+    assert calls == [
+        ("report", ("qwen_image_2_1", Path(qwen.service.capability_evidence_path).name))
+    ]
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
@@ -1118,6 +1851,41 @@ def test_implementation_hash_covers_the_served_path() -> None:
     assert "editor_service.py" in files and "images_edit_endpoint.py" in files
     assert "images_edit_qualification.py" in files
     assert len(implementation_sha256()) == 64
+
+
+def test_cli_requires_one_digest_per_reference(capsys) -> None:
+    code = main(
+        [
+            "--project-root",
+            str(ROOT),
+            "--config",
+            "configs/dev.yaml",
+            "--route-id",
+            ROUTE,
+            "--source",
+            "runs/source.png",
+            "--source-sha256",
+            "0" * 64,
+            "--reference",
+            "runs/reference-0.png",
+            "--output-dir",
+            "runs/wp12b2-cpu-test-never-created",
+            "--prompt",
+            "Paint the mug cobalt blue.",
+            "--seed",
+            "1",
+            "--concurrent-rounds",
+            "1",
+            "--poll-milliseconds",
+            "200",
+        ]
+    )
+    assert code == 2
+    assert json.loads(capsys.readouterr().out) == {
+        "status": "failed",
+        "reason": "every reference needs exactly one SHA-256",
+    }
+    assert not (ROOT / "runs" / "wp12b2-cpu-test-never-created").exists()
 
 
 def test_cli_reports_a_refused_plan_without_starting_anything(capsys, tmp_path: Path) -> None:

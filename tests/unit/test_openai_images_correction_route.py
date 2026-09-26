@@ -94,7 +94,7 @@ def evidence_document(
     **overrides: Any,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v2",
+        "evidence_revision": "openai_images_edit_probe_v3",
         "report_sha256": "d" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -130,6 +130,7 @@ def evidence_document(
         "mask_source_canvas_tested": False,
         "observed_reference_images": 3,
         "observed_concurrent_requests": 2,
+        "managed_listener_budget": None,
     }
     document.update(overrides)
     return document

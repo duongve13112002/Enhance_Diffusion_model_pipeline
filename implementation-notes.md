@@ -1706,6 +1706,67 @@ The first full-suite run had one timing failure in `test_knowledge_index.py::tes
 - The SDXL service example on GPU 1.
 - Linux.
 
+## 2026-09-26: R2 WP12-B2 served FLUX.2 Klein and Qwen-Image-2.1 qualification
+
+**Task:** extend the served-endpoint driver to the WeeLLM FLUX.2 Klein and Qwen-Image-2.1 listeners, re-qualify both routes live and bind the evidence. Claude Code, Claude Opus 5.5, `opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report. Windows 11, RTX 5070 Laptop 8 GB. Nothing committed. The record, numbers and Configuration audit are in [the task file](tasks/R2_WP12_B2_LIVE_REQUAL_TASK.md).
+
+**Code changes:**
+- **Driver.** `images_edit_qualification.py` now serves SDXL, FLUX.2 Klein and Qwen-Image-2.1 listeners.
+  - It uploads the ordered references as image bytes.
+  - It adds the `size_mismatch` and `reference_limit_exceeded` refusals, plus the instruction-only (`mask_encoding: none`) refusal and edit.
+  - It holds every round candidate to the same check as the single edits, which closes the WP12-B1 known gap (QA P3-1).
+  - For WeeLLM it binds the `weellm:` label, the installed WeeLLM and Diffusers builds, the listener's base report and the `server_pid` of the owned job.
+  - Report schema `images_edit_served_qualification_v2`.
+- **Evidence.** The evidence moves to `openai_images_edit_probe_v3`. It adds the required `managed_listener_budget`, present exactly for a `weellm:` label.
+- **Route loading.** A route that targets a managed listener in the same profile now refuses evidence recorded with other WeeLLM budgets (`external_openai_services.managed_listener_for`). This closes the A2 gap: listener budgets were not in the correction-side evidence.
+- **Flaky test.** `test_serial_rounds_are_measured_but_never_qualify` failed once on windows-latest (run 36239810244), because a zero batch window still lets the scheduler batch two callers that are already queued. The serial test service now uses a batch size of one, so the service is serial by configuration rather than by arrival timing. The invariant is unchanged: serial rounds are measured and never qualify.
+
+**Hash scopes:**
+- `config.py` was not edited, so the VLM manifest `af347642...` stays current.
+- The served driver's `IMPLEMENTATION_FILES` list is unchanged. Its report binds the edited driver and `openai_images_editor.py`, so SDXL served HTTP had to be re-run.
+- The FLUX and Qwen HTTP scopes include `openai_images_editor.py`, so their private HTTP reports had to be re-run too.
+
+**Live phase (RTX 5070 Laptop 8 GB, WeeLLM `de0fa799`):** every run started and ended at 0 MiB. Digests and figures are in the task record.
+- **FLUX.2 Klein, dev:** base, service, private HTTP and served Images Edit passed at 1536x1024.
+  - The served run: five refusals and three edits, the partial edit local to its box, and 3 of 3 concurrent rounds micro-batched with every round candidate local.
+  - The native-mask and C06 examples each have their own private HTTP report, because their listener blocks differ.
+- **FLUX.2 Klein, three ordered references (decision 4): blocked.** The V06 compiled reference instruction counts 482, 552 and 622 FLUX text-encoder tokens for 1, 2 and 3 references against the pinned 512 limit (`FLUX2_MAX_SEQUENCE_LENGTH`). The request is refused as `prompt_too_long` before compute.
+  - The base and service reports for this route are fresh and bound. Its HTTP binding stays stale, so the listener does not compose.
+  - This is a prompt-length product limit, not a WeeLLM bug (decision 51). It needs a PM or user decision.
+- **Qwen-Image-2.1 size (decisions 28, 34, 50 and 53):**
+  - **2048x2048 passes for one request.** 579.5 s, about 29 s per step.
+  - **Batching two at 2048x2048 thrashes.** The service run took 1,035-1,215 s per step and spilled 974 MiB into shared memory. A two-step probe at the smallest WeeLLM budget (2.0 GB, 1.0 GB reserve) still took 213 s per step.
+  - **The WeeLLM budget does not bound activations.** Code inspection: `_global_vram_budget_gb` controls only block pinning and double-buffering.
+  - **1536x1024 is the qualified size.** It batches two at about 19.6 s per step. Base, service, private HTTP and served Images Edit all passed.
+  - **Effective 8 GB topology:** 1536x1024 with a batch of two. 2048x2048 is single-request only; its evidence is kept unbound, and concurrency at that size is left for the H200. The model is never labelled unsupported.
+- **SDXL served re-run on the final driver:** five refusals and three edits; 5 of 5 rounds micro-batched and local.
+- **Windows (decision 45):** set from the served arrival gaps, which the Windows clock times in 15.625 ms ticks.
+  - FLUX 100 ms: gaps 15-31 ms.
+  - Qwen 500 ms: gaps 0-32 ms. A 250-430 s edit makes the window about 0.1 % of the time.
+  - SDXL stays at 100 ms: gaps 16 ms.
+- **Budgets:**
+  - The Qwen request deadline is 900 s: a measured 425-460 s batch with about 2x margin. Its route timeout is 1,080 s.
+  - The four ignored locals move to candidate 1,400 s and job 4,500 s. The job budget is planning plus three ordered candidate stages plus a 60 s margin.
+- **Decisions pending PM review:**
+  - the locals were synced with dev's listener `images_edit` blocks;
+  - the SDXL served prompt differs from B1's;
+  - no capacity-1 2048x2048 Qwen listener is configured;
+  - the `r1-private` 500 ms window is provisional.
+- **Gates:**
+  - Full suite: 4,334 passed, 28 skipped, coverage 87.20 %.
+  - 54 profiles load.
+  - Every bound digest recomputes.
+  - 10 of 10 mutants killed on an isolated copy.
+  - ruff, format, flake8 and mypy clean.
+- **Not run:**
+  - the FLUX three-reference HTTP and served runs;
+  - the Qwen 1024 and 768 runs (not needed);
+  - `configs/qwen-image-2-1.example.yaml` (stale WP4 evidence, out of scope);
+  - Linux and the H200.
+- **Lessons:** two entries were added to `tasks/LESSONS_LEARNED.md`.
+  - PowerShell 5.1 ends a wrapper on the first native stderr line.
+  - Windows VRAM oversubscription shows up as a slowdown, not an out-of-memory error.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

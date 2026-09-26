@@ -113,7 +113,7 @@ def route_config(
     reference_support = "none" if references == 0 else ("single" if references == 1 else "multiple")
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
-            "evidence_revision": "openai_images_edit_probe_v2",
+            "evidence_revision": "openai_images_edit_probe_v3",
             "report_sha256": hashlib.sha256(runtime.encode()).hexdigest(),
             "protocol": "openai_images_edit",
             "protocol_revision": "openai-3.13.0",
@@ -149,6 +149,7 @@ def route_config(
             "mask_source_canvas_tested": native,
             "observed_reference_images": references,
             "observed_concurrent_requests": 2,
+            "managed_listener_budget": None,
         }
     )
     return OpenAIImagesEditConfig.model_validate(

@@ -379,7 +379,9 @@ editor:
       max_queue_depth: 16
       max_batch_size: 2
       max_concurrent_requests: 2
-      batch_window_milliseconds: 10
+      # R2 WP12-B2: served HTTP arrival gaps measured 15-31 ms (3 of 3 rounds batched);
+      # the window keeps about 3x the largest gap and adds under 0.2 % to a 50-90 s edit.
+      batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
       gpu_ids: [0]
@@ -416,10 +418,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-wp5-flux-base-v2/flux2-qualification.json
-        capability_evidence_sha256: 572886e4269078e1e222b6b851eef8bd24d1b50763b5804f538e0e6de053db6d
-        concurrency_evidence_path: ./runs/r2-wp4-flux-service/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 3ecbb1538e722cd90358174aaeb9d1af55461f72ac52bd5bbe49dff203618c89
+        capability_evidence_path: ./runs/r2-wp12b2/flux-base-dev/flux2-qualification.json
+        capability_evidence_sha256: e32d8264a55f5e2ca3b4d1935431fa442b3f679279e3c5ac65b7df9ff4027b5f
+        concurrency_evidence_path: ./runs/r2-wp12b2/flux-service-dev/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 6ac2ba3071c09fe88ad023acad21f669d4013823c95bd156f1ff0348d803bbb1
   services:
     sdxl:
       protocol: project_editor_v1
@@ -445,10 +447,12 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp4-flux-http-eval-v2/flux2-http-qualification.json
-      http_evidence_sha256: 8db36c344a12c8c4441777cda3c6d814459cb242859a0ed4fa6b76f10a0f8cf1
+      http_evidence_path: ./runs/r2-wp12b2/flux-http-c06/flux2-http-qualification.json
+      http_evidence_sha256: 63280745fff61148c0e57188ba6d78e754b47941f65bf9b7b2201611dc2ba04b
       http_qualification:
-        output_directory: ./runs/r2-wp4-flux-http-eval-v2
+        # R2 WP12-B2: this listener serves no Images Edit endpoint (images_edit null),
+        # so its HTTP evidence is its own run, not the native-mask example's.
+        output_directory: ./runs/r2-wp12b2/flux-http-c06
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

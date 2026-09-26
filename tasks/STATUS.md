@@ -196,6 +196,56 @@ These are user-confirmed requirements, answered in chat.
     - A new prompt revision stales the VLM evidence, so the VLM re-qualification re-runs after it.
     - PM order: after WP12-B2 and before B3 and WP8, so both use the improved planner.
     - PM guard: it must not overfit the 5 WP9 cases. It keeps the English and control cases green and checks held-out multilingual prompts.
+53. **Heavy editor attempt bound on 8 GB (user, 2026-09-26):**
+    - Evidence: the first Qwen-Image 2048x2048 service run (batch 2) took 1,035–1,215 s per step against about 30 s per step for the single-request base run. It failed at 3,516 s. The likely cause is memory thrash (WeeLLM layer streaming, and possibly the Windows driver spilling into shared system memory); that is unmeasured.
+    - Rule: stop every heavy live editor attempt at 15 minutes, or when its per-step time exceeds 3 times the single-request per-step time at the same size. Record it as "does not fit the 8 GB profile at this size (memory thrash, hardware)" with the measured seconds per step, then step down per decision 50.
+    - A single-request pass at a size stays qualified at that size even if concurrency must use a smaller size. The split is recorded as the effective 8 GB topology.
+    - The user may optionally set the NVIDIA "CUDA - Sysmem Fallback Policy" to "Prefer No Sysmem Fallback" so that a spill fails fast. Agents never change driver or OS settings.
+    - PM interpretation, pending user review (WP12-B2 QA P2-2): the 15-minute bound applies to one generation call (one batch). A multi-round qualification run may exceed 15 minutes in total when every call stays within the bound and the per-step rule. The Qwen served run took 1,175 s in total with healthy per-step times, so its evidence stands.
+54. **FLUX three-reference prompt limit (user, 2026-09-27):** option 1. Compact the compiled instruction for the FLUX reference route to fit the pinned 512-token text-encoder limit, keeping all three ordered references (decision 4). Never truncate silently. A prompt that still exceeds the limit fails closed as `prompt_too_long`.
+55. **FLUX reference image size setting (user):**
+    - Add a validated, provenance-visible setting that downscales each reference image before it is sent to the FLUX.2 Klein route.
+    - `dev.yaml` uses 1 MP (1,048,576 pixels). That matches the pinned Diffusers `Flux2KleinPipeline`, which already resizes any reference above 1 MP to 1 MP.
+    - Measure 512x512 during the reference-route re-qualification and report quality and speed. The user chooses the final value later.
+    - This does not apply to Qwen-Image-2.1. Code inspection of the pinned `QwenImage21Pipeline`, `pipeline_qwenimage21.py` around line 656, shows that it resizes every condition image to the output area. Downscaling a reference on the project side would only lose detail; the lever for Qwen is the output size.
+56. **WP12-B2 implementer decisions (user):**
+    - Approved: syncing the four locals with dev, the separate C06 HTTP run and a different SDXL served prompt.
+    - The provisional r1-private 500 ms window is re-measured during the reference-route re-qualification. The reference service report is re-run if the window changes (QA P3-5).
+    - **Also approved:** a Qwen-Image-2.1 2048x2048 single-request listener on the 8 GB profile.
+      - This resolves QA P2-1: a user-approved capacity-1 route.
+      - It must expose its true capacity (`max_concurrent_requests: 1`, no micro-batching claim) and must never silently serialize a batch.
+      - It is separate from the qualified 1536x1024 batch-two route.
+      - WP8 keeps 1536x1024 as its Qwen size (decision 46) unless the user changes it.
+57. **Planner prompt acceptance (user):** adopt the new planner prompt only if all of these hold:
+    - the vi and zh tuning cases complete;
+    - no English, structured or control case regresses;
+    - the held-out set is not worse than V09.
+
+    Otherwise keep V09 and report.
+58. **While the user is away (user, reconfirmed):** take the conservative, fail-closed option, record it as "PM decision pending user review" and continue. Stop only on a real `BLOCKED`.
+
+## 2026-09-27 R2 WP12-B2 done: FLUX.2 Klein and Qwen-Image-2.1 live re-qualification
+
+- **QA:** independent Opus QA (agent review under user delegation): PASS WITH FIXES. P2-1 is resolved by decision 56; P2-2 is the PM interpretation under decision 53. Details are in the task record.
+- **State:** `DONE`. The FLUX three-reference route remains `BLOCKED` until decisions 54 and 55 are implemented and re-qualified.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-xhigh`).
+  - Task record: [R2 WP12-B2](R2_WP12_B2_LIVE_REQUAL_TASK.md).
+- **Live results on the 8 GB GPU** (0 MiB before and after every run):
+  - **FLUX.2 Klein, dev:** base, service, private HTTP and served Images Edit passed at 1536x1024. The served run had 3 of 3 concurrent rounds micro-batched, with every round candidate local.
+  - **Qwen-Image-2.1:** qualified at 1536x1024 for base, service, private HTTP and served Images Edit. The served run had 2 of 2 rounds micro-batched.
+    - 2048x2048 passed as a single request only (unbound evidence).
+    - The two-request batch at 2048x2048 thrashed, both at the default budget (1,035-1,215 s per step, 974 MiB in shared GPU memory, read-only counter) and at the smallest WeeLLM budget (213 s per step).
+    - Recorded per decision 53 as not fitting the 8 GB profile, left for the H200. Effective 8 GB topology: 1536x1024 with a batch of two.
+  - **SDXL:** the served re-run on the final driver passed, with 5 of 5 rounds batched.
+- **Blocked:** the FLUX.2 Klein three-reference HTTP run (decision 4). The V06 compiled reference instruction counts 622 tokens against the pinned 512-token FLUX text-encoder limit, so it is refused as `prompt_too_long`. It needs a PM or user decision. It is not a WeeLLM bug (decision 51).
+- **Windows** (from measured gaps, decision 45): FLUX 100 ms, Qwen 500 ms, SDXL unchanged at 100 ms.
+- **Budgets:** the Qwen deadline is 900 s and its route timeout 1,080 s. The four locals use a 1,400 s candidate budget and a 4,500 s job budget.
+- **Gates:** 4,334 passed, 28 skipped, coverage 87.20 %. 10 of 10 mutants were killed. 54 profiles load, and every bound digest recomputes. Lint and types are clean.
+- **Decisions pending PM review:** listed in the task record.
+- **Not run:**
+  - the FLUX three-reference HTTP and served runs;
+  - `configs/qwen-image-2-1.example.yaml`;
+  - Linux and the H200.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 

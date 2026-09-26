@@ -30,7 +30,11 @@ from pydantic import (
     model_validator,
 )
 
-from image_correction.config import OPENAI_IMAGES_EXTENSION_FIELDS
+from image_correction.config import (
+    OPENAI_IMAGES_EXTENSION_FIELDS,
+    WEELLM_EDITOR_BACKENDS,
+    WEELLM_RUNTIME_LABEL_PREFIX,
+)
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -73,8 +77,9 @@ from image_correction.qwen_client import CredentialProvider, validate_base_url
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
 OPENAI_SDK_REVISION: Literal["openai-3.13.0"] = "openai-3.13.0"
 OPENAI_IMAGES_EDIT_ROUTE: Literal["/images/edits"] = "/images/edits"
-OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v2"] = (
-    "openai_images_edit_probe_v2"
+# v3 (R2 WP12-B2) adds ``managed_listener_budget``; a v2 document fails closed.
+OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v3"] = (
+    "openai_images_edit_probe_v3"
 )
 # Human-readable mask conventions recorded in native-mask capability evidence.
 _MASK_CONVENTIONS = MappingProxyType(
@@ -123,12 +128,64 @@ class OpenAIImagesLifecycleError(RuntimeError):
     code = "openai_images_close_failed"
 
 
+class ManagedListenerBudget(BaseModel):
+    """WeeLLM memory budgets of the managed listener a live qualification exercised.
+
+    R2 WP12-B2 (the A2 gap): the correction side loads only the capability evidence, so
+    the streaming budgets the endpoint was qualified with are recorded here, where a
+    profile that also defines the listener can compare them with its current values.
+    The bounds mirror ``LocalEditorSettings``.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    backend: Literal["flux2_klein_native_mask", "qwen_image_2_1"]
+    weellm_vram_budget_gb: StrictFloat
+    weellm_vram_reserve_gb: StrictFloat
+    weellm_ram_budget_gb: StrictFloat
+    weellm_prefetch: StrictBool
+    weellm_cache_to_ram: Literal[False]
+
+    @model_validator(mode="after")
+    def validate_budget(self) -> ManagedListenerBudget:
+        vram, reserve, ram = (
+            self.weellm_vram_budget_gb,
+            self.weellm_vram_reserve_gb,
+            self.weellm_ram_budget_gb,
+        )
+        if (
+            not all(math.isfinite(value) for value in (vram, reserve, ram))
+            or not 1 <= vram <= 64
+            or not 0 < reserve <= 16
+            or vram - reserve < 1
+            or not 4 <= ram <= 512
+        ):
+            raise ValueError("listener memory budget is outside its supported range")
+        return self
+
+
+def managed_listener_budget(local: Any) -> ManagedListenerBudget | None:
+    """Return a managed WeeLLM listener's budgets, or None for any other backend."""
+
+    backend = getattr(local, "backend", None)
+    if backend not in WEELLM_EDITOR_BACKENDS:
+        return None
+    return ManagedListenerBudget(
+        backend=backend,
+        weellm_vram_budget_gb=local.weellm_vram_budget_gb,
+        weellm_vram_reserve_gb=local.weellm_vram_reserve_gb,
+        weellm_ram_budget_gb=local.weellm_ram_budget_gb,
+        weellm_prefetch=local.weellm_prefetch,
+        weellm_cache_to_ram=local.weellm_cache_to_ram,
+    )
+
+
 class OpenAIImagesEditCapabilityEvidence(BaseModel):
     """Reviewed exercised behavior bound to one endpoint, model and capability profile."""
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    evidence_revision: Literal["openai_images_edit_probe_v2"]
+    evidence_revision: Literal["openai_images_edit_probe_v3"]
     report_sha256: Sha256Digest
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -164,11 +221,26 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     mask_source_canvas_tested: StrictBool
     observed_reference_images: StrictInt
     observed_concurrent_requests: StrictInt
+    # Required key: the budgets of a managed WeeLLM listener, null for any other runtime.
+    managed_listener_budget: ManagedListenerBudget | None
 
     @field_validator("base_url")
     @classmethod
     def normalize_base_url(cls, value: str) -> str:
         return validate_base_url(value, allow_remote_endpoint=True)
+
+    @model_validator(mode="after")
+    def validate_listener_budget(self) -> OpenAIImagesEditCapabilityEvidence:
+        prefix, separator, _ = self.runtime_revision.partition(":")
+        weellm = bool(separator) and prefix.casefold() == WEELLM_RUNTIME_LABEL_PREFIX
+        budget = self.managed_listener_budget
+        if weellm != (budget is not None):
+            raise ValueError("a WeeLLM runtime label requires the listener budget, and only it")
+        if budget is not None and (
+            budget.backend != self.backend_id or self.data_boundary != "self_hosted"
+        ):
+            raise ValueError("listener budget belongs to another backend or data boundary")
+        return self
 
     @model_validator(mode="after")
     def validate_exercised_behavior(self) -> OpenAIImagesEditCapabilityEvidence:
