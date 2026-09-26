@@ -23,6 +23,7 @@ Release 0.14 specifies the image-correction system and includes the delivered Sp
 | [state-and-artifacts.md](state-and-artifacts.md) | Provenance, run artifacts, replay, cache invalidation. |
 | [errors-and-security.md](errors-and-security.md) | Failure handling, secrets, permissions and untrusted inputs. |
 | [upstream-integration.md](upstream-integration.md) | Existing generator boundary and callable/CLI interface. |
+| [deployment.md](deployment.md) | R2 WP12-D deployment guide: topology, standalone profiles, keys, TLS modes, GPU sharing, admission/backpressure, scaling and troubleshooting for running every service independently. |
 | [deployment-containers.md](deployment-containers.md) | R2 WP12-C per-service Dockerfiles, example compose file, base-image pins and known capability limits. Build/run itself stays `not_run`. |
 | [migration-and-open-decisions.md](migration-and-open-decisions.md) | Changes from earlier handoffs and unresolved choices. |
 | [sources.md](sources.md) | Inherited primary-source register; not a new API certification. |

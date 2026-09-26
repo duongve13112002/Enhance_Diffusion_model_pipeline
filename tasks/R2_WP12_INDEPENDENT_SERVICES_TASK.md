@@ -1300,3 +1300,69 @@ The QA fix round's P1 fix (above) accepted every image installing the full `requ
 **Configuration audit addendum:** no new user-controlled operational value was introduced. `requirements-build.txt`'s pin is the same `setuptools==84.0.0` bootstrap already audited as a dependency-manifest literal (protocol/build-tooling-bound, not a deployment choice); moving it to its own file only removes duplication. No row changes to the original configuration audit table.
 
 **Current status:** `TESTING` complete for this follow-up; ready for QA re-review, then PM commit alongside the WP12-C change set and the concurrent WeeLLM pin bump.
+
+## WP12-D completion report (2026-09-26)
+
+- **Assignment as run:** Claude Code, Claude Sonnet 5, `sonnet-implementer-medium`; medium; effort medium; skills handoff-report (config-audit not loaded because this is documentation-only, no config file was touched). Base: `main` at `ed64a4d`, a clean tree, plus the uncommitted WP12-B-blocked state recorded in `tasks/STATUS.md`. Nothing was committed.
+
+### Work completed
+
+- **New guide:** `docs/deployment.md`. Covers, in order: an evidence-status section stating WP12-A0/A1/A2 are `DONE` (CPU-tested) and WP12-B (live GPU re-qualification, including the loopback cluster smoke) is `BLOCKED` and `not_run`; the service topology and protocol versions in play; standalone service profiles and how correction binds each downstream by endpoint, protocol, model identity and key file; inbound key-file rules (32-character minimum, constant-time comparison, fixed 401, non-loopback requires key + TLS, one owner per key file); TLS modes `none|service|proxy` (including the proxy loopback-only rule and outbound `tls_ca_bundle_file` with verification always on); GPU sharing `dedicated|host_lease` (lease mechanics, timeouts, the H200 `host_lease` default per decision 41); admission/backpressure per service with exact status/error codes, and the inconsistent `/health`/service-info contract (N036 finding 8); scaling from one GPU to several, explicitly separating what is CPU-simulated from what is `not_run`; a summary of the Docker/compose facts that links to, rather than duplicates, `docs/deployment-containers.md`; the three WP12-C open items (compose placeholder hostnames, the Linux llama.cpp pin, the unverified `cu130` index) plus the WP12-B blocker itself; and a troubleshooting table mapping real error codes/HTTP statuses (401 `unauthorized`, 429 `overloaded`/`correction_admission_full`, 503 `service_busy`/`gpu_lease_conflict`/`managed_embedding_backend_unavailable`, 504 `deadline_exceeded`/`startup_timed_out`, 507 `out_of_memory`, 422 served-endpoint input codes) to their real causes.
+- **Linked from `docs/README.md`** (new table row, next to `deployment-containers.md`) and from **README.md** (`Read by task` table, new row "Deploying services on separate hosts/clusters").
+- **Verified, did not change:** `docs/architecture.md`, `docs/gpu-execution.md`, `configs/README.md` and `docs/editors.md` already state, byte-accurately, that correction reaches local editors only through `/v1/images/edits`, that `project_editor_v1` is refused for correction and kept for qualification/smoke, and the `max_resolution`/`mask_dilation_px`/`weight_quantization` settings — these were updated in WP12-A1/A2 and are current as of `ed64a4d`. No mismatch was found in these four files; see "Doc and code mismatches" below for the one thing that needed a call-out rather than a silent fix.
+- **Research note:** none added. No new research claim was made in this task; every fact cited in `docs/deployment.md` traces to an existing note (N036, N037, N039, N040) or to code/config read directly in this task, so `docs/note/README.md` was not touched.
+
+### Result and evidence
+
+- **static (link check):** `.tmp/wp12d/check_links.py` (new, this task) parses every Markdown link in `docs/deployment.md`, `docs/README.md` and `README.md`, resolves relative file targets against disk, and for a `#fragment` link, resolves the fragment against a GitHub-style slug of the target file's actual headings (verified against the real heading text in `docs/editors.md`, `docs/gpu-execution.md`, `configs/README.md` and `docs/deployment-containers.md` before writing the links). Command: `.venv\Scripts\python.exe .tmp\wp12d\check_links.py` → `OK: every link in 3 file(s) resolves`.
+- **static (CR/whitespace):** `git diff --check` → clean (exit 0). Byte-level scan of `docs/deployment.md`, `docs/README.md`, `README.md` found no CR byte in any of the three files.
+- **static (AGENTS/CLAUDE sync):** `cmd /c "fc /b AGENTS.md CLAUDE.md"` → "FC: no differences encountered". Neither file was edited by this task, as required.
+- **unit (full CPU suite):** `.venv\Scripts\python.exe -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=85`, with `TEMP`/`TMP` under `.tmp/wp12d/os-temp` and `PIP_CACHE_DIR` under `.cache/pip`, `CUDA_VISIBLE_DEVICES` unset → **4,008 passed, 28 skipped, coverage 86.86%** (gate 85% met). The 28 skips are the pre-existing Windows symlink/POSIX-mode/Linux-only skips already recorded by prior WP12 phases (11 of them are the WP12-A2 `test_wp12_a2_profiles.py` "profile has no editor section" parametrized skips). No new skip and no new failure appeared; this is expected, since no runtime or test file was touched.
+- **static (repo hygiene):** `runs/` directory count unchanged at 162 before and after the full-suite run. `git status --porcelain` after the run shows only the three intended files (`README.md`, `docs/README.md` modified; `docs/deployment.md` new). No leftover process: this task started no server, worker or subprocess (only `pytest` and the link-checker script, both of which exited before this report was written).
+- **Any test that checks docs:** no dedicated "docs must exist/resolve" pytest test was found in the suite (grepped for `docs/deployment` and `deployment.md` across `tests/`); the gate for this task is the link-checker script above plus the full CPU suite passing unchanged.
+
+### Important changes and reasons
+
+- Chose to **not** duplicate the container build/run facts, base-image digest table, or the VLM/llama.cpp Linux capability-limit prose already in `docs/deployment-containers.md`; `docs/deployment.md` section 8 gives a two-paragraph summary and links out, per the brief's explicit instruction not to duplicate that document.
+- Added an explicit "Evidence status" section at the top of the new guide, before the topology, because the brief's evidence-honesty requirement (item 3) is easy to lose track of once a reader reaches the concrete port numbers and profile tables further down; stating it first, with the exact `tasks/STATUS.md` blocker, was judged clearer than repeating a caveat after every section.
+- Verified every setting name, CLI flag, status code and path cited in the new guide against the actual code (`service_boundary.py`, `gpu_lease.py`, `outbound_tls.py`, `vlm_gateway.py`, `images_edit_endpoint.py`, `editor_service.py`, `sam3_service.py`, `correction_jobs_api.py`, `cli.py`) or the tracked example profiles, rather than from the WP12 task-file prose alone, because the brief requires each one to exist in the code. The 429/503/504/507/422 status-code table in section 6 and the troubleshooting table in section 10 both come from direct `grep`/`Read` of the named modules, not from memory or from the task-file summaries.
+- Did not add a new research note, because every fact in `docs/deployment.md` is either (a) already recorded in N036/N037/N039/N040 and only re-cited, or (b) a direct, first-time reading of already-committed source/config files (not a new investigation of external documentation or a pinned library), which the project's research-note convention (CLAUDE.md section 2) does not require a dedicated note for.
+
+### Problems, risks and remaining work
+
+- No test failed and no flaky result was observed. No GPU, network, or paid call was used or needed for a documentation-only task.
+- **WP12-B remains `BLOCKED`** (another project's `llama-server` holds ~2.3 GB of the shared 8 GB GPU). This task did not attempt to unblock it and made no GPU allocation. `docs/deployment.md` states this blocker and its consequence (all-zero placeholder evidence, correction fails closed) rather than glossing over it.
+- The three WP12-C open items (compose placeholder hostnames/TLS wiring, the Linux llama.cpp pin, the unverified `cu130` index check) are **restated, not resolved**, in `docs/deployment.md` section 9, exactly as the brief scoped this phase ("the open items" to document, not to fix).
+
+### Doc and code mismatches found
+
+None. This task's cross-check of `docs/architecture.md`, `docs/gpu-execution.md`, `configs/README.md` and `docs/editors.md` against `service_boundary.py`, `gpu_lease.py`, `outbound_tls.py`, `vlm_gateway.py`, `images_edit_endpoint.py`, `editor_service.py`, `sam3_service.py`, `correction_jobs_api.py` and the tracked/example profiles found every cited setting name, CLI flag, status code and path accurate as of `main` `ed64a4d`. The only thing worth flagging to the PM, not a mismatch: `configs/README.md`'s admission-status table does not spell out that correction's own admission-full code (`correction_admission_full`) is reported at HTTP **429**, while knowledge/embedding's `service_busy` is reported at HTTP **503** for the same "queue full" condition — both are documented correctly, but in different places, and `docs/deployment.md` section 6 now states both together in one table so an operator does not assume the two families share a status code. No code change is implied; this is a documentation completeness note, not a defect.
+
+### Configuration audit
+
+Not applicable: this task made no runtime code, schema or profile change (the brief's Configuration impact is `None`, confirmed correct in retrospect — no setting, default or literal was added, removed or reclassified by this task). No row is required.
+
+### Current status
+
+`REVIEWING`. Documentation-only change, ready for the PM to read and commit; no independent QA was requested by the brief for this phase (WP12-C's `sonnet-qa-medium` review already covers the container facts this guide links to).
+
+### What was already done
+
+- WP12-A0, A1, A2 (plus the A2 hardening pass) and WP12-C are `DONE` in code and CPU-tested, per their own completion reports above in this file. `docs/architecture.md`, `docs/gpu-execution.md`, `configs/README.md` and `docs/editors.md` are already current for everything WP12-D was asked to check them against.
+- `docs/deployment.md` now exists, is linked from `docs/README.md` and `README.md`, and its links were verified with `.tmp/wp12d/check_links.py`.
+
+### What the next agent must do
+
+- When WP12-B unblocks and runs, update `docs/deployment.md` section 1 ("Evidence status") and section 7 ("What is measured today") from `BLOCKED`/`not_run` to the real live evidence, and remove or update the all-zero-digest caveat once real evidence is bound.
+- Resolve, not just restate, the three WP12-C open items listed in `docs/deployment.md` section 9 when a live multi-host pass is authorized.
+- Keep `docs/deployment.md`'s troubleshooting table in sync if any status/error code changes in a future phase.
+
+### What must not be repeated
+
+- Do not claim measured overlap, latency, VRAM or a real multi-host run anywhere in this guide or its future edits until WP12-B (or a later live phase) actually produces that evidence; the guide is explicit that today's concurrency evidence is CPU-simulated.
+- Do not duplicate `docs/deployment-containers.md`'s content into `docs/deployment.md`; link to it instead, so the two documents do not drift independently.
+- Do not use a Bash heredoc, here-string or `sed -i` for any future edit to this guide; Bash remained unusable in this session (every invocation, including a bare `mkdir`, failed with "unexpected EOF while looking for matching"), so every command in this task ran through PowerShell or the Write/Edit tools, per the brief.
+
+### Lessons learned
+
+No new mistake requiring several attempts occurred in this task. One process note worth recording for future doc-only tasks: verifying every Markdown anchor's real slug against the target file's actual heading text (rather than assuming a heading matches its section title in the task brief) caught that this task's draft anchors already matched pre-existing headings on the first pass — but the link-checker script written for this task is a reusable pattern any future doc-only WP12 phase can copy instead of re-deriving GitHub's slug rules by hand.

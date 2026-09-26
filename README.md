@@ -166,6 +166,7 @@ Do not treat these as interchangeable. A CPU mock is not a SAM inference test; G
 | Mask generation and composition | [SAM 3](docs/sam3-transformers.md), [masking](docs/masking.md) |
 | VLM and editor adapters | [Qwen](docs/qwen-vlm.md), [editors](docs/editors.md) |
 | Configuration and model setup | [Configuration](configs/README.md), [model storage](docs/model-storage.md) |
+| Deploying services on separate hosts/clusters | [Deployment guide](docs/deployment.md), [deployment containers](docs/deployment-containers.md) |
 | Sprint 6 knowledge/retrieval/curator | [Knowledge platform](docs/knowledge-platform.md), [retrieval](docs/retrieval.md) |
 | Isolated dependencies | [Environment policy](docs/dependencies-and-environments.md) |
 | CPU/GPU execution | [Development resources](docs/dev-8gb.md), [GPU execution](docs/gpu-execution.md) |

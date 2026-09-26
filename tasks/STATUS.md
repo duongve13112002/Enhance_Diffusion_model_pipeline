@@ -247,6 +247,26 @@ These are user-confirmed requirements, answered in chat.
 - **Process finding:** the implementer's first mutant pass edited tracked files in place while the WP12-C agent ran tests in the same tree. It was superseded by isolated runs, and the lesson was updated.
 - **Not run:** live FLUX.2 Klein and Qwen-Image-2.1 on the new pin (WP12-B), Linux, and a clean-runner install.
 
+## 2026-09-26 R2 WP12-D done (docs): deployment guide
+
+- **State:** `DONE` for the documentation scope.
+  - Written by a delegated Sonnet 5 agent (`sonnet-implementer-medium`).
+  - The PM reviewed it directly (documentation only) and corrected two status codes in the troubleshooting table:
+    - `correction_admission_full` is 429;
+    - served-endpoint input refusals are 400 or 413, while backend prompt refusals are 422.
+- **Result:** `docs/deployment.md`, linked from `docs/README.md` and README, covers:
+  - topology and protocols;
+  - standalone profiles and downstream identity binding;
+  - inbound keys, TLS modes and outbound trust;
+  - GPU sharing and the H200 `host_lease` default;
+  - admission, backpressure and health;
+  - scaling, Docker and compose;
+  - the open items;
+  - a troubleshooting table.
+  - Every capability is labelled as CPU-tested or live-qualified. Nothing is live-qualified until WP12-B.
+- **Gates:** 4,008 passed, 28 skipped, 86.86%; links resolve; `git diff --check` and LF are clean.
+- **Next:** after WP12-B runs, update section 1 and section 7 of the guide with the live evidence.
+
 ## 2026-09-26 WP12-B blocked: GPU shared with another project
 
 - **State:** `BLOCKED`.

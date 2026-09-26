@@ -1,0 +1,446 @@
+# Deployment guide (R2 WP12 step 10)
+
+This is the operator-facing deployment guide for running every project service
+(correction, VLM gateway plus llama.cpp, SAM 3, each editor, knowledge and
+embedding) on its own host or cluster. It consolidates the standalone-profile,
+authentication, TLS, GPU-sharing, admission and container facts that WP12-A1,
+WP12-A2 and WP12-C already implemented, and states plainly what is
+CPU-tested versus GPU-live-qualified today.
+
+Read [architecture.md](architecture.md) first for the module boundaries and
+invariants; this guide only covers running the services, not their internal
+design. Container build/run facts live in
+[deployment-containers.md](deployment-containers.md); this guide links to it
+rather than repeating it.
+
+## Evidence status (read this before trusting any capability claim)
+
+- **WP12-A0/A1/A2 (code):** `DONE`, merged to `main` (commits `241f81f`,
+  `d9a50e4`, `b2b640e`, and the WeeLLM pin bump `de0fa799329d`). Every rule in
+  this guide is implemented and CPU-tested (`unit`/`mock_contract` evidence).
+- **WP12-B (live GPU re-qualification, including the loopback cluster smoke
+  of step 8):** `BLOCKED` as of this writing (`tasks/STATUS.md`, "WP12-B
+  blocked: GPU shared with another project"). It has **not run**.
+- **Consequence:** every served `/v1/images/edits` endpoint (SDXL, FLUX.2
+  Klein, Qwen-Image-2.1), every editor/SAM/VLM service and HTTP report, and
+  the multi-host cluster smoke are stale or not-yet-produced. `configs/dev.yaml`
+  and `configs/linux-h200.yaml` bind their Images Edit routes to
+  all-zero-digest placeholder evidence, so durable correction composition
+  fails closed until WP12-B binds real evidence. Do not read any diagram,
+  port number or example profile in this guide as proof that a live multi-host
+  deployment has been measured. A real multi-host run, and the FLUX/Qwen
+  ordered-reference and 2048x2048 qualifications, are `not_run`.
+- Label every capability below as either **implemented, CPU-tested** or
+  **live-qualified**; nothing in this guide is live-qualified yet except the
+  managed llama.cpp VLM re-qualification already recorded for WP10 (itself
+  stale again after WP12-A0/A1/A2/pin-bump edits, per those phases' "stale
+  evidence" lists, and due for re-run in WP12-B).
+
+## 1. Topology: which service calls which
+
+```
+operator/curator (HTTPS + key)
+        |
+        v
+  correction service  --HTTPS+key-->  VLM gateway (vlm-serve)  --loopback-->  llama-server (Qwen3.5-2B GGUF)
+        |
+        |--HTTPS+key-->  SAM 3 service (sam3-serve)
+        |
+        |--HTTPS+key-->  editor-serve (SDXL | FLUX.2 Klein | Qwen-Image-2.1)
+        |                    served endpoint: POST /v1/images/edits
+        |
+        '--HTTPS+key-->  knowledge service (knowledge-serve)
+                                |
+                                '--HTTPS+key-->  embedding service (embedding-serve)
+```
+
+- **Correction** is the only service the operator or an upstream
+  prompt-enhancement/generation pipeline calls directly. It never shares a
+  filesystem or in-process object with any downstream service; every hop is a
+  versioned network protocol.
+- **VLM.** The correction service (planner, audit, verifier) and any other
+  caller reach Qwen3.5-2B only through the project's own `vlm-serve` gateway
+  (`vlm_gateway.py`), which fronts a loopback-only `llama-server` process.
+  `llama-server` itself is never given a non-loopback bind or an API key
+  (N037): its `--api-key` check is not constant-time and its TLS support
+  depends on an OpenSSL build flag the pinned release manifest does not
+  declare. The gateway forwards only `POST /v1/chat/completions`
+  (non-streaming) and owns the constant-time key check, TLS, bounded
+  admission, byte bounds and deadlines.
+- **SAM 3.** Reached at `POST /v1/segment` (existing wire) through the
+  `Sam3ExternalClient`/`create_sam3_app` pair, both already versioned with
+  `X-SAM3-Contract-Version`.
+- **Editors (SDXL, FLUX.2 Klein, Qwen-Image-2.1).** Correction reaches every
+  local editor only through its served `POST /v1/images/edits` endpoint
+  (`images_edit_endpoint.py`), as an `editor.openai_images_routes` binding
+  with `protocol: openai_images_edit`. This is the same OpenAI-compatible
+  Images Edit protocol used for external `openai_images_edit` routes
+  (managed WeeLLM, external SGLang Diffusion, external vLLM-Omni), so
+  swapping a local editor for a remote one is a configuration change, not a
+  code change. `POST /v1/edit` (the project-only wire) still exists on every
+  `editor-serve` process, but **only** for `editor-bootstrap`,
+  `*-live-smoke`, `*-live-qualification` and other qualification/smoke tools;
+  a standalone correction profile (`service_profile: correction`) refuses to
+  load an ordered `project_editor_v1` route at all, and a full profile that
+  orders one is refused at composition, before any store opens
+  (`correction_production._MANAGED_LOCAL_EDITOR_BACKENDS` /
+  `_CORRECTION_ROUTE_PROTOCOLS`).
+- **Knowledge and embedding.** The knowledge curator API reaches its
+  embedding backend either in-process (`managed_local`, single host) or over
+  HTTPS as an `openai_embeddings`-protocol client to a standalone
+  `embedding-serve` process (`knowledge.embedding` bound to
+  `knowledge.embedding_service` on the other host).
+- **Protocol versions in play:** `X-SAM3-Contract-Version` (SAM), the
+  OpenAI SDK's own versioning for `POST /v1/images/edits` (recorded per route
+  as `protocol_revision`, for example `openai-3.13.0`), the WP10
+  OpenAI-compatible chat-completions subset for the VLM gateway, and
+  `openai_embeddings`/`protocol_revision` for embedding. Every downstream
+  binding names its endpoint, protocol, protocol revision and model identity
+  explicitly; correction verifies the identity before use and never infers a
+  model from a filename or a bare URL.
+
+## 2. Standalone service profiles
+
+Every YAML profile declares `service_profile`. A full single-host profile
+(`dev.yaml`, `linux-h200.yaml`) uses `service_profile: null` and remains the
+`managed_local` single-host development mode: every service resolves and
+holds the same tree, in-process. A **standalone** profile names exactly one
+service kind (`sam3 | editor | vlm | knowledge | embedding | correction`) and
+validates only the sections that service owns; a section owned by another
+service must be `null` or disabled.
+
+Six tracked examples exist in [`configs/services/`](../configs/services/) and
+one host-set example in [`configs/hosts/`](../configs/hosts/):
+
+| Example | Service | Serve command | GPU sharing |
+|---|---|---|---|
+| `sam3.example.yaml` | SAM 3 | `sam3-serve` | `dedicated`, GPU 0 |
+| `editor-sdxl.example.yaml` | SDXL editor route `sdxl-editor` | `editor-serve --service-id sdxl-editor` | `dedicated`, GPU 1 |
+| `vlm.example.yaml` | Qwen VLM gateway in front of loopback `llama-server` | `vlm-serve` | `dedicated`, GPU 2 |
+| `embedding.example.yaml` | managed Qwen3 embedding | `embedding-serve` | `dedicated`, GPU 3 |
+| `knowledge.example.yaml` | knowledge curator API | `knowledge-serve` | none (reaches embedding over HTTPS) |
+| `correction.example.yaml` | correction jobs API | `correction-serve` | none (every downstream is an HTTPS endpoint) |
+
+Every serve command loads its profile with `load_service_settings` (`cli.py`),
+which refuses a profile of another kind. A full profile still starts any
+serve command, for local development.
+
+These examples are templates: the `*.internal.example` hostnames, the
+`.secrets/` key and certificate files, and the evidence paths must be
+replaced by the operator before a real deployment (see the open items in
+section 9). `configs/hosts/gpu-host.example.yaml` declares one host's full
+GPU service set (SAM 3, the SDXL editor, VLM and embedding on GPUs 0-3), used
+by `dedicated` GPU-sharing validation.
+
+**Correction's downstream identity binding.** Correction never trusts a bare
+URL. Each downstream binding (`vision`, `segmentation`,
+`editor.openai_images_routes.<route>`, `knowledge.embedding`) names, and the
+loader validates:
+- the endpoint (`base_url`, plus `tls_ca_bundle_file` for outbound trust);
+- the protocol and its revision (`protocol`, `protocol_revision` /
+  `runtime_release`+`runtime_revision`, `model_variant` where applicable);
+- the model identity (`model_alias`, `model`, `model_variant`, or the pinned
+  `artifact_repository`/`artifact_revision` pair);
+- the key file (`service_api_key_file`), loaded only by project Python code
+  and never logged.
+
+Configuration reference: [`configs/README.md`, "Standalone service
+profiles"](../configs/README.md#standalone-service-profiles-r2-wp12-a1) and
+["Served Images Edit and the correction
+switch"](../configs/README.md#served-images-edit-and-the-correction-switch-r2-wp12-a2).
+
+## 3. Inbound key files
+
+A non-loopback bind on any listener (SAM 3, editor, the VLM gateway,
+knowledge, embedding, correction) requires `inbound_api_key_file`, a direct
+child of `.secrets/`, loaded only by project Python code through
+`SecretLoader` (`service_boundary.load_inbound_security`). Rules, enforced at
+load time and at request time:
+
+- **At least 32 characters**, in the RFC 6750 `b64token` grammar
+  (`A-Z a-z 0-9 - . _ ~ + /`, optional `=` padding). A shorter or
+  malformed key fails to load (`ServiceBoundaryError`), not at request time.
+- **Constant-time comparison.** `InboundKeyMiddleware` compares the whole
+  `Authorization` header value with `hmac.compare_digest` against the loaded
+  key (either `Bearer <key>` for the Bearer-style services, or the raw key
+  for SAM 3 and the editor's legacy header convention). Exactly one
+  `Authorization` header must be present.
+- **A fixed 401 with no detail.** A missing, wrong or malformed key returns
+  the same JSON body (`{"error": {"code": "unauthorized"}}`) with
+  `WWW-Authenticate: Bearer`; the key is never included in any log or error
+  message. A WebSocket connection with a bad or missing key is closed with
+  code 1008.
+- **A non-loopback bind requires both a key and TLS** (`tls.mode: service`;
+  `proxy` mode also requires a key but keeps the listener on loopback behind
+  a same-host proxy). Loopback without a key stays allowed, for local
+  development.
+- **One owner per key file.** Every profile enforces (load-time checks,
+  `configs/README.md`): no key file is shared between two different listener
+  sections in one profile; no outbound `service_api_key_file` equals another
+  listener's inbound key or the Gemini provider key; and within one
+  `editor-serve --service-id` process, the runner's own key may repeat across
+  its `local`/`local_services` entries, but two different `--service-id`
+  processes must never share a key.
+- **`GET`/`HEAD /health` (and correction's `/health/live`) stay public**, so
+  liveness probes need no credential.
+
+Key-to-actor mapping: knowledge and correction map one inbound key to exactly
+one `gateway_actor_id` through `GatewayKeyActorAuthorizer` /
+`gateway_key_request_authorizer`; a `gateway_actor_id` requires both a key
+file and `trusted_gateway_required: true`.
+
+Code: [`service_boundary.py`](../src/image_correction/service_boundary.py).
+Research: [N037](note/N037-wp12-service-boundary-libraries.md).
+
+## 4. TLS modes
+
+`tls.mode` is one of:
+
+- **`none`** — plain HTTP. Only valid for a loopback bind.
+- **`service`** — the listener terminates TLS itself. `tls.certificate_file`
+  and `tls.private_key_file` are separate direct children of `.secrets/`,
+  validated for existence, size (at most 1 MiB) and readability, and
+  preflighted with `ssl.SSLContext(PROTOCOL_TLS_SERVER).load_cert_chain`
+  before uvicorn binds. An encrypted private key is refused at once with a
+  redacted "certificate or key is invalid" error; the preflight never waits
+  for a passphrase. A non-loopback bind requires `tls.mode: service` (or
+  `proxy`) plus a key.
+- **`proxy`** — the listener stays on loopback behind a **same-host, trusted
+  proxy only**. `tls.trusted_proxy_addresses` is an explicit, non-empty list
+  of loopback IPs or CIDRs; uvicorn's own environment-driven `proxy_headers`
+  support is **always disabled** (`proxy_headers=False` on every runner,
+  because its `FORWARDED_ALLOW_IPS` environment fallback is hidden
+  configuration, N037). Instead, `tls.mode: proxy` wraps the app in uvicorn's
+  `ProxyHeadersMiddleware` with the explicit trusted-proxy list, so
+  `X-Forwarded-For`/`X-Forwarded-Proto` are honoured only from a listed
+  proxy and ignored from any other client. `proxy_headers_enabled` must be
+  `true` exactly in this mode.
+
+**Outbound trust.** Every outbound binding (`vision`, `segmentation`,
+`editor.local*`, each `editor.services`/`editor.openai_images*` route,
+`knowledge.embedding`) declares `tls_ca_bundle_file`, with verification
+always on (`ssl.create_default_context`, hostname and certificate checks
+never disabled, `trust_env=False` everywhere so no ambient environment
+variable can redirect trust):
+
+- `null` for plain HTTP, or for a public HTTPS endpoint that should use
+  httpx's default trust store (certifi).
+- Required (non-null) for an HTTPS endpoint on a loopback host
+  (`127.0.0.1`, `::1`, `localhost`), because no public CA certifies a
+  loopback address.
+- A project-relative `.pem`/`.crt` file **outside** `.secrets/` (public trust
+  material, at most 4 MiB), preflighted the same way.
+
+Code: [`outbound_tls.py`](../src/image_correction/outbound_tls.py). Research:
+[N037](note/N037-wp12-service-boundary-libraries.md).
+
+## 5. GPU sharing
+
+Every managed GPU section (`segmentation`, each managed editor route,
+managed `vision`, managed `knowledge.embedding` on CUDA) declares a required
+`gpu_sharing` block (`null` only for CPU and external providers):
+
+- **`mode: dedicated`** — the service takes an all-or-nothing, non-waiting
+  OS-level lock on its configured CUDA index(es) and never waits; a
+  contending holder is `GpuLeaseConflictError`, mapped to
+  **HTTP 503 `gpu_lease_conflict`**. `dedicated` is allowed only in a
+  standalone profile and requires `host_service_set` (a
+  `configs/hosts/*.yaml` file): validation rejects a GPU claimed by another
+  member, a non-member server, or a mismatched lease directory or host set.
+- **`mode: host_lease`** — the service waits up to the configured, bounded
+  `lease_timeout_seconds` (0 < value ≤ 3,600, and below the service's own
+  request/startup deadline) for its GPU(s). On timeout, each service reports
+  busy in its own existing shape: SAM 3, the editor and the VLM gateway
+  return **429 `overloaded`**; embedding returns **503
+  `managed_embedding_backend_unavailable`**. Development-profile timeouts:
+  SAM 60 s, editors 120 s, VLM 60 s, embedding 30 s.
+- **Lease mechanics** (both modes): one exclusive OS file lock per CUDA index
+  under `<lease_directory>/gpu-<index>.lock` (Windows `msvcrt.locking`,
+  Linux `fcntl.flock`), in a project-local directory under `.tmp/`
+  (`./.tmp/gpu-leases` in every tracked example; the compose file mounts this
+  as a shared volume). The operating system releases the lock when the
+  holding process exits or is killed, so a crashed holder never strands the
+  GPU (a bounded wait absorbs the OS's release delay). Lease state is
+  reported in `/v1/service-info`.
+- **The H200 default (user decision 41):** `configs/linux-h200.yaml` uses
+  `host_lease` for every GPU service (SAM 60 s, editor 120 s, VLM 60 s,
+  embedding 30 s), until the real server topology is known. Switching a host
+  to `dedicated` with a host set is a configuration change only.
+
+Code: [`gpu_lease.py`](../src/image_correction/gpu_lease.py),
+[`host_service_set.py`](../src/image_correction/host_service_set.py). Docs:
+[`gpu-execution.md`, "Sharing GPUs between independent
+services"](gpu-execution.md#sharing-gpus-between-independent-services-r2-wp12-a1).
+
+## 6. Admission, backpressure and health
+
+Every service has bounded admission with a documented status for a full
+queue, and per-request deadlines:
+
+| Service | Admission bound | Full queue / busy | Past deadline |
+|---|---|---|---|
+| SAM 3 | `max_concurrent_requests` + bounded queue | 429 `overloaded` | 504 `deadline_exceeded` (also `out_of_memory` → 507, `setup_required` → 503) |
+| Editor (`/v1/edit` and `/v1/images/edits`) | `max_concurrent_requests` (`_EndpointAdmission`) | 429 `overloaded` | 504 `startup_timed_out` / `deadline_exceeded` (also `out_of_memory` → 507, `setup_required` → 503) |
+| VLM gateway | `vision.service.max_concurrent_requests` (≤ replicas × `server_parallel_slots`) | 429 `overloaded`; separately, uvicorn's `limit_concurrency` (`max_open_connections`) answers 503 `text/plain` before authentication | upstream timeout → 502/503 mapped codes |
+| Correction | `max_concurrent_jobs` + `max_queue_jobs` | 429 `correction_admission_full` | per-stage deadlines (`planning_timeout_seconds`, `candidate_timeout_seconds`, ...) |
+| Knowledge | `max_concurrent_requests` | 503 `service_busy` (also `store_capacity_exhausted`) | existing per-route deadlines |
+| Embedding | `max_concurrent_requests` | 503 `service_busy` | existing deadlines |
+
+CPU tests show non-sequential execution with explicit test doubles (two
+in-flight VLM gateway requests admitted while a third gets 429; parallel SAM
+slots and overlapping editor workers on distinct simulated GPUs; parallel
+leases on distinct GPUs and serialization on one shared GPU). **This is
+simulated-worker evidence, not measured live multi-request overlap** — the
+real overlap, queueing and latency measurement is WP12-B step 8 (the
+loopback cluster smoke), which has not run.
+
+**`/health` and service-info.** `GET`/`HEAD /health` is public on every
+service (correction also exposes `/health/live`). Capacity/service detail is
+exposed inconsistently by design/history: SAM 3 and the editor expose
+`GET /v1/service-info` (capacity, concurrency, lease state, and for FLUX/Qwen
+additionally `server_pid`, `recent_batches`); the VLM gateway exposes
+`GET /v1/service-info` and `GET /v1/models`; knowledge exposes
+`GET /health` and `GET /runtime-config.json` (client-runtime config, not a
+capacity probe); embedding exposes only `GET /health` (added in WP12-A1) and
+`POST /v1/embeddings` itself. A uniform minimum contract across all six
+services was not made a WP12 requirement; see N036 finding 8.
+
+## 7. Scaling from one GPU to several
+
+- **Within one host:** add more `configs/hosts/*.yaml` members and start
+  more `editor-serve --service-id <id>` / `sam3-serve` / `vlm-serve` /
+  `embedding-serve` processes, each with its own standalone profile and its
+  own `gpu_ids`/`gpu_sharing`. `dedicated` mode statically rejects two
+  members claiming the same GPU; `host_lease` serializes contenders on the
+  same GPU behind a bounded wait.
+- **Across hosts:** every hop between services is already an HTTPS endpoint
+  plus a key plus an explicit protocol/model identity, so a downstream
+  service (SAM 3, an editor, the VLM gateway, embedding) can move to another
+  host or cluster by editing only the calling service's binding — no code
+  change, no shared filesystem, no shared in-process object.
+- **What is measured today:** CPU-simulated non-sequential admission per
+  service (section 6), and GPU-lease contention/all-or-nothing/crash-release
+  with a real killed child process (WP12-A1, 50/50 fresh-process repetitions).
+- **What is not yet measured:** real multi-request throughput/latency/VRAM
+  on a live GPU (`gpu_live` evidence for the served Images Edit endpoints),
+  and a real multi-host run. Both are explicitly `not_run` and scoped to
+  WP12-B (which is currently `BLOCKED`) and beyond.
+- **Editor image reuse:** one `editor` container image serves whichever
+  backend (SDXL, FLUX.2 Klein, Qwen-Image-2.1) its mounted profile and
+  `--service-id` select — adding a new editor instance is a new
+  `configs/services/editor-<backend>.example.yaml` profile plus a new
+  compose service block, never a new Dockerfile
+  ([deployment-containers.md](deployment-containers.md#adding-another-editor-backend-to-compose)).
+
+## 8. Docker and compose
+
+Per-service Dockerfiles and an example compose file exist under
+[`deploy/`](../deploy/README.md); see
+[deployment-containers.md](deployment-containers.md) for the full build/run
+reference (base-image pins, dependency-install order, the VLM/llama.cpp
+Linux capability limit, and the compose network-identity gap) — it is not
+repeated here. In short:
+
+- Six Dockerfiles under `deploy/docker/`, each on a digest-pinned base
+  (`python:3.12-slim` for correction/knowledge, `nvidia/cuda:13.0.3-runtime-
+  ubuntu24.04` for SAM 3/editor/embedding/VLM, covering Hopper/H200 and
+  Blackwell), each running as one non-root user, installing only from the
+  project's pinned requirement files.
+- `deploy/compose.example.yaml` starts one container per service from its
+  standalone example profile, mounts `models/` and `.secrets/` read-only,
+  gives each GPU service a `.tmp/gpu-leases` shared volume, and reserves the
+  GPU device matching that profile's `gpu_ids`/`server_gpu_devices`/
+  `device_ids`.
+- `tests/unit/test_wp12c_docker_compose.py` statically enforces every rule
+  above.
+- **The image build and container start are `not_run`** (user decision 23);
+  nothing in this guide or in WP12-C constitutes a live container-runtime
+  test.
+
+## 9. Open items (do not treat as resolved)
+
+- **Compose placeholder hostnames.** The mounted example profiles use
+  `*.internal.example` hostnames for inter-service `base_url` fields; the
+  example compose file does not rewrite these to Docker Compose service DNS
+  names (for example `https://editor-sdxl:8100/v1`), and no matching TLS
+  certificate SANs are generated. An operator running the example compose
+  file as-is must first replace these hostnames (or add DNS/hosts entries)
+  and issue certificates whose SANs match, on every profile that names
+  another compose service. See
+  [deployment-containers.md, "Compose network-identity gap"](deployment-containers.md#compose-network-identity-gap).
+- **The Linux llama.cpp pin.** The only pinned llama.cpp artifact manifest
+  in this repository is `configs/artifacts/llama-b10883-windows-x86_64-cuda13.json`
+  (Windows). No Linux llama.cpp b10883 CUDA build is pinned by hash anywhere
+  in the project. `deploy/docker/vlm.Dockerfile` therefore ships only the
+  project's own `vlm-serve` gateway (no Torch, no `llama-server` binary) on
+  the CUDA runtime base; it can run the gateway only in `external` vision
+  mode against a VLM served from elsewhere until an operator separately
+  verifies and pins a Linux llama.cpp release (a new
+  `configs/artifacts/*.json` manifest plus a `linux` runtime profile). This
+  is a documented capability limit, not a placeholder.
+- **The `cu130` wheel index.** `https://download.pytorch.org/whl/cu130` was
+  resolved by naming convention only (N040); it was not re-queried against a
+  real `pip install` in WP12-C, because the image build is `not_run`. The
+  first real image build should record the actually resolved wheel
+  filenames/hashes.
+- **WP12-B is `BLOCKED`.** Another project's `llama-server` process holds
+  about 2.3 GB of the shared 8 GB development GPU. The PM does not stop
+  another project's process; the user must stop it or approve stopping it
+  before WP12-B (live re-qualification of every served Images Edit endpoint,
+  the FLUX three-reference 1536x1024 route, the Qwen-Image 2048x2048/1536x1024
+  attempt, the P2-A batch-window sizing, and the loopback cluster smoke) can
+  run. Until then, `configs/dev.yaml` and `configs/linux-h200.yaml` bind
+  their Images Edit routes to all-zero-digest placeholder evidence, so
+  durable correction fails closed by design.
+- **vLLM/SGLang external identity checks against a live server** (the
+  pinned safetensors identity, FP8 mapping for `Qwen/Qwen3.5-2B`) are
+  declared launch/identity expectations, checked against the server only
+  where it reports them; no live vLLM or SGLang server has ever been run
+  against this project (N038).
+- **Ignored local evaluation profiles and the R1 example profiles** still
+  order the managed `project_editor_v1` protocol and so cannot compose
+  durable correction until migrated to `openai_images_edit` routes (PM
+  decision pending user review, WP12-A2 handoff).
+
+## 10. Troubleshooting
+
+| Symptom | Real cause | Status / error code | Where to look |
+|---|---|---|---|
+| `401 {"error":{"code":"unauthorized"}}` | Missing, wrong or malformed `Authorization` header, or more than one such header | 401, `WWW-Authenticate: Bearer` | Check the key file named by `inbound_api_key_file` on the listener you called; the key is never printed in any error or log. |
+| Listener refuses to start: "inbound API key does not meet the length policy and token grammar" | Key file content is shorter than 32 characters or outside the RFC 6750 `b64token` alphabet | load-time `ServiceBoundaryError` | Regenerate the key file; do not pad with disallowed characters. |
+| Listener refuses to start: "service TLS certificate or key is invalid" | Certificate/key pair mismatch, corrupt PEM, or an **encrypted** private key (passphrase-protected keys are refused, never prompted for) | load-time `ServiceBoundaryError` | Re-issue an unencrypted key pair under `.secrets/`; re-run the `load_cert_chain` preflight (any serve command) to confirm. |
+| Listener refuses to start: "trusted proxies are configured only in proxy TLS mode" | `tls.trusted_proxy_addresses` set while `tls.mode` is not `proxy`, or `proxy` mode with an empty list | load-time `ServiceBoundaryError` | Set `tls.mode: proxy` and a non-empty loopback proxy list, or clear the list under `service`/`none`. |
+| `429 {"error":{"code":"overloaded"}}` (SAM 3, editor, VLM gateway) | Admitted concurrent requests reached `max_concurrent_requests` | 429 | Raise the configured limit (and re-qualify concurrency), add another worker/replica, or apply client-side backpressure. |
+| `429 {"error":{"code":"correction_admission_full"}}` | `max_concurrent_jobs`/`max_queue_jobs` exhausted on the correction service | 429 (correction uses 429 for this code, unlike knowledge/embedding's 503 `service_busy`) | Raise the correction admission limits, or reduce submission rate. |
+| `503 {"error":{"code":"service_busy"}}` (knowledge, embedding) | `max_concurrent_requests` exhausted | 503 | Raise the limit, or reduce submission rate. |
+| `503 text/plain "Service Unavailable"` from the VLM gateway (no JSON body) | uvicorn's own `limit_concurrency` (`max_open_connections`) guard tripped **before** authentication — it counts every open connection, including unauthenticated and idle keep-alive ones | 503, `Connection: close` | Put a remote gateway bind behind a reverse proxy or network ACL that limits who can open a connection; raising `max_open_connections` only delays this, it does not authenticate the caller. |
+| `503 {"error":{"code":"gpu_lease_conflict"}}` | `dedicated` GPU sharing: another host-set member already holds that GPU | 503 | Confirm the host set (`configs/hosts/*.yaml`) actually reflects one process per GPU; switch to `host_lease` if serialized sharing is acceptable. |
+| Editor/SAM/VLM request eventually returns 429 `overloaded` after a long wait, or 503 `managed_embedding_backend_unavailable` (embedding) | `host_lease` GPU-sharing wait exceeded `lease_timeout_seconds` | 429 (SAM/editor/VLM) or 503 (embedding) | Another service on the same host is holding the GPU past this service's lease timeout; check for a long-running job elsewhere, or raise the timeout (staying below the service's own deadline). |
+| `504 {"error":{"code":"deadline_exceeded"}}` / `startup_timed_out` | Request or worker-startup deadline exceeded (SAM 3, editor) | 504 | Check `request_deadline_seconds` / `worker_startup_timeout_seconds`; a cold-start VLM/editor worker can legitimately need more time on first use (N028). |
+| `507 {"error":{"code":"out_of_memory"}}` | The backend ran out of device/host memory for the requested geometry or batch | 507 | Reduce geometry/batch size, or (WeeLLM-backed FLUX/Qwen-Image routes) lower `weellm_vram_budget_gb`/`weellm_ram_budget_gb`; Diffusers CPU offload cannot be combined with WeeLLM streaming and is refused at load on those routes. |
+| `400` from `/v1/images/edits` with a code like `mask_invalid`, `mask_required`, `image_not_single_frame`, `invalid_multipart`; or `422` with `prompt_too_long` / `prompt_reserved_token` | A deterministic refusal: the endpoint rejects bad input (bad mask encoding, missing mask on a masked route, animated PNG/WebP source or reference, malformed multipart) with 400 (413 for oversized parts), and the editor backend rejects an over-length or template-control-token prompt with 422 | 400 / 413 (endpoint input checks), 422 (backend prompt checks) | These are advanceable, precise refusals, not backend failures; see [`docs/editors.md`, "Served Images Edit"](editors.md#served-images-edit) for the exact rule each code checks. |
+| Correction composition fails to load / refuses every ordered route | An ordered route uses the managed `project_editor_v1` protocol, which correction refuses before any store opens (user decision 9) | load-time / composition-time refusal | Point `correction.candidate_policy.ordered_service_ids` at an `openai_images_edit` route (`editor.openai_images_routes.<route>`), not a `services.<id>` project route. |
+| Correction composition fails to load with an all-zero evidence digest mismatch | The bound Images Edit route's `capability_evidence_sha256` is the WP12-B placeholder (all zeros), because no live qualification has run yet | fail-closed by design | This is expected until WP12-B (currently `BLOCKED`) binds real evidence; do not silently substitute a different digest or route. |
+| VLM gateway rejects a request with `image_type_mismatch` / `invalid_image` / `image_count_exceeded` | The declared image MIME type does not match the decoded bytes, the image is undecodable/oversized, or too many images were sent | 400 | Check `max_images_per_request`, `max_image_pixels` on `vision.service`, and that each `image_url` is a `data:image/{png,jpeg,webp};base64,` inline image. |
+| `docker build`/`docker compose up` behavior is unknown | The image build and container start are `not_run` in this project as of this writing (user decision 23) | not applicable | Treat every Dockerfile/compose claim as statically validated only (`tests/unit/test_wp12c_docker_compose.py`), never as a proven runtime result. |
+
+## Related documents
+
+- [architecture.md](architecture.md) — module boundaries and invariants.
+- [gpu-execution.md](gpu-execution.md) — GPU sharing modes in full, including
+  `dedicated`/`host_lease` validation rules.
+- [deployment-containers.md](deployment-containers.md) — Dockerfile/compose
+  build and run facts.
+- [configs/README.md](../configs/README.md) — the full standalone-profile,
+  key, TLS and GPU-sharing field reference, and the served Images Edit /
+  correction-switch reference.
+- [editors.md](editors.md) — the served Images Edit wire contract, capability
+  table and switching recipe.
+- [note/N036-wp12-service-independence-audit.md](note/N036-wp12-service-independence-audit.md),
+  [note/N037-wp12-service-boundary-libraries.md](note/N037-wp12-service-boundary-libraries.md),
+  [note/N039-wp12-a2-served-images-edit-and-composite-transforms.md](note/N039-wp12-a2-served-images-edit-and-composite-transforms.md),
+  [note/N040-wp12c-docker-base-image-digests.md](note/N040-wp12c-docker-base-image-digests.md)
+  — the research this guide is built from.
+- [tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md](../tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md)
+  — the full WP12 phase reports, configuration audits and PM decisions
+  pending user review.
