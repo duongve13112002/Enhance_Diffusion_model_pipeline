@@ -1,0 +1,8 @@
+# Build-backend bootstrap only: the exact pinned setuptools that
+# pyproject.toml's [build-system] requires, needed by any ``--no-build-isolation``
+# install (a source build, including the project's own ``pip install .``).
+# Single source of truth: requirements-dev.txt includes this file instead of
+# repeating the pin, and every Dockerfile that needs a build bootstrap
+# installs only this file rather than the full dev/test/lint profile
+# (R2 WP12-C follow-up, 2026-09-26).
+setuptools==84.0.0

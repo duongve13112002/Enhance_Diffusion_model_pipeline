@@ -1,0 +1,209 @@
+# R2 WP12-C: example compose file wiring every independently deployable
+# project service together on one host, from its own standalone profile
+# under configs/services/. This file carries no runtime default: every
+# operational value (ports, GPU ids, TLS mode, key/certificate paths,
+# concurrency and deadlines) lives in the mounted profile, exactly as
+# CLAUDE.md section 5 and the WP12-C Configuration impact require.
+#
+# Build context for every service is the project root (one directory above
+# this file), so `docker compose -f deploy/compose.example.yaml build` picks
+# up the single project .dockerignore. Bind mounts below are declared with
+# `../` because this file lives in deploy/; every resolved mount path stays
+# inside the project root (deploy/../models == <project_root>/models). No
+# mount path escapes the project root.
+#
+# GPU device reservations mirror the gpu_ids each mounted profile already
+# declares (sam3.example.yaml: 0, editor-sdxl.example.yaml: 1,
+# vlm.example.yaml server_gpu_devices CUDA2: 2, embedding.example.yaml
+# device_ids CUDA3: 3) so a container's visible GPU matches the identity its
+# profile was written for; changing the topology is a profile edit plus a
+# matching edit here, not a source change.
+#
+# The shared `.tmp/gpu-leases` volume backs every profile's
+# `gpu_sharing.lease_directory: ./.tmp/gpu-leases`, which is populated even
+# under `dedicated` mode; it becomes load-bearing the day a profile switches
+# to `host_lease` (the H200 default per user decision 41) without editing
+# this compose file.
+#
+# `.secrets/` is mounted read-only and its contents are never copied into an
+# image (see the project .dockerignore). The operator creates every key,
+# certificate and private-key file named by the mounted profiles locally;
+# this file never invents or ships one.
+#
+# The inter-service `base_url`/`service_api_key_file` bindings inside the
+# mounted example profiles use placeholder internal hostnames
+# (`*.internal.example`) and are not rewritten to compose service DNS names
+# here; wiring real inter-container hostnames and matching TLS SANs is
+# WP12-D deployment-guide and WP12-B live-cluster work, not this static
+# phase. See docs/deployment-containers.md, "Compose network identity gap".
+
+services:
+  correction:
+    build:
+      context: ..
+      dockerfile: deploy/docker/correction.Dockerfile
+    image: image-correction/correction:wp12c-example
+    command:
+      - correction-serve
+      - --project-root
+      - /app
+      - --config
+      - /app/configs/services/correction.example.yaml
+    ports:
+      - "8070:8070"
+    volumes:
+      - ../configs:/app/configs:ro
+      - ../.secrets:/app/.secrets:ro
+      - ../.cache/correction:/app/.cache
+      - ../.tmp/correction:/app/.tmp
+      - ../runs:/app/runs
+      - ../data/correction:/app/data
+    restart: "no"
+
+  vlm:
+    build:
+      context: ..
+      dockerfile: deploy/docker/vlm.Dockerfile
+    image: image-correction/vlm:wp12c-example
+    command:
+      - vlm-serve
+      - --project-root
+      - /app
+      - --config
+      - /app/configs/services/vlm.example.yaml
+    ports:
+      - "8443:8443"
+    volumes:
+      - ../models:/app/models:ro
+      - ../configs:/app/configs:ro
+      - ../.secrets:/app/.secrets:ro
+      - ../.cache/vlm:/app/.cache
+      - ../.tmp/vlm:/app/.tmp
+      - ../.tmp/gpu-leases:/app/.tmp/gpu-leases
+      - ../runs:/app/runs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["2"]
+              capabilities: ["gpu"]
+    restart: "no"
+
+  sam3:
+    build:
+      context: ..
+      dockerfile: deploy/docker/sam3.Dockerfile
+    image: image-correction/sam3:wp12c-example
+    command:
+      - sam3-serve
+      - --project-root
+      - /app
+      - --config
+      - /app/configs/services/sam3.example.yaml
+    ports:
+      - "8090:8090"
+    volumes:
+      - ../models:/app/models:ro
+      - ../configs:/app/configs:ro
+      - ../.secrets:/app/.secrets:ro
+      - ../.cache/sam3:/app/.cache
+      - ../.tmp/sam3:/app/.tmp
+      - ../.tmp/gpu-leases:/app/.tmp/gpu-leases
+      - ../runs:/app/runs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["0"]
+              capabilities: ["gpu"]
+    restart: "no"
+
+  editor-sdxl:
+    build:
+      context: ..
+      dockerfile: deploy/docker/editor.Dockerfile
+    image: image-correction/editor:wp12c-example
+    command:
+      - editor-serve
+      - --project-root
+      - /app
+      - --config
+      - /app/configs/services/editor-sdxl.example.yaml
+      - --service-id
+      - sdxl-editor
+    ports:
+      - "8100:8100"
+    volumes:
+      - ../models:/app/models:ro
+      - ../configs:/app/configs:ro
+      - ../.secrets:/app/.secrets:ro
+      - ../.cache/editor-sdxl:/app/.cache
+      - ../.tmp/editor-sdxl:/app/.tmp
+      - ../.tmp/gpu-leases:/app/.tmp/gpu-leases
+      - ../runs:/app/runs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["1"]
+              capabilities: ["gpu"]
+    restart: "no"
+    # Additional editor backends (FLUX.2 Klein, Qwen-Image-2.1) reuse this
+    # same image with a different mounted profile and --service-id, once a
+    # tracked configs/services/editor-<backend>.example.yaml exists; see
+    # docs/deployment-containers.md.
+
+  knowledge:
+    build:
+      context: ..
+      dockerfile: deploy/docker/knowledge.Dockerfile
+    image: image-correction/knowledge:wp12c-example
+    command:
+      - knowledge-serve
+      - --project-root
+      - /app
+      - --config
+      - /app/configs/services/knowledge.example.yaml
+    ports:
+      - "8092:8092"
+    volumes:
+      - ../configs:/app/configs:ro
+      - ../.secrets:/app/.secrets:ro
+      - ../.cache/knowledge:/app/.cache
+      - ../.tmp/knowledge:/app/.tmp
+      - ../runs:/app/runs
+      - ../data/knowledge:/app/data
+    restart: "no"
+
+  embedding:
+    build:
+      context: ..
+      dockerfile: deploy/docker/embedding.Dockerfile
+    image: image-correction/embedding:wp12c-example
+    command:
+      - embedding-serve
+      - --project-root
+      - /app
+      - --config
+      - /app/configs/services/embedding.example.yaml
+    ports:
+      - "8093:8093"
+    volumes:
+      - ../models:/app/models:ro
+      - ../configs:/app/configs:ro
+      - ../.secrets:/app/.secrets:ro
+      - ../.cache/embedding:/app/.cache
+      - ../.tmp/embedding:/app/.tmp
+      - ../.tmp/gpu-leases:/app/.tmp/gpu-leases
+      - ../runs:/app/runs
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["3"]
+              capabilities: ["gpu"]
+    restart: "no"

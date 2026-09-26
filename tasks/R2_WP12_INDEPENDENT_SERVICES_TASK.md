@@ -1106,3 +1106,197 @@ No new operator setting; no profile gained or lost a key. No retained literal is
 **What the next agent must do:** review and commit this change set; live re-qualification of the stale evidence belongs to WP12-B or later. P3-g (`runs/` test writes) remains a separate task.
 
 **What must not be repeated:** do not restore `_RouteExecutor` or its tests. Do not trust Pillow `n_frames` for APNG or animated WebP; use `require_single_frame_image` or `read_png_structure`. Do not re-bind evidence to cover these hash changes.
+
+## WP12-B and WP12-C briefs (PM, 2026-09-26, after A2 `d9a50e4`, hardening `b2b640e` and the WeeLLM pin bump)
+
+### WP12-B brief: one live GPU re-qualification pass
+
+- **Split:** three sequential sub-phases, each run by its own `opus-implementer-high` agent with the gpu-live-run, config-audit and handoff-report skills. Each is committed after independent QA.
+  - **B1:** SAM 3, managed llama.cpp (the WP10 driver `scripts/wp10_vlm_live_requalification.py`) and SDXL.
+    - SDXL covers the capability qualification, the editor smoke, the service concurrency smoke and HTTP `/v1/images/edits` evidence.
+  - **B2:** FLUX.2 Klein and Qwen-Image-2.1, covering base, service and HTTP `/v1/images/edits` evidence on the new WeeLLM pin.
+    - **FLUX:** ordered references, three at 1536x1024 (user decision 4). The P2-A batch window is sized from measured arrival gaps.
+    - **Qwen-Image:** 2048x2048 first, then 1536x1024 (user decision 28).
+      - On OOM, use only the WeeLLM per-route `vram_budget_gb`, `ram_budget_gb` and `cache_to_ram` offload lever (decision 34). Diffusers offload is refused.
+      - If the size still fails, mark it `unsupported` on the 8 GB profile and record the attempt.
+    - Record the listener's WeeLLM budgets in the correction-side Images Edit evidence (the A2 gap).
+  - **B3:** the loopback cluster smoke (R2 plan WP12 step 8):
+    - each service runs as its own process from its own standalone profile, on its own loopback port;
+    - HTTPS with test certificates, dummy keys and `host_lease`;
+    - concurrent durable correction jobs through the Images Edit routes with `allow_cloud=false`;
+    - record per-service overlap, queueing, latency, peak VRAM and the final GPU baseline, then stop everything.
+- **Test TLS material:** user decision 24 overrides the master brief's `.tmp/` wording.
+  - The smoke driver may create only `wp12b-smoke-*` dummy certificate, key and service-key files directly in `.secrets/`.
+  - It never reads, lists or touches any other entry there.
+  - It deletes its own files afterwards, including on failure.
+- **Evidence:**
+  - New evidence is regenerated through the documented live procedures and bound into the profiles with its new digests. Stale reports are never re-bound.
+  - Every report names the runtime pins, the GPU, the driver and the implementation hashes.
+- **GPU ownership (PM decision pending user review):**
+  - Before each heavy step, the agent records `nvidia-smi` and the compute processes.
+  - If another project's process holds VRAM, the agent never stops it. It waits with a bounded check, then reports `BLOCKED` with the observed usage rather than qualify on a shared GPU.
+  - One heavy model at a time. Every wait loop is bounded. Every process started is stopped, and the GPU baseline is confirmed at the end.
+- **Not run:**
+  - vLLM and SGLang identity checks against a running server (QA P3-4). Neither runtime is available on this Windows host.
+  - a real multi-host run;
+  - Linux GPU runs.
+- **Configuration impact:**
+  - Evidence digests and paths in `configs/dev.yaml`, the service examples and the host set.
+  - The P2-A batch-window value, from measurement.
+  - Any Qwen-Image size marked `unsupported`.
+  - Classification: artifact-bound (digests) or configurable (batch window), each with a failure test on a mismatched digest.
+
+### WP12-C brief: Dockerfiles and compose (static)
+
+- **Agent:** `sonnet-implementer-medium` with the config-audit and handoff-report skills. **QA:** `sonnet-qa-medium`.
+- **Scope:**
+  - One Dockerfile per service: correction, VLM gateway plus llama.cpp, SAM 3, the editor (SDXL, FLUX.2 and Qwen-Image), knowledge and embedding.
+  - Each uses a digest-pinned `nvidia/cuda` runtime base from the same CUDA line as that service's tested dependency profile (user decision 38), and covers sm_120 and the H200. CPU-only services may use a digest-pinned Python base.
+  - Resolve the digests from the registry with read-only queries and record their source.
+  - Dependencies install from the project's pinned requirement files only.
+  - Each container runs as one non-root OS user.
+- **Example compose file** with project-local mounts:
+  - `models/` read-only;
+  - caches, temp and outputs in project-local directories;
+  - `.secrets/` mounted read-only and never copied into an image;
+  - a shared `.tmp/gpu-leases` volume for `host_lease`.
+  - It is wired to the standalone example profiles in `configs/services/`.
+- **Tests:** a compose validation test that parses the compose file and every Dockerfile, and checks:
+  - every base image is digest-pinned;
+  - no `COPY` or `ADD` of `.secrets/`, `models/` or caches;
+  - the mounts are as above;
+  - each service starts from its standalone profile;
+  - no host path outside the project.
+- **Not run:** the image build and container start.
+
+### WP12-C completion report (2026-09-26)
+
+- **Agent:** `sonnet-implementer-medium` (Claude Sonnet 5), config-audit and handoff-report skills loaded. Ran directly against `main` at commit `b2b640e` plus uncommitted WP12-C2 (WeeLLM pin bump) work by another agent in the same working tree. Did not edit any file that agent owns (`requirements-flux-private-eval.txt`, `config.py`, `flux2_editor.py`, `editor_model_packages.py`, configs, or its tests); only added new files plus the two documentation-index edits the brief allowed.
+
+#### Work completed
+
+- **Dockerfiles** under `deploy/docker/` (one per service):
+  - `correction.Dockerfile`, `knowledge.Dockerfile` — CPU-only, `python:3.12-slim@sha256:44ff437b...`.
+  - `sam3.Dockerfile`, `editor.Dockerfile`, `embedding.Dockerfile`, `vlm.Dockerfile` — GPU, `nvidia/cuda:13.0.3-runtime-ubuntu24.04@sha256:1d66a0c2...` (covers Hopper/H200 sm_90 and Blackwell sm_120 per user decision 38).
+  - Every image: one non-root user (UID/GID 10001, shared across images so the `.tmp/gpu-leases` volume has consistent ownership), dependencies installed only from the project's pinned requirement files in the documented order (`docs/dependencies-and-environments.md`), no model/cache/secret/config content copied in (only `requirements*.txt`, `pyproject.toml` and `src/` are `COPY`ed).
+  - `editor.Dockerfile` installs the full `requirements-editor.txt` plus the private `av`/`torchao`/WeeLLM addition with `--no-deps --no-build-isolation`, so one image can serve SDXL, FLUX.2 Klein or Qwen-Image-2.1 depending on the mounted profile and `--service-id` (WP12-C brief).
+  - `vlm.Dockerfile` ships only the project's own Python gateway (no Torch). **Documented capability limit** (not invented): the only pinned llama.cpp artifact manifest in the repo is `configs/artifacts/llama-b10883-windows-x86_64-cuda13.json` (Windows-only); no Linux llama.cpp build is pinned anywhere in the project, so no `llama-server` binary is baked into or downloaded by this image. Recorded in the Dockerfile's own header comment and in `docs/deployment-containers.md`.
+- **`.dockerignore`** at the project root, excluding `.secrets/`, `models/`, `runs/`, `data/`, `.tmp/`, `.cache/`, `.venv/`, `wheelhouse/`, `build/`, `.git/` plus common Python/cache artifacts.
+- **`deploy/compose.example.yaml`**: one container per service, each built from its Dockerfile with the project root as context and started from its standalone profile in `configs/services/`; `models/` and `.secrets/` mounted read-only; project-local cache/temp/output mounts per service; a shared `.tmp/gpu-leases` volume on every GPU service; GPU device reservations matching each profile's own `gpu_ids` (sam3: 0, editor-sdxl: 1, vlm: 2, embedding: 3); every mount resolves inside the project root. `deploy/README.md` documents the build command.
+- **Research note** `docs/note/N040-wp12c-docker-base-image-digests.md`: records the exact read-only Docker Hub Registry API queries (PowerShell `Invoke-RestMethod`), both the manifest-list and `linux/amd64`-specific digest for each pinned tag, and the date (2026-09-26). Indexed in `docs/note/README.md`.
+- **`docs/deployment-containers.md`**: build/run facts, the base-image table, the documented VLM/llama.cpp Linux capability limit, and the compose network-identity gap (mounted example profiles use placeholder `*.internal.example` hostnames, not compose service DNS names — real inter-container wiring is WP12-D/B, not this static phase). Linked from `docs/README.md`.
+- **Test** `tests/unit/test_wp12c_docker_compose.py` (developed under `.tmp/wp12c/` first, moved in once complete, per the brief's coordination note): parses `deploy/compose.example.yaml` and every `deploy/docker/*.Dockerfile` as text/YAML (no Docker invoked) and asserts: every base image is digest-pinned; no `COPY`/`ADD` of `.secrets`, `models/`, `runs/`, caches, `.venv` or `data/`; `.dockerignore` covers every required category; every service's `--config` command references a profile that actually exists under `configs/services/`; `models`/`.secrets` mounts are read-only; every GPU service (one with a `deploy.resources.reservations.devices` entry) mounts the shared `.tmp/gpu-leases` volume; no mount resolves outside the project root; every image ends on a non-root `USER`. One paired failure test per rule (11 failure tests + 11 positive/parametrized tests = 22 total), each mutating an in-memory `DockerfileFacts`/`ComposeFacts` copy.
+
+#### Result and evidence
+
+- **static** (this phase's evidence type): `tests/unit/test_wp12c_docker_compose.py` — 22 passed. Verified the digest-pin failure test actually fails without the fix: temporarily stripped the `@sha256:` pin from `sam3.Dockerfile`'s `FROM` line, reran the file (`2 failed, 20 passed`), then restored the digest and reran clean (`22 passed`). Command: `.venv\Scripts\python.exe -m pytest tests\unit\test_wp12c_docker_compose.py -q`.
+- **unit** (full CPU suite, includes the new test): `.venv\Scripts\python.exe -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=86.77` → **3953 passed, 28 skipped, coverage 86.86%** (gate 86.77% met). The 28 skips are pre-existing Windows filesystem-privilege/symlink/procfs skips unrelated to this change.
+- **static** (lint/type, exact CI commands from `.github/workflows/cpu-ci.yml`):
+  - `flake8 src tests` → clean.
+  - `ruff check src tests scripts` → all checks passed.
+  - `ruff format --check src tests scripts` → 318 files already formatted.
+  - `mypy` (bare invocation, scoped by `pyproject.toml` to `src/image_correction`) → success, 137 source files (unchanged from the last reported count; this task touched no mypy-scoped file).
+- **static**: `git diff --check` clean; every new file confirmed LF-only (byte-level CR scan); `fc /b AGENTS.md CLAUDE.md` → no differences; `runs/` directory count unchanged at 162.
+- **not_run**: `docker build`, `docker compose up`, any container start, any GPU allocation, any network call beyond the two read-only registry digest queries recorded in N040.
+
+#### Important changes and reasons
+
+- Reused `requirements-sam3-cu130.txt` (torch/torchvision pins only) for the `embedding` image instead of creating a new pin file, since that file's content is backend-neutral and duplicating it would risk drift. Documented in the Dockerfile comment.
+- Pinned the `linux/amd64`-specific digest rather than the manifest-list digest, since every current/planned project host is `linux/amd64` — a deliberately narrower, not looser, pin. Recorded as a considered alternative in N040.
+- Did not rewrite the mounted example profiles' `*.internal.example` hostnames to compose service DNS names, and did not generate matching TLS certificate SANs. This is out of scope for a static phase (WP12-D/B own live network wiring) and doing so would have required editing files the brief reserves for other phases or for a later live pass. Documented as the "Compose network-identity gap" in `docs/deployment-containers.md` rather than silently left unstated.
+- `vlm.Dockerfile` builds on the GPU (CUDA runtime) base, not a CPU base, even though the gateway process itself has no Torch dependency — because a correctly mounted `llama-server` binary needs the CUDA runtime shared libraries the image provides. This is stated explicitly in the Dockerfile so a future reader does not assume GPU pinning implies the gateway itself needs GPU.
+- Only one editor instance (`editor-sdxl`) appears in the example compose file, because `configs/services/editor-sdxl.example.yaml` is the only tracked standalone editor profile at the time of writing; `docs/deployment-containers.md` documents exactly how to add a FLUX.2 Klein or Qwen-Image-2.1 instance later (new profile + new compose block, no Dockerfile change).
+- The `cu130` PyTorch wheel index (`https://download.pytorch.org/whl/cu130`) follows the same naming convention the project already verified for the CPU index (N007), but was not itself re-queried in this pass (no `pip install` ran). Recorded as an explicitly open item in N040, not silently assumed proven.
+
+#### Problems, risks and remaining work
+
+- No failing test or flaky result encountered. No GPU, network (beyond the two registry queries) or paid call was used.
+- Open follow-up for WP12-D: rewrite compose inter-service hostnames/TLS SANs for a real multi-container network; confirm the `cu130` wheel index actually resolves the pinned versions on a real Linux host; pin a Linux llama.cpp build (new `configs/artifacts/*.json` manifest) before the VLM image can serve in `managed_local` mode; add compose entries for the FLUX.2 Klein and Qwen-Image-2.1 editor backends once their standalone example profiles exist.
+- This phase intentionally never ran `docker build`/`docker compose up`; the image build and container start remain `not_run` as scoped.
+
+#### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| GPU base image digest (`nvidia/cuda:13.0.3-runtime-ubuntu24.04@sha256:1d66a0c2...`) | `deploy/docker/sam3.Dockerfile`, `editor.Dockerfile`, `embedding.Dockerfile`, `vlm.Dockerfile` `FROM` line | `test_every_dockerfile_is_clean`, `test_each_real_dockerfile_pins_torch_or_python_via_digest` assert an `@sha256:` digest is present | N/A (deployment artifact, not a runtime profile field) | `test_rejects_an_undigested_base_image` (mutated copy without a digest is rejected); live mutant proof: stripped the real `sam3.Dockerfile` digest, confirmed 2 real-file tests fail, restored | artifact-bound |
+| CPU base image digest (`python:3.12-slim@sha256:44ff437b...`) | `deploy/docker/correction.Dockerfile`, `knowledge.Dockerfile` `FROM` line | same as above | N/A | same as above | artifact-bound |
+| Non-root runtime user (UID/GID 10001, shared across images) | every `deploy/docker/*.Dockerfile` `USER` directive | `validate_dockerfile` requires a non-root final `USER` | N/A | `test_rejects_a_root_runtime_user`, `test_rejects_a_missing_user_directive` | safety-bound |
+| No `.secrets`/`models`/cache content baked into an image | every Dockerfile's `COPY`/`ADD` lines; `.dockerignore` | `validate_dockerfile` scans `COPY`/`ADD` sources; `validate_dockerignore` scans required exclusions | N/A | `test_rejects_copy_of_secrets`, `test_rejects_copy_of_models`, `test_rejects_a_dockerignore_missing_an_exclusion` | safety-bound |
+| Container-internal mount points (`/app/models`, `/app/.secrets`, `/app/.tmp/gpu-leases`, `/app/configs`, ...) | `deploy/compose.example.yaml` volume targets; Dockerfile `mkdir` list | `validate_compose` checks target paths and read-only flags | `deploy/compose.example.yaml` | `test_rejects_a_models_mount_that_is_not_read_only`, `test_rejects_a_secrets_mount_that_is_not_read_only` | protocol-bound |
+| Shared GPU lease volume presence on every GPU service | `deploy/compose.example.yaml` `volumes` + `deploy.resources.reservations.devices` | `validate_compose` requires the lease mount whenever a GPU reservation is present | `deploy/compose.example.yaml` (sam3, editor-sdxl, embedding, vlm) | `test_rejects_a_gpu_service_missing_the_shared_lease_volume` | protocol-bound |
+| Per-service standalone profile reference (`--config .../configs/services/<name>.example.yaml`) | `deploy/compose.example.yaml` `command` | `validate_compose` resolves the profile name against the real `configs/services/` directory | `deploy/compose.example.yaml` | `test_rejects_a_service_whose_profile_does_not_exist`, `test_rejects_a_service_with_no_config_command`, `test_compose_every_service_references_an_existing_standalone_profile` | protocol-bound |
+| Mount paths stay inside the project root | `deploy/compose.example.yaml` volume sources, resolved relative to `deploy/` | `validate_compose` resolves each source and asserts containment under the project root | `deploy/compose.example.yaml` | `test_rejects_a_mount_outside_the_project_root` | safety-bound |
+| No runtime setting was added or changed by this phase (per the WP12-C Configuration impact: "New deployment artifacts only") | N/A | N/A | N/A | N/A | N/A (deployment-only phase; no `src/image_correction` runtime file was edited) |
+
+#### Current status
+
+`TESTING` complete for this phase; ready for `sonnet-qa-medium` independent review, then PM commit. State should move to `REVIEWING`.
+
+#### What was already done
+
+- Every Dockerfile, `.dockerignore`, the example compose file, the research note (with real registry-resolved digests, not invented ones), the docs page and index links, and the compose validation test (with a proven-failing mutant) exist and pass every listed gate as of this report.
+- The concurrently running WeeLLM pin-bump agent's uncommitted changes (`requirements-flux-private-eval.txt`, `config.py`, `flux2_editor.py`, `editor_model_packages.py`, several configs, `tests/unit/test_config.py`, `tests/unit/test_flux2_editor.py`, `tests/unit/test_runtime_pins.py`, `tests/unit/test_weellm_runtime_pin.py`) were left untouched and were included only as background state for the full-suite run (their tests are part of the reported 3953 passed).
+
+#### What the next agent must do
+
+- Independent QA (`sonnet-qa-medium`): review the Dockerfiles, compose file, `.dockerignore`, N040 and the test for correctness against the WP12-C brief; re-verify the digest resolution independently if desired (queries are reproducible and documented in N040); confirm no forbidden path was missed.
+- PM: commit this change set once QA and the concurrent WeeLLM pin-bump land together (or separately, since they touch disjoint files); carry the open follow-ups above into WP12-D scope.
+- WP12-D (deployment guide): resolve the compose network-identity gap, pin a Linux llama.cpp build if a real VLM container is needed, and verify the `cu130` wheel index against a real `pip install`.
+
+#### What must not be repeated
+
+- Do not invent a Linux llama.cpp download URL to "complete" the VLM image; the correct action, taken here, is to document the capability limit and fail closed.
+- Do not treat `configs/services/editor-sdxl.example.yaml` as representative of every editor backend; only SDXL has a tracked standalone profile today, so the example compose file can only instantiate that one until FLUX.2 Klein/Qwen-Image-2.1 profiles are added.
+- Bash was unusable for the entire session in this environment (every invocation, including `echo`, failed with "unexpected EOF while looking for matching"); every command in this task ran through PowerShell instead, per the brief's own instruction. Do not assume Bash works without checking first.
+
+#### Lessons learned
+
+- No new mistake requiring several attempts occurred in this task, beyond the already-recorded ruff/flake8 line-length pattern (fixed on the first ruff-format pass plus one manual line shortening); nothing new was appended to `tasks/LESSONS_LEARNED.md`.
+
+#### QA fix round (2026-09-26)
+
+`sonnet-qa-medium` returned **APPROVE WITH FIXES** with four findings. All four are fixed in this same working tree, in WP12-C-owned files only (no edit touched the concurrent WeeLLM pin-bump agent's files).
+
+- **P1 (inline literals, including a now-stale WeeLLM pin):** `deploy/docker/editor.Dockerfile` hardcoded the WeeLLM Git pin, `av`, `torchao`, `torch` and `torchvision` inline; the WeeLLM literal (`df785ea5`) had already gone stale against the concurrently bumped `requirements-flux-private-eval.txt` pin (`de0fa799…`). Fixed by rewriting every Dockerfile's install `RUN` block to use only `pip install -r <file copied earlier in the same Dockerfile>` plus the documented flags (`--no-build-isolation`, `--no-deps`, `--index-url`), with **zero** inline package or version literals anywhere:
+  - `editor.Dockerfile` now installs `-r requirements-dev.txt`, then `-r requirements-sam3-cu130.txt` (torch/torchvision, reused from the SAM 3 pin file instead of an inline literal), then `--no-build-isolation -r requirements-editor.txt`, then `--no-deps --no-build-isolation -r requirements-flux-private-eval.txt` (which already starts with `-r requirements-editor.txt`, so the second install is idempotent for the editor pins and only adds `av`/`torchao`/WeeLLM). This means the Dockerfile now automatically tracks whatever WeeLLM/Diffusers pin the tracked file holds, instead of needing a matching edit here.
+  - `sam3.Dockerfile`, `embedding.Dockerfile`, `correction.Dockerfile`, `knowledge.Dockerfile`, `vlm.Dockerfile` all had an inline `setuptools==84.0.0` bootstrap line; replaced with `-r requirements-dev.txt` (the tracked file that pins `setuptools==84.0.0`) in every case. Accepted tradeoff, recorded here rather than left silent: every image now also installs `requirements-dev.txt`'s test/lint tooling (`flake8`, `mypy`, `pytest*`, `ruff`, `cryptography`, `numpy`), which was not previously in the runtime image; the alternative (an inline literal, or a new requirements file) was rejected because the fix instruction was explicit ("no inline package or version literal anywhere") and adding a new requirements file was not requested and would need PM sign-off on a new tracked dependency manifest.
+  - New test: `test_rejects_an_inline_pinned_package_in_pip_install`, `test_rejects_an_inline_git_pin_in_pip_install`, `test_rejects_a_pip_install_r_of_an_uncopied_file`, `test_accepts_a_multiline_pip_install_from_tracked_files_only`. The validator (`_validate_pip_install_tokens` in the test file) parses every `RUN` block's `pip install` invocations (joining backslash continuations, splitting on `&&`, tokenizing with `shlex`) and rejects any token that is not a known flag, an `--index-url <url>` pair, an `-r <file>` pair naming a file this Dockerfile actually `COPY`s, or the literal `.`. Live mutant proof: temporarily replaced the real `editor.Dockerfile`'s `-r requirements-flux-private-eval.txt` install with an inline `weellm==9.9.9`, reran `test_every_dockerfile_is_clean` (failed, reporting both the inline literal and the missing source), then restored the fix and reran clean.
+- **P2 (drive-letter mount escape):** the volume-containment check split every string on `:`, so `C:/Windows:/app/x:ro` was parsed as source `C` (a single character, never resolved as a Windows path) and the real drive-letter path was never checked for containment. Fixed with `_parse_volume` (detects a single-letter first segment followed by a `/`- or `\`-leading second segment as a drive-letter path) plus `_is_non_relative_source` (rejects any drive-letter, UNC or POSIX-absolute source outright, before even attempting to resolve it against the project root). New tests: `test_rejects_a_windows_drive_letter_source`, `test_rejects_an_absolute_posix_source`, `test_rejects_a_dotdot_escape_from_the_project_root` (the pre-existing `../..` case, kept and renamed for clarity).
+- **P3 (`.tmp`/`build` not forbidden in COPY/ADD):** added `.tmp` and `build/` to `_FORBIDDEN_COPY_SEGMENTS`. New tests: `test_rejects_copy_of_tmp`, `test_rejects_copy_of_build`.
+- **P4 (models-mount check scoped to `sam3` only):** `_MODEL_MOUNT_SERVICES = {"sam3", "editor-sdxl", "embedding", "vlm"}` now covers every service that needs `models/` in the example compose file, not only `sam3`. New test: `test_rejects_a_non_sam3_service_missing_the_models_mount` (uses `embedding`, deliberately not `sam3`, so it cannot pass by coincidence of the old hardcoded name).
+
+**Result and evidence (fix round):**
+- static: `.venv\Scripts\python.exe -m pytest tests\unit\test_wp12c_docker_compose.py -q` → **32 passed** (was 22; +10 new tests, one of the four fixes — P1 — needed four new tests, the other three one each).
+- unit (full suite): `.venv\Scripts\python.exe -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=86.77` → **3965 passed, 28 skipped** (was 3953; +12 matches the +12 new/renamed test functions). Coverage line not separately re-quoted; the gate passed (exit 0).
+- static: `ruff check tests\unit\test_wp12c_docker_compose.py` clean; `ruff format --check` clean (after one `ruff format` auto-fix pass plus two manual line-length shortenings using placeholder URLs/hashes in test fixtures, not real ones); `flake8` clean.
+- static: `git diff --check` clean; every touched file (the 6 Dockerfiles, the test file) reconfirmed LF-only by byte scan.
+- Mutant proof for P1 specifically: see above (inline `weellm==9.9.9` in the real `editor.Dockerfile` caught, then reverted).
+- not_run: `docker build`, `docker compose up`, any container start — unchanged from the original report.
+
+**Configuration audit addendum:** no new operational value was introduced by this fix round; it only removed inline literals in favor of the already-audited tracked-requirements-file rows. No row changes.
+
+**Current status:** `TESTING` complete for the fix round; ready for QA re-review, then PM commit.
+
+#### PM follow-up: stop installing `requirements-dev.txt` in runtime images (2026-09-26)
+
+The QA fix round's P1 fix (above) accepted every image installing the full `requirements-dev.txt` test/lint profile (`flake8`, `mypy`, `pytest*`, `ruff`, `cryptography`, `numpy`) just to get the pinned `setuptools==84.0.0` bootstrap without an inline literal, and explicitly flagged that tradeoff in the report. The PM reversed that tradeoff: no runtime image may install `requirements-dev.txt`.
+
+- **New tracked file `requirements-build.txt`:** holds only `setuptools==84.0.0` (the exact pin `requirements-dev.txt` previously carried), with a header comment explaining it is the single source of truth for the build-backend bootstrap.
+- **Single source of truth in `requirements-dev.txt`:** its own `setuptools==84.0.0` line was replaced with `-r requirements-build.txt` (this file is not owned by the concurrent WeeLLM pin-bump agent, and the PM explicitly authorized this one edit). Verified `.venv\Scripts\python.exe -m pip install -r requirements-dev.txt --dry-run` (TEMP/TMP/PIP_CACHE_DIR under the project root) resolves the identical set, with `setuptools==84.0.0` now satisfied via the nested `-r requirements-build.txt (line 8)` include. Checked `.github/workflows/cpu-ci.yml`: its `requirements-dev.txt` install step runs with CWD at the repository root, so the relative `-r` include resolves correctly; no CI change was needed.
+- **Every Dockerfile now installs `-r requirements-build.txt` only where a genuine `--no-build-isolation` install (a source build) occurs, and never `requirements-dev.txt`:**
+  - `sam3.Dockerfile`, `embedding.Dockerfile`, `vlm.Dockerfile`, `correction.Dockerfile`, `knowledge.Dockerfile`: their own service-specific requirement files install prebuilt wheels only, so `requirements-build.txt` is copied and installed only immediately before the final `pip install --no-build-isolation .` local-package step.
+  - `editor.Dockerfile`: needs the build backend earlier, because `requirements-editor.txt` and `requirements-flux-private-eval.txt` are each installed with `--no-build-isolation` (real source builds of Git-pinned Diffusers and WeeLLM). `requirements-build.txt` is copied and installed first in that image's dependency `RUN` block, before those two installs; the final local-package build reuses that already-installed backend rather than installing it a second time.
+- **Test:** added `_FORBIDDEN_REQUIREMENTS_FILE = "requirements-dev.txt"` and a check in `validate_dockerfile` that scans only `COPY`/`ADD` lines and `RUN` command tokens (not comments, so an explanatory comment about avoiding the file does not itself trip the rule) for any reference to it. New failure test `test_rejects_installing_requirements_dev_txt`. Fixed `test_accepts_a_multiline_pip_install_from_tracked_files_only`'s fixture, which previously used `requirements-dev.txt` as its example tracked file (it would otherwise now trip the new rule) — changed to `requirements-build.txt`.
+- **Docs:** added a paragraph to `docs/dependencies-and-environments.md` (after the R2 WP12-A1 `cryptography` paragraph) documenting the split and the per-Dockerfile justification; extended `docs/deployment-containers.md`'s "Dependency installs" section with the same per-image breakdown and a pointer to the new test rule.
+
+**Result and evidence (this follow-up):**
+- static: `.venv\Scripts\python.exe -m pytest tests\unit\test_wp12c_docker_compose.py -q` → **33 passed** (was 32; +1 new failure test).
+- Mutant proof: temporarily reintroduced `COPY requirements.txt requirements-dev.txt ./` / `RUN pip install --no-cache-dir -r requirements-dev.txt` in the real `correction.Dockerfile`, reran `test_every_dockerfile_is_clean` (failed, reporting both the new `requirements-dev.txt` violation and the now-uncopied `requirements-build.txt` reference), then restored the fix and reran the full file clean (33 passed).
+- static: `ruff check tests\unit\test_wp12c_docker_compose.py` clean; `ruff format --check` clean (no changes needed); `flake8 tests\unit\test_wp12c_docker_compose.py` clean.
+- unit (full suite): `.venv\Scripts\python.exe -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=86.77` (TEMP/TMP under `.tmp/wp12c/os-temp`) → **3998 passed, 28 skipped**, coverage **86.86%** (gate 86.77%, met). An earlier run in the same session transiently showed unrelated failures in `test_config.py`/`test_flux2_editor.py`/`test_runtime_pins.py` (approved-GGUF-bundle validation errors); these came from reading the concurrent WeeLLM pin-bump agent's files mid-edit and were not reproducible on the immediately following clean run, so they are not attributed to this change.
+- static: `git diff --check` clean; every file this follow-up touched (`requirements-build.txt`, `requirements-dev.txt`, the 6 Dockerfiles, the test file, both docs files, this task file) reconfirmed LF-only.
+- not_run: `docker build`, `docker compose up`, any container start — unchanged from the original report.
+
+**Configuration audit addendum:** no new user-controlled operational value was introduced. `requirements-build.txt`'s pin is the same `setuptools==84.0.0` bootstrap already audited as a dependency-manifest literal (protocol/build-tooling-bound, not a deployment choice); moving it to its own file only removes duplication. No row changes to the original configuration audit table.
+
+**Current status:** `TESTING` complete for this follow-up; ready for QA re-review, then PM commit alongside the WP12-C change set and the concurrent WeeLLM pin bump.

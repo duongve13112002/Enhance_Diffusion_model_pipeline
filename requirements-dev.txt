@@ -1,4 +1,9 @@
 -r requirements.txt
+# R2 WP12-C follow-up (2026-09-26): the build-backend bootstrap pin lives only
+# in requirements-build.txt (single source of truth), so a Dockerfile that
+# needs only the build bootstrap never has to install this whole dev/test/lint
+# profile.
+-r requirements-build.txt
 
 numpy==2.5.3
 # Test-only X.509/TLS material for the WP12 service TLS tests (already installed
@@ -10,4 +15,3 @@ pytest==9.1.1
 pytest-asyncio==1.4.0
 pytest-cov==7.1.0
 ruff==0.16.7
-setuptools==84.0.0

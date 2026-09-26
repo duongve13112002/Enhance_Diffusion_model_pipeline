@@ -1,0 +1,23 @@
+# R2 WP12-C: exclude every project artifact category that CLAUDE.md section 6
+# and section 8 forbid inside a built image (secrets, models, caches, runtime
+# output, the local venv, the wheelhouse and build trees, and VCS metadata).
+# The compose validation test (tests/unit/test_wp12c_docker_compose.py) checks
+# that this file lists each of these categories.
+.secrets/
+models/
+runs/
+data/
+.tmp/
+.cache/
+.venv/
+wheelhouse/
+build/
+.git/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+node_modules/
