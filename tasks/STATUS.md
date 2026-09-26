@@ -302,6 +302,23 @@ These are user-confirmed requirements, answered in chat.
 - **PM decision:** the PM never stops another project's process. WP12-B would measure VRAM, concurrency and 2048x2048 feasibility on a shared GPU, which would give wrong evidence.
 - **To unblock:** the user stops that process or approves stopping it. The WP12-B brief is ready in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
 
+## 2026-09-26 R2 WP9-B: live runs, the schema rejection found and fixed
+
+- **State:** `IMPLEMENTING`. The PM did this work directly.
+  - The fix is CPU-tested.
+  - The VLM re-qualification (for the `config.py` ceiling change) and the Gemini schema-arm re-run are pending.
+- **Live results:** see [N029](../docs/note/N029-vlm-multilingual-weakness-and-runtime-settings.md), under the addendum on the live runs and the schema rejection.
+  - **Canary:** HTTP 400.
+  - **Full `prompt_only` run:** 30 of 30 results valid.
+  - **User decision 47 probes:** gemini-3.1-flash-lite rejects the planner schema's `minItems`/`maxItems` with a generic `INVALID_ARGUMENT`, although they are documented. Integer `enum` and `additionalProperties: false` are accepted.
+- **Ledger:** 15 of 15 used (1 canary, 10 full, 1 diagnostic, 3 probes). All 15 were user-approved (decisions 43 and 47).
+- **Changes:**
+  - Google's error `status` and message are recorded as `provider_error`, with the key redacted and a bounded length. Evidence schema v2 also records the exact provider schema.
+  - `run --provider-schema-omit` is a diagnostic-only option.
+  - `minItems`/`maxItems` are now local-only in the Gemini projection. `check_structural_constraints` (`enum`, `const`, `required`, `additionalProperties`, array bounds) runs on every arm after its stage validator.
+  - The ceiling is 22 in `config.py`, `gemini_call_ledger.py` and `configs/dev.yaml`.
+- **Staled:** the `config.py` change stales the WP12-B1 WP10 VLM manifest. It is re-run before WP12-B2, and never re-bound.
+
 ## 2026-09-26 R2 WP12-B1 done: SAM 3, managed llama.cpp and SDXL live re-qualification
 
 - **State:** `DONE`, committed after independent QA (agent review under user delegation: APPROVE WITH FIXES, then a fix round). See [R2 WP12-B1](R2_WP12_B1_LIVE_REQUAL_TASK.md).

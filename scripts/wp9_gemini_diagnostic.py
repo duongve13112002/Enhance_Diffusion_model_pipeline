@@ -483,8 +483,12 @@ def command_run(args: argparse.Namespace, root: Path) -> int:
     if args.qwen_thinking_budget < 1:
         raise DiagnosticDriverError("--qwen-thinking-budget must be positive")
     context = _load_context(args, root)
+    omissions = args.provider_schema_omit
+    if omissions and context.diagnostic.response_format_mode != "provider_json_schema":
+        raise DiagnosticDriverError("--provider-schema-omit needs the provider_json_schema format")
     qwen_arms = _qwen_arm_settings(context, args.qwen_thinking_budget)
     plan = _plan_document(context, root, qwen_arms)
+    plan["gemini"]["provider_schema_omissions"] = sorted(omissions)
     if args.dry_run:
         plan.update(
             mode="dry_run",
@@ -673,6 +677,7 @@ def _execute(
         ledger=ledger,
         secret_loader=SecretLoader(resolved.project_paths),
         evidence=writer,
+        provider_schema_omissions=args.provider_schema_omit,
     )
     evidence_sink = vlm_evidence_sink_from_settings(resolved)
     budget = args.qwen_thinking_budget
@@ -858,7 +863,27 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--confirm-live", action="store_true")
     run.add_argument("--confirm-paid-calls", type=int, default=None)
+    run.add_argument(
+        "--provider-schema-omit",
+        type=_omissions,
+        default=frozenset(),
+        help="comma list of schema keyword groups left out of the Gemini schema to locate a "
+        "provider rejection (integer_enum, array_bounds, additional_properties); every arm "
+        "is still checked against the full schema",
+    )
     return parser
+
+
+def _omissions(value: str) -> frozenset[str]:
+    from image_correction.vlm_diagnostic import PROVIDER_SCHEMA_OMISSIONS
+
+    names = frozenset(item.strip() for item in value.split(",") if item.strip())
+    unknown = names - PROVIDER_SCHEMA_OMISSIONS
+    if not names or unknown:
+        raise argparse.ArgumentTypeError(
+            f"choose from {', '.join(sorted(PROVIDER_SCHEMA_OMISSIONS))}"
+        )
+    return names
 
 
 def main(argv: list[str] | None = None, *, root: Path = ROOT) -> int:

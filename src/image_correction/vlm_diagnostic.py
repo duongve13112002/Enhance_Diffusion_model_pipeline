@@ -105,7 +105,8 @@ from image_correction.vlm_runtime import VlmStageRole
 
 # Artifact-bound: the SDK release whose request surface this client was checked against.
 VLM_DIAGNOSTIC_RUNTIME_REVISION: Literal["google-genai-2.23.0"] = GEMINI_PLANNER_RUNTIME_REVISION
-EVIDENCE_SCHEMA = "r2-wp9-vlm-diagnostic-call-v1"
+# v2 adds the projected provider schema and the provider's HTTP error status and message.
+EVIDENCE_SCHEMA = "r2-wp9-vlm-diagnostic-call-v2"
 DiagnosticArm = Literal["qwen_thinking_off", "qwen_thinking_on", "gemini_diagnostic"]
 DIAGNOSTIC_ARMS: tuple[DiagnosticArm, ...] = (
     "qwen_thinking_off",
@@ -131,8 +132,6 @@ _FORWARDED_SCHEMA_KEYWORDS = frozenset(
         "enum",
         "items",
         "prefixItems",
-        "minItems",
-        "maxItems",
         "minimum",
         "maximum",
         "anyOf",
@@ -141,12 +140,18 @@ _FORWARDED_SCHEMA_KEYWORDS = frozenset(
         "required",
     }
 )
-# Constraints Gemini does not document. They are dropped from the provider schema and
-# re-checked on every arm's reply by ``check_schema_constraints``.
+# Constraints Gemini does not document, or documents but rejects. They are dropped
+# from the provider schema and re-checked on every arm's reply by
+# ``check_schema_constraints`` and ``check_structural_constraints``.
+# ``minItems``/``maxItems`` are documented, but gemini-3.1-flash-lite answered the
+# planner schema with HTTP 400 INVALID_ARGUMENT until they were left out
+# (runs/wp9-gemini-diagnostic/probe-*, 2026-09-26).
 _LOCAL_ONLY_SCHEMA_KEYWORDS = frozenset(
     {
         "default",
         "pattern",
+        "minItems",
+        "maxItems",
         "minLength",
         "maxLength",
         "uniqueItems",
@@ -345,27 +350,49 @@ class ProjectedSchema:
     converted_keywords: tuple[str, ...]
 
 
-def project_gemini_response_schema(schema: Mapping[str, Any]) -> ProjectedSchema:
+def project_gemini_response_schema(
+    schema: Mapping[str, Any], *, omit: frozenset[str] = frozenset()
+) -> ProjectedSchema:
     """Project a Qwen stage schema into the documented Gemini JSON Schema subset.
 
     Documented keywords pass unchanged, ``const`` becomes a one-value ``enum``, and
     the undocumented string/number constraints are dropped from the provider schema;
     ``evaluate_reply`` re-checks them against the original schema on every arm's
     reply. Anything else fails before any budget is reserved.
+
+    ``omit`` names documented keyword groups (``PROVIDER_SCHEMA_OMISSIONS``) that a
+    diagnostic run also leaves out, to locate a provider rejection. They are recorded
+    as dropped and re-checked locally in the same way.
     """
 
+    unknown = set(omit) - PROVIDER_SCHEMA_OMISSIONS
+    if unknown:
+        raise DiagnosticSchemaError(f"unknown provider schema omission {sorted(unknown)[0]!r}")
     dropped: set[str] = set()
     converted: set[str] = set()
     definitions = schema.get("$defs", {})
     if not isinstance(definitions, Mapping):
         raise DiagnosticSchemaError("schema definitions must be an object")
-    projected = _project_node(schema, definitions, dropped, converted, depth=0)
+    projected = _project_node(schema, definitions, dropped, converted, depth=0, omit=omit)
     return ProjectedSchema(
         schema=projected,
         sha256=_sha256_text(_canonical_json(projected)),
         dropped_keywords=tuple(sorted(dropped)),
         converted_keywords=tuple(sorted(converted)),
     )
+
+
+# Protocol-bound names of the documented keyword groups a diagnostic may omit.
+PROVIDER_SCHEMA_OMISSIONS = frozenset({"integer_enum", "array_bounds", "additional_properties"})
+_NUMERIC_TYPES = frozenset({"integer", "number"})
+
+
+def _omitted(keyword: str, node: Mapping[str, Any], omit: frozenset[str]) -> bool:
+    if keyword in {"enum", "const"}:
+        return "integer_enum" in omit and node.get("type") in _NUMERIC_TYPES
+    if keyword in {"minItems", "maxItems"}:
+        return "array_bounds" in omit
+    return keyword == "additionalProperties" and "additional_properties" in omit
 
 
 # Parser bound: schema nesting depth accepted by the projection.
@@ -379,6 +406,7 @@ def _project_node(
     converted: set[str],
     *,
     depth: int,
+    omit: frozenset[str],
 ) -> dict[str, Any]:
     if depth > _MAX_SCHEMA_DEPTH:
         raise DiagnosticSchemaError("schema nesting exceeds its bound")
@@ -396,7 +424,9 @@ def _project_node(
         return {"$ref": reference}
     projected: dict[str, Any] = {}
     for keyword, value in node.items():
-        if keyword == "const":
+        if _omitted(keyword, node, omit):
+            dropped.add(keyword)
+        elif keyword == "const":
             if (
                 "enum" in node
                 or isinstance(value, bool)
@@ -413,18 +443,20 @@ def _project_node(
             if not isinstance(value, Mapping):
                 raise DiagnosticSchemaError("schema map must be an object")
             projected[keyword] = {
-                name: _project_node(child, definitions, dropped, converted, depth=depth + 1)
+                name: _project_node(
+                    child, definitions, dropped, converted, depth=depth + 1, omit=omit
+                )
                 for name, child in value.items()
             }
         elif keyword == "items":
             projected[keyword] = _project_node(
-                value, definitions, dropped, converted, depth=depth + 1
+                value, definitions, dropped, converted, depth=depth + 1, omit=omit
             )
         elif keyword in {"anyOf", "prefixItems"}:
             if not isinstance(value, list):
                 raise DiagnosticSchemaError("schema alternatives must be an array")
             projected[keyword] = [
-                _project_node(child, definitions, dropped, converted, depth=depth + 1)
+                _project_node(child, definitions, dropped, converted, depth=depth + 1, omit=omit)
                 for child in value
             ]
         elif keyword == "additionalProperties":
@@ -481,6 +513,8 @@ class DiagnosticStageResult:
     logical_call_sha256: str | None = None
     request_settings: Mapping[str, Any] = field(default_factory=dict)
     provider_schema: ProjectedSchema | None = None
+    # The provider's own error status and bounded, key-redacted message for an HTTP failure.
+    provider_error: Mapping[str, str | None] | None = None
     evidence_path: Path | None = None
 
     @property
@@ -509,9 +543,31 @@ def check_schema_constraints(instance: object, schema: Mapping[str, Any]) -> Non
     checked too, because it selects the ``anyOf`` alternative that applies.
     """
 
+    _raise_constraint_error(instance, schema, structural=False)
+
+
+def check_structural_constraints(instance: object, schema: Mapping[str, Any]) -> None:
+    """Also check ``enum``, ``const``, ``required``, ``additionalProperties`` and array bounds.
+
+    A diagnostic schema omission can leave these out of the Gemini schema. Every arm
+    runs this after its stage validator accepts the reply, so the omitted keywords stay
+    part of the shared contract without changing which validator reports a failure.
+    """
+
+    _raise_constraint_error(instance, schema, structural=True)
+
+
+def _raise_constraint_error(
+    instance: object, schema: Mapping[str, Any], *, structural: bool
+) -> None:
     definitions = schema.get("$defs", {})
     error = _constraint_error(
-        instance, schema, definitions if isinstance(definitions, Mapping) else {}, "$", 0
+        instance,
+        schema,
+        definitions if isinstance(definitions, Mapping) else {},
+        "$",
+        0,
+        structural=structural,
     )
     if error is not None:
         raise SchemaConstraintError(error)
@@ -571,6 +627,8 @@ def _constraint_error(
     definitions: Mapping[str, Any],
     path: str,
     depth: int,
+    *,
+    structural: bool,
 ) -> str | None:
     if depth > _MAX_SCHEMA_DEPTH:
         return f"{path}: schema nesting exceeds its bound"
@@ -581,32 +639,51 @@ def _constraint_error(
         name = reference.removeprefix("#/$defs/") if isinstance(reference, str) else None
         if name is None or name not in definitions:
             return f"{path}: schema reference is unresolved"
-        return _constraint_error(instance, definitions[name], definitions, path, depth + 1)
+        return _constraint_error(
+            instance, definitions[name], definitions, path, depth + 1, structural=structural
+        )
     if "type" in node and not _type_matches(instance, node["type"]):
         return f"{path}: type does not match"
     alternatives = node.get("anyOf")
     if isinstance(alternatives, list) and alternatives:
         errors = [
-            _constraint_error(instance, branch, definitions, path, depth + 1)
+            _constraint_error(instance, branch, definitions, path, depth + 1, structural=structural)
             for branch in alternatives
         ]
         if all(error is not None for error in errors):
             return f"{path}: no alternative matches ({errors[0]})"
+    if structural:
+        error = _value_error(instance, node, path)
+        if error is not None:
+            return error
     if isinstance(instance, str):
         return _string_error(instance, node, path)
     if isinstance(instance, (int, float)) and not isinstance(instance, bool):
         return _number_error(instance, node, path)
     if isinstance(instance, dict):
         properties = node.get("properties")
+        if structural:
+            error = _object_error(instance, node, path)
+            if error is not None:
+                return error
         if isinstance(properties, Mapping):
             for key, child in properties.items():
                 if key in instance:
                     error = _constraint_error(
-                        instance[key], child, definitions, f"{path}.{key}", depth + 1
+                        instance[key],
+                        child,
+                        definitions,
+                        f"{path}.{key}",
+                        depth + 1,
+                        structural=structural,
                     )
                     if error is not None:
                         return error
     if isinstance(instance, list):
+        if structural:
+            error = _array_bounds_error(instance, node, path)
+            if error is not None:
+                return error
         if node.get("uniqueItems") is True:
             encoded = [_canonical_json(item) for item in instance]
             if len(encoded) != len(set(encoded)):
@@ -615,10 +692,52 @@ def _constraint_error(
         prefix_nodes = prefix if isinstance(prefix, list) else []
         for index, item in enumerate(instance):
             child = prefix_nodes[index] if index < len(prefix_nodes) else node.get("items")
-            error = _constraint_error(item, child, definitions, f"{path}[{index}]", depth + 1)
+            error = _constraint_error(
+                item, child, definitions, f"{path}[{index}]", depth + 1, structural=structural
+            )
             if error is not None:
                 return error
     return None
+
+
+def _value_error(instance: object, node: Mapping[str, Any], path: str) -> str | None:
+    choices = node.get("enum")
+    if isinstance(choices, list) and not any(_same_json(instance, item) for item in choices):
+        return f"{path}: value is not one of the schema enum"
+    if "const" in node and not _same_json(instance, node["const"]):
+        return f"{path}: value differs from the schema const"
+    return None
+
+
+def _object_error(instance: dict[str, Any], node: Mapping[str, Any], path: str) -> str | None:
+    required = node.get("required")
+    if isinstance(required, list):
+        missing = [name for name in required if name not in instance]
+        if missing:
+            return f"{path}: required property {missing[0]!r} is missing"
+    properties = node.get("properties")
+    if node.get("additionalProperties") is False and isinstance(properties, Mapping):
+        extra = [name for name in instance if name not in properties]
+        if extra:
+            return f"{path}: additional property {extra[0]!r} is not allowed"
+    return None
+
+
+def _array_bounds_error(instance: list[Any], node: Mapping[str, Any], path: str) -> str | None:
+    fewest = node.get("minItems")
+    if type(fewest) is int and len(instance) < fewest:
+        return f"{path}: array has fewer than minItems {fewest}"
+    most = node.get("maxItems")
+    if type(most) is int and len(instance) > most:
+        return f"{path}: array has more than maxItems {most}"
+    return None
+
+
+def _same_json(left: object, right: object) -> bool:
+    # JSON equality: booleans never equal numbers, and 1 equals 1.0.
+    if isinstance(left, bool) or isinstance(right, bool):
+        return type(left) is type(right) and left == right
+    return left == right
 
 
 def _string_error(value: str, node: Mapping[str, Any], path: str) -> str | None:
@@ -675,6 +794,10 @@ def evaluate_reply(
         value = validator(parsed)
     except (ValueError, TypeError, ValidationError, KeyError) as error:
         return DiagnosticOutcome.SCHEMA_INVALID, parsed, None, _error_label(error)
+    try:
+        check_structural_constraints(parsed, response_schema)
+    except SchemaConstraintError as error:
+        return DiagnosticOutcome.SCHEMA_INVALID, parsed, None, _error_label(error)
     return DiagnosticOutcome.VALID, parsed, value, None
 
 
@@ -729,7 +852,11 @@ class DiagnosticEvidenceWriter:
                 "sha256": result.provider_schema.sha256,
                 "dropped_keywords": list(result.provider_schema.dropped_keywords),
                 "converted_keywords": list(result.provider_schema.converted_keywords),
+                "schema": result.provider_schema.schema,
             },
+            "provider_error": None
+            if result.provider_error is None
+            else dict(result.provider_error),
             "images": request.image_manifest(),
             "request_settings": dict(result.request_settings),
             "outcome": result.outcome.value,
@@ -847,6 +974,33 @@ def _api_status(error: object) -> int | None:
     return value if type(value) is int and 100 <= value <= 599 else None
 
 
+# Parser bound: characters of a provider error message kept as evidence.
+MAX_PROVIDER_ERROR_CHARACTERS = 2048
+
+
+def provider_error_evidence(error: object, api_key: str) -> dict[str, str | None]:
+    """Keep the provider's error status and message so a rejection can be diagnosed.
+
+    The key is redacted before the message is bounded, and control characters are
+    replaced; the message is written only to evidence, never to logs.
+    """
+
+    status = getattr(error, "status", None)
+    message = getattr(error, "message", None)
+    if not isinstance(message, str):
+        message = str(error)
+    if api_key:
+        message = message.replace(api_key, "<redacted>")
+    message = "".join(
+        character if character.isprintable() or character in "\n\t" else " "
+        for character in message
+    )
+    return {
+        "status": status if isinstance(status, str) else None,
+        "message": message[:MAX_PROVIDER_ERROR_CHARACTERS],
+    }
+
+
 def _http_options(timeout_seconds: float) -> types.HttpOptions:
     # google-genai 2.23.0 maps attempts=1 to tenacity.stop_after_attempt(1).
     return types.HttpOptions(
@@ -900,9 +1054,15 @@ class GeminiDiagnosticStageClient:
         secret_loader: SecretSource,
         evidence: DiagnosticEvidenceWriter,
         client_factory: GeminiClientFactory | None = None,
+        provider_schema_omissions: frozenset[str] = frozenset(),
     ) -> None:
         if not isinstance(settings, VlmDiagnosticSettings) or not settings.enabled:
             raise VlmDiagnosticError("the Gemini diagnostic requires an enabled profile")
+        if not provider_schema_omissions <= PROVIDER_SCHEMA_OMISSIONS:
+            raise VlmDiagnosticError("unknown provider schema omission")
+        if provider_schema_omissions and settings.response_format_mode != "provider_json_schema":
+            raise VlmDiagnosticError("schema omissions need the provider_json_schema format")
+        self._omissions = frozenset(provider_schema_omissions)
         try:
             limit = ledger.limit_for(GeminiCallRole.DIAGNOSTIC)
         except GeminiCallLedgerError as error:
@@ -927,6 +1087,7 @@ class GeminiDiagnosticStageClient:
             "sampling_temperature": settings.sampling_temperature,
             "max_output_tokens": settings.max_output_tokens,
             "response_format_mode": settings.response_format_mode,
+            "provider_schema_omissions": sorted(self._omissions),
             "request_timeout_seconds": settings.request_timeout_seconds,
             "transport_retries": settings.transport_retries,
             "max_attempts_per_call": settings.max_attempts_per_call,
@@ -999,7 +1160,9 @@ class GeminiDiagnosticStageClient:
         projected: ProjectedSchema | None = None
         if self._settings.response_format_mode == "provider_json_schema":
             try:
-                projected = project_gemini_response_schema(request.response_schema())
+                projected = project_gemini_response_schema(
+                    request.response_schema(), omit=self._omissions
+                )
             except DiagnosticSchemaError:
                 return self._record(
                     request,
@@ -1084,6 +1247,7 @@ class GeminiDiagnosticStageClient:
         http_options = _http_options(timeout)
         response: object | None = None
         failure: tuple[DiagnosticOutcome, str] | None = None
+        provider_error: dict[str, str | None] | None = None
         ledger_state = "failed"
         client: _GeminiClient | None = None
         # True once the request is handed to the SDK; earlier failures made no network I/O.
@@ -1120,6 +1284,7 @@ class GeminiDiagnosticStageClient:
         except (genai_errors.APIError, nextgen_errors.APIError) as error:
             status = _api_status(error)
             _LOGGER.warning("vlm_diagnostic_http_failure http_status=%s", status)
+            provider_error = provider_error_evidence(error, api_key)
             if status == 429:
                 failure = (DiagnosticOutcome.RATE_LIMITED, "http_429")
             elif status in {408, 504}:
@@ -1171,6 +1336,7 @@ class GeminiDiagnosticStageClient:
                 value=None,
                 validation_error=None,
                 usage=_NO_USAGE,
+                provider_error=provider_error,
                 **base,
             )
         reply = _gemini_reply(response, settings.max_response_bytes)

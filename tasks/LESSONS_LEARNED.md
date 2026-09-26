@@ -113,6 +113,18 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 ## Model integration
 
+### Keep the provider's error body; a status code alone invites a guessed cause
+
+- **Symptom:** twice, gemini-3.1-flash-lite answered schema-bearing planner requests with HTTP 400. In N010, 8 of 9 requests failed; in the WP9 canary on 2026-09-26, 1 of 1.
+  - Each time the project recorded only the status code, then labelled the cause "provider schema rejected" and moved on.
+  - The user challenged the label: the local Qwen arm accepts the same schema.
+- **Root cause:** the drivers discarded the provider's error `status` and message. The projection also trusted the documentation, which lists `minItems`/`maxItems` as supported, although the live API rejects them in this schema. A one-keyword bisect over 3 paid calls found the cause.
+- **Prevention:**
+  - Every provider call path records the provider's own error status and a bounded, key-redacted message in its evidence, never in logs.
+  - A failure label names only what the evidence shows.
+  - Before switching strategy on a 4xx, capture the exact request body offline (a mock transport under the real SDK). Then bisect the request, one keyword group per call, within an approved call budget.
+  - Keep documented-but-rejected keywords local-only, and cite the probe evidence.
+
 ### Do not blame the model before checking the contract you sent it
 
 - **Symptom:** the C06 planner failed across V04-V07 with a different schema code each time; several live retries were spent and the 2-bit Qwen model was blamed.

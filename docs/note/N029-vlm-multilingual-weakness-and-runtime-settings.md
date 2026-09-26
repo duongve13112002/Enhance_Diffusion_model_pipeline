@@ -50,8 +50,32 @@ The Gemini wiring finding above is resolved for evaluation only. `vlm_diagnostic
 - **Schema projection:** Gemini receives the stage schema projected onto its documented subset (checked against google-genai 2.23.0 and the structured-output docs). `const` becomes a one-value `enum`, and `pattern`/`minLength`/`maxLength` are dropped from the provider schema. Every arm's reply is re-checked against those original constraints (`check_schema_constraints`), because the stage validators alone accept, for example, audit evidence with a double quote, a newline or a backslash. Whether the live API accepts every projected schema is unverified; N010 recorded HTTP 400 on 8 of 9 schema-bearing Flash-Lite planner requests.
 - **Runbook (QA fix rounds):** run a one-call canary first (a local one-case file and `--gemini-stages planner`, dry run planning exactly one call) and continue only when it returns a model reply. The driver stops at the first systemic rejection (4xx, rate limit, credential failure, exhausted budget, deterministic local failure) and records the unspent slots. After the canary, user decision 42 applies: The canary is one planner call with `provider_json_schema`. If it returns a model reply, run the full plan with `provider_json_schema`. If it returns `http_400` or another schema-type 4xx, run the full plan with `--response-format prompt_only` (1 + 10 = 11 of the 15 slots). On `rate_limited` (429), `http_401`/`http_403` or `credential_failure`, stop and report to the user: changing the format cannot help. The driver prints this as `canary next step: ...` and records it as `next_step` in the canary manifest.
 - **Parity caveats:** the arms keep their own output caps (Gemini `vlm_diagnostic.max_output_tokens` 8192 in `dev.yaml`; Qwen `vision.max_output_tokens` 4096, with the thinking-on budget spent inside it) and their own `max_response_bytes`. A truncation in one arm only can be a cap difference, not a model difference. Whether Gemini counts thinking tokens against `max_output_tokens` was not verified. The plan and manifest record these values under `parity_caveats`.
-- **Budget:** the durable `diagnostic` role of `GeminiCallLedger` enforces `max_paid_calls` (at most 15). One attempt per call; no retry.
+- **Budget:** the durable `diagnostic` role of `GeminiCallLedger` enforces `max_paid_calls`. The ceiling was at most 15 until user decision 47 raised it to 22. One attempt per call; no retry.
 - **Scope:** the five tracked cases have no verification candidate, so the plan has at most 10 Gemini calls: planner and audit per case. Which stored candidates to verify is a PM decision pending user review.
 - **Manifest:** a live run writes `runs/<root>/<label>/wp9-manifest.json`. It binds per-arm, per-stage outcomes, evidence-record hashes, token usage and latency, and records ledger counts before and after. Record the live comparison result here from that manifest.
 
 Status: CPU tests with test doubles only (`mock_contract`). No Gemini or Qwen live call has run.
+
+## Addendum 2026-09-26: WP9 live runs and the schema rejection (cloud live, GPU live)
+
+The evidence is under `runs/wp9-gemini-diagnostic/<label>/`, which is ignored. The Gemini model is gemini-3.1-flash-lite (google-genai 2.23.0, `thinking_level: minimal`). Qwen3.5-2B ran through the managed llama.cpp with thinking off and on (budget 1024).
+
+- **`canary`** (1 call, `provider_json_schema`):
+  - The vi-mug planner request got HTTP 400.
+  - At that point the driver kept only the status code, so its "schema rejected" label was an inference.
+- **`full-prompt-only`** (10 calls; decision 42):
+  - All 30 stage results were valid against the full original schema: planner and audit for 5 cases, with the arms Qwen off, Qwen on and Gemini.
+  - This ruled out the key and `thinking_level` as the cause.
+  - The per-case comparison is in its `wp9-manifest.json`.
+- **Diagnosis (user decision 47, 4 calls).** Google's error status and message are now recorded.
+  - **`schema-probe`:** `INVALID_ARGUMENT`, with only "Request contains an invalid argument.", so Google gave no field detail.
+  - **`probe-int-enum`**, integer `enum` left out: still 400.
+  - **`probe-array-bounds`**, integer `enum` and `minItems`/`maxItems` left out: a valid reply.
+  - **`probe-bounds-only`**, only `minItems`/`maxItems` left out: a valid reply.
+- **Finding:** gemini-3.1-flash-lite rejects the planner schema's array bounds (`minItems: 1` and `maxItems: 512`) with a generic `INVALID_ARGUMENT`.
+  - The structured-output documentation lists both keywords as supported.
+  - Integer `enum` and `additionalProperties: false` are accepted.
+  - Which of the two bounds, or which size of `maxItems`, triggers the rejection was not isolated.
+  - This probably also explains N010's 400s on schema-bearing Flash-Lite planner requests. That is not re-verified.
+- **Fix:** `minItems`/`maxItems` are now local-only in the Gemini projection. They are re-checked on every arm after its stage validator (`check_structural_constraints`).
+- **Ledger:** 15 of 15 slots were used after these runs. The schema-arm re-run uses the raised ceiling of 22.

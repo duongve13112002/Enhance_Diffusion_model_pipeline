@@ -2820,8 +2820,9 @@ class RequirementPlannerSettings(FrozenConfigModel):
 
 
 # Safety-bound: user decision 18 (R2 WP9) approved at most 15 logical paid Gemini
-# diagnostic calls (five cases times three stages).
-VLM_DIAGNOSTIC_PAID_CALL_CEILING = 15
+# diagnostic calls (five cases times three stages); user decision 47 raised it to 22
+# for one re-run of the schema arm after the array-bounds rejection was fixed.
+VLM_DIAGNOSTIC_PAID_CALL_CEILING = 22
 # Protocol-bound: the Gemini Developer API limit for one request with inline data.
 GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
 VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]

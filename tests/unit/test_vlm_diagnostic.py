@@ -42,6 +42,7 @@ from image_correction.qwen_client import InlineImageAttachment, QwenClient
 from image_correction.requirement_ledger import LedgerStatus
 from image_correction.secrets import LoadedSecret
 from image_correction.vlm_diagnostic import (
+    MAX_PROVIDER_ERROR_CHARACTERS,
     DiagnosticEvidenceWriter,
     DiagnosticOutcome,
     DiagnosticRoutingError,
@@ -53,6 +54,7 @@ from image_correction.vlm_diagnostic import (
     audit_stage,
     case_planning_invocation,
     check_schema_constraints,
+    check_structural_constraints,
     diagnostic_logical_call_id,
     estimated_inline_request_bytes,
     evaluate_reply,
@@ -62,6 +64,7 @@ from image_correction.vlm_diagnostic import (
     plan_diagnostic,
     planner_stage,
     project_gemini_response_schema,
+    provider_error_evidence,
     run_qwen_stage,
     structured_case_ledger,
     verification_stage,
@@ -182,6 +185,7 @@ def make_client(
     diagnostic: VlmDiagnosticSettings | None = None,
     secret_loader: FakeSecretLoader | None = None,
     run_id: str = "run1",
+    provider_schema_omissions: frozenset[str] = frozenset(),
 ) -> tuple[GeminiDiagnosticStageClient, GeminiCallLedger, DiagnosticEvidenceWriter]:
     diagnostic = diagnostic or settings()
     ledger = GeminiCallLedger(
@@ -196,6 +200,7 @@ def make_client(
         secret_loader=secret_loader or FakeSecretLoader(),
         evidence=writer,
         client_factory=mock.factory,
+        provider_schema_omissions=provider_schema_omissions,
     )
     return client, ledger, writer
 
@@ -507,6 +512,176 @@ async def test_http_failures_make_exactly_one_attempt(
         GeminiCallRole.DIAGNOSTIC, diagnostic_logical_call_id("run1", "fox", "planner")
     )
     assert replay.created is False and replay.state == state
+
+
+async def test_a_provider_rejection_keeps_googles_status_and_redacted_message(
+    tmp_path: Path,
+) -> None:
+    request, validator_for = planner_request()
+    message = f"Invalid JSON payload received for key {DUMMY_KEY}: unknown schema field"
+    mock = MockGemini(
+        reply({"error": {"code": 400, "message": message, "status": "INVALID_ARGUMENT"}}, 400)
+    )
+    client, _, _ = make_client(tmp_path, mock)
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert (result.outcome, result.failure_code) == (DiagnosticOutcome.PROVIDER_FAILURE, "http_400")
+    record = read_record(result.evidence_path)
+    assert record["schema"] == "r2-wp9-vlm-diagnostic-call-v2"
+    assert record["provider_error"] == {
+        "status": "INVALID_ARGUMENT",
+        "message": message.replace(DUMMY_KEY, "<redacted>"),
+    }
+    # The exact schema sent to the provider is kept so a rejection can be reproduced offline.
+    assert record["provider_schema"]["schema"] == (
+        project_gemini_response_schema(request.response_schema()).schema
+    )
+    assert DUMMY_KEY not in result.evidence_path.read_text("utf-8")
+
+
+SAMPLE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["n", "kind", "items"],
+    "properties": {
+        "n": {"type": "integer", "enum": [0, 1]},
+        "version": {"type": "integer", "const": 2},
+        "kind": {"type": "string", "enum": ["a", "b"]},
+        "items": {"type": "array", "minItems": 1, "maxItems": 2, "items": {"type": "string"}},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("omit", "absent", "dropped"),
+    [
+        (frozenset(), set(), set()),
+        (frozenset({"integer_enum"}), {"n.enum", "version.enum"}, {"enum", "const"}),
+        (
+            frozenset({"array_bounds"}),
+            {"items.minItems", "items.maxItems"},
+            {"minItems", "maxItems"},
+        ),
+        (frozenset({"additional_properties"}), {"additionalProperties"}, {"additionalProperties"}),
+    ],
+)
+def test_schema_omissions_leave_out_only_their_keyword_group(
+    omit: frozenset[str], absent: set[str], dropped: set[str]
+) -> None:
+    projected = project_gemini_response_schema(SAMPLE_SCHEMA, omit=omit)
+    schema = projected.schema
+    # Array bounds are always local-only: Gemini rejected them in the WP9 probes.
+    absent = absent | {"items.minItems", "items.maxItems"}
+    dropped = dropped | {"minItems", "maxItems"}
+
+    def present(path: str) -> bool:
+        node: Any = schema
+        parts = path.split(".")
+        for part in parts[:-1]:
+            node = node["properties"][part]
+        return parts[-1] in node
+
+    every = {
+        "n.enum",
+        "version.enum",
+        "items.minItems",
+        "items.maxItems",
+        "additionalProperties",
+    }
+    assert {path for path in every if not present(path)} == absent
+    assert schema["properties"]["kind"]["enum"] == ["a", "b"]  # string enums are kept
+    assert set(projected.dropped_keywords) == dropped
+    with pytest.raises(DiagnosticSchemaError, match="unknown provider schema omission"):
+        project_gemini_response_schema(SAMPLE_SCHEMA, omit=frozenset({"pattern"}))
+
+
+@pytest.mark.parametrize(
+    ("instance", "message"),
+    [
+        ({"n": 2, "kind": "a", "items": ["x"]}, "enum"),
+        ({"n": True, "kind": "a", "items": ["x"]}, "type"),
+        ({"n": 0, "version": 3, "kind": "a", "items": ["x"]}, "const"),
+        ({"n": 0, "kind": "a"}, "required property 'items'"),
+        ({"n": 0, "kind": "a", "items": ["x"], "extra": 1}, "additional property 'extra'"),
+        ({"n": 0, "kind": "a", "items": []}, "minItems"),
+        ({"n": 0, "kind": "a", "items": ["x", "y", "z"]}, "maxItems"),
+    ],
+)
+def test_omittable_constraints_are_always_checked_locally(
+    instance: dict[str, Any], message: str
+) -> None:
+    check_structural_constraints({"n": 1, "version": 2, "kind": "b", "items": ["x"]}, SAMPLE_SCHEMA)
+    check_structural_constraints({"n": 0, "kind": "a", "items": ["x", "y"]}, SAMPLE_SCHEMA)
+    with pytest.raises(SchemaConstraintError, match=message):
+        check_structural_constraints(instance, SAMPLE_SCHEMA)
+
+
+def test_structural_constraints_are_checked_after_the_stage_validator() -> None:
+    reply_text = json.dumps({"n": 5, "kind": "a", "items": ["x"]})
+    accepted = evaluate_reply(
+        reply_text, lambda parsed: parsed, max_response_bytes=10_000, response_schema=SAMPLE_SCHEMA
+    )
+    assert accepted[0] is DiagnosticOutcome.SCHEMA_INVALID
+    assert accepted[3] == "SchemaConstraintError: $.n: value is not one of the schema enum"
+
+    def refuse(parsed: object) -> object:
+        raise ValueError("stage validator")
+
+    refused = evaluate_reply(
+        reply_text, refuse, max_response_bytes=10_000, response_schema=SAMPLE_SCHEMA
+    )
+    assert refused[3] == "ValueError: stage validator"
+    valid = evaluate_reply(
+        json.dumps({"n": 1, "kind": "a", "items": ["x"]}),
+        lambda parsed: parsed,
+        max_response_bytes=10_000,
+        response_schema=SAMPLE_SCHEMA,
+    )
+    assert valid[0] is DiagnosticOutcome.VALID
+
+
+def test_the_client_refuses_an_unknown_or_prompt_only_omission(tmp_path: Path) -> None:
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    with pytest.raises(VlmDiagnosticError, match="unknown provider schema omission"):
+        make_client(tmp_path, mock, provider_schema_omissions=frozenset({"pattern"}))
+    with pytest.raises(VlmDiagnosticError, match="provider_json_schema"):
+        make_client(
+            tmp_path,
+            mock,
+            diagnostic=settings(response_format_mode="prompt_only"),
+            provider_schema_omissions=frozenset({"integer_enum"}),
+        )
+
+
+def test_provider_error_evidence_is_bounded_and_printable() -> None:
+    class Error:
+        status = None
+        message = "k3y\x00\x1b" + "m" * (2 * MAX_PROVIDER_ERROR_CHARACTERS)
+
+    kept = provider_error_evidence(Error(), "k3y")
+    assert kept["status"] is None
+    assert kept["message"] is not None
+    assert kept["message"].startswith("<redacted>  m")
+    assert len(kept["message"]) == MAX_PROVIDER_ERROR_CHARACTERS
+
+    class PlainError(Exception):
+        pass
+
+    assert provider_error_evidence(PlainError("plain text"), "") == {
+        "status": None,
+        "message": "plain text",
+    }
+
+
+async def test_a_successful_call_records_no_provider_error(tmp_path: Path) -> None:
+    request, validator_for = planner_request()
+    mock = MockGemini(reply(gemini_body(valid_payload())))
+    client, _, _ = make_client(tmp_path, mock)
+    result = await client.complete(
+        request, case_id="fox", validator=validator_for("gemini_diagnostic")
+    )
+    assert result.valid and read_record(result.evidence_path)["provider_error"] is None
 
 
 async def test_timeout_and_network_failures_settle_the_single_attempt(tmp_path: Path) -> None:

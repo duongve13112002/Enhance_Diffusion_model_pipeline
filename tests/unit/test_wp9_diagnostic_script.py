@@ -25,6 +25,9 @@ import yaml
 
 import image_correction.qwen_client as qwen_client_module
 import image_correction.vlm_diagnostic as diagnostic_module
+from image_correction.gemini_call_ledger import (
+    GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM as CAP,
+)
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
 from image_correction.qwen_client import QwenClient
 from tests.config_factories import TestQwenClientConfig as QwenConfig
@@ -362,11 +365,11 @@ def test_live_run_refuses_label_mismatch_reused_label_and_spent_ledger(
     assert wp9.main(run_args(profile, *live), root=project) == 2
     assert "use a new label" in capsys.readouterr().err
     manifest.unlink()
-    ledger = GeminiCallLedger(project, project / LEDGER, diagnostic_limit=15)
-    for index in range(13):
+    ledger = GeminiCallLedger(project, project / LEDGER, diagnostic_limit=CAP)
+    for index in range(CAP - 2):
         asyncio.run(ledger.reserve(GeminiCallRole.DIAGNOSTIC, f"earlier-{index}"))
     assert wp9.main(run_args(profile, *live), root=project) == 2
-    assert "already records 13" in capsys.readouterr().err
+    assert f"already records {CAP - 2}" in capsys.readouterr().err
     assert not manifest.exists()
 
 
@@ -637,7 +640,7 @@ def test_a_systemic_rejection_stops_the_run_before_any_later_call(
     assert manifest["gemini_calls_dispatched"] == used
     assert manifest["gemini_model_replies"] == 0
     assert manifest["unspent_planned_calls"] == 3 - used
-    assert manifest["remaining_ledger_slots"] == 15 - used
+    assert manifest["remaining_ledger_slots"] == CAP - used
     (case,) = manifest["results"]
     assert set(case["stages"]) == {"planner"}
     off_pool, _on_pool = FakePool.instances
@@ -709,7 +712,77 @@ def test_one_call_canary_plans_exactly_one_gemini_call_and_reports_the_reply(
     assert wp9.main(run_args(profile, *live, label="canary"), root=project) == 0
     manifest = read_manifest(project, "canary")
     assert manifest["gemini_model_replies"] == 1 and len(mock.requests) == 1
-    assert manifest["remaining_ledger_slots"] == 14 and manifest["unspent_planned_calls"] == 0
+    assert manifest["remaining_ledger_slots"] == CAP - 1
+    assert manifest["unspent_planned_calls"] == 0
+
+
+def _integer_enums(node: Any) -> list[Any]:
+    if isinstance(node, dict):
+        found = [node["enum"]] if node.get("type") == "integer" and "enum" in node else []
+        return found + [item for value in node.values() for item in _integer_enums(value)]
+    if isinstance(node, list):
+        return [item for value in node for item in _integer_enums(value)]
+    return []
+
+
+def test_a_schema_omission_reaches_the_provider_request_and_the_manifest(
+    project: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    profile = make_profile(project, label="probe", stages="planner")
+    omit = ("--provider-schema-omit", "integer_enum")
+    capsys.readouterr()
+    assert wp9.main(run_args(profile, "--dry-run", *omit, label="probe"), root=project) == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["gemini"]["provider_schema_omissions"] == ["integer_enum"]
+    mock = MockGemini(gemini_handler)
+    use_doubles(monkeypatch, mock)
+    live = ("--confirm-live", "--confirm-paid-calls", "1", *omit)
+    assert wp9.main(run_args(profile, *live, label="probe"), root=project) == 0
+    (sent,) = mock.requests
+    schema = json.loads(sent.content)["generationConfig"]["responseJsonSchema"]
+    assert _integer_enums(schema) == []
+    assert "enum" in json.dumps(schema)  # string enums are still sent
+    manifest = read_manifest(project, "probe")
+    assert manifest["gemini"]["provider_schema_omissions"] == ["integer_enum"]
+    (case,) = manifest["results"]
+    record = json.loads(
+        (project / case["stages"]["planner"]["gemini_diagnostic"]["evidence_record"]).read_text(
+            "utf-8"
+        )
+    )
+    assert record["request_settings"]["provider_schema_omissions"] == ["integer_enum"]
+    assert "enum" in record["provider_schema"]["dropped_keywords"]
+
+
+def test_a_schema_omission_is_refused_without_the_provider_schema(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert (
+        wp9.main(
+            [
+                "profile",
+                "--base",
+                "configs/dev.yaml",
+                "--label",
+                "prose",
+                "--output-root",
+                "runs/wp9",
+                "--gemini-stages",
+                "planner",
+                "--response-format",
+                "prompt_only",
+            ],
+            root=project,
+        )
+        == 0
+    )
+    prose = "configs/evaluation/wp9-prose.local.yaml"
+    omit = ("--provider-schema-omit", "array_bounds")
+    assert wp9.main(run_args(prose, "--dry-run", *omit, label="prose"), root=project) == 2
+    assert "provider_json_schema" in capsys.readouterr().err
+    for bad in ("", "integer_enum,unknown"):
+        with pytest.raises(SystemExit):
+            wp9.main(run_args(prose, "--dry-run", "--provider-schema-omit", bad), root=project)
 
 
 def test_profile_response_format_choice_and_disabled_planner_fallback(
@@ -800,7 +873,7 @@ def test_ledger_busy_timeout_reaches_the_ledger_and_open_failure_is_refused(
         wp9.main(run_args(profile, "--confirm-live", "--confirm-paid-calls", "3"), root=project)
         == 2
     )
-    assert seen == {"diagnostic_limit": 15, "busy_timeout_ms": 2_500}
+    assert seen == {"diagnostic_limit": 22, "busy_timeout_ms": 2_500}
     assert "could not be read" in capsys.readouterr().err
     assert not (project / "runs" / "wp9" / "unit" / "wp9-manifest.json").exists()
 
@@ -916,7 +989,7 @@ def test_unspent_calls_are_counted_from_this_run_after_a_canary(
     used_after: int,
 ) -> None:
     profile = make_profile(project)
-    canary = GeminiCallLedger(project, project / LEDGER, diagnostic_limit=15)
+    canary = GeminiCallLedger(project, project / LEDGER, diagnostic_limit=CAP)
     asyncio.run(canary.reserve(GeminiCallRole.DIAGNOSTIC, "vlm-diagnostic:canary:fox:planner"))
     mock = MockGemini(respond)
     use_doubles(monkeypatch, mock)
@@ -926,7 +999,7 @@ def test_unspent_calls_are_counted_from_this_run_after_a_canary(
     assert manifest["ledger"]["used_before"] == 1
     assert manifest["ledger"]["used_after"] == used_after
     assert manifest["unspent_planned_calls"] == unspent
-    assert manifest["remaining_ledger_slots"] == 15 - used_after
+    assert manifest["remaining_ledger_slots"] == CAP - used_after
 
 
 def test_an_aborted_run_keeps_its_partial_results(
