@@ -288,3 +288,6 @@ editor:
       production_eligible: true
       evaluation_only: false
       resource_domain: gpu-0-editors
+
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

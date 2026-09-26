@@ -149,3 +149,5 @@ requirement_planner:
     transport_retries: 0
     sampling_temperature: null
     response_format_mode: provider_json_schema
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

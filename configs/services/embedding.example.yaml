@@ -182,3 +182,5 @@ knowledge:
     enable_retrieval: true
     enable_bundles: true
     enable_audit_history: true
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

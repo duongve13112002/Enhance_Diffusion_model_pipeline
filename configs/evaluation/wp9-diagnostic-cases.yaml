@@ -1,0 +1,35 @@
+# R2 WP9 Gemini diagnostic cases (findings and controls from docs/note/N026).
+# Read by scripts/wp9_gemini_diagnostic.py only; this is not a runtime profile.
+# Image paths are project-relative evaluation inputs under runs/ or outputs/ (both
+# Git-ignored). No reviewed verification candidate exists yet for these prompts, so
+# every case declares verification: null and its verification stage is not_run.
+# To add one, copy this file to wp9-diagnostic-cases.local.yaml and set
+#   verification: {candidate: <path>, preservation_goals: [...], change_scope: {...}}
+# (PM decision pending user review: which stored candidates to use).
+schema: r2-wp9-diagnostic-cases-v1
+cases:
+  - case_id: vi-mug
+    role: finding
+    source: ./runs/e2e-white-mug-20260923/source.png
+    prompt: "Một chiếc cốc sứ màu xanh dương đặt trên bàn gỗ."
+    verification: null
+  - case_id: json-lake
+    role: finding
+    source: ./outputs/sprint4/fixtures/c02-c03-c06-lakeside-source.png
+    prompt: '{"scene":"white house by a mountain lake","weather":"snowy winter day"}'
+    verification: null
+  - case_id: zh-mug
+    role: finding
+    source: ./runs/e2e-white-mug-20260923/source.png
+    prompt: "一个蓝色的陶瓷杯子放在木桌上。"
+    verification: null
+  - case_id: xml-umbrella
+    role: control
+    source: ./outputs/sprint4/fixtures/c07-umbrella-no-contact-source.png
+    prompt: "<request><subject>woman in a raincoat</subject><object>umbrella</object><color>red umbrella</color></request>"
+    verification: null
+  - case_id: tags-mug
+    role: control
+    source: ./runs/e2e-white-mug-20260923/source.png
+    prompt: "white ceramic mug, red handle, wooden table, soft window light"
+    verification: null

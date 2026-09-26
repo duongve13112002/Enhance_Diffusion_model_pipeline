@@ -29,6 +29,8 @@ from image_correction.resources import run_non_abandonable_thread
 GEMINI_IMAGE_EDIT_CALL_LIMIT = 5
 GEMINI_PLANNER_CALL_LIMIT = 6
 GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
+# User decision 18 (R2 WP9): at most 15 logical diagnostic calls.
+GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 15
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
@@ -37,6 +39,8 @@ class GeminiCallRole(StrEnum):
 
     IMAGE_EDIT = "image_edit"
     PLANNER = "planner"
+    # Evaluation-only VLM diagnostic (R2 WP9); usable only when a limit is configured.
+    DIAGNOSTIC = "diagnostic"
 
 
 class GeminiCallLedgerError(RuntimeError):
@@ -93,6 +97,7 @@ class GeminiCallLedger:
         planner_limit: int = GEMINI_PLANNER_CALL_LIMIT,
         allow_inactive_planner_history: bool = False,
         busy_timeout_ms: int = 5_000,
+        diagnostic_limit: int | None = None,
     ) -> None:
         self._project_root = resolve_project_root(project_root)
         try:
@@ -117,6 +122,13 @@ class GeminiCallLedger:
                 "planner",
             ),
         }
+        if diagnostic_limit is not None:
+            # Without a configured limit the diagnostic role is refused outright.
+            self._limits[GeminiCallRole.DIAGNOSTIC] = self._validate_limit(
+                diagnostic_limit,
+                GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM,
+                "diagnostic",
+            )
         if type(allow_inactive_planner_history) is not bool:
             raise ValueError("Inactive planner history mode must be a boolean")
         self._allow_inactive_planner_history = allow_inactive_planner_history
@@ -254,10 +266,11 @@ class GeminiCallLedger:
             raise ValueError(f"Gemini {label} limit must be between one and {maximum}")
         return value
 
-    @staticmethod
-    def _validate_role(role: GeminiCallRole) -> GeminiCallRole:
+    def _validate_role(self, role: GeminiCallRole) -> GeminiCallRole:
         if not isinstance(role, GeminiCallRole):
             raise TypeError("role must be a GeminiCallRole")
+        if role not in self._limits:
+            raise GeminiCallLedgerError(f"Gemini {role.value} role has no configured limit")
         return role
 
     def _connect(self) -> sqlite3.Connection:

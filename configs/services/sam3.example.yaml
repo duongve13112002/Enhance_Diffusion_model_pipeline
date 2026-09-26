@@ -93,3 +93,5 @@ segmentation:
     capability_evidence_sha256: null
     concurrency_evidence_path: null
     concurrency_evidence_sha256: null
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

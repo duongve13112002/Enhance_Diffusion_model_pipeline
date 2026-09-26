@@ -302,3 +302,5 @@ editor:
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
       resource_domain: gpu-0-editors
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

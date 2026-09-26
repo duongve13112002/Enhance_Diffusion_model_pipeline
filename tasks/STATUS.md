@@ -153,6 +153,24 @@ These are user-confirmed requirements, answered in chat.
       - Doing it before A2 lands would reinstall into `.venv` while the A2 agent runs tests.
 40. **Final report language:** the private claude.ai artifact report is written in Vietnamese, keeping technical terms, file names and codes unchanged. Repository documents stay in English.
 41. **H200 GPU sharing:** `configs/linux-h200.yaml` uses `host_lease` for every GPU service until the real server topology is known. Switching to `dedicated` with a host set is configuration only.
+42. **WP9 live format** (2026-09-26): spend one canary `gemini-3.1-flash-lite` planner call with `provider_json_schema`. If it is rejected (HTTP 4xx), stop and run the remaining calls with `prompt_only`. The Gemini key file already exists under `.secrets/` (the user confirmed its presence; the PM never opens it). The paid-call count from the dry run is shown to the user before the live run.
+43. **WP9 live approval while the user is away** (2026-09-26): the PM may run WP9 live without asking again, with at most 11 `gemini-3.1-flash-lite` calls: 1 canary plus the 10-call plan.
+    - A 400 on the canary switches the remaining calls to `prompt_only` (decision 42).
+    - A 429, 401, 403 or credential failure stops the run and is reported.
+    - The ledger count is recorded in STATUS.
+44. **GPU taken by another project while the user is away:** wait and never stop it.
+    - Mark the GPU work `BLOCKED`, continue any CPU-only work, and re-check the GPU periodically.
+45. **Editor timing and preference** (the answer to the timer question): the user prefers FLUX.2 Klein and other stronger editors, and finds SDXL not very effective.
+    - PM reading: do not spend a re-run on SDXL just to change the timer.
+    - `editor_service` keeps `time.monotonic`. Its roughly 15.6 ms Windows resolution is documented as a measurement limit.
+    - FLUX.2 Klein stays the first dev route; SDXL stays last and is kept as a fallback.
+    - **PM quick check** (the user asked for a quick check), `.venv` Python 3.12.10:
+      - `time.get_clock_info('monotonic')` reports `GetTickCount64()` with a resolution of 0.015625 s. In a 0.3 s sample, the steps were 15-16 ms.
+      - `perf_counter` uses `QueryPerformanceCounter()` with a resolution of 1e-07 s.
+      - asyncio's loop clock is also `time.monotonic`, so on this host the batch-window timers themselves have the same granularity.
+      - Switching only the recorded timestamps to `perf_counter` would improve the gap measurement, not the batching. The 100 ms SDXL window is well above one tick.
+      - Consequence for B2: a FLUX or Qwen window below about 16 ms is effectively one tick on Windows. Size those windows from served HTTP measurements, not from sub-tick values.
+46. **WP8 routes:** compare SDXL, FLUX.2 Klein and Qwen-Image-2.1 through `/v1/images/edits`, with `allow_cloud=false`. Qwen-Image runs at the largest size WP12-B2 qualifies.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 
@@ -269,7 +287,8 @@ These are user-confirmed requirements, answered in chat.
 
 ## 2026-09-26 WP12-B blocked: GPU shared with another project
 
-- **State:** `BLOCKED`.
+- **Unblocked (2026-09-26):** the user reported that the other project's agent had finished. The PM confirmed 0 MiB used and no compute processes, then dispatched WP12-B1 (SAM 3, managed llama.cpp, SDXL).
+- **State at the time:** `BLOCKED`.
 - **Cause:** the `caption_text_to_image_pipeline` project's `llama-server` (PID 35424) holds about 2.3 GB of the 8 GB GPU.
 - **PM decision:** the PM never stops another project's process. WP12-B would measure VRAM, concurrency and 2048x2048 feasibility on a shared GPU, which would give wrong evidence.
 - **To unblock:** the user stops that process or approves stopping it. The WP12-B brief is ready in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).

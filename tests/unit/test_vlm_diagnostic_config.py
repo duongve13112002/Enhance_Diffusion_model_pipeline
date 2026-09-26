@@ -1,0 +1,340 @@
+"""Configuration tests for the evaluation-only VLM diagnostic arm (R2 WP9)."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from pydantic import ValidationError
+
+from image_correction.config import (
+    VLM_DIAGNOSTIC_PAID_CALL_CEILING,
+    ConfigurationError,
+    RuntimeSettings,
+    VlmDiagnosticSettings,
+    load_runtime_settings,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def dev_payload() -> dict[str, Any]:
+    return yaml.safe_load((ROOT / "configs" / "dev.yaml").read_text(encoding="utf-8"))
+
+
+def diagnostic_block(**overrides: Any) -> dict[str, Any]:
+    block = copy.deepcopy(dev_payload()["vlm_diagnostic"])
+    block.update(overrides)
+    return block
+
+
+def enabled_payload(**overrides: Any) -> dict[str, Any]:
+    payload = dev_payload()
+    values: dict[str, Any] = {
+        "enabled": True,
+        "stage_providers": {
+            "planner": "gemini_diagnostic",
+            "audit": "gemini_diagnostic",
+            "verification": "gemini_diagnostic",
+        },
+    }
+    values.update(overrides)
+    payload["vlm_diagnostic"] = diagnostic_block(**values)
+    payload["policy"]["allow_cloud"] = True
+    payload["correction"] = None
+    return payload
+
+
+def write_profile(root: Path, relative: str, payload: dict[str, Any]) -> str:
+    path = root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
+    return relative
+
+
+def test_dev_profile_declares_a_disabled_block_and_production_declares_null() -> None:
+    dev = load_runtime_settings("configs/dev.yaml", ROOT)
+    diagnostic = dev.settings.vlm_diagnostic
+    assert diagnostic is not None and diagnostic.enabled is False
+    assert diagnostic.stage_providers.gemini_stages() == ()
+    assert diagnostic.max_paid_calls == VLM_DIAGNOSTIC_PAID_CALL_CEILING == 15
+    assert diagnostic.transport_retries == 0 and diagnostic.max_attempts_per_call == 1
+    assert dev.credential_paths["vlm_diagnostic_gemini"].parent.name == ".secrets"
+    assert (
+        dev.component_paths["vlm_diagnostic_call_ledger"]
+        != dev.component_paths["gemini_call_ledger"]
+    )
+    production = load_runtime_settings("configs/linux-h200.yaml", ROOT)
+    assert production.settings.vlm_diagnostic is None
+    assert "vlm_diagnostic_gemini" not in production.credential_paths
+
+
+def test_every_tracked_runtime_profile_declares_the_key() -> None:
+    skipped = {"sprint4-cases.yaml", "wp9-diagnostic-cases.yaml", "gpu-host.example.yaml"}
+    profiles = [
+        path
+        for path in sorted((ROOT / "configs").rglob("*.yaml"))
+        if path.name not in skipped and not path.name.endswith(".local.yaml")
+    ]
+    assert len(profiles) >= 25
+    for path in profiles:
+        raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        assert "vlm_diagnostic" in raw, path.name
+        if path.name != "dev.yaml":
+            assert raw["vlm_diagnostic"] is None, path.name
+
+
+def test_omitting_the_key_fails_at_load(tmp_path: Path) -> None:
+    payload = dev_payload()
+    del payload["vlm_diagnostic"]
+    relative = write_profile(tmp_path, "configs/dev-copy.yaml", payload)
+    with pytest.raises(ConfigurationError, match="vlm_diagnostic explicitly"):
+        load_runtime_settings(relative, tmp_path)
+
+
+def test_an_enabled_block_loads_only_from_an_ignored_evaluation_profile(tmp_path: Path) -> None:
+    payload = enabled_payload(
+        max_paid_calls=3,
+        thinking_level="high",
+        sampling_temperature=0.4,
+        response_format_mode="prompt_only",
+        max_output_tokens=2048,
+        request_timeout_seconds=45.0,
+        call_ledger_path="./runs/wp9/diag-ledger.sqlite3",
+        evidence_directory="./runs/wp9/evidence",
+        stage_providers={
+            "planner": "configured_vision",
+            "audit": "gemini_diagnostic",
+            "verification": "configured_vision",
+        },
+    )
+    for relative in ("configs/dev.yaml", "configs/evaluation/wp9-x.yaml", "configs/x.local.yaml"):
+        write_profile(tmp_path, relative, payload)
+        with pytest.raises(ConfigurationError, match=r"configs/evaluation/\*\.local\.yaml"):
+            load_runtime_settings(relative, tmp_path)
+    relative = write_profile(tmp_path, "configs/evaluation/wp9-x.local.yaml", payload)
+    resolved = load_runtime_settings(relative, tmp_path)
+    diagnostic = resolved.settings.vlm_diagnostic
+    assert diagnostic is not None and diagnostic.enabled
+    assert diagnostic.max_paid_calls == 3
+    assert diagnostic.thinking_level == "high"
+    assert diagnostic.sampling_temperature == 0.4
+    assert diagnostic.response_format_mode == "prompt_only"
+    assert diagnostic.max_output_tokens == 2048
+    assert diagnostic.request_timeout_seconds == 45.0
+    assert diagnostic.stage_providers.gemini_stages() == ("audit",)
+    assert diagnostic.stage_providers.provider_for("planner") == "configured_vision"
+    assert resolved.component_paths["vlm_diagnostic_call_ledger"] == (
+        tmp_path.resolve() / "runs" / "wp9" / "diag-ledger.sqlite3"
+    )
+    assert resolved.component_paths["vlm_diagnostic_evidence"] == (
+        tmp_path.resolve() / "runs" / "wp9" / "evidence"
+    )
+
+
+def test_the_production_profile_refuses_an_enabled_block(tmp_path: Path) -> None:
+    production = yaml.safe_load((ROOT / "configs" / "linux-h200.yaml").read_text("utf-8"))
+    production["vlm_diagnostic"] = enabled_payload()["vlm_diagnostic"]
+    production.setdefault("policy", {})["allow_cloud"] = True
+    # In place, the location rule refuses it; as an evaluation copy, its correction
+    # service does.
+    write_profile(tmp_path, "configs/linux-h200.yaml", production)
+    with pytest.raises(ConfigurationError, match="ignored"):
+        load_runtime_settings("configs/linux-h200.yaml", tmp_path)
+    relative = write_profile(tmp_path, "configs/evaluation/h200.local.yaml", production)
+    with pytest.raises(ConfigurationError) as caught:
+        load_runtime_settings(relative, tmp_path)
+    assert "correction service" in str(caught.value.__cause__)
+
+
+def validation_message(payload: dict[str, Any]) -> str:
+    with pytest.raises(ValidationError) as caught:
+        RuntimeSettings.model_validate(payload)
+    return str(caught.value)
+
+
+def test_enabled_block_requires_allow_cloud_and_no_correction() -> None:
+    payload = enabled_payload()
+    payload["policy"]["allow_cloud"] = False
+    assert "requires policy.allow_cloud" in validation_message(payload)
+    payload = enabled_payload()
+    payload["correction"] = dev_payload()["correction"]
+    assert "next to a correction service" in validation_message(payload)
+    RuntimeSettings.model_validate(enabled_payload())
+
+
+def test_enabled_block_requires_the_vision_profile() -> None:
+    payload = {
+        "profile": "diagnostic-without-vision",
+        "policy": {"allow_cloud": True},
+        "vlm_diagnostic": enabled_payload()["vlm_diagnostic"],
+    }
+    assert "requires the Qwen vision profile" in validation_message(payload)
+
+
+def test_a_standalone_service_profile_cannot_carry_the_block() -> None:
+    payload = yaml.safe_load((ROOT / "configs/services/vlm.example.yaml").read_text("utf-8"))
+    payload["vlm_diagnostic"] = diagnostic_block()
+    assert "unrelated sections" in validation_message(payload)
+
+
+@pytest.mark.parametrize("value", [1, True, 0.0, "0", None])
+def test_retries_must_be_exactly_zero(value: object) -> None:
+    with pytest.raises(ValidationError, match="does not permit automatic retries"):
+        VlmDiagnosticSettings.model_validate(diagnostic_block(transport_retries=value))
+
+
+@pytest.mark.parametrize("value", [0, 2, True, 1.0])
+def test_attempts_per_call_must_be_exactly_one(value: object) -> None:
+    with pytest.raises(ValidationError, match="exactly one attempt"):
+        VlmDiagnosticSettings.model_validate(diagnostic_block(max_attempts_per_call=value))
+
+
+@pytest.mark.parametrize("value", [0, 16, True, 3.0])
+def test_paid_call_cap_is_bounded_by_the_user_decision(value: object) -> None:
+    with pytest.raises(ValidationError, match="max_paid_calls"):
+        VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=value))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("model", "gemini-3.1-flash"),
+        ("provider", "vertex_ai"),
+        ("purpose", "production"),
+        ("data_boundary", "local"),
+        ("thinking_level", "off"),
+        ("response_format_mode", "json_object"),
+        ("sampling_temperature", 2.5),
+        ("max_total_image_bytes", 20 * 1024 * 1024 + 1),
+        ("max_response_bytes", 0),
+        ("request_timeout_seconds", 0.0),
+        ("request_timeout_seconds", 600.5),
+        ("request_timeout_seconds", "45"),
+        ("max_output_tokens", 0),
+        ("max_output_tokens", 65_537),
+        ("max_output_tokens", 2048.0),
+        ("ledger_busy_timeout_ms", 0),
+        ("ledger_busy_timeout_ms", 60_001),
+        ("ledger_busy_timeout_ms", True),
+    ],
+)
+def test_identity_and_bounds_are_strict(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        VlmDiagnosticSettings.model_validate(diagnostic_block(**{field: value}))
+
+
+@pytest.mark.parametrize("field", ["model", "thinking_level", "sampling_temperature", "enabled"])
+def test_every_setting_is_explicit(field: str) -> None:
+    block = diagnostic_block()
+    del block[field]
+    with pytest.raises(ValidationError, match="declare every setting explicitly"):
+        VlmDiagnosticSettings.model_validate(block)
+
+
+def test_stage_routing_must_match_the_switch() -> None:
+    with pytest.raises(ValidationError, match="at least one stage"):
+        VlmDiagnosticSettings.model_validate(diagnostic_block(enabled=True))
+    with pytest.raises(ValidationError, match="every stage to configured_vision"):
+        VlmDiagnosticSettings.model_validate(
+            diagnostic_block(
+                stage_providers={
+                    "planner": "gemini_diagnostic",
+                    "audit": "configured_vision",
+                    "verification": "configured_vision",
+                }
+            )
+        )
+    with pytest.raises(ValidationError, match="name every stage"):
+        VlmDiagnosticSettings.model_validate(
+            diagnostic_block(stage_providers={"planner": "configured_vision"})
+        )
+    settings = VlmDiagnosticSettings.model_validate(diagnostic_block())
+    with pytest.raises(ValueError, match="not a diagnostic VLM stage"):
+        settings.stage_providers.provider_for("base")
+
+
+@pytest.mark.parametrize(
+    "value", ["./gemini.api-key", ".secrets/nested/key", "/abs/.secrets/key", "../.secrets/k"]
+)
+def test_credential_must_be_a_direct_secret_child(value: str) -> None:
+    with pytest.raises(ValidationError, match=r"direct child of \.secrets"):
+        VlmDiagnosticSettings.model_validate(diagnostic_block(api_key_file=value))
+
+
+def test_credential_shares_only_the_gemini_provider_owner() -> None:
+    payload = dev_payload()
+    payload["vlm_diagnostic"] = diagnostic_block(api_key_file="./.secrets/gemini.api-key")
+    RuntimeSettings.model_validate(payload)
+    payload["correction"]["service"]["inbound_api_key_file"] = "./.secrets/shared.key"
+    payload["vlm_diagnostic"] = diagnostic_block(api_key_file="./.secrets/shared.key")
+    assert "must not be shared" in validation_message(payload)
+
+
+def test_the_diagnostic_needs_its_own_ledger(tmp_path: Path) -> None:
+    payload = dev_payload()
+    payload["vlm_diagnostic"] = diagnostic_block(
+        call_ledger_path=".\\.tmp\\GEMINI-call-ledger.sqlite3"
+    )
+    assert "its own Gemini call ledger" in validation_message(payload)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("call_ledger_path", "./data/diag.sqlite3"),
+        ("call_ledger_path", "../outside.sqlite3"),
+        ("evidence_directory", "./.tmp/evidence"),
+        ("evidence_directory", "../runs"),
+    ],
+)
+def test_ledger_and_evidence_paths_stay_in_project_storage(
+    tmp_path: Path, field: str, value: str
+) -> None:
+    payload = dev_payload()
+    payload["vlm_diagnostic"] = diagnostic_block(**{field: value})
+    relative = write_profile(tmp_path, "configs/dev.yaml", payload)
+    with pytest.raises(ConfigurationError):
+        load_runtime_settings(relative, tmp_path)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("ledger_busy_timeout_ms", 1),
+        ("ledger_busy_timeout_ms", 60_000),
+        ("ledger_busy_timeout_ms", 2_500),
+        ("request_timeout_seconds", 600.0),
+        ("request_timeout_seconds", 45.0),
+        ("max_output_tokens", 1),
+        ("max_output_tokens", 65_536),
+        ("max_output_tokens", 2_048),
+    ],
+)
+def test_numeric_operational_bounds_accept_non_default_values(field: str, value: object) -> None:
+    settings = VlmDiagnosticSettings.model_validate(diagnostic_block(**{field: value}))
+    assert getattr(settings, field) == value
+
+
+def test_ledger_busy_timeout_override_loads_from_a_profile(tmp_path: Path) -> None:
+    payload = dev_payload()
+    payload["vlm_diagnostic"] = diagnostic_block(ledger_busy_timeout_ms=2_500)
+    relative = write_profile(tmp_path, "configs/dev.yaml", payload)
+    diagnostic = load_runtime_settings(relative, tmp_path).settings.vlm_diagnostic
+    assert diagnostic is not None and diagnostic.ledger_busy_timeout_ms == 2_500
+
+
+def test_the_service_profile_refusal_holds_when_reached_directly() -> None:
+    """Defense in depth: the standalone-section guard normally refuses first."""
+
+    settings = RuntimeSettings.model_validate(enabled_payload())
+    reached = settings.model_copy(update={"service_profile": "vlm"})
+    with pytest.raises(ValueError, match="refused in a service profile"):
+        reached.validate_vlm_diagnostic()
+    payload = yaml.safe_load((ROOT / "configs/services/vlm.example.yaml").read_text("utf-8"))
+    payload["vlm_diagnostic"] = enabled_payload()["vlm_diagnostic"]
+    with pytest.raises(ValidationError, match="unrelated sections"):
+        RuntimeSettings.model_validate(payload)

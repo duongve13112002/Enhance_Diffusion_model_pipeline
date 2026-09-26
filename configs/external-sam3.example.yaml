@@ -153,3 +153,5 @@ segmentation:
   allow_warm_pool: false
   gpu_sharing: null
   service: null
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

@@ -59,6 +59,9 @@ from .vlm_runtime import (
 )
 
 MAX_CONFIG_BYTES = 262_144
+# Safety-bound: the only (Git-ignored) profile location that may enable the paid
+# VLM diagnostic arm (R2 WP9).
+_VLM_DIAGNOSTIC_PROFILE_DIRECTORY = "configs/evaluation"
 MAX_QWEN_GPU_DEVICES = 16
 # Vision keys added after profiles were written (R2 WP12-A2); absent means null.
 _OPTIONAL_VISION_KEYS = frozenset({"weight_quantization"})
@@ -2816,6 +2819,113 @@ class RequirementPlannerSettings(FrozenConfigModel):
         return self
 
 
+# Safety-bound: user decision 18 (R2 WP9) approved at most 15 logical paid Gemini
+# diagnostic calls (five cases times three stages).
+VLM_DIAGNOSTIC_PAID_CALL_CEILING = 15
+# Protocol-bound: the Gemini Developer API limit for one request with inline data.
+GEMINI_INLINE_REQUEST_BYTE_LIMIT = 20 * 1024 * 1024
+VlmDiagnosticStageProvider = Literal["configured_vision", "gemini_diagnostic"]
+# Protocol-bound: the VLM stages a diagnostic arm can serve, in pipeline order.
+VLM_DIAGNOSTIC_STAGES: tuple[VlmStageRole, ...] = ("planner", "audit", "verification")
+
+
+class VlmDiagnosticStageProviders(FrozenConfigModel):
+    """Per-stage provider selection for the evaluation-only diagnostic arm."""
+
+    planner: VlmDiagnosticStageProvider
+    audit: VlmDiagnosticStageProvider
+    verification: VlmDiagnosticStageProvider
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("diagnostic stage providers must name every stage explicitly")
+        return value
+
+    def gemini_stages(self) -> tuple[VlmStageRole, ...]:
+        """Return the stages routed to the Gemini diagnostic, in pipeline order."""
+
+        return tuple(
+            stage for stage in VLM_DIAGNOSTIC_STAGES if getattr(self, stage) == "gemini_diagnostic"
+        )
+
+    def provider_for(self, stage: VlmStageRole) -> VlmDiagnosticStageProvider:
+        """Return one stage's configured provider; an unknown stage is a caller defect."""
+
+        if stage not in VLM_DIAGNOSTIC_STAGES:
+            raise ValueError("stage is not a diagnostic VLM stage")
+        return cast(VlmDiagnosticStageProvider, getattr(self, stage))
+
+
+class VlmDiagnosticSettings(FrozenConfigModel):
+    """Evaluation-only Gemini diagnostic arm for the Qwen VLM stages (R2 WP9).
+
+    It sends the Qwen stage prompts, images and schemas to a third-party provider
+    under a durable paid-call cap. It is diagnostic evidence, never a production
+    fallback: it does not change the Qwen-first rule or the planner fallback.
+    """
+
+    enabled: StrictBool
+    purpose: Literal["evaluation_only"]
+    data_boundary: Literal["third_party"]
+    provider: Literal["gemini_developer_api"]
+    model: Literal["gemini-3.1-flash-lite"]
+    thinking_level: Literal["minimal", "low", "medium", "high"]
+    api_key_file: str = Field(min_length=1, max_length=512)
+    max_paid_calls: StrictInt = Field(ge=1, le=VLM_DIAGNOSTIC_PAID_CALL_CEILING)
+    transport_retries: Literal[0]
+    max_attempts_per_call: Literal[1]
+    call_ledger_path: str = Field(min_length=1, max_length=512)
+    ledger_busy_timeout_ms: StrictInt = Field(ge=1, le=60_000)
+    request_timeout_seconds: StrictFloat = Field(gt=0, le=600)
+    max_response_bytes: StrictInt = Field(ge=1, le=1_048_576)
+    max_output_tokens: StrictInt = Field(ge=1, le=65_536)
+    max_total_image_bytes: StrictInt = Field(ge=1, le=GEMINI_INLINE_REQUEST_BYTE_LIMIT)
+    sampling_temperature: StrictFloat | None = Field(ge=0.0, le=2.0)
+    response_format_mode: Literal["provider_json_schema", "prompt_only"]
+    evidence_directory: str = Field(min_length=1, max_length=512)
+    stage_providers: VlmDiagnosticStageProviders
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("VLM diagnostic profile must declare every setting explicitly")
+        return value
+
+    @field_validator("transport_retries", mode="before")
+    @classmethod
+    def require_zero_retries(cls, value: object) -> object:
+        if type(value) is not int or value != 0:
+            raise ValueError("the VLM diagnostic does not permit automatic retries")
+        return value
+
+    @field_validator("max_attempts_per_call", mode="before")
+    @classmethod
+    def require_one_attempt(cls, value: object) -> object:
+        if type(value) is not int or value != 1:
+            raise ValueError("the VLM diagnostic permits exactly one attempt per logical call")
+        return value
+
+    @field_validator("api_key_file")
+    @classmethod
+    def require_secret_child(cls, value: str) -> str:
+        _require_direct_secret_child(value, "VLM diagnostic API key file")
+        return value
+
+    @model_validator(mode="after")
+    def stage_routing_matches_switch(self) -> VlmDiagnosticSettings:
+        routed = self.stage_providers.gemini_stages()
+        if self.enabled and not routed:
+            raise ValueError("an enabled VLM diagnostic must route at least one stage to Gemini")
+        if not self.enabled and routed:
+            raise ValueError(
+                "a disabled VLM diagnostic must route every stage to configured_vision"
+            )
+        return self
+
+
 class KnowledgeImportSettings(FrozenConfigModel):
     max_jsonl_bytes: StrictInt = Field(gt=0, le=268_435_456)
     max_line_bytes: StrictInt = Field(gt=0, le=16_777_216)
@@ -3786,6 +3896,12 @@ STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
 _DEFAULT_SCHEME_PORTS = {"http": 80, "https": 443}
 
 
+def _normalized_project_path(value: str) -> str:
+    """Compare two configured project-relative paths without touching the disk."""
+
+    return PurePosixPath(value.replace("\\", "/")).as_posix().casefold()
+
+
 def _outbound_listener(base_url: str) -> tuple[str, str, int]:
     """The ``(scheme, host, port)`` identity of one outbound endpoint."""
 
@@ -3820,6 +3936,9 @@ class RuntimeSettings(FrozenConfigModel):
     policy: PolicySettings = PolicySettings()
     execution: ExecutionSettings = ExecutionSettings()
     correction: CorrectionSettings | None = None
+    # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
+    # requires every YAML profile to declare it (null or an explicit block).
+    vlm_diagnostic: VlmDiagnosticSettings | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -4203,6 +4322,9 @@ class RuntimeSettings(FrozenConfigModel):
             owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
         if self.editor.gemini is not None:
             owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
+        if self.vlm_diagnostic is not None:
+            # The diagnostic uses the same Gemini provider credential role (R2 WP9).
+            owned.append((self.vlm_diagnostic.api_key_file, ("provider", "gemini")))
         owners: dict[str, tuple[object, ...]] = {}
         for key_file, owner in owned:
             if key_file is None:
@@ -4213,6 +4335,37 @@ class RuntimeSettings(FrozenConfigModel):
                     "a key file must not be shared by bindings to different service "
                     "listeners or credential roles"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def validate_vlm_diagnostic(self) -> RuntimeSettings:
+        """Keep the paid diagnostic arm out of every production composition.
+
+        An enabled block needs the explicit cloud policy and a vision profile (the
+        Qwen arms), and is refused next to a correction service or in a standalone
+        service profile, so no deployed service can reach it. ``load_runtime_settings``
+        additionally requires an ignored evaluation profile file. PM decision
+        pending user review.
+        """
+
+        diagnostic = self.vlm_diagnostic
+        if diagnostic is None:
+            return self
+        planner = self.requirement_planner
+        if planner is not None and _normalized_project_path(
+            planner.gemini_call_ledger_path
+        ) == _normalized_project_path(diagnostic.call_ledger_path):
+            raise ValueError("the VLM diagnostic needs its own Gemini call ledger")
+        if not diagnostic.enabled:
+            return self
+        if not self.policy.allow_cloud:
+            raise ValueError("an enabled VLM diagnostic requires policy.allow_cloud")
+        if self.vision is None:
+            raise ValueError("an enabled VLM diagnostic requires the Qwen vision profile")
+        if self.correction is not None:
+            raise ValueError("an enabled VLM diagnostic is refused next to a correction service")
+        if self.service_profile is not None:
+            raise ValueError("an enabled VLM diagnostic is refused in a service profile")
         return self
 
     @model_validator(mode="after")
@@ -4384,6 +4537,21 @@ def resolve_runtime_settings(
             settings.requirement_planner.gemini_call_ledger_path,
             approved_directories={".tmp", "runs"},
         )
+    if settings.vlm_diagnostic is not None:
+        # Resolved (never read) even while disabled, so a bad path fails at load.
+        credentials["vlm_diagnostic_gemini"] = _resolve_direct_secret(
+            project_paths, settings.vlm_diagnostic.api_key_file
+        )
+        components["vlm_diagnostic_call_ledger"] = project_paths.resolve(
+            settings.vlm_diagnostic.call_ledger_path,
+            approved_directories={".tmp", "runs"},
+        )
+        components["vlm_diagnostic_evidence"] = project_paths.resolve(
+            settings.vlm_diagnostic.evidence_directory,
+            approved_directories={"runs"},
+        )
+        if components["vlm_diagnostic_call_ledger"] == components.get("gemini_call_ledger"):
+            raise ConfigurationError("the VLM diagnostic needs its own Gemini call ledger")
     if settings.correction is not None:
         components.update(
             correction_database=project_paths.resolve(
@@ -4642,6 +4810,22 @@ def load_runtime_settings(
         raise ConfigurationError("configuration must declare service_profile explicitly")
     if raw.get("service_profile") is None and "segmentation" not in raw:
         raise ConfigurationError("a full single-host profile must declare segmentation")
+    # R2 WP9: the paid diagnostic arm is declared in every profile, and an enabled
+    # block is accepted only from an ignored evaluation profile file, so no tracked
+    # development or production profile can switch it on.
+    if "vlm_diagnostic" not in raw:
+        raise ConfigurationError("configuration must declare vlm_diagnostic explicitly")
+    diagnostic_profile = raw.get("vlm_diagnostic")
+    if isinstance(diagnostic_profile, dict) and diagnostic_profile.get("enabled") is True:
+        relative_config = resolved_config.relative_to(project_paths.root)
+        if (
+            relative_config.parent.as_posix() != _VLM_DIAGNOSTIC_PROFILE_DIRECTORY
+            or not relative_config.name.endswith(".local.yaml")
+        ):
+            raise ConfigurationError(
+                "an enabled VLM diagnostic is accepted only from an ignored "
+                "configs/evaluation/*.local.yaml profile"
+            )
     vision_profile = raw.get("vision")
     planner_profile = raw.get("requirement_planner")
     if (

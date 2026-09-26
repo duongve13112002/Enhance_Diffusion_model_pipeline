@@ -96,3 +96,5 @@ editor:
 # Any enabled third-party Images Edit route requires cloud policy approval at load time.
 policy:
   allow_cloud: true
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

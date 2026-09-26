@@ -754,3 +754,6 @@ correction:
     max_editor_logical_calls: 1
     max_safe_transport_attempts: 3
     retry_ambiguous_outcomes: false
+
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null

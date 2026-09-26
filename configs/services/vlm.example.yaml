@@ -141,3 +141,5 @@ vision:
     # of 4,096 four-byte characters); real schemas are near 0.3 MB and depth 7.
     max_json_schema_bytes: 12582912
     max_json_schema_depth: 16
+# R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
+vlm_diagnostic: null
