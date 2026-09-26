@@ -112,6 +112,12 @@ def test_non_default_flux_prompt_limit_rejects_before_model_load(project_tmp: Pa
     assert caught.value.code == "invalid_image"
 
 
+# ``FakeDistribution(requested_revision=...)`` markers: repeat the commit (the default,
+# as pip records a commit-pinned VCS install) or leave the key out of vcs_info.
+REQUESTED_SAME_AS_COMMIT = object()
+REQUESTED_ABSENT = object()
+
+
 class FakeDistribution:
     def __init__(
         self,
@@ -119,6 +125,7 @@ class FakeDistribution:
         license_name: str | None = "MIT",
         classifiers: tuple[str, ...] = ("License :: OSI Approved :: MIT License",),
         commit: str = WEELLM_REVISION,
+        requested_revision: object = REQUESTED_SAME_AS_COMMIT,
         url: str = "https://github.com/Jit-Roy/WeeLLM.git",
     ) -> None:
         self.files: list[str] = []
@@ -128,6 +135,7 @@ class FakeDistribution:
         for classifier in classifiers:
             self.metadata["Classifier"] = classifier
         self.commit = commit
+        self.requested_revision = requested_revision
         self.url = url
         self.root = Path("fake-site-packages")
 
@@ -136,16 +144,12 @@ class FakeDistribution:
 
     def read_text(self, name: str) -> str | None:
         assert name == "direct_url.json"
-        return json.dumps(
-            {
-                "url": self.url,
-                "vcs_info": {
-                    "vcs": "git",
-                    "commit_id": self.commit,
-                    "requested_revision": self.commit,
-                },
-            }
-        )
+        vcs_info: dict[str, object] = {"vcs": "git", "commit_id": self.commit}
+        if self.requested_revision is REQUESTED_SAME_AS_COMMIT:
+            vcs_info["requested_revision"] = self.commit
+        elif self.requested_revision is not REQUESTED_ABSENT:
+            vcs_info["requested_revision"] = self.requested_revision
+        return json.dumps({"url": self.url, "vcs_info": vcs_info})
 
 
 def test_weellm_provenance_accepts_the_mit_metadata_without_a_license_file() -> None:
@@ -184,11 +188,65 @@ def test_weellm_provenance_rejects_any_other_declared_license(
     assert caught.value.code == "unsupported_runtime"
 
 
-def test_weellm_provenance_rejects_the_superseded_pre_r2_commit() -> None:
-    assert WEELLM_REVISION == "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
+@pytest.mark.parametrize(
+    "superseded",
+    [
+        # The pre-R2 pin and the R2 WP1 pin that R2 decision 39 replaced.
+        "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
+        "df785ea5ed87b6bc3ef070e528ce1442157b9e35",
+    ],
+)
+def test_weellm_provenance_rejects_every_superseded_commit(superseded: str) -> None:
+    assert WEELLM_REVISION == "de0fa799329d24448fbdad65fcea57eaa6d653ba"
+    _verify_weellm_provenance(FakeDistribution())  # type: ignore[arg-type]
     with pytest.raises(LocalEditorError, match="not approved") as caught:
         _verify_weellm_provenance(  # type: ignore[arg-type]
-            FakeDistribution(commit="0a60b4d1335d4d79f11bc56d6c17d36be068dc5a")
+            FakeDistribution(commit=superseded)
+        )
+    assert caught.value.code == "unsupported_runtime"
+
+
+_SUPERSEDED_WEELLM_COMMITS = (
+    "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a",
+    "df785ea5ed87b6bc3ef070e528ce1442157b9e35",
+)
+
+
+@pytest.mark.parametrize("superseded", _SUPERSEDED_WEELLM_COMMITS)
+@pytest.mark.parametrize(
+    "requested",
+    [
+        pytest.param(REQUESTED_ABSENT, id="requested-absent"),
+        pytest.param(None, id="requested-null"),
+        pytest.param(WEELLM_REVISION, id="requested-current"),
+    ],
+)
+def test_weellm_provenance_refuses_a_superseded_commit_id_on_its_own(
+    superseded: str, requested: object
+) -> None:
+    """QA P3-3: the ``commit_id`` check alone refuses a superseded build.
+
+    The same ``requested_revision`` beside the approved ``commit_id`` is accepted,
+    so the refusal can only come from ``commit_id``.
+    """
+
+    _verify_weellm_provenance(  # type: ignore[arg-type]
+        FakeDistribution(requested_revision=requested)
+    )
+    with pytest.raises(LocalEditorError, match="not approved") as caught:
+        _verify_weellm_provenance(  # type: ignore[arg-type]
+            FakeDistribution(commit=superseded, requested_revision=requested)
+        )
+    assert caught.value.code == "unsupported_runtime"
+
+
+@pytest.mark.parametrize("requested", [*_SUPERSEDED_WEELLM_COMMITS, "main", "de0fa799329d"])
+def test_weellm_provenance_refuses_another_requested_revision_on_its_own(requested: str) -> None:
+    """The ``requested_revision`` check alone refuses a record that asked for another ref."""
+
+    with pytest.raises(LocalEditorError, match="not approved") as caught:
+        _verify_weellm_provenance(  # type: ignore[arg-type]
+            FakeDistribution(requested_revision=requested)
         )
     assert caught.value.code == "unsupported_runtime"
 
@@ -252,6 +310,7 @@ def test_flux_loader_rejects_diffusers_that_is_not_the_pinned_commit(
     [
         ("0.2.0", WEELLM_REVISION, False, "not pinned"),
         ("0.1.0", "0a60b4d1335d4d79f11bc56d6c17d36be068dc5a", True, "not approved"),
+        ("0.1.0", "df785ea5ed87b6bc3ef070e528ce1442157b9e35", True, "not approved"),
     ],
 )
 def test_flux_loader_rejects_unpinned_weellm_before_model_construction(

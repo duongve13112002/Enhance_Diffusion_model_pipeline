@@ -104,7 +104,7 @@ def test_pinned_identity_constants_are_mutually_consistent() -> None:
     assert DIFFUSERS_COMMIT == "e0118ade2f60234c41bacf40330a7e2f61108849"
     assert f"diffusers-{DIFFUSERS_VERSION}-{DIFFUSERS_COMMIT[:12]}" == DIFFUSERS_RUNTIME_LABEL
     assert SDXL_RUNTIME_REVISION == DIFFUSERS_RUNTIME_LABEL
-    assert WEELLM_REVISION == "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
+    assert WEELLM_REVISION == "de0fa799329d24448fbdad65fcea57eaa6d653ba"
 
 
 def test_report_schemas_bind_exactly_the_pinned_labels() -> None:

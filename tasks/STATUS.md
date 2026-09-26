@@ -201,9 +201,62 @@ These are user-confirmed requirements, answered in chat.
   - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
   - WP10 follows WP11, because both edit `config.py`.
 
-## 2026-09-26 R2 WP12-A2 hardening done: QA round-2 follow-ups
+## 2026-09-26 R2 WP12-C done (static): Dockerfiles, compose example and validation test
+
+- **State:** `DONE` for the static scope once pushed and CI passes. The image build and container start are `not_run` (user decision 23).
+  - Implemented by a delegated Sonnet 5 agent (`sonnet-implementer-medium`).
+  - Independent Sonnet 5 QA (`sonnet-qa-medium`, agent review under user delegation) ran two rounds:
+    1. APPROVE WITH FIXES: one P1, one P2 and two P3.
+    2. APPROVE.
+- **Result:**
+  - **Dockerfiles:** six under `deploy/docker/` (correction, knowledge, SAM 3, editor, embedding, VLM).
+    - Each uses a digest-pinned base (N040) on the CUDA line of its tested profile, and runs as one non-root UID/GID.
+    - Nothing from `.secrets/`, `models/`, caches or `.venv` enters an image, and `.dockerignore` enforces this.
+  - **Compose:** `deploy/compose.example.yaml` wires each service to its standalone example profile.
+    - `models/` and `.secrets/` are mounted read-only, with a shared `.tmp/gpu-leases` volume for `host_lease`.
+    - No mount leaves the project.
+  - **Installs:** every image installs only through `-r <tracked requirements file>`. The editor image therefore follows the WeeLLM pin in `requirements-flux-private-eval.txt`.
+  - **Build requirements:** the new `requirements-build.txt` owns the `setuptools` pin, and `requirements-dev.txt` includes it, so no runtime image installs the dev tooling.
+  - **Validation test:** `tests/unit/test_wp12c_docker_compose.py` enforces every rule, with a failure case for each.
+- **QA fixes:**
+  - **P1:** the editor Dockerfile had hand-copied the stale WeeLLM pin inline.
+  - **P2:** the mount check missed Windows drive-letter sources.
+  - **P3:** the forbidden COPY paths and the models-mount scope.
+- **Open items for WP12-D:**
+  - the compose placeholder hostnames (`*.internal.example`) and the TLS wiring;
+  - the Linux llama.cpp pin for the VLM image (a documented capability limit);
+  - a live check of the `cu130` wheel index.
+
+## 2026-09-26 R2 WeeLLM pin bump done: `de0fa799329d` (user decision 39)
 
 - **State:** `DONE` once pushed and CI passes.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-xhigh`). Task record: [R2 WeeLLM pin bump](R2_WEELLM_PIN_BUMP_TASK.md).
+  - Independent Opus 5.5 QA (a general-purpose agent following `opus-qa-high`, agent review under user delegation) returned APPROVE WITH FIXES. It found one P2, a lesson procedure, which the PM fixed, and three P3 items, which the implementer fixed.
+  - The `opus-qa-high` definition could not start: its preloaded review skills call Bash, and Bash is broken in this session since the desktop app auto-update.
+- **Result:**
+  - **Pin:** WeeLLM moved to `de0fa799329d24448fbdad65fcea57eaa6d653ba`. The wheel SHA-256 is `2d6b38e2…eaa3`, and `direct_url.json` and `pip check` were verified.
+  - **Upstream diff:** checked independently. Only `resolve_model_path`, which the project never reaches, and the MiniMax H3 files, which are imported but never called, changed. Every module the project uses is byte-identical.
+  - **Sites moved:** the requirements pin, `config.WEELLM_REVISION`, the FLUX and Qwen-Image runtime labels, the descriptor label, `configs/dev.yaml`, the four example profiles and the ten ignored local profiles (backed up under `.tmp/weellm-bump/local-backup/`).
+  - **New load-time rule** (PM decision pending user review, away policy): any route `runtime_revision` or `expected_runtime_revision` with the `weellm:` prefix must be exactly `weellm:<WEELLM_REVISION>`.
+  - **CPU header checks on the new build:** the FLUX 149-to-169 exact cover and the Qwen-Image-2.1 component closure are unchanged.
+- **Gates:**
+  - 4,008 passed, 28 skipped; coverage 86.87%.
+  - Lint and types are clean. 36 of 36 profiles load. `runs/` stays at 162.
+  - The mutants were re-run on an isolated copy with an import-origin check.
+- **Evidence staled** (WP12-B re-qualifies; never re-bind): 13 profile-bound FLUX and Qwen-Image reports now fail on `runtime_revision`, plus 75 JSON files that carry the old label. The SDXL reports still parse.
+- **Process finding:** the implementer's first mutant pass edited tracked files in place while the WP12-C agent ran tests in the same tree. It was superseded by isolated runs, and the lesson was updated.
+- **Not run:** live FLUX.2 Klein and Qwen-Image-2.1 on the new pin (WP12-B), Linux, and a clean-runner install.
+
+## 2026-09-26 WP12-B blocked: GPU shared with another project
+
+- **State:** `BLOCKED`.
+- **Cause:** the `caption_text_to_image_pipeline` project's `llama-server` (PID 35424) holds about 2.3 GB of the 8 GB GPU.
+- **PM decision:** the PM never stops another project's process. WP12-B would measure VRAM, concurrency and 2048x2048 feasibility on a shared GPU, which would give wrong evidence.
+- **To unblock:** the user stops that process or approves stopping it. The WP12-B brief is ready in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
+
+## 2026-09-26 R2 WP12-A2 hardening done: QA round-2 follow-ups
+
+- **State:** `DONE`. Commit `b2b640e` was pushed to origin/main, and CI run 36225012519 passed.
   - Implemented by the same delegated Opus 5.5 agent (`opus-implementer-high`).
   - Independent Sonnet 5 QA (`sonnet-qa-medium`, agent review under user delegation) returned APPROVE with two non-blocking P3 notes.
 - **Result:**

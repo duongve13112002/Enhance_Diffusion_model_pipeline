@@ -203,8 +203,32 @@ QWEN21_ROPE_POSITION_LIMIT = 8_192
 # Artifact-bound: the Qwen-Image-2.1 model card documents up to ten input images,
 # which include the SOURCE image, so at most nine ordered references.
 QWEN21_MAX_REFERENCE_IMAGES = 9
-# Artifact-bound WeeLLM Git commit (main on 2026-09-24, R2 WP1, N031).
-WEELLM_REVISION = "df785ea5ed87b6bc3ef070e528ce1442157b9e35"
+# Artifact-bound WeeLLM Git commit (main on 2026-09-25, R2 decision 39, N031 addendum).
+WEELLM_REVISION = "de0fa799329d24448fbdad65fcea57eaa6d653ba"
+# Protocol-bound prefix of a route runtime label that names a WeeLLM build
+# (``weellm:<commit>``). Such a label may name only ``WEELLM_REVISION``.
+WEELLM_RUNTIME_LABEL_PREFIX = "weellm"
+
+
+def validate_weellm_runtime_label(value: str, *, label: str) -> None:
+    """Refuse a ``weellm:`` route runtime label that does not name the approved commit.
+
+    Evidence alone cannot catch a profile and its evidence that both name a
+    superseded WeeLLM build, so profile loading binds the label to the pin
+    (R2 decision 39, PM ruling on finding 2). The prefix is compared without case,
+    so a respelled prefix cannot bypass the rule; ``weellm:<WEELLM_REVISION>`` is
+    the only accepted spelling. Labels with any other prefix, or none, keep their
+    own validation.
+    """
+
+    prefix, separator, _ = value.partition(":")
+    if not separator or prefix.casefold() != WEELLM_RUNTIME_LABEL_PREFIX:
+        return
+    approved = f"{WEELLM_RUNTIME_LABEL_PREFIX}:{WEELLM_REVISION}"
+    if value != approved:
+        raise ValueError(f"{label} names a WeeLLM build other than the approved {approved}")
+
+
 # Parser-bound schema limits for any managed editor source canvas. They bound how
 # large a configured envelope or qualification report may be parsed; they are not a
 # qualified capability. A FLUX route is further bounded by its base qualification
@@ -2292,6 +2316,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             raise ValueError("OpenAI Images Edit runtime_id is invalid")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.runtime_revision):
             raise ValueError("OpenAI Images Edit runtime_revision is invalid")
+        validate_weellm_runtime_label(
+            self.runtime_revision, label="OpenAI Images Edit runtime_revision"
+        )
         if len(set(self.extension_fields)) != len(self.extension_fields):
             raise ValueError("OpenAI Images Edit extension fields must be unique")
         if (self.fixed_output_width is None) != (self.fixed_output_height is None):
@@ -2405,6 +2432,13 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
             return None
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value) is None:
             raise ValueError("editor service identity is invalid")
+        return value
+
+    @field_validator("expected_runtime_revision")
+    @classmethod
+    def bind_weellm_runtime_label(cls, value: str | None) -> str | None:
+        if value is not None:
+            validate_weellm_runtime_label(value, label="editor route expected_runtime_revision")
         return value
 
     @model_validator(mode="after")

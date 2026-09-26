@@ -1,9 +1,15 @@
-# Private Sprint 5 qualification only. WeeLLM's repository metadata says MIT,
-# but the pinned revision has no license text; do not use this profile for a
-# release build or redistribute its source until that ambiguity is resolved.
+# WeeLLM editor runtime for the FLUX.2 Klein and Qwen-Image-2.1 local routes.
+# License: R2 user decision 2 (2026-09-24, confirmed in chat; recorded in
+# tasks/R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md and tasks/STATUS.md):
+# "WeeLLM is accepted as MIT (its `pyproject.toml` declares MIT; the
+# repository has no LICENSE text file). Dev uses WeeLLM because of limited
+# VRAM; the server will use vLLM or SGLang behind an OpenAI-compatible images
+# API." The pinned commit still has no LICENSE file; the loaders refuse an
+# installed WeeLLM whose package metadata does not declare MIT.
 #
-# R2 WP1 (N031): WeeLLM main at df785ea5ed87 (committed 2026-09-24T14:27:38Z)
-# declares an unpinned "diffusers @ git+...diffusers" dependency, which pip
+# R2 decision 39 (N031 addendum, 2026-09-26): WeeLLM main at de0fa799329d
+# (committed 2026-09-25T09:58:09Z; it replaces the R2 WP1 pin) declares an
+# unpinned "diffusers @ git+...diffusers" dependency, which pip
 # cannot reconcile with the exact commit in requirements-editor.txt. Install the
 # editor profile first, then this file with --no-deps --no-build-isolation; the
 # two binary pins below are WeeLLM's remaining runtime requirements so that
@@ -11,4 +17,4 @@
 -r requirements-editor.txt
 av==18.1.0
 torchao==0.18.0
-weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@df785ea5ed87b6bc3ef070e528ce1442157b9e35
+weellm @ git+https://github.com/Jit-Roy/WeeLLM.git@de0fa799329d24448fbdad65fcea57eaa6d653ba

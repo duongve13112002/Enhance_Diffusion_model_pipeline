@@ -4,6 +4,15 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 ## Process and tooling
 
+### Hiding the GPU with `CUDA_VISIBLE_DEVICES` breaks the CPU suite
+
+- **Symptom:** in the R2 WeeLLM pin bump, the full CPU suite failed 56 editor-process, smoke and qualification tests with `Managed CUDA startup does not support ambient GPU visibility remapping.` Coverage dropped to 84.29%. The change under test did not cause it; the agent had exported `CUDA_VISIBLE_DEVICES=-1` to honour a "no GPU" brief. In PowerShell, setting the variable to `""` removes it instead, which silently broke an earlier smoke check (`.tmp/weellm-bump/04a-full-pytest-with-cuda-visible-devices.log`, [task](R2_WEELLM_PIN_BUMP_TASK.md)).
+- **Root cause:** `resource_envelope.validate_managed_cuda_environment` refuses any GPU visibility variable by design, so managed workers never see remapped device IDs. Many unit tests go through that check.
+- **Prevention:**
+  - Run pytest without `CUDA_VISIBLE_DEVICES` or `NVIDIA_VISIBLE_DEVICES` (`GPU_VISIBILITY_ENVIRONMENT_VARIABLES`), exactly as CI does. The default suite is already CPU-only.
+  - Hide the GPU only for a standalone probe script that asserts `torch.cuda.is_available()` is false.
+  - Before a mutant or targeted run, first check that the unmutated selection passes in the same environment.
+
 ### A flaky sibling test can hide a read-then-compare race in shared state
 
 - **Symptom:** the Linux CI run `36124887757` failed `test_request_scoped_cancel_does_not_stop_same_service_sibling` at `assert not second_task.done()`, although neither the test nor the coordinator had changed (R2 flaky-tests task).
@@ -263,6 +272,11 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** in WP12-A0, tests meant to run against HEAD code imported the modified working-tree `src` instead.
 - **Root cause:** `pythonpath = ["src"]` in `pyproject.toml` puts the current `src` first on the import path.
 - **Prevention:** to prove that a regression test fails on the old code, export HEAD into a separate directory under `.tmp/` and run pytest from there. Record the failure and pass counts for both copies.
+- **Recurrence (R2 WeeLLM pin bump, 2026-09-26):** the agent ran its mutants by editing tracked files in place and restoring them. For three windows of 30–50 s, the files changed under a WP12-C agent that was running the full suite in the same tree. A QA agent also found that `PYTHONPATH` alone does not select the copy, because pyproject's `pythonpath` takes precedence.
+  - **Rule:** mutants run only on a copy under `.tmp/`, with `-o pythonpath=<copy>`.
+    - Give the path with forward slashes, for example `-o pythonpath=D:/…/copy/src`. pytest splits the value shell-style, so a Windows backslash path loses its backslashes. The editable `.pth` then silently supplies the working-tree `src`.
+    - Every mutant run includes a mandatory import-origin test that asserts `image_correction.__file__` lies inside the copy. A mutant verdict without that assertion is not evidence.
+  - Never mutate tracked files in place. Two agents can share a working tree, so every brief restates this rule.
 
 ### Concurrency fixes: decide inside the transaction, cancel on the owning loop, keep drain registries
 

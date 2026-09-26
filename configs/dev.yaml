@@ -235,7 +235,7 @@ editor:
       model_license_acknowledgement: null
       provider_id: project-editor-serve
       runtime_id: editor-serve
-      runtime_revision: weellm:df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
       mask_encoding: openai_alpha
       extension_fields: [seed]
       prompt_projection: edit_instruction_v06
@@ -272,7 +272,7 @@ editor:
       model_license_acknowledgement: null
       provider_id: project-editor-serve
       runtime_id: editor-serve
-      runtime_revision: weellm:df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      runtime_revision: weellm:de0fa799329d24448fbdad65fcea57eaa6d653ba
       mask_encoding: none
       extension_fields: [seed]
       prompt_projection: edit_instruction_v06
@@ -456,7 +456,7 @@ editor:
       text_encoder_artifact_revision: 22c9fc8a8c7700b76a1789366280a6a5a1ad1120
       text_encoder_artifact_manifest_path: ./configs/artifacts/flux2-klein-text-encoder-q5-k-m-22c9fc8a8c7700b76a1789366280a6a5a1ad1120.json
       text_encoder_gguf_path: ./models/editors/flux2-klein-native-mask/text-encoder/Qwen3-4B-Q5_K_M.gguf
-      weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      weellm_revision: de0fa799329d24448fbdad65fcea57eaa6d653ba
       qwen_image: null
       local_files_only: true
       offline_only_startup: true
@@ -571,7 +571,7 @@ editor:
       text_encoder_artifact_revision: null
       text_encoder_artifact_manifest_path: null
       text_encoder_gguf_path: null
-      weellm_revision: df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      weellm_revision: de0fa799329d24448fbdad65fcea57eaa6d653ba
       qwen_image:
         text_encoder_artifact_repository: abenzerps/Qwen-Image-2.1-Uncensored-GGUF
         text_encoder_artifact_revision: 9413f0d899d055df39504a93561ca4671d11e3b6

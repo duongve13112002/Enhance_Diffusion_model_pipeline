@@ -951,7 +951,7 @@ Torch 2.14.0+cu130 and Transformers 5.17.0 are unchanged. peft is deliberately n
 - The SDXL inpaint and FLUX Klein inpaint sources changed device placement for offloaded modules, so WP2 and WP3 must regenerate live evidence.
 - Installing torchao makes every Diffusers pipeline import load torchao and extend `torch.load` safe globals.
 - WeeLLM's unpinned `diffusers @ git+` dependency forces a `--no-deps` install.
-- `qwen21_artifacts.QWEN21_WEELLM_REVISION` (WP4, unused) is stale.
+- `qwen21_artifacts.QWEN21_WEELLM_REVISION` (WP4, unused) is stale. Resolved later: WP4 removed it in `cfca8a0`, and R2 decision 39 added a guard test (`tests/unit/test_weellm_runtime_pin.py`).
 
 **Evidence:** evidence is in [N031](docs/note/N031-r2-editor-runtime-pins.md), `runs/r2-wp1/` (ignored) and [the task](tasks/R2_WP1_DEPENDENCY_MIGRATION_TASK.md). No model load, GPU inference or Linux run happened. This is agent work under user delegation, not human review.
 
@@ -1550,6 +1550,64 @@ See the completion report for details. It includes a real loopback uvicorn TLS r
 **Evidence:** full suite 3,900 passed, 28 skipped, coverage 86.83% (gate 86.77%); 79 mutants over 95 runs all fail without their fix (14 new, 2 retargeted); the fixed flaky test passed 60 of 60 fresh-process runs while the mutant suite ran in parallel; all 36 profiles load.
 
 **Stale evidence (expected, not re-bound):** FLUX and Qwen HTTP qualification, the FLUX and local service concurrency evidence, Qwen base qualification and the SDXL editor smoke now hash changed files. They need live re-qualification before those routes advertise capability again.
+
+## 2026-09-26: R2 WeeLLM pin bump to de0fa799 (user decision 39)
+
+**Task:** move the WeeLLM pin from the R2 WP1 commit `df785ea5ed87` to upstream `main` at `de0fa799329d24448fbdad65fcea57eaa6d653ba`, as the user decided (decision 39: pick up the latest upstream fixes). Claude Code, Claude Opus 5.5, `opus-implementer-xhigh`, effort xhigh, skills config-audit and handoff-report. CPU only; nothing committed. The record and Configuration audit are in [the task file](tasks/R2_WEELLM_PIN_BUMP_TASK.md), and the research is in the [N031 addendum](docs/note/N031-r2-editor-runtime-pins.md#addendum-2026-09-26-weellm-de0fa799-r2-decision-39).
+
+**Finding:** upstream is five commits ahead and none behind. They change only the MiniMax H3 video pipeline and VAE, the Hub download helper `resolve_model_path` and the README. Every WeeLLM module the project uses is byte-identical in the installed distribution:
+- the FLUX.2 and Qwen-Image-2.1 key maps and ConvRot;
+- the GGUF and safetensors seekers;
+- the streamers and `WeeImageToImagePipeline`.
+
+The changed `resolve_model_path` line runs only after a Hub download, which the offline local-directory load never reaches. The MiniMax VAE module is imported by the package whenever `weellm` is imported, but the decode path that sets the process-global `torch._dynamo.config.suppress_errors` (`AutoencoderKLMiniMaxH3Streamer._stream_decode`) is never called. No adapter changed.
+
+**What changed:**
+- **Install:** `.venv` now has WeeLLM `de0fa799`, with a `direct_url.json` read-back and a clean `pip check`. The new wheel SHA-256 is `2d6b38e2…eaa3`, replacing `3db1ef5a…f656`.
+- **Pins and labels:**
+  - the requirement pin and `config.WEELLM_REVISION`;
+  - the FLUX runtime label and report `Literal`, which the Qwen-Image-2.1 label aliases;
+  - the FLUX descriptor label;
+  - every profile `weellm_revision` and served route `weellm:` label (4 sites in `configs/dev.yaml`, 4 examples, 10 ignored local profiles with backups under `.tmp/weellm-bump/local-backup/`).
+- **Tests:** a new `tests/unit/test_weellm_runtime_pin.py`. It keeps one source of truth for every WeeLLM label, refuses each superseded commit at the provenance gate, the FLUX and Qwen-Image-2.1 loaders and the profile validators, and fails when a tracked profile or the requirement file still names an old commit. The separate Qwen constant `QWEN21_WEELLM_REVISION` was already removed in WP4 (`cfca8a0`); a guard test now covers that.
+- **Docs:** N031, `docs/dependencies-and-environments.md`, `docs/editors.md` and `HANDOFF_STATUS.md`.
+
+**Decisions:**
+- Agent choice within the brief: nothing under `runs/` was edited, and no report was re-labelled.
+- PM ruling on the handoff findings (PM decision pending user review, fail-closed away policy): profile loading now refuses any route runtime label with the `weellm:` prefix, compared without case, unless it is exactly `weellm:<WEELLM_REVISION>`.
+  - The rule lives in `config.validate_weellm_runtime_label`.
+  - It covers `OpenAIImagesEditorSettings.runtime_revision` and `EditorServiceSelectionSettings.expected_runtime_revision`.
+  - Other prefixes and unprefixed labels are unaffected.
+  - Before the ruling, the label was bound only to its capability evidence, which cannot catch a profile and its evidence that both name an old build.
+  - A WeeLLM label without the colon prefix, such as `weellm-0.1.0-<commit>-…`, is outside the rule.
+- PM ruling on finding 5: the `requirements-flux-private-eval.txt` header now quotes R2 user decision 2 ("WeeLLM is accepted as MIT …") instead of the retired private-evaluation wording. Only comment lines changed, and pip parses the file exactly as before.
+
+**Stale evidence (expected):** every live FLUX.2 Klein and Qwen-Image-2.1 report was produced on `df785ea5`. The 13 profile-bound base, service and HTTP reports now fail validation on `runtime_revision` alone. Several hash scopes also cover `config.py` and `flux2_editor.py`. Live re-qualification on `de0fa799` is `not_run`.
+
+**Evidence** (scratch files under `.tmp/weellm-bump/`, ignored):
+- Header-only FLUX and Qwen-Image-2.1 closure probes on the new build match WP3 and N033.
+- The full CPU suite passes: 3,965 passed, 28 skipped, coverage 86.86% (gate 86.77%).
+- The CI-scoped Flake8, Ruff check, Ruff format, mypy and compileall gates are clean.
+- All 36 profiles load, and the 10 pre-bump local backups are refused.
+- Restoring the old pin kills all 12 site mutants.
+- The first full run exported `CUDA_VISIBLE_DEVICES=-1` and failed 56 managed-worker tests by design. The lesson is in `tasks/LESSONS_LEARNED.md`.
+- After the PM rulings:
+  - the full suite passes: 3,998 passed, 28 skipped, coverage 86.85%;
+  - the 5 label-rule mutants and the 12 pin mutants are all killed;
+  - all 36 profiles still load;
+  - pip parses `requirements-flux-private-eval.txt` exactly as before.
+- Those mutants edited tracked files in place, which the QA mutant rule forbids, so their results are superseded.
+
+**QA fixes (verdict "APPROVE WITH FIXES"):**
+- P3-1 corrected the MiniMax wording above.
+- P3-2 made `docs/dependencies-and-environments.md` and the WeeLLM license comment in `deploy/docker/editor.Dockerfile` state R2 user decision 2. Only that comment changed in the Dockerfile, which WP12-C owns.
+- P3-3: `FakeDistribution` can now leave out or null `requested_revision`. New tests show that a superseded `commit_id` is refused on its own, and so is another `requested_revision`.
+  - Before P3-3, every superseded-commit test also requested that commit, so the `requested_revision` check alone refused it.
+  - A mutant that accepts any present `commit_id` survived the old tests.
+- **Evidence:**
+  - All 22 mutants behave as expected on an isolated copy (`-o pythonpath=<copy>/src`, with an import-origin test passing in every run), and no tracked file changed. These are the 12 pin mutants, the 5 rule mutants and 5 P3-3 mutants and probes.
+  - The full suite passes: 4,008 passed, 28 skipped, coverage 86.87%.
+  - Ruff check and format, Flake8 and mypy are clean.
 
 ## Entry format for future work
 
