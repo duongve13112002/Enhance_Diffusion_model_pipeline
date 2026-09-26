@@ -4,6 +4,14 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 ## Process and tooling
 
+### Appending a numbered decision by anchoring on the previous item inserts it out of order
+
+- **Symptom:** the PM twice inserted a new user-decision item in `tasks/STATUS.md` before the last existing item: item 39 before 38, then item 42 before 41 (R2, 2026-09-26).
+- **Root cause:** the edit used the last item's first line as the anchor and put the new text in front of it, instead of after the end of that item.
+- **Prevention:**
+  - Anchor on the end of the last item. For a one-line item, replace that whole line with the line followed by the new item. Otherwise anchor on the heading that follows the list.
+  - After every numbered-list edit, grep the item numbers and confirm they are in ascending order.
+
 ### Hiding the GPU with `CUDA_VISIBLE_DEVICES` breaks the CPU suite
 
 - **Symptom:** in the R2 WeeLLM pin bump, the full CPU suite failed 56 editor-process, smoke and qualification tests with `Managed CUDA startup does not support ambient GPU visibility remapping.` Coverage dropped to 84.29%. The change under test did not cause it; the agent had exported `CUDA_VISIBLE_DEVICES=-1` to honour a "no GPU" brief. In PowerShell, setting the variable to `""` removes it instead, which silently broke an earlier smoke check (`.tmp/weellm-bump/04a-full-pytest-with-cuda-visible-devices.log`, [task](R2_WEELLM_PIN_BUMP_TASK.md)).
@@ -277,6 +285,10 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
     - Give the path with forward slashes, for example `-o pythonpath=D:/…/copy/src`. pytest splits the value shell-style, so a Windows backslash path loses its backslashes. The editable `.pth` then silently supplies the working-tree `src`.
     - Every mutant run includes a mandatory import-origin test that asserts `image_correction.__file__` lies inside the copy. A mutant verdict without that assertion is not evidence.
   - Never mutate tracked files in place. Two agents can share a working tree, so every brief restates this rule.
+- **Related finding (R2 WP9-A commit check, 2026-09-26):** the PM verified a split commit in a detached worktree under `.tmp/`. 56 tests failed there, over two attempts, before the cause was clear. The CLI and every Windows process launcher require `sys.prefix == <project_root>/.venv`, and a worktree has no `.venv/`. A junction would not help, because it resolves outside that root and is refused.
+  - **Rule:** a copy or worktree check proves only the tests that do not launch or check the root `.venv`.
+  - Run the root-venv test files (`test_cli`, `test_correction_review_operator`, `test_editor_process`, `test_flux2_private_http`, `test_qwen21_acquisition`, `test_sam3_process`, `test_sam3_worker`, `test_windows_atomic_job_launch`) in the main checkout, and let CI on a clean checkout be the full check.
+  - Never read those failures as regressions of the change under review.
 
 ### Concurrency fixes: decide inside the transaction, cancel on the owning loop, keep drain registries
 
@@ -326,3 +338,12 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** after the rule was added to every agent definition and every brief, WP12-A1 and A2 agents still ran several heredocs, including an empty one and `cat > file <<'X'`. None changed repository content.
 - **Root cause:** a strong tool habit plus a rule that is only written down, never enforced.
 - **Prevention:** keep the rule and the QA LF and diff checks. The PM proposes a `PreToolUse` hook (`.claude/settings.json`) that refuses Bash commands containing `<<` or `sed -i`. The hook is left for the user's approval, because it also changes the user's own sessions.
+
+### A CPU test must never be able to reach a live spawn path
+
+- **Symptom:** in R2 WP12-B1, a CPU test of the served-endpoint qualification driver expected the live runner to refuse an occupied port. The runner reported the port as free, and the test started a real `editor-serve` for about 1 s. The worker was cleaned up, but the spawn overlapped a live SDXL service run and ran in another agent's concurrent pytest, which had collected the same test file.
+- **Root cause:** the port probe used a 0.05 s connect timeout and treated a timeout as "free". The test listener had a backlog of 1. Windows also takes about 2 s to refuse a loopback connection to a closed port, so a short timeout cannot tell "closed" from "busy". Nothing in the test stopped the process factory from running.
+- **Prevention:**
+  - A port counts as free only on `ConnectionRefusedError`; any timeout or other error counts as in use (fail closed). Use a timeout of several seconds.
+  - Every CPU test module that imports a live runner installs an autouse fixture that replaces its process factory (for example `WindowsJob`) with one that raises.
+  - Do not run another agent's test file while a live run is active. Coordinate with `--ignore` when two agents share one checkout.

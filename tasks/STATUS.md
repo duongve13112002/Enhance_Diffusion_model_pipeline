@@ -171,6 +171,15 @@ These are user-confirmed requirements, answered in chat.
       - Switching only the recorded timestamps to `perf_counter` would improve the gap measurement, not the batching. The 100 ms SDXL window is well above one tick.
       - Consequence for B2: a FLUX or Qwen window below about 16 ms is effectively one tick on Windows. Size those windows from served HTTP measurements, not from sub-tick values.
 46. **WP8 routes:** compare SDXL, FLUX.2 Klein and Qwen-Image-2.1 through `/v1/images/edits`, with `allow_cloud=false`. Qwen-Image runs at the largest size WP12-B2 qualifies.
+47. **WP9 Gemini schema 400 (user, 2026-09-26):** the user challenged the canary's "provider schema rejected" label: the local Qwen arm accepts the same schema.
+    - **Facts at the time:** the driver had kept only the status code, so the label was an inference, not evidence.
+      - `prompt_only` replies passed 10 of 10, so the key and `thinking_level` are not the cause.
+      - The projected schema is small: 808 bytes, depth 5, 9 properties, no `$ref`.
+      - Google's structured-output page documents integer `enum`, `additionalProperties` and `minItems`/`maxItems`.
+    - **Approved:**
+      - Record Google's error status and message in the evidence, then make 1 diagnostic call with `provider_json_schema`.
+      - If the cause is a project defect that can be fixed, re-run the Gemini schema arm: at most 10 more calls, with the ledger ceiling raised from 15 to 22.
+      - The ceiling is a `config.py` constant. Raising it stales the WP12-B1 VLM manifest, so the VLM re-qualification is re-run with it.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 
@@ -292,6 +301,40 @@ These are user-confirmed requirements, answered in chat.
 - **Cause:** the `caption_text_to_image_pipeline` project's `llama-server` (PID 35424) holds about 2.3 GB of the 8 GB GPU.
 - **PM decision:** the PM never stops another project's process. WP12-B would measure VRAM, concurrency and 2048x2048 feasibility on a shared GPU, which would give wrong evidence.
 - **To unblock:** the user stops that process or approves stopping it. The WP12-B brief is ready in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
+
+## 2026-09-26 R2 WP12-B1 done: SAM 3, managed llama.cpp and SDXL live re-qualification
+
+- **State:** `DONE`, committed after independent QA (agent review under user delegation: APPROVE WITH FIXES, then a fix round). See [R2 WP12-B1](R2_WP12_B1_LIVE_REQUAL_TASK.md).
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`).
+- **Live results on the 8 GB GPU**, which was at 0 MiB before and after:
+  - **SAM 3:** 7 cases, peak 2,994 MiB.
+  - **VLM:** the WP10 manifest was re-qualified (`112b2ab1…`).
+  - **SDXL:** base qualification peak 7,254 MiB. The service micro-batched with a 100 ms window.
+  - **Served `/v1/images/edits` endpoint:** 3 refusals, 3 edits, and 5 of 5 concurrent rounds micro-batched.
+  - **Quality limit:** partial SDXL edits did not make the mug blue.
+- **New:** `images_edit_qualification.py`, a served-endpoint qualification driver (Windows, SDXL only). `editor_service.py` now reports `recent_batches` for every backend. Evidence is bound in `configs/dev.yaml` and the example profiles.
+- **Batch window:** the SDXL window moved from 10 ms to 100 ms. Arrival gaps were 0 to 46 ms, and the Windows monotonic clock ticks every 15.625 ms (decision 45).
+- **Gates:** 4,273 passed, 28 skipped, coverage 87.10%. 11 of 11 mutants were killed on an isolated copy, and 86 of 88 evidence-hash checks passed. The 2 failures are the expected fail-closed GPU-1 placeholders in `configs/services/editor-sdxl.example.yaml`.
+- **Known gaps** (PM decision pending user review; recorded, not fixed):
+  - **P2-3:** Linux has no served-endpoint runner, so the `linux-h200.yaml` routes cannot be qualified yet. The H200 window stays a placeholder.
+  - Round candidates are not locality-checked. A test pins the gap. B2 adds the check and re-runs the served qualification, because the driver is in the HTTP evidence hash.
+  - **P3-8:** `recent_batches` exposes request IDs on a keyless loopback service. Low risk.
+- **Staled next:** the WP9-B ceiling change (decision 47) edits `config.py`, which stales the WP10 VLM manifest. The VLM re-qualification re-runs right after it.
+
+## 2026-09-26 R2 WP9-A done (CPU): evaluation-only Gemini diagnostic arm
+
+- **State:** `DONE` for the CPU scope. Commit `9d9b787` was pushed to origin/main. The live canary and the full run (decisions 42 and 43) are still pending.
+- **Result:** see [R2 WP9](R2_WP9_GEMINI_DIAGNOSTIC_TASK.md).
+  - A `vlm_diagnostic` profile section, off by default and `null` in every tracked profile.
+  - One provider-neutral stage request shared by Qwen and Gemini, validated against the full original schema.
+  - A durable diagnostic call ledger capped at 15.
+  - The `scripts/wp9_gemini_diagnostic.py` driver, with a dry run, a one-call canary and a stop on the first systemic provider rejection.
+- **Commit split:** the tree also held uncommitted WP12-B1 edits. The PM staged only the WP9 `vlm_diagnostic` blocks of the six profiles that B1 also touches; B1's hunks stay in the working tree.
+- **Gates on the exact commit:**
+  - The full suite ran in a detached worktree at `9d9b787`: 4,143 passed, 34 skipped.
+  - 56 tests failed there only because the CLI and process launchers require `sys.prefix == <project_root>/.venv`, and a worktree under `.tmp/` has no `.venv/`.
+  - Those 8 test files (229 tests) pass in the main checkout.
+  - Coverage comes from the implementer's final gate run on the shared tree with the B1 work excluded: 4,205 passed, 28 skipped, 87.07%. CI on a clean checkout is the independent check.
 
 ## 2026-09-26 R2 WP12-A2 hardening done: QA round-2 follow-ups
 

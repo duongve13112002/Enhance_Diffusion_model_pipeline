@@ -182,7 +182,8 @@ editor:
   # served OpenAI Images Edit endpoint (docs/editors.md, "Served Images Edit").
   # PM decision pending user review: the routes keep their production posture and
   # fail closed at composition until WP12-B binds live endpoint evidence; the
-  # all-zero digests are placeholders, never evidence.
+  # all-zero digests are placeholders, never evidence. R2 WP12-B1 bound the live
+  # sdxl-images-edit evidence; FLUX and Qwen stay placeholders until B2/B3.
   openai_images_routes:
     sdxl-images-edit:
       protocol: openai_images_edit
@@ -219,8 +220,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/capability-evidence/sdxl-images-edit.json
-      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+      capability_evidence_path: ./runs/r2-wp12b1/sdxl-images-edit-4/images-edit-capability.json
+      capability_evidence_sha256: "6fe487cadc04f334c682419c42c6855ed881793708261ab7c6512e44dd53a295"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -379,7 +380,8 @@ editor:
     max_queue_depth: 16
     max_batch_size: 2
     max_concurrent_requests: 2
-    batch_window_milliseconds: 10
+    # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
+    batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
     gpu_ids: [0]
@@ -421,10 +423,10 @@ editor:
         private_key_file: null
         trusted_proxy_addresses: []
       server_header_enabled: false
-      capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
-      capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
-      concurrency_evidence_path: ./runs/r2-wp4-sdxl-service/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
+      capability_evidence_path: ./runs/r2-wp12b1/sdxl-base/sdxl-editor-qualification.json
+      capability_evidence_sha256: 36020fa60bf935c2b627fe75713de20f93f0aa0d558375c80b4cbfa995b2992d
+      concurrency_evidence_path: ./runs/r2-wp12b1/sdxl-service-4/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 4c5ac5bedcc1d9ba49a6542f1c629ff46110d79ba6cd60fdbf049a2628d4b806
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:

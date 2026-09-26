@@ -1138,13 +1138,17 @@ def create_editor_app(
                 if endpoint_config is None
                 else endpoint_config.advertisement(service.capabilities)
             ),
+            # R2 WP12-B1: the last completed batches with each caller's admission time,
+            # for every backend, so a served-endpoint qualification can measure the HTTP
+            # arrival gaps a batch window must cover (P2-A). Only request IDs, times and a
+            # fixed outcome code are listed, and the route requires the service key.
+            "recent_batches": [asdict(item) for item in service.recent_batch_observations()],
         }
         if flux_backend:
-            # The loopback-only WeeLLM HTTP qualifications bind the serving process and
-            # the observed microbatches; these fields are not exposed for other backends.
+            # The loopback-only WeeLLM HTTP qualifications bind the serving process; the
+            # process ID is not exposed for other backends.
             result.update(
                 server_pid=os.getpid(),
-                recent_batches=[asdict(item) for item in service.recent_batch_observations()],
                 reference_max_concurrent_requests=(
                     service.config.worker_count
                     if service.config.reference_evaluation_enabled

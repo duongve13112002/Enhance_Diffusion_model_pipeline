@@ -116,7 +116,8 @@ editor:
     max_queue_depth: 16
     max_batch_size: 2
     max_concurrent_requests: 2
-    batch_window_milliseconds: 10
+    # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
+    batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
     gpu_ids:
@@ -154,6 +155,9 @@ editor:
         private_key_file: ./.secrets/sdxl-editor-tls.key
         trusted_proxy_addresses: []
       server_header_enabled: false
+      # Placeholder bindings: these SDXL reports were captured on GPU 0 with another
+      # configuration, so they fail verification here until a GPU-1 run of this
+      # profile is qualified and bound (R2 WP12-B1, PM decision pending user review).
       capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
       capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
       concurrency_evidence_path: ./runs/r2-wp4-sdxl-service/sdxl-editor-service-concurrency.json
@@ -233,7 +237,8 @@ editor:
       max_queue_depth: 16
       max_batch_size: 2
       max_concurrent_requests: 2
-      batch_window_milliseconds: 10
+      # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
+      batch_window_milliseconds: 100
       request_deadline_seconds: 300.0
       worker_startup_timeout_seconds: 180.0
       gpu_ids:
@@ -271,6 +276,8 @@ editor:
           private_key_file: ./.secrets/sdxl-editor-tls.key
           trusted_proxy_addresses: []
         server_header_enabled: false
+        # Placeholder bindings (see editor.local above): GPU-0 reports from another
+        # configuration; they fail verification until a GPU-1 run of this profile is bound.
         capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
         capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
         concurrency_evidence_path: ./runs/r2-wp4-sdxl-service/sdxl-editor-service-concurrency.json
@@ -288,6 +295,5 @@ editor:
       production_eligible: true
       evaluation_only: false
       resource_domain: gpu-0-editors
-
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

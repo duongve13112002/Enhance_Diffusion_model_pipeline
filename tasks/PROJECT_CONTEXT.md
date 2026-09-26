@@ -93,11 +93,18 @@
   - A2 hardening done (`b2b640e`).
   - WeeLLM pin bump done (`de0fa799329d`), with a load-time rule for `weellm:` labels.
   - WP12-C done (static): Dockerfiles, compose and a validation test.
-  - WP12-B (live GPU re-qualification, split into B1 SAM 3/VLM/SDXL, B2 FLUX/Qwen and B3 cluster smoke) is `BLOCKED`, because another project's llama-server holds about 2.3 GB of the GPU.
-    - The PM never stops another project's process.
-    - WP12-D docs can proceed meanwhile.
+  - WP12-D done (docs): `docs/deployment.md`.
+  - WP12-B is split into B1 (SAM 3/VLM/SDXL), B2 (FLUX/Qwen) and B3 (cluster smoke). It was unblocked once the other project released the GPU; the PM never stops another project's process (decision 44).
+  - WP12-B1 done: live SAM 3, VLM and SDXL, plus the served `/v1/images/edits` driver (SDXL only).
+    - The SDXL window is 100 ms.
+    - Known gaps: no Linux served runner; round candidates are not locality-checked.
+  - WP9-A done (`9d9b787`). WP9 live:
+    - The canary with `provider_json_schema` got HTTP 400.
+    - The full `prompt_only` run was 30/30 valid across Qwen off/on and Gemini.
+    - User decision 47: capture Google's error, then bisect. Three probes showed that Gemini rejects `minItems`/`maxItems`, although they are documented; integer `enum` is fine.
+    - Fix: array bounds are local-only. The ceiling goes from 15 to 22 in `config.py`, so the VLM re-qualification re-runs, and then the Gemini schema arm re-runs (at most 10 calls).
   - Bash is broken in this session since the desktop-app update, so agents use PowerShell. Agent definitions that preload `code-review` or `security-review` fail to start; run them as general-purpose agents that follow the definition.
-- **Next:** WP12, then WP9 (at most 15 Gemini Flash-Lite calls), WP8, and the final report.
+- **Next:** WP9-B (fix, VLM re-qualification, schema re-run), then WP12-B2, WP12-B3, WP8 and the final report.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.

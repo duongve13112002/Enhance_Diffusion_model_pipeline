@@ -19,6 +19,10 @@ from pathlib import Path
 import pytest
 
 from image_correction.config import RuntimeSettings, load_runtime_settings
+from image_correction.external_openai_services import (
+    ExternalServiceConfigurationError,
+    openai_images_config_from_settings,
+)
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -106,13 +110,19 @@ def test_dev_profile_qwen_route_is_defined_but_not_ordered(project_root: Path) -
     assert settings.editor.local_services["qwen-image"].backend == "qwen_image_2_1"
 
 
+# Served Images Edit routes whose live endpoint evidence is bound (R2 WP12-B1, Windows
+# RTX 5070). Every other ordered route keeps its fail-closed placeholder digest.
+_LIVE_BOUND_ROUTES = {("configs/dev.yaml", "sdxl-images-edit")}
+
+
 @pytest.mark.parametrize("profile_path", ["configs/dev.yaml", "configs/linux-h200.yaml"])
 def test_correction_reaches_managed_editors_only_through_images_edit(
     project_root: Path, profile_path: str
 ) -> None:
     """R2 WP12-A2: every ordered route is an Images Edit route to a served listener."""
 
-    settings = load_runtime_settings(profile_path, project_root).settings
+    resolved = load_runtime_settings(profile_path, project_root)
+    settings = resolved.settings
     assert settings.correction is not None
     managed = {
         local.base_url: local
@@ -125,8 +135,21 @@ def test_correction_reaches_managed_editors_only_through_images_edit(
         binding = settings.editor.openai_images_routes[route_id]
         assert binding.data_boundary == "self_hosted"
         assert binding.production_qualification == "live_endpoint"
-        # Placeholder digest: composition fails closed until WP12-B binds evidence.
-        assert binding.capability_evidence_sha256 == "0" * 64
+        if (profile_path, route_id) in _LIVE_BOUND_ROUTES:
+            # R2 WP12-B1 bound live served-endpoint evidence. It lives under the ignored
+            # runs/, so a fresh checkout without it must still fail closed.
+            assert binding.capability_evidence_sha256 != "0" * 64
+            assert binding.capability_evidence_path is not None
+            if (project_root / binding.capability_evidence_path).is_file():
+                openai_images_config_from_settings(resolved, route_id)
+            else:
+                with pytest.raises(ExternalServiceConfigurationError):
+                    openai_images_config_from_settings(resolved, route_id)
+        else:
+            # Placeholder digest: composition fails closed until WP12-B binds evidence.
+            assert binding.capability_evidence_sha256 == "0" * 64
+            with pytest.raises(ExternalServiceConfigurationError):
+                openai_images_config_from_settings(resolved, route_id)
         local = managed[binding.base_url]
         assert local.images_edit is not None
         assert local.images_edit.mask_encoding == binding.mask_encoding

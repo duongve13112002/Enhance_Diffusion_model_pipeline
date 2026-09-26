@@ -1609,6 +1609,103 @@ The changed `resolve_model_path` line runs only after a Hub download, which the 
   - The full suite passes: 4,008 passed, 28 skipped, coverage 86.87%.
   - Ruff check and format, Flake8 and mypy are clean.
 
+## 2026-09-26: R2 WP9-A Gemini diagnostic VLM provider (CPU only)
+
+**Task:** add an explicit, evaluation-only per-stage `diagnostic` provider that sends each VLM stage's exact Qwen prompt, images and schema to Gemini `gemini-3.1-flash-lite` under a durable paid-call cap. Claude Code, Claude Opus 5.5, `opus-implementer-high`, effort high, skills config-audit and handoff-report. CPU only; nothing committed. The record, decisions and Configuration audit are in [the task file](tasks/R2_WP9_GEMINI_DIAGNOSTIC_TASK.md). Research context is in the [N029 addendum](docs/note/N029-vlm-multilingual-weakness-and-runtime-settings.md).
+
+**What changed:**
+- **Config:** a new required `vlm_diagnostic` section, disabled in `dev.yaml` and `null` elsewhere. It can be enabled only from an ignored evaluation profile, with `allow_cloud`, retries exactly 0, one attempt per call, a cap of at most 15 and its own ledger.
+- **Budget:** a new `diagnostic` role in `GeminiCallLedger`.
+- **New code:** the stage client module `vlm_diagnostic.py` and the driver `scripts/wp9_gemini_diagnostic.py`.
+- **Cases:** a tracked case file.
+
+**Decisions:** nine decisions are pending user review; they are listed in the task record. The most visible: no verification candidates are tracked, so the plan has 10 Gemini calls, not 15; the credential loads before any reservation; the ledger path is stable across runs.
+
+**Found while testing:** Pydantic `Field(pattern=...)` uses search semantics, so the unanchored case-ID pattern accepted `a b`. The pattern is now anchored.
+
+**Evidence:**
+- The full suite passes: 4,118 passed, 28 skipped, branch coverage 87.02 %. This run excluded the concurrent, untracked WP12-B1 qualification module and its test; the task record explains why.
+- Mutants: 17 of 17 killed on an isolated copy.
+- Static checks are clean for the WP9 files.
+- All 36 profiles load.
+
+The first full-suite run had one timing failure in `test_knowledge_index.py::test_close_cancels_build_and_drains_embedding_within_configured_bound`, while a GPU agent was running. It passed on rerun and is unrelated to WP9.
+
+**Stale evidence:** the FLUX private-HTTP and Qwen21 HTTP hash scopes include `config.py`.
+
+**Not run:** every live Gemini or Qwen call.
+
+## 2026-09-26: R2 WP9-A QA fix round (APPROVE WITH FIXES)
+
+**Task:** apply the QA fixes to the WP9-A Gemini diagnostic without touching `config.py`, which is in the evidence hash scope while WP12-B1 measures live. The details are in the ["QA fix round" section of the task record](tasks/R2_WP9_GEMINI_DIAGNOSTIC_TASK.md#qa-fix-round-2026-09-26).
+
+**What changed:**
+- **Driver, systemic stop:** the driver stops at the first systemic Gemini rejection (4xx, rate limit, credential failure, exhausted budget). It records the stop and the unspent slots in the manifest and exits 3.
+- **Runbook:** a mandatory one-call canary. `profile --response-format` selects the mode per run, and the default is unchanged.
+- **Driver, other:** the generated profile disables the planner's own Gemini fallback. The plan and manifest carry `parity_caveats`, and six more sources are hashed.
+- **Client, constraint check:** `evaluate_reply` checks every arm's reply against the original schema's dropped constraints, including ECMA `$` semantics. Before this, the audit evidence pattern was not enforced at all.
+- **Client, request bounds:** the inline request is bounded after base64 inflation.
+- **Client, dispatch flag:** `paid_call_dispatched` is now accurate for failures before network I/O.
+- **Tests:** the missing audit-row tests were added.
+
+**Decision:** `budget_exhausted` also stops the run, beyond the QA list, because later calls could only be refused. A ledger that cannot be opened before any call stays a preflight refusal without a manifest. Both are PM decisions pending user review.
+
+**Evidence:**
+- 177 WP9 tests pass.
+- 28 of 28 mutants are killed on an isolated copy.
+- Full suite: 4,183 passed and 28 skipped, with branch coverage 87.07 %. The run excluded the untracked WP12-B1 module and its test.
+- One failure belongs to the concurrent WP12-B1 `dev.yaml` evidence binding, not to WP9.
+- Static checks are clean, and all 41 profiles present load.
+- Every live call is `not_run`.
+
+## 2026-09-26: R2 WP9-A QA round 2
+
+**Task:** close the four P3 items from QA round 2 before the live run. The details are in the ["QA round 2" section of the task record](tasks/R2_WP9_GEMINI_DIAGNOSTIC_TASK.md#qa-round-2-2026-09-26).
+
+**What changed:**
+- **Runbook:** the task record, `scripts/README.md`, N029 and the driver docstring state user decision 42. A one-call canary's manifest carries `next_step`, and the driver prints it.
+- **Driver:** partial results are recorded on every exit path, including an abort. Deterministic local request and transport failures stop the run.
+- **Tests:** a stop on a later case, `unspent_planned_calls` after a canary, an aborted run and a local-failure stop.
+
+**Decision:** a canary outcome outside decision 42's cases (a 5xx, a timeout, a local failure) is `stop_and_report_to_user`. This is a PM decision pending user review.
+
+**Evidence:** 197 WP9 tests pass; 39 of 39 mutants are killed on an isolated copy; full suite: 4,205 passed, 0 failed, 28 skipped, branch coverage 87.07 % (gate 86.77 %). The canary and full-plan dry runs plan 1 and 10 Gemini calls. Every live call is `not_run`.
+
+## 2026-09-26: R2 WP12-B1 live re-qualification of SAM 3, managed llama.cpp and SDXL
+
+**Task:** regenerate the stale SAM 3, managed llama.cpp VLM and SDXL evidence on the current stack, qualify the served SDXL `POST /v1/images/edits` endpoint live, and measure the P2-A batch-window arrival gaps. Claude Code, Claude Opus 5.5, `opus-implementer-high`, effort high, skills gpu-live-run, config-audit and handoff-report. Windows 11, RTX 5070 Laptop 8 GB, driver 616.92. Nothing committed. The record, numbers and Configuration audit are in [the task file](tasks/R2_WP12_B1_LIVE_REQUAL_TASK.md).
+
+**What changed:**
+- **New driver:** `image_correction/images_edit_qualification.py` with CPU tests. It is the served-endpoint producer of `openai_images_edit_probe_v2` evidence for a keyless loopback SDXL binding; none existed before.
+- **Service info:** `editor_service.py` now lists `recent_batches` (with P2-A admission times) for every backend, not only WeeLLM.
+- **Batch window:** the SDXL `batch_window_milliseconds` moves from 10 to 100 in every profile that binds the SDXL evidence, and in the SDXL service example.
+- **New evidence bound:**
+  - SDXL base: `runs/r2-wp12b1/sdxl-base/`;
+  - SDXL service: `runs/r2-wp12b1/sdxl-service-4/`;
+  - `sdxl-images-edit`: `runs/r2-wp12b1/sdxl-images-edit-4/`.
+- **Also written:** a lesson in `tasks/LESSONS_LEARNED.md`, and doc updates in `docs/editors.md` and `docs/deployment.md`.
+
+**Decisions** (all PM decisions pending user review):
+- **Window of 100 ms.** Served HTTP arrival gaps measured 46, 0 and 31 ms (one 15.6 ms Windows clock tick of resolution), so 10 ms batched 1 of 3 rounds, and 0 of 3 in another run. At 100 ms, 5 of 5 rounds batched. The added latency is at most 0.1 s against 32-57 s edits.
+- **Service example not rebound.** `configs/services/editor-sdxl.example.yaml` targets GPU 1, but every SDXL report was captured on GPU 0. It was already non-composable at HEAD, so it keeps its older binding rather than a new report that does not cover it.
+- **Historical profiles untouched.** The per-run `configs/evaluation/wp10-*.local.yaml` profiles from WP10 stay as historical run profiles.
+
+**Found while running:**
+- A terminated listener still accepted one loopback connection right after its process exited. The driver therefore polls until the port refuses.
+- Whole-host CPU sampling from two non-atomic `GetSystemTimes` reads produced a 165 % sample; inconsistent pairs are now discarded.
+- An early CPU test could reach the spawn path (see the lesson).
+
+**Evidence:**
+- Live runs all passed, with the GPU back to 0 MiB after each: SAM 3, SDXL base, SDXL service at the 100 ms window, served SDXL HTTP, and the managed llama.cpp smokes and stages with thinking off plus a bounded thinking-on probe.
+- Full CPU suite: 4,240 passed, 28 skipped, branch coverage 87.09 %.
+- Mutants: 6 of 6 driver mutants killed on an isolated copy.
+
+**Not run:**
+- SAM 3 parity.
+- FLUX and Qwen served endpoints (WP12-B2/B3).
+- The SDXL service example on GPU 1.
+- Linux.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

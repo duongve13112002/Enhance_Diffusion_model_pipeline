@@ -264,7 +264,8 @@ editor:
     max_queue_depth: 16
     max_batch_size: 2
     max_concurrent_requests: 2
-    batch_window_milliseconds: 10
+    # R2 WP12-B1: served HTTP arrival gaps measured 0-46 ms (15.6 ms Windows clock tick); 10 ms batched 1 of 6 rounds.
+    batch_window_milliseconds: 100
     request_deadline_seconds: 300.0
     worker_startup_timeout_seconds: 180.0
     gpu_ids: [0]
@@ -301,10 +302,10 @@ editor:
         private_key_file: null
         trusted_proxy_addresses: []
       server_header_enabled: false
-      capability_evidence_path: ./runs/r2-wp5-sdxl-requal/qualification/sdxl-editor-qualification.json
-      capability_evidence_sha256: e49234b845ed827ba4459102fff210429fb5e3bdc4d1097d10d9ac8b8b8667bf
-      concurrency_evidence_path: ./runs/r2-wp4-sdxl-service/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 1056a4d62b2e554f36483ace6a9f08c91fe1f8b083a7e889429c29c6f496157a
+      capability_evidence_path: ./runs/r2-wp12b1/sdxl-base/sdxl-editor-qualification.json
+      capability_evidence_sha256: 36020fa60bf935c2b627fe75713de20f93f0aa0d558375c80b4cbfa995b2992d
+      concurrency_evidence_path: ./runs/r2-wp12b1/sdxl-service-4/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 4c5ac5bedcc1d9ba49a6542f1c629ff46110d79ba6cd60fdbf049a2628d4b806
   services:
     sdxl:
       protocol: project_editor_v1
@@ -602,6 +603,5 @@ correction:
     max_editor_logical_calls: 1
     max_safe_transport_attempts: 1
     retry_ambiguous_outcomes: false
-
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null

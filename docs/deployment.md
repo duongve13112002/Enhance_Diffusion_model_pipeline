@@ -297,8 +297,9 @@ loopback cluster smoke), which has not run.
 **`/health` and service-info.** `GET`/`HEAD /health` is public on every
 service (correction also exposes `/health/live`). Capacity/service detail is
 exposed inconsistently by design/history: SAM 3 and the editor expose
-`GET /v1/service-info` (capacity, concurrency, lease state, and for FLUX/Qwen
-additionally `server_pid`, `recent_batches`); the VLM gateway exposes
+`GET /v1/service-info` (capacity, concurrency, lease state, the editor's last
+completed batches with each caller's admission time as `recent_batches` for every
+backend since WP12-B1, and for FLUX/Qwen additionally `server_pid`); the VLM gateway exposes
 `GET /v1/service-info` and `GET /v1/models`; knowledge exposes
 `GET /health` and `GET /runtime-config.json` (client-runtime config, not a
 capacity probe); embedding exposes only `GET /health` (added in WP12-A1) and
