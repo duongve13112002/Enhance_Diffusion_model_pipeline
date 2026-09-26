@@ -6,7 +6,13 @@ from pathlib import Path
 
 import yaml
 
-from image_correction.config import ManagedServiceApiSettings, SegmentationSettings, VisionSettings
+from image_correction.config import (
+    GpuSharingSettings,
+    ManagedServiceApiSettings,
+    SegmentationSettings,
+    ServiceTlsSettings,
+    VisionSettings,
+)
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
@@ -98,16 +104,44 @@ def managed_vision_settings(**overrides: object) -> VisionSettings:
     return VisionSettings.model_validate(managed_vision_payload() | overrides)
 
 
+def plaintext_loopback_tls() -> ServiceTlsSettings:
+    """Return the explicit loopback-only listener transport of the tracked profiles."""
+
+    return ServiceTlsSettings(
+        mode="none",
+        certificate_file=None,
+        private_key_file=None,
+        trusted_proxy_addresses=(),
+    )
+
+
+def host_lease_sharing(
+    *, lease_timeout_seconds: float = 60.0, lease_directory: str = "./.tmp/gpu-leases"
+) -> GpuSharingSettings:
+    """Return the tracked full-profile GPU sharing policy for one managed service."""
+
+    return GpuSharingSettings(
+        mode="host_lease",
+        lease_directory=lease_directory,
+        lease_timeout_seconds=lease_timeout_seconds,
+        host_service_set=None,
+    )
+
+
 def managed_segmentation_settings() -> SegmentationSettings:
     """Build the formerly implicit SAM service profile for bounded unit tests."""
 
     return SegmentationSettings(
         worker_startup_timeout_seconds=180.0,
+        tls_ca_bundle_file=None,
+        gpu_sharing=host_lease_sharing(),
         service=ManagedServiceApiSettings(
             service_id="sam3",
             bind_host="127.0.0.1",
             port=8090,
             allow_remote_bind=False,
+            inbound_api_key_file=None,
+            tls=plaintext_loopback_tls(),
             server_workers=1,
             server_backlog=256,
             keep_alive_timeout_seconds=5,

@@ -101,6 +101,31 @@ def authorize(request_: object) -> str:
     return actor
 
 
+@pytest.mark.asyncio
+async def test_service_app_factories_expose_no_documentation_routes(project_tmp: Path) -> None:
+    """QA P3-2: generated OpenAPI and documentation pages are not served by any service app."""
+
+    from image_correction.api import create_app
+    from image_correction.correction_api import create_correction_app
+
+    jobs = create_correction_jobs_app(
+        runtime=composed_runtime(project_tmp),
+        limits=api_limits(),
+        planning_factory=lambda _submission, _source: None,  # type: ignore[arg-type,return-value]
+        review_resolver=lambda _authorization_id, _actor_id: None,
+        review_importer=lambda *_args: ("unused", False),
+        authorize_request=authorize,
+    )
+    for app in (jobs, create_app(), create_correction_app()):
+        assert (app.docs_url, app.redoc_url, app.openapi_url) == (None, None, None)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            for path in ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
+                response = await client.get(path, headers={"x-actor": "actor-1"})
+                assert response.status_code == 404, (path, response.status_code)
+
+
 def metadata(source: bytes, job_id: str) -> bytes:
     correction_request = request(source).model_copy(
         update={"request_id": job_id, "output_dir": f"runs/{job_id}"}

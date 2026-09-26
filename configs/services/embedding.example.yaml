@@ -1,0 +1,184 @@
+# Standalone managed Qwen3 embedding service (GPU 3).
+# R2 WP12-A1 example: start it with the matching serve command. It validates only
+# its own section plus paths and model setup. Key, certificate and private-key files
+# are created locally by the operator under .secrets/ and are never committed.
+# Generated from the tracked profiles; see configs/README.md ("Standalone service
+# profiles").
+schema_version: '0.5'
+profile: embedding_service_example
+service_profile: embedding
+paths:
+  project_root: .
+  model_root: ./models
+  cache_root: ./.cache
+  temp_root: ./.tmp
+  wheelhouse_root: ./wheelhouse
+  build_root: ./build
+  output_root: ./runs
+  secret_root: ./.secrets
+model_setup:
+  download_missing: false
+  allow_network: false
+  inference_local_only: true
+  hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
+knowledge:
+  enabled: true
+  store:
+    database_path: ./data/knowledge/knowledge.sqlite3
+    blob_root: ./data/knowledge/blobs
+    busy_timeout_ms: 5000
+    max_records_per_transaction: 1000
+    max_read_records: 10000
+    max_read_connections: 8
+    max_write_connections: 2
+    failed_import_blob_policy: retain_content_addressed
+  import_limits:
+    max_jsonl_bytes: 67108864
+    max_line_bytes: 1048576
+    max_records: 1000
+    max_archive_bytes: 536870912
+    max_archive_members: 10000
+    max_archive_uncompressed_bytes: 1073741824
+    max_asset_bytes: 67108864
+    max_total_asset_bytes: 536870912
+    max_compression_ratio: 100.0
+    max_image_pixels: 16777216
+    allowed_media_types:
+    - text/plain
+    - application/json
+    - image/png
+    - image/jpeg
+    - image/webp
+  embedding:
+    provider: managed_local
+    model: Qwen/Qwen3-Embedding-0.6B
+    dimensions: 1024
+    instruction: Given an image-correction requirement, retrieve applicable authoritative reference evidence.
+    max_batch_inputs: 32
+    max_concurrent_requests: 4
+    max_queue_requests: 64
+    max_input_characters: 32768
+    max_total_characters: 262144
+    request_timeout_seconds: 60.0
+    close_timeout_seconds: 20.0
+    revision: 97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
+    snapshot_path: ./models/embeddings/qwen3-embedding-0.6b-97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3
+    allow_download: false
+    device_ids:
+    - CUDA3
+    dtype: float16
+    attention_implementation: sdpa
+    max_length_tokens: 8192
+    worker_count: 1
+    backend_close_timeout_seconds: 10.0
+    batch_window_seconds: 0.01
+    idle_timeout_seconds: 0.0
+    max_ram_bytes: 8589934592
+    idle_ram_tolerance_bytes: 67108864
+    max_vram_bytes_per_worker: 6442450944
+    resource_probe_timeout_seconds: 10.0
+    cache_path: ./.cache/embeddings
+    temp_path: ./.tmp/embeddings
+    unload_when_idle: true
+    protocol_revision: null
+    backend_revision: null
+    endpoint_route: null
+    base_url: null
+    tls_ca_bundle_file: null
+    allow_remote_endpoint: false
+    service_api_key_file: null
+    capability_evidence_path: null
+    capability_evidence_sha256: null
+    encoding_format: null
+    max_response_bytes: null
+    transport_retries: null
+    backend_extension_policy: null
+    gpu_sharing:
+      mode: dedicated
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: null
+      host_service_set: ./configs/hosts/gpu-host.example.yaml
+  embedding_service:
+    enabled: true
+    bind_host: 0.0.0.0
+    port: 8093
+    allow_remote_bind: true
+    default_input_kind: query
+    max_request_bytes: 2097152
+    max_response_bytes: 4194304
+    max_concurrent_requests: 4
+    request_timeout_seconds: 65.0
+    cleanup_timeout_seconds: 5.0
+    server_workers: 1
+    server_backlog: 128
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 10
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: ./.secrets/embedding-inbound.api-key
+    tls:
+      mode: service
+      certificate_file: ./.secrets/embedding-tls.crt
+      private_key_file: ./.secrets/embedding-tls.key
+      trusted_proxy_addresses: []
+    server_header_enabled: false
+  index:
+    snapshot_path: ./data/knowledge/index/current.sqlite3
+    build_timeout_seconds: 1800.0
+    lexical_backend: sqlite_fts5
+    dense_backend: exact_cosine
+    fusion_algorithm: weighted_sum_v1
+    lexical_weight: 0.45
+    dense_weight: 0.55
+    candidate_limit: 20
+    per_requirement_limit: 20
+    max_query_characters: 4096
+    sqlite_timeout_seconds: 5.0
+  bundle:
+    contract_version: reference_bundle_v1
+    max_entries: 64
+    max_entries_per_requirement: 8
+    cloud_projection_enabled: true
+    require_cloud_retention_permission: true
+    max_age_seconds: 3600
+  api:
+    bind_host: 127.0.0.1
+    port: 8092
+    allow_remote_bind: false
+    allowed_origins:
+    - http://127.0.0.1:5173
+    trusted_gateway_required: false
+    development_actor_id: local-curator
+    max_request_bytes: 268435456
+    max_response_bytes: 67108864
+    max_concurrent_requests: 16
+    request_timeout_seconds: 120.0
+    cleanup_timeout_seconds: 10.0
+    server_workers: 1
+    server_backlog: 256
+    keep_alive_timeout_seconds: 5
+    server_graceful_shutdown_seconds: 20
+    access_log_enabled: true
+    proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    gateway_actor_id: null
+    server_header_enabled: false
+    record_scan_limit: 10000
+    public_max_payload_bytes: 16777216
+    public_request_timeout_ms: 120000
+    public_page_size: 25
+    public_retrieval_default_limit: 20
+    public_retrieval_max_limit: 20
+    enable_asset_regions: false
+    enable_conflicts: false
+    enable_index: true
+    enable_retrieval: true
+    enable_bundles: true
+    enable_audit_history: true

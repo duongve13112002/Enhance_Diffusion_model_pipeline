@@ -36,6 +36,14 @@ from image_correction.editor_service import (
 )
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
 from image_correction.flux2_editor import FLUX2_BACKEND_ID, Flux2BackendConfig
+from image_correction.gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    GPU_LEASE_CONFLICT_STATUS,
+    GpuLeaseConflictError,
+    GpuLeaseManager,
+    GpuLeasePolicy,
+    SlotGpuLeases,
+)
 from image_correction.local_editor import (
     EditorBackendRegistry,
     EditorWorkItem,
@@ -266,6 +274,7 @@ async def test_editor_asgi_maps_bounded_service_errors_without_detail_leakage(
     app = create_editor_app(managed, authorization_value="Bearer test")
     errors: tuple[tuple[BaseException, int, str], ...] = (
         (ServiceBusyError("private"), 429, "overloaded"),
+        (GpuLeaseConflictError("private"), 503, "gpu_lease_conflict"),
         (ServiceDeadlineError("private", work_continues=False), 504, "deadline_exceeded"),
         (LocalEditorError("out_of_memory", "private"), 507, "out_of_memory"),
         (LocalEditorError("setup_required", "private"), 503, "setup_required"),
@@ -305,6 +314,45 @@ async def test_editor_asgi_maps_bounded_service_errors_without_detail_leakage(
                 assert response.json()["error"]["code"] == code
                 assert "private" not in response.text
     finally:
+        managed.close()
+
+
+@pytest.mark.asyncio
+async def test_editor_dedicated_gpu_conflict_is_a_documented_503(project_tmp: Path) -> None:
+    """QA P3-5: a real dedicated-lease conflict reaches the wire as 503, not 500."""
+
+    policy = GpuLeasePolicy("dedicated", project_tmp / "gpu-leases", None)
+    holder = GpuLeaseManager(policy).acquire((0,))
+    state = tracker()
+    managed = service(1, state)
+    managed.attach_gpu_leases(SlotGpuLeases(GpuLeaseManager(policy), {0: (0,)}))
+    app = create_editor_app(managed, authorization_value="Bearer test")
+    headers = {"Authorization": "Bearer test"}
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            refused = await client.post(
+                "/v1/edit",
+                headers=headers,
+                files=multipart(
+                    make_request("request-1", active_capabilities=managed.capabilities)
+                ),
+            )
+            assert refused.status_code == GPU_LEASE_CONFLICT_STATUS == 503
+            assert refused.json()["error"]["code"] == GPU_LEASE_CONFLICT_CODE
+            assert state["batches"] == []
+            holder.release()
+            served = await client.post(
+                "/v1/edit",
+                headers=headers,
+                files=multipart(
+                    make_request("request-2", active_capabilities=managed.capabilities)
+                ),
+            )
+            assert served.status_code == 200, served.text
+    finally:
+        holder.release()
         managed.close()
 
 

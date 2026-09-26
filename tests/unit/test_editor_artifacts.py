@@ -108,6 +108,8 @@ def _install_fixture(
             ProjectPaths(root),
             RecordingDownloader(payloads),
             policy=DownloadPolicy(enabled=True),
+            stale_lock_seconds=3600.0,
+            lock_timeout_seconds=30.0,
         )
         .ensure(manifest)
         .directory
@@ -145,7 +147,12 @@ def test_public_bootstrap_uses_default_huggingface_downloader_without_token(
     downloader = RecordingDownloader(payloads)
     monkeypatch.setattr(editor_artifacts, "HuggingFaceHubDownloader", lambda: downloader)
 
-    result = bootstrap_sdxl_inpaint_snapshot(ProjectPaths(root), allow_download=True)
+    result = bootstrap_sdxl_inpaint_snapshot(
+        ProjectPaths(root),
+        allow_download=True,
+        stale_lock_seconds=3600.0,
+        lock_timeout_seconds=30.0,
+    )
 
     assert result.downloaded
     assert len(downloader.requests) == 18
@@ -179,6 +186,8 @@ def test_authenticated_bootstrap_requires_explicit_loader_and_path(
         downloader=downloader,
         secret_loader=loader,  # type: ignore[arg-type]
         token_path=".secrets/test.token",
+        stale_lock_seconds=3600.0,
+        lock_timeout_seconds=30.0,
     )
 
     assert result.downloaded
@@ -287,6 +296,8 @@ def test_atomic_promotion_failure_restores_previous_destination(
             ProjectPaths(root),
             allow_download=True,
             downloader=RecordingDownloader(payloads),
+            stale_lock_seconds=3600.0,
+            lock_timeout_seconds=30.0,
         )
 
     assert failed

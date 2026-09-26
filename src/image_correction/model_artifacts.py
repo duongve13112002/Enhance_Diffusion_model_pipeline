@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import math
 import os
 import re
 import shutil
@@ -947,6 +948,16 @@ class VerifiedArtifactSet:
     downloaded: bool
 
 
+# Protocol-bound (platform adapter): errors from the exclusive lock-file create that
+# mean "another holder owns or is releasing it". On Windows, creating a file whose
+# previous instance was just unlinked while still open elsewhere fails with
+# ERROR_ACCESS_DENIED (``PermissionError``, EACCES) until the delete completes
+# (WP12-A1 QA round 3 P3-C). Elsewhere a PermissionError is a real setup error.
+_EXCLUSIVE_CREATE_BUSY_ERRORS: tuple[type[OSError], ...] = (
+    (FileExistsError, PermissionError) if os.name == "nt" else (FileExistsError,)
+)
+
+
 class InterProcessArtifactLock:
     """Exclusive file lock with bounded waiting and heartbeat-based stale recovery.
 
@@ -1012,7 +1023,10 @@ class InterProcessArtifactLock:
                     os.O_CREAT | os.O_EXCL | os.O_WRONLY,
                     0o600,
                 )
-            except FileExistsError:
+            except _EXCLUSIVE_CREATE_BUSY_ERRORS:
+                # No descriptor was created, so the lock is not held; wait and retry
+                # within the same deadline. A persistent permission problem therefore
+                # still fails closed with the timeout below.
                 self._remove_if_stale()
                 if time.monotonic() >= deadline:
                     raise ArtifactLockTimeoutError(
@@ -1150,8 +1164,16 @@ class ArtifactBootstrapper:
     policy: DownloadPolicy = field(default_factory=DownloadPolicy)
     secret_loader: SecretLoader | None = None
     target_platform: ArtifactPlatform | None = None
-    lock_timeout_seconds: float = 30.0
-    stale_lock_seconds: float = 3600.0
+    # Wait for another holder of the acquisition lock, from
+    # ``model_setup.bootstrap_lock_timeout_seconds`` (R2 WP12-A1 QA P3-9). ``None``
+    # suffices for verification; acquisition then fails closed before taking the lock.
+    lock_timeout_seconds: float | None = None
+    # Crash-recovery age of the acquisition lock, from ``model_setup.bootstrap_stale_lock_seconds``
+    # (R2 WP12-A1). ``None`` suffices for verification; acquisition then fails closed
+    # before taking the lock.
+    stale_lock_seconds: float | None = None
+    # Protocol-bound: the lock poll quantum only trades wake-up latency for polling
+    # cost; the configured wait above is the bound (QA P3-9 classification).
     lock_poll_seconds: float = 0.1
     max_extracted_bytes: int = 4 * 1024 * 1024 * 1024
 
@@ -1161,20 +1183,23 @@ class ArtifactBootstrapper:
                 raise ValueError("authenticated download requires a secret loader")
             if self.secret_loader.paths.root != self.paths.root:
                 raise ValueError("secret loader must use the same project root")
-        for value in (
-            self.lock_timeout_seconds,
-            self.stale_lock_seconds,
-            self.lock_poll_seconds,
-        ):
+        timing: list[object] = [self.lock_poll_seconds]
+        if self.lock_timeout_seconds is not None:
+            timing.append(self.lock_timeout_seconds)
+        if self.stale_lock_seconds is not None:
+            timing.append(self.stale_lock_seconds)
+        for value in timing:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ValueError("bootstrap timing values must be numeric")
+        stale = self.stale_lock_seconds
+        wait = self.lock_timeout_seconds
         if (
-            self.lock_timeout_seconds < 0
-            or self.stale_lock_seconds <= 0
+            (wait is not None and (wait < 0 or not math.isfinite(wait)))
             or self.lock_poll_seconds <= 0
+            or (stale is not None and (stale <= 0 or not math.isfinite(stale)))
         ):
             raise ValueError("bootstrap timing values are invalid")
-        if self.stale_lock_seconds < InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS:
+        if stale is not None and stale < InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS:
             raise ValueError(
                 "stale_lock_seconds must be at least "
                 f"{InterProcessArtifactLock.MIN_STALE_AFTER_SECONDS} seconds"
@@ -1206,6 +1231,10 @@ class ArtifactBootstrapper:
         cache_directory = self.paths.resolve(
             f".cache/models/{manifest.sha256}", approved_directories={".cache"}
         )
+        if self.stale_lock_seconds is None:
+            raise ArtifactBootstrapError("Artifact acquisition requires a configured lock age.")
+        if self.lock_timeout_seconds is None:
+            raise ArtifactBootstrapError("Artifact acquisition requires a configured lock wait.")
         lock = InterProcessArtifactLock(
             bootstrap_root / "locks" / f"{manifest.sha256}.lock",
             timeout_seconds=float(self.lock_timeout_seconds),

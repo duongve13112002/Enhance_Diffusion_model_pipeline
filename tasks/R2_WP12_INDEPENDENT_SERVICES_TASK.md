@@ -70,6 +70,122 @@ _Each phase appends its Completion report, Configuration audit and Handoff below
   - There is no TLS support, no `/health` route on knowledge or embedding, and no cross-process GPU coordination.
 - **Hash scope:** SDXL service evidence hashes `editor_service.py` and its siblings. SAM 3 has no code-hash binding.
 
+### WP12-A1 brief: service independence (dispatched 2026-09-26 after A0 commit `bdf1578`)
+
+- **Assignment:**
+  - Claude Code, Claude Opus 5.5 (`opus`), `opus-implementer-high`.
+  - Hard, because this is security- and lifecycle-critical: inbound authentication, TLS and cross-process GPU leasing.
+  - Effort high. Skills: config-audit, handoff-report. Independent QA adds a security review.
+- **Scope:** steps 2-6 of the WP12 plan in [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). It covers every service (correction, VLM/llama.cpp, SAM 3, `editor-serve`, knowledge, embedding). Start from the gap list in [N036](../docs/note/N036-wp12-service-independence-audit.md).
+  1. **Standalone profiles (step 2):**
+     - Each serve command validates only its own section plus common paths and logging, so a single-service profile starts without unrelated sections.
+     - Correction knows each downstream only by endpoint, protocol version, model identity and key file, and verifies that identity before use.
+     - `managed_local` stays the single-host development mode.
+     - Add one example standalone profile per service under `configs/services/`.
+  2. **Inbound authentication (step 3):**
+     - A non-loopback bind requires `inbound_api_key_file` under `.secrets/`. The key is loaded only by project Python code and compared in constant time.
+     - A bad or missing key gets a 401 with no detail. The key is never logged.
+     - Loopback without a key stays allowed.
+     - Wire the existing SAM 3 and editor `authorization_value`.
+     - Add a production key-file authorizer for correction and knowledge, next to the loopback development one.
+     - Add authentication to embedding.
+     - Add `/health` to knowledge and embedding.
+     - Tests cover a missing, wrong and correct key per service.
+     - Tests use dummy keys under `.tmp/`, never `.secrets/`.
+  3. **TLS (step 4):**
+     - `tls.mode: none | service | proxy`.
+     - `service` mode takes certificate and key paths under `.secrets/`, validated for existence, containment and readability without printing contents, and passed to `uvicorn`.
+     - `proxy` mode takes explicit trusted proxy addresses; proxy headers are honoured only from them.
+     - Remote client URLs must be HTTPS. Loopback stays plain HTTP.
+     - VLM: verify in the pinned llama.cpp source (b10883) whether `llama-server` supports `--api-key` and TLS in the managed build.
+       - If TLS needs an OpenSSL build that the managed build lacks, the away policy applies: a non-loopback VLM bind is allowed only in `proxy` mode. Record this as a PM decision pending user review.
+       - Lift the `127.0.0.1` lock only under these validated modes.
+  4. **GPU sharing (step 5):**
+     - `dedicated`: validation rejects the same GPU ID assigned to two services in one host profile set. Define exactly how a host's service set is declared, and fail closed.
+     - `host_lease`:
+       - an OS-level lock (Windows and Linux) in a project-local lease directory;
+       - a bounded, configurable acquisition timeout;
+       - release on unload, crash or process exit;
+       - lease state reported in service-info.
+     - Tests cover contention and crash release, using a child process that is killed.
+  5. **Concurrency (step 6, CPU part):**
+     - Every service has bounded admission with a documented backpressure status for a full queue, and deadlines.
+     - CPU tests use explicit test doubles and show non-sequential execution. Live overlap belongs to WP12-B.
+  6. **Carried P3 items:**
+     - the knowledge store's "reused" errors must name the generation;
+     - a dedicated error type for the duplicate-planning refusal, which the dispatcher does not record as a background failure;
+     - drain with `asyncio.wait` instead of `gather`;
+     - `ArtifactBootstrapper.stale_lock_seconds = 3600.0`, a hidden default on the non-qwen21 bootstrap paths, becomes configuration or a justified classification.
+- **Out of scope** (this is WP12-A2):
+  - `/v1/images/edits` and the correction switch to it;
+  - P2-B, P2-A, P3-8 and P3-A (`<|image_pad|>`);
+  - `strength`.
+  - Minimize edits to `editor_service.py` for authentication and TLS, so A2 can build on them.
+- **May edit:** evidence-hashed service files, including `managed_service_server.py`, `editor_service.py` and `qwen_service.py`, because WP12-B re-qualifies them. List every hash list your change stales. Never run a GPU in this phase and never re-bind evidence.
+- **Configuration impact:**
+  - per service: `inbound_api_key_file`, `tls.mode` with certificate/key paths or trusted proxies, the GPU sharing mode, lease directory and lease timeout, and admission and queue limits;
+  - correction downstream identity bindings;
+  - the bootstrapper stale-lock age.
+  - Every field is validated, appears in every tracked profile or example, and has an override or failure test.
+- **Gates:** as for A0, plus a `security-review` pass by QA.
+
+### WP12-A2 brief: editor Images Edit endpoint and user decisions 25, 26 and 30-35 (dispatch after the A1 commit)
+
+- **Assignment:**
+  - Claude Code, Claude Opus 5.5 (`opus`), `opus-implementer-high`.
+  - Hard: it changes the correction-to-editor transport for every local editor, plus pixel-affecting resize and dilation paths.
+  - Effort high. Skills: config-audit, handoff-report. QA: `opus-qa-high`.
+- **Core scope (step 9 of the plan, and the A2 row in the phase table):**
+  - `editor-serve` exposes `POST /v1/images/edits` for SDXL, FLUX.2 Klein and Qwen-Image-2.1:
+    - multipart with actual image bytes;
+    - an OpenAI-convention alpha mask, strictly validated;
+    - ordered `image[]` references as far as the route's qualified capability allows;
+    - versioned extension fields accepted only from the route's allowlist (`seed` and `strength`, user decisions 8 and 14);
+    - mask encoding declared per route as `openai_alpha`, `binary` or `none` (decision 10).
+  - Correction reaches every local editor only through this endpoint and the WP7 `OpenAIImagesCorrectionRouteExecutor`, as `self_hosted` routes (decision 9). `/v1/edit` stays only for qualification and smoke tools.
+  - Also in this change:
+    - **P2-B:** the deadline clamp. Remove the strict xfail and add the QA's non-rounding control request.
+    - **P2-A:** per-caller admission timestamps in the service and HTTP reports, so WP12-B can size the batch window from measured arrival gaps.
+    - **P3-8:** use `QWEN21_MAX_REFERENCE_IMAGES` instead of the literal `9`.
+    - **P3-A:** reject a literal `<|image_pad|>` in user text as an input rejection, not `unsupported_runtime`.
+  - The WP7 invariants still hold:
+    - `data_boundary: self_hosted`;
+    - production eligibility only with `live_endpoint` evidence;
+    - geometry preflight with `source_size_multiple`.
+- **Evidence:** this stales every editor service and HTTP report again. WP12-B re-qualifies them through the new endpoint. Do not run a GPU and do not re-bind evidence.
+
+In addition, A2 implements the following. Each item needs validated configuration in every profile, override and failure tests, and provenance where images change.
+
+- **Decision 25:** a source whose only colour metadata is an `sRGB` chunk is compatible with an `untagged` candidate. ICC, `gAMA` and `cHRM` are still refused before the call.
+- **Decision 26:** `vision.reasoning_evidence.on_write_failure: warn_and_continue` in production profiles (`configs/linux-h200.yaml`). Dev keeps `fail`.
+- **Decision 30:** per-route `mask_dilation_px`, 0 in dev.
+  - It dilates both the mask sent to the editor and the composite support mask.
+  - The dilated band is recorded and verified separately in provenance.
+  - This widens the edit permission, so it must stay explicit.
+- **Decisions 31-33:** a separate pinned identity for external vLLM and SGLang, `Qwen/Qwen3.5-2B` at `15852e8c16360a2fea060d615a32b45270f8a8fc`, with the N038 Addendum A file table.
+  - Validation rejects vLLM or SGLang configured with the GGUF identity. llama.cpp keeps the GGUF.
+  - `weight_quantization: none|fp8`; the examples use `fp8`.
+  - vLLM maps `fp8` to `--quantization fp8_per_tensor --quantization-config '{"ignore": ["visual.*"]}'` (N038 Addendum C). SGLang keeps the vision tower in BF16 by itself.
+  - These are declared launch or identity expectations, checked against the server where it reports them. Live use is `not_run`.
+- **Decision 34:** an explicit, validated per-route CPU offload setting for the FLUX.2 and Qwen-Image adapters, only where the pinned adapter or library supports it. Record it in evidence. Default off.
+- **Decision 35:** per-route `max_resolution`, `None` in dev.
+  - Downscale only, longest side equal to the value, keeping the aspect ratio. Round both sides down to `source_size_multiple`.
+  - The mask and references follow the same rule; the mask uses nearest-neighbour resampling.
+  - The result is resized back to the source size with bicubic resampling, never Lanczos, then composited inside the mask.
+  - Provenance records the sizes, scales, rounding and hashes.
+  - Applies to SDXL, FLUX, Qwen, Gemini and external Images Edit routes.
+- **Configuration impact:**
+  - per route: allowlisted extensions and the mask encoding, `mask_dilation_px`, `max_resolution`, CPU offload and `candidate_color_metadata` (unchanged);
+  - `vision.reasoning_evidence.on_write_failure` in production profiles;
+  - the external VLM identity and `weight_quantization`;
+  - the deadline clamp, classified as a safety invariant;
+  - the P2-A timestamps, which are evidence fields.
+- **Gates:**
+  - the A1 gates;
+  - a mutant check for every new regression test;
+  - 50 fresh-process repetitions of the new endpoint and concurrency tests;
+  - every tracked profile, example and ignored local profile still loads. List the keys the local profiles lack in the handoff.
+
 ### WP12-A0 brief: store and test hardening (dispatch after WP10 is committed)
 
 - **Assignment:**
@@ -248,3 +364,457 @@ _Each phase appends its Completion report, Configuration audit and Handoff below
   - Do not widen the P3-C bound.
   - Do not re-derive the pickle equivalence; the scratch check passed.
   - Do not re-run the QA probes in `.tmp/qa-a0/`. Their deterministic tests replace them.
+
+### WP12-A1 completion report (2026-09-26)
+
+- **Assignment as run:** Claude Code, Claude Opus 5.5, `opus-implementer-high`; hard; effort high; skills config-audit and handoff-report. CPU only, with no GPU, network, paid call or live model run. Nothing was committed.
+- **Research:** [N037](../docs/note/N037-wp12-service-boundary-libraries.md) records the library behaviour relied on: llama.cpp b10883 authentication and TLS, the uvicorn 0.52.4 SSL and proxy-header source, `hmac.compare_digest`, and `msvcrt.locking` and `fcntl.flock`. `implementation-notes.md` has the matching entry.
+
+**Result by step:**
+
+**Step 2, standalone profiles (done).**
+- `RuntimeSettings.service_profile` must be declared by every YAML profile. It is `null` for a full profile, or one of `sam3`, `editor`, `vlm`, `knowledge`, `embedding` or `correction`.
+- `STANDALONE_SECTIONS` limits a standalone profile to its own sections.
+- `load_service_settings(config, root, kind)` is used by every serve command and refuses a profile of another kind.
+- Examples: six profiles in `configs/services/*.example.yaml` and `configs/hosts/gpu-host.example.yaml`.
+- The correction example reaches the VLM, SAM, editors and embedding only by HTTPS endpoint, protocol, identity and key. `dev.yaml` remains the managed-local mode.
+
+**Step 3, inbound authentication (done).**
+- `service_boundary.py` (new):
+  - `load_inbound_security` loads the key through `SecretLoader` and requires at least 32 printable ASCII characters.
+  - `InboundKeyMiddleware` requires exactly one `Authorization` header and compares it with `hmac.compare_digest`. A failure is a fixed 401 body with `WWW-Authenticate: Bearer`. Websockets are closed with 1008.
+- Key format per service:
+
+  | Service | Header value | Actor mapping |
+  |---|---|---|
+  | SAM 3 | raw key (its existing `authorization_value`, now wired from the key file) | none |
+  | Editor | raw key (same) | none |
+  | Knowledge | `Bearer <key>` | `GatewayKeyActorAuthorizer` maps it to `gateway_actor_id` |
+  | Correction | `Bearer <key>` | `gateway_key_request_authorizer` is the default trusted-gateway authorizer when `gateway_actor_id` is set |
+  | Embedding | `Bearer <key>` | none |
+  | VLM gateway | `Bearer <key>` | none |
+
+- New health and info routes: embedding gained `GET /health` and `GET /v1/service-info`; knowledge gained `GET /health`. `GET`/`HEAD /health` is public; correction's public route is its existing `/health/live`.
+- A loopback bind without a key is allowed.
+- Tests cover a missing, wrong and correct key for each of the six services. The dummy keys are under a test-owned root in `.tmp/tests/`.
+
+**Step 3, TLS (done).**
+- `tls.mode: none | service | proxy`.
+- `service` preflights `ssl.SSLContext(PROTOCOL_TLS_SERVER).load_cert_chain` and passes `ssl_certfile` and `ssl_keyfile` to uvicorn.
+- `proxy_headers=False` is always passed. `proxy` mode wraps uvicorn's `ProxyHeadersMiddleware` with the explicit loopback proxy list, so forwarded headers from any other client are ignored (tested).
+- Managed client URLs follow the service TLS mode, and remote endpoints are HTTPS.
+- **VLM:** llama.cpp b10883 `--api-key` is not constant time and its TLS support depends on how it was built (N037). `llama-server` therefore stays on loopback without a key. The new `vlm_gateway.py` (`vlm-serve`) is the network service.
+- A real loopback uvicorn TLS round trip passes. Its throwaway self-signed certificate is generated with `cryptography`, which is installed only as a transitive dependency of `google-auth`; see the open items.
+
+**Step 4, GPU sharing (done).**
+- **Settings:** every managed GPU section requires `gpu_sharing`: segmentation, each managed editor route, managed vision and managed embedding.
+- **Leases:** `gpu_lease.py` implements per-CUDA-index OS file locks (`msvcrt.locking` or `fcntl.flock`) in the project-local `lease_directory` under `.tmp/`.
+  - Acquisition is all-or-nothing.
+  - `host_lease` has a bounded wait; `dedicated` never waits and raises a conflict.
+  - A timeout is `ServiceBusyError`, so it maps to 429.
+- **Hooks:**
+  - SAM and editor slots: taken before the adapter is created, released after unload.
+  - Qwen replica: taken before spawn, released after reap.
+  - Embedding backend: held while the backend is open.
+  - Release on unload, crash (OS) or exit. A failed unload or stop keeps the lease.
+- **Service-info** reports `gpu_lease`. For the VLM gateway it is reported per replica.
+- **Host service set:** `host_service_set.py` makes `dedicated` fail closed. It rejects a dedicated GPU claimed by another member, a non-member server, and a mismatched lease directory or host set.
+- **Tests:** contention, all-or-nothing, deadlines, async cancellation, and a killed child process whose lease is released.
+
+**Step 5, concurrency, CPU part (done).**
+
+| Service | Admission bound | Response when full | Response past the deadline |
+|---|---|---|---|
+| SAM and editor | existing bounded admission | 429 | 504 |
+| VLM gateway | `vision.service.max_concurrent_requests`, at most replicas × slots | 429 | 504 |
+| Correction | existing admission | 429 `correction_admission_full` | existing deadline |
+| Knowledge | existing admission | 503 `service_busy` | existing deadline |
+| Embedding | existing admission | 503 | existing deadline |
+
+- The VLM gateway also returns 413 for an oversized request and 502 for an oversized response.
+- CPU tests show non-sequential execution:
+  - two in-flight VLM gateway requests while a third gets 429;
+  - parallel SAM slots and overlapping editor workers on distinct GPUs;
+  - parallel leases on distinct GPUs, and serialization on one shared GPU.
+- These are simulated workers, not multi-GPU evidence.
+
+**Step 6, carried P3 items (done).**
+- Knowledge "reused" errors name the generation.
+- `CorrectionPlanningAlreadyActiveError` is a dedicated refusal and is not recorded as a background failure.
+- `request_cancel_and_interrupt` and `interrupt_cancelled` drain with `asyncio.wait`; a cancelled caller no longer cancels the owner.
+- `ArtifactBootstrapper.stale_lock_seconds` comes from `model_setup.bootstrap_stale_lock_seconds`.
+
+**Tests added:**
+
+| File | Tests |
+|---|---|
+| `test_wp12_service_profiles.py` | 32 |
+| `test_wp12_service_boundary.py` | 26 |
+| `test_gpu_lease.py` | 20 |
+| `test_wp12_vlm.py` | 15 |
+| `test_wp12_carried_p3.py` | 6 |
+| **Total** | **99** |
+
+Existing tests were updated for the new required fields, the TLS keyword arguments and the lease hooks.
+
+**Repetitions:** the four lease, concurrency and boundary files (67 tests) were run 50 times, each in a fresh process: 50/50 runs passed (3,350/3,350 test executions). They include the killed-child lease release, the contention tests, the VLM overlap test and the real loopback TLS round trip. Log: `.tmp/wp12a1/repeat50.log`. The concurrency tests were not run under extra CPU load.
+
+**Gates (in `.venv`, with TEMP and TMP under `.tmp/`):**
+- `ruff check` and `ruff format --check` on `src tests scripts`: pass.
+- `flake8 src tests`: pass.
+- Bare `mypy`: no issues in 133 source files.
+- `compileall src tests scripts`: pass.
+- Full pytest with `--cov=image_correction --cov-fail-under=85`: 3,516 passed, 17 skipped, 1 xfailed (the known P2-B defect); coverage 86.51%.
+- `cmp AGENTS.md CLAUDE.md`: identical.
+- `git diff --check`: clean. New files have LF endings and no trailing whitespace.
+- `runs/` count 162 and `models/editors` count 4: unchanged.
+- No leftover processes: every test server thread was joined and the killed child was reaped.
+
+**PM decisions pending user review:**
+1. **VLM:** a project gateway replaces llama.cpp `--api-key` and TLS; `llama-server` stays on loopback.
+2. **Proxy mode:** loopback-only bind, loopback-only trusted proxies, and a key is required.
+3. **Remote binds:** a non-loopback bind must be an IP literal. Managed SAM and editor remote binds are wildcard addresses, so their own client URL stays on loopback.
+4. **Actor mapping:** one key maps to one `gateway_actor_id` (knowledge and correction). The development identity requires a plain loopback listener.
+5. **Public routes:** `/health`, plus correction `/health/live`, are public. Knowledge `/runtime-config.json` requires the key. Knowledge CORS does not allow the `Authorization` header, so browsers go through a gateway.
+6. **Key length:** at least 32 printable ASCII characters.
+7. **Embedding profile:** it carries the whole `knowledge` section, and only `embedding_service` is served.
+8. **`dedicated` mode:** allowed only in standalone profiles and requires a host set. The host set is optional for `host_lease`. `dedicated` still takes a non-waiting lease per batch.
+9. **Development lease timeouts:** SAM 60, editors 120, VLM 60 and embedding 30 seconds.
+10. **Host-set validation** loads every sibling member profile at serve time.
+11. **Lease timeouts:** in the VLM pool, a lease timeout starts the replica failure cooldown. An embedding lease timeout returns 503 `managed_embedding_backend_unavailable`, not 429.
+12. **Curator:** a knowledge curator with in-process managed embedding cannot be a host-set member (only `embedding` members exist).
+13. **VLM gateway requests:** the gateway rejects streaming and forwards only the configured model alias.
+14. **Bootstrap:** `model_setup` is required only when acquiring; `null` refuses acquisition.
+15. **Downstream identity:** it is verified per response, as the existing clients already do; no new startup probe was added.
+
+**Configuration audit:**
+
+| Value or behaviour | Configuration path | Validation | Example or profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Service kind | `service_profile` | `Literal` of six kinds or `null`; required in YAML; the loader refuses another kind; unrelated sections must be unset | tracked profiles `null`; `configs/services/*` one kind each | `test_yaml_profiles_must_declare_service_profile_and_full_profiles_segmentation`, `test_serve_loader_rejects_another_kinds_profile_but_accepts_the_full_dev_profile`, `test_standalone_profile_rejects_unrelated_or_missing_sections`, `test_standalone_profile_must_own_its_role` | configurable |
+| Inbound key file | `inbound_api_key_file` on the SAM and editor `service`, `vision.service`, `knowledge.api`, `knowledge.embedding_service` and `correction.service` | direct child of `.secrets/`; required for a non-loopback bind and in proxy mode; at least 32 printable ASCII characters at load | tracked `null`; service examples `./.secrets/<service>-inbound.api-key` | `test_listener_rules_require_tls_and_key_for_remote_binds`, `test_loading_rejects_missing_short_and_malformed_material`, per-service missing, wrong and correct key tests (SAM, editor, knowledge, embedding, correction, VLM), `test_knowledge_and_embedding_fail_closed_without_their_key_file` | configurable |
+| TLS mode, certificate and key | `<listener>.tls.mode`, `.certificate_file`, `.private_key_file` | `none`, `service` or `proxy`; files only in `service` mode, separate direct children of `.secrets/`; `load_cert_chain` preflight | tracked `none`; service examples `service` | `test_tls_settings_fail_closed_per_mode`, `test_service_tls_material_is_validated_and_mismatched_keys_fail`, `test_service_tls_serves_https_with_the_key_check_on_loopback` | configurable |
+| Trusted proxies | `<listener>.tls.trusted_proxy_addresses` | only in `proxy` mode; loopback IP or CIDR; unique; at most 16 | tracked and examples `[]` | `test_tls_settings_fail_closed_per_mode`, `test_proxy_mode_trusts_forwarded_headers_only_from_listed_proxies` | configurable (the maximum of 16 is parser-bound) |
+| Proxy-header coupling | `<listener>.proxy_headers_enabled` | must be `true` exactly in proxy mode; uvicorn always receives `proxy_headers=False` | tracked and examples `false` | `test_listener_rules_require_tls_and_key_for_remote_binds`; runner kwargs tests assert `proxy_headers: False` | configurable |
+| Key-to-actor mapping | `knowledge.api.gateway_actor_id`, `correction.service.gateway_actor_id` | pattern; requires `trusted_gateway_required` and a key; a trusted-gateway key file requires an actor | tracked `null`; `knowledge-gateway` and `correction-gateway` in the service examples | `test_gateway_actor_binds_one_key_to_one_identity`, `test_knowledge_key_maps_to_the_configured_gateway_actor`, `test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor`, `test_correction_gateway_actor_replaces_the_injected_authorizer_requirement` | configurable |
+| VLM gateway listener and bounds | `vision.service.*` (`service_id`, `bind_host`, `port`, `allow_remote_bind`, `server_workers`, `server_backlog`, `keep_alive_timeout_seconds`, `graceful_shutdown_seconds`, `access_log_enabled`, `server_header_enabled`, `max_concurrent_requests`, `max_request_bytes`, `max_response_bytes`, `request_timeout_seconds`) | field bounds; admission at most replicas × slots; request bytes cover the image budget; shutdown covers the stop phases; port distinct from the replicas; managed vision only | `configs/services/vlm.example.yaml`; tracked `null` | `test_vision_gateway_bounds_follow_the_managed_replicas`, `test_vision_gateway_requires_managed_vision`, `test_serve_gateway_passes_every_listener_value_and_stops_the_pool` (non-default port 18443, backlog 64, keep-alive 3, shutdown 37), `test_gateway_validates_payload_bounds_and_upstream_responses`, `test_gateway_maps_oversized_upstream_and_deadline` | configurable (`server_workers` is `Literal[1]`: safety-bound, because one process owns the replica pool) |
+| GPU sharing mode | `gpu_sharing.mode` on segmentation, editor routes, vision and knowledge.embedding | `host_lease` or `dedicated`; `dedicated` only in standalone profiles and with a host set; `null` for CPU and external | tracked `host_lease`; service examples `dedicated` | `test_gpu_sharing_settings_fail_closed`, `test_full_profile_cannot_use_dedicated_gpu_sharing`, `test_external_services_cannot_claim_gpu_sharing`, `test_dedicated_mode_never_waits_and_reports_a_conflict` | configurable |
+| Lease directory | `gpu_sharing.lease_directory` | project-relative under `.tmp/`; resolved with containment; equal across host-set members | `./.tmp/gpu-leases` | `test_gpu_sharing_settings_fail_closed`, `test_settings_build_the_configured_manager_and_slot_mapping`, `test_host_set_rejects_non_members_and_contradictions` (mismatch) | configurable |
+| Lease wait bound | `gpu_sharing.lease_timeout_seconds` | `host_lease`: required, greater than 0 and at most 3,600, below the service's own deadline; `dedicated`: `null` | development: SAM 60, editors 120, VLM 60, embedding 30 | `test_every_gpu_service_requires_sharing_below_its_deadline`, `test_batch_deadline_bounds_the_configured_wait`, `test_sam_service_maps_a_lease_timeout_to_busy_and_returns_the_slot`, `test_editor_lease_timeout_is_busy_and_returns_the_worker_slot`, `test_replica_start_failure_releases_and_timeout_spawns_nothing` | configurable (the 3,600 s ceiling is safety-bound) |
+| Host service set | `gpu_sharing.host_service_set` plus the `configs/hosts/*.yaml` schema (`schema_version`, `host_id`, `lease_directory`, `members[profile, kind, service_id]`) | `configs/hosts` file; at most 64 KiB; 1 to 32 unique members; editor members only with `service_id`; the server must be a member; no dedicated GPU claimed twice | `configs/hosts/gpu-host.example.yaml`; service examples | `test_host_set_accepts_the_disjoint_dedicated_example`, `test_host_set_rejects_a_dedicated_gpu_claimed_twice`, `test_host_set_rejects_non_members_and_contradictions`, `test_host_member_schema_binds_editor_routes_and_profile_paths`, `test_example_host_service_set_names_every_gpu_example` | configurable (the member and byte limits are parser-bound; schema `0.1` is protocol-bound) |
+| Bootstrap stale-lock age | `model_setup.bootstrap_stale_lock_seconds` | required, finite, 1 to 86,400; `model_setup: null` refuses acquisition | 3,600 in every profile with `model_setup` | `test_model_setup_stale_lock_age_is_required_bounded_and_forwarded`, `test_profiles_without_model_setup_refuse_acquisition` | configurable |
+| Minimum key length 32 | `service_boundary.MIN_INBOUND_KEY_CHARACTERS` | enforced at load | not applicable | `test_loading_rejects_missing_short_and_malformed_material` (31 characters refused) | safety-bound |
+| TLS file size bound 1 MiB | `MAX_TLS_FILE_BYTES` | `SecretLoader.validate_file` | not applicable | `test_validate_file_checks_presence_and_size_without_reading` | parser-bound |
+| Bearer token grammar, public paths, 401 body, websocket 1008 | `service_boundary` and `correction_production.CORRECTION_PUBLIC_PATHS` | not applicable | not applicable | `test_bearer_middleware_*`, `test_websocket_scope_is_closed_by_the_key_middleware`, `test_correction_serve_requires_the_key_and_maps_it_to_the_gateway_actor` (`/health` 401, `/health/live` 200) | protocol-bound |
+| Lease poll quantum 0.05 s | `gpu_lease._LEASE_POLL_SECONDS` (injectable `poll_seconds`) | constructor bound (0, 1] | not applicable | `test_policy_and_request_validation` | protocol-bound (latency quantum inside the configured wait) |
+| Maximum CUDA index 99, held errnos, `gpu-<id>.lock` name | `gpu_lease` | request validation | not applicable | `test_policy_and_request_validation`, `test_killed_holder_process_releases_its_lease` | safety-bound (index) and protocol-bound (errnos, name) |
+| VLM gateway route and error codes | `vlm_gateway` | not applicable | not applicable | `test_gateway_maps_replica_and_lease_failures` | protocol-bound |
+| Duplicate-planning refusal | `CorrectionPlanningAlreadyActiveError` | not applicable | not applicable | `test_duplicate_planning_start_is_a_dedicated_refusal`, `test_dispatcher_records_only_real_background_failures` | protocol-bound (error type) |
+| Named reused generation | `knowledge_store._reused_generation_message` | not applicable | not applicable | `test_knowledge_store.py` ABA tests (message match) | protocol-bound (diagnostic text) |
+| Dummy keys and throwaway certificates | tests only | not applicable | not applicable | not applicable | test-only |
+
+**Stale evidence (do not re-bind; WP12-B re-runs):**
+- `flux2_private_http.IMPLEMENTATION_FILES`: `cli.py`, `config.py`, `managed_service_server.py`, `editor_service.py`, `flux2_artifacts.py`, `correction_production.py`.
+- `qwen21_qualification.SERVICE_IMPLEMENTATION_FILES`: `editor_service.py`.
+- `qwen21_qualification.HTTP_IMPLEMENTATION_FILES`: `cli.py`, `config.py`, `managed_service_server.py`, `editor_service.py`, `correction_production.py`. `BASE_IMPLEMENTATION_FILES` is not affected.
+- `editor_concurrency_smoke._service_implementation_sha256` (SDXL concurrency evidence): `editor_service.py`.
+- `flux2_service_concurrency_smoke` service implementation list: `editor_service.py`.
+- `embedding_live_smoke._IMPLEMENTATION_FILES`: `qwen_embedding_artifacts.py`.
+- `scripts/wp10_vlm_live_requalification.IMPLEMENTATION_SOURCES` (the WP10 manifest, already stale after A0): `qwen_service.py`, `config.py`.
+- **Full-settings hashes:** they changed for every tracked profile, because of the new required fields.
+- **SAM evidence:** no SAM evidence hash list contains a changed file (grep over `src/` and `scripts/`).
+
+**Open items and risks:**
+- **CUDA numbering:** the host set compares configured CUDA indices. Services that remap `CUDA_VISIBLE_DEVICES` differently would defeat it (documented).
+- **Development GPU use** is now serialized between services through leases. A long job in one service can make another report busy after its lease timeout.
+- **Ignored local profiles** (`configs/evaluation/*.local.yaml`) now also need `service_profile`, the listener fields, `gpu_sharing` and `bootstrap_stale_lock_seconds`.
+- **Client trust:** clients trust only the certifi or system bundle. A private CA needs an explicit trust setting, which does not exist yet. *(Resolved in the QA fix round: `tls_ca_bundle_file`.)*
+- **Undeclared dependency:** `cryptography` 50.0.1 is used only by the TLS tests. It is installed transitively through `google-auth` and is not declared in `requirements*.txt`. The PM should decide whether to declare it as a test dependency. The two tests that need it `importorskip` it. *(Resolved in the QA fix round: declared in `requirements-dev.txt`, hard import.)*
+- **Smoke scripts** (`*_smoke.py`) do not attach GPU leases.
+- **Unconfigured bootstrap values:** `ArtifactBootstrapper.lock_timeout_seconds` and its poll interval remain source values. *(Resolved in the QA fix round: the wait is `model_setup.bootstrap_lock_timeout_seconds`; the poll interval is classified protocol-bound.)*
+- **Lease files from tests:** tests that use real profiles can create empty lease files under `<root>/.tmp/gpu-leases`. They are harmless and ignored.
+- **Windows lock release** after a crash can lag behind process exit. The bounded wait absorbs this, but it is not measured under load.
+- **Not run:** Linux lock behaviour relies on documentation and the CI matrix. Live TLS, remote hosts and multi-GPU are `not_run`.
+- **Process deviation:** earlier in this task, one `sed -i` was run on `tests/unit/test_wp12_service_profiles.py`, contrary to the file-edit rule. The result was reviewed and the file passes every gate. All other edits used the Edit and Write tools.
+
+**Suggested lessons (for the PM to record in `tasks/LESSONS_LEARNED.md`):**
+- A new required configuration field must be added to `tests/config_factories.py` and to every test double that fakes a resolved profile in the same step. Many failures in this task came from doubles without `project_paths`, `worker_count` or `gateway_actor_id`.
+- Assert exact runner kwargs through `InboundSecurity.uvicorn_kwargs()`, not a hand-written dict, so a later transport field does not break a dozen tests.
+- A helper named `test_*` in a test module is collected as a test. Name helpers without the prefix.
+
+**Handoff:**
+- **Current status:** WP12-A1 steps 2-6 are implemented and every CPU gate passes. The work is uncommitted and has had no independent QA.
+- **What was already done:**
+  - Standalone profiles and examples, the host service set, and inbound authentication for all six services.
+  - Service and proxy TLS, and the VLM gateway with `vlm-serve`.
+  - GPU leases for SAM, editors, VLM and embedding.
+  - Concurrency tests and the carried P3 items.
+  - N037, `docs/architecture.md`, `docs/gpu-execution.md`, `docs/model-storage.md`, `configs/README.md` and `implementation-notes.md`.
+  - Scratch material is under the ignored `.tmp/wp12a1/`: the example generator, the repetition runner and the logs.
+- **What the next agent must do:**
+  - Run independent QA of `service_boundary.py`, `gpu_lease.py`, `host_service_set.py`, `vlm_gateway.py` and the serve wiring.
+  - Record the 15 PM decisions above in `tasks/STATUS.md` for user review, and decide the `cryptography` test dependency.
+  - Update the ignored local profiles.
+  - WP12-A2 (`/v1/images/edits`, P2-B, P2-A, P3-8, P3-A `<|image_pad|>`, `strength`) remains out of scope here.
+  - WP12-B must re-run every stale evidence list above.
+- **What must not be repeated:**
+  - Do not re-research llama.cpp authentication and TLS, the uvicorn SSL and proxy source, or the lock APIs; see N037.
+  - Do not re-bind any stale evidence.
+  - Do not re-enable uvicorn `proxy_headers` or the `FORWARDED_ALLOW_IPS` fallback.
+  - Do not give `llama-server` a non-loopback bind or an API key.
+
+### WP12-A1 QA fix round (2026-09-26)
+
+QA and security review returned APPROVE WITH FIXES. Same implementer (Claude Opus 5.5, `opus-implementer-high`), scope and constraints: CPU only, no network, no GPU, nothing committed, `.secrets/` never opened. Each finding became a test. Tests of new behaviour were checked against a mutant that re-introduces the pre-fix behaviour in-process (a pytest plugin under `.tmp/wp12a1/mutants/`): 17 of 17 mutant runs fail and the same tests pass without the mutant (`.tmp/wp12a1/mutants/mutants.log`). P1-1, P2-1 and P2-2 tests fail on the pre-fix code by construction: the CA setting, the request validator and the separate snapshot lock did not exist.
+
+**Result by finding:**
+- **P1-1, outbound CA trust (done).** New `outbound_tls.py`. `tls_ca_bundle_file` is on every outbound binding: `vision`, `segmentation`, `knowledge.embedding`, retrieval embeddings, `editor.local`, `editor.local_services.*`, `editor.services.*` and `editor.openai_images`. It is validated at config load (HTTPS only; loopback HTTPS requires one; project-relative `.pem`/`.crt`; not under `.secrets/`), resolved with containment, size-bounded (4 MiB), preflighted with `ssl.create_default_context(cafile=...)`, and passed as `verify=<context>` to the SAM and editor httpx transports and to the OpenAI SDK clients (Qwen, embeddings, Images Edit, sync and async). There is no `verify=False` path; `test_source_never_disables_certificate_verification` greps `src/` for it. Real loopback TLS tests: the issuing CA succeeds, a different CA and the default store fail with `CERTIFICATE_VERIFY_FAILED`, for SAM, editor, embeddings and Qwen. Inbound certificate, key and key-file paths stay under `.secrets/`; no second secrets root was added.
+- **P2-1, gateway request validation (done).** `GatewayRequestPolicy` and `validate_gateway_request` in `vlm_gateway.py`. The policy is built from the vision profile (`gateway_request_policy`). About 36 parametrized rejections (http URL, unknown field, other content-part types and roles, `n > 1`, oversized or missing max-tokens, bad base64, image budgets, duplicate keys, NaN) plus canonical forwarding of a valid request.
+- **P2-2, lock-free lease snapshot (done).** `QwenServerSupervisor` keeps a small `_lease_state` lock and a held flag. Tests: the snapshot returns while another thread holds the supervisor lock, and a real uvicorn `/health` and service-info stay prompt during a blocked replica start.
+- **P3-1:** SAM and editor compare raw header bytes; two non-ASCII headers give 401 (`assert_raw_key_contract`).
+- **P3-2:** `docs_url`, `redoc_url` and `openapi_url` are `None` on SAM, editor, VLM gateway, embedding, knowledge, correction jobs, `api.py` and `correction_api.py`. Tests request the three paths with and without the key.
+- **P3-3:** the preflight passes a password callback that raises; `test_encrypted_private_key_is_rejected_without_prompting` runs it in a thread with a 10 s bound. Verified behaviour: `.tmp/wp12a1/probe_encrypted_key.py`.
+- **P3-4:** one grammar in `load_inbound_security`: at least 32 characters and the RFC 6750 `b64token` pattern. Space, punctuation, inner padding, non-ASCII and a `Bearer ` prefix fail at load; a control character is refused earlier by the secret loader.
+- **P3-5:** `GpuLeaseConflictError` is 503 `gpu_lease_conflict` in SAM, the editor, the VLM gateway, the embedding service and the knowledge in-process embedding path. Real dedicated-lease conflict tests for SAM, the editor and embedding, plus a mapping test for knowledge.
+- **P3-6:** `GpuLeaseManager._try` closes the descriptor when the lock call raises; the test records every `os.open` descriptor and checks `os.fstat` fails on each.
+- **P3-7:** documented in `docs/gpu-execution.md` and `docs/model-storage.md`: one OS user, the same host directory mounted at `<root>/.tmp/gpu-leases`, lease files `0600`.
+- **P3-8:** `ManagedServiceComposition.security` has no default, and `_run_composition` closes the service and raises when it is not an `InboundSecurity`. Test: no listener starts and the service is closed.
+- **P3-9:** `model_setup.bootstrap_lock_timeout_seconds` (required, above 0, at most 86,400, finite; 30.0 in all 15 profiles with `model_setup`) reaches every bootstrap wrapper and `cli.py`. A bootstrapper without it refuses acquisition. `lock_poll_seconds` is classified protocol-bound.
+- **P3-10:** statuses aligned by layer and documented: admission 429 `overloaded`; the new required `vision.service.max_open_connections` (greater than admission) is uvicorn's `limit_concurrency`, which answers 503 `text/plain`. A real uvicorn test shows both.
+- **P3-11:** on inspection the correction example already uses one key file per downstream service (`qwen-service`, `sam3-service`, `editor-service`). Its three editor bindings name the same editor host and so share that listener's one key. No edit was needed. `test_correction_example_uses_one_key_file_per_downstream_service` now enforces it. If QA meant one key file per binding, that would contradict the editor listener's single inbound key; the PM should confirm.
+- **P3-12:** `cryptography==50.0.1` is declared in `requirements-dev.txt`, which the CPU CI workflow installs on Windows and Ubuntu. `wp12_tls_material.py` imports it directly; there is no `importorskip`. `pip check` passes.
+- **P3-13:** after a failed close, `LeasedBackendFactory` is marked stranded, refuses new CUDA loads at once, and the embedding `/health` returns 503 `gpu_lease_stranded`. While testing it, `managed_embedding_cleanup_failed` was found to map to HTTP 400; it is now 503, and `/health` reports `backend_cleanup_failed` for that state too.
+
+**Repetitions:** the lease, gateway, boundary, carried-P3, outbound TLS and embedding server files (`test_gpu_lease.py`, `test_wp12_vlm.py`, `test_wp12_carried_p3.py`, `test_wp12_service_boundary.py`, `test_wp12_outbound_tls.py`, `test_embedding_server.py`; 165 tests) ran 50 times, each in a fresh process: 50/50 passed (8,250/8,250 test executions). They include the real loopback TLS handshakes, the uvicorn 429/503 guard test, the blocked-start `/health` test, the stranded-lease test and the killed-child lease release. Log: `.tmp/wp12a1/repeat50_qa.log`. Not run under extra CPU load.
+
+**Gates (in `.venv`, with TEMP and TMP under `.tmp/`):**
+- `ruff check` and `ruff format --check` on `src tests scripts`: pass.
+- `flake8 src tests`: pass.
+- Bare `mypy`: no issues in 134 source files.
+- `compileall src tests scripts`: pass.
+- Full pytest with `--cov=image_correction --cov-fail-under=85`: 3,603 passed, 17 skipped, 1 xfailed (the known editor deadline-rounding defect); coverage 86.59% (final run after the last test edit; log `.tmp/wp12a1/full_qa2.log`).
+- `cmp AGENTS.md CLAUDE.md`: identical. `git diff --check`: clean. Every changed or new file has LF endings (`docs/dependencies-and-environments.md` was CRLF in the working tree and was normalized).
+- `runs/` count 162 and `models/editors` count 4: unchanged.
+- No leftover processes: every loopback test server thread is joined, and a process listing after the runs shows no project Python, uvicorn or `llama-server` process.
+
+**PM decisions pending user review (QA round):**
+1. A loopback HTTPS endpoint must name a CA bundle; `null` means certifi, and `trust_env=False` keeps `SSL_CERT_FILE` out.
+2. A CA bundle may not be under `.secrets/`, because agents must never read that root.
+3. The gateway max-tokens cap is the largest stage `max_output_tokens`; allowed roles are `system`, `user` and `assistant`; an absent `n` or `stream` is forwarded as `1` and `false`.
+4. P3-10: keep 429 for admission and add the separate `max_open_connections` guard with uvicorn's 503. The guard counts unauthenticated and idle connections, so a remote bind needs a proxy or ACL.
+5. Docs routes are disabled on the legacy `api.py` and `correction_api.py` apps as well.
+6. The embedding `/health` 503 exposes a public reason code.
+7. P3-11 interpretation above.
+8. `managed_embedding_cleanup_failed` is 503, not 400.
+9. The development lock wait stays 30 s (the former source value).
+
+**Configuration audit (QA round):**
+
+| Value or behaviour | Configuration path | Validation | Example or profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Outbound CA bundle | `tls_ca_bundle_file` on `vision`, `segmentation`, `knowledge.embedding`, retrieval embeddings, `editor.local`, `editor.local_services.*`, `editor.services.*`, `editor.openai_images` | required in YAML; HTTPS only; loopback HTTPS requires it; project-relative `.pem`/`.crt`; not under `.secrets/`; contained, non-empty, at most 4 MiB; `create_default_context` preflight; context must be `CERT_REQUIRED` with hostname checks | tracked profiles `null`; remote endpoints in the examples `./tls/internal-ca.pem`; a managed loopback HTTPS client in the SAM and editor service examples `./tls/<service>-service-ca.pem` | `test_profiles_validate_and_override_every_binding` (override and omission per binding), `test_ca_bundle_setting_rejects_unsafe_shapes`, `test_resolution_rejects_missing_empty_oversized_garbage_and_escaping_bundles`, `test_client_factories_resolve_the_bundle_inside_their_project_root`, real TLS: `test_sam_and_editor_transports_trust_only_the_configured_ca`, `test_openai_sdk_transports_trust_only_the_configured_ca`, `test_every_async_and_images_transport_loads_the_configured_ca` | configurable |
+| CA bundle size bound 4 MiB, suffixes `.pem`/`.crt`, loopback host set | `outbound_tls.MAX_CA_BUNDLE_BYTES`, `CA_BUNDLE_SUFFIXES`, `_LOOPBACK_HOSTS` | enforced at load | not applicable | `test_resolution_rejects_missing_empty_oversized_garbage_and_escaping_bundles`, `test_ca_bundle_setting_rejects_unsafe_shapes` | parser-bound (size), protocol-bound (suffixes, loopback names) |
+| Verification always on | `outbound_tls.client_verify` | refuses a context without `CERT_REQUIRED` and hostname checks | not applicable | `test_source_never_disables_certificate_verification` | safety-bound |
+| Gateway connection guard | `vision.service.max_open_connections` | integer 2 to 65,535; must exceed `max_concurrent_requests`; passed as uvicorn `limit_concurrency` | `configs/services/vlm.example.yaml` 16 | `test_vision_gateway_connection_guard_must_exceed_admission`, `test_serve_gateway_passes_every_listener_value_and_stops_the_pool` (override `slots + 7`), `test_gateway_returns_429_below_the_guard_and_503_at_it` | configurable |
+| Gateway request policy | derived from `vision` (stage `max_output_tokens`, `max_image_bytes`, `max_total_image_bytes`) and the runtime adapter's field names | `GatewayRequestPolicy.__post_init__` bounds | `vlm.example.yaml` | `test_gateway_policy_comes_from_the_vision_profile`, `test_gateway_accepts_only_the_wp10_request_contract` | configurable (derived) |
+| Gateway parser bounds: 64 messages, 256 content parts, 16 stop sequences, envelope fields, roles, `data:image/{png,jpeg,webp};base64,` | `vlm_gateway._MAX_MESSAGES`, `_MAX_CONTENT_PARTS`, `_MAX_STOP_SEQUENCES`, `_ENVELOPE_FIELDS`, `_MESSAGE_ROLES`, `_DATA_IMAGE_URL` | enforced per request | not applicable | `test_gateway_accepts_only_the_wp10_request_contract` | parser-bound (counts), protocol-bound (fields, roles, URL form) |
+| Bootstrap lock wait | `model_setup.bootstrap_lock_timeout_seconds` | required with `model_setup`; finite; above 0; at most 86,400; forwarded to every bootstrap | 30.0 in all 15 profiles with `model_setup` | `test_model_setup_stale_lock_age_is_required_bounded_and_forwarded` (override 12.5 reaches the SAM bootstrapper; every profile declares it), `test_configured_lock_wait_reaches_the_lock_and_is_required` | configurable |
+| Bootstrap lock poll interval | `ArtifactBootstrapper.lock_poll_seconds` | not applicable | not applicable | existing lock tests | protocol-bound (re-check quantum inside the configured wait) |
+| Lease conflict status and code | `gpu_lease.GPU_LEASE_CONFLICT_STATUS` (503), `GPU_LEASE_CONFLICT_CODE` | not applicable | not applicable | SAM, editor, embedding and knowledge conflict tests; `test_gateway_maps_replica_and_lease_failures` | protocol-bound |
+| Embedding unhealthy reasons | `embedding_server` `/health` (`gpu_lease_stranded`, `backend_cleanup_failed`) | not applicable | not applicable | `test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy`, `test_backend_cleanup_failure_without_a_lease_is_unhealthy_and_503`, `test_stranded_factory_refuses_a_cuda_load_at_once` | protocol-bound |
+| Inbound key grammar | `service_boundary._BEARER_TOKEN` with `MIN_INBOUND_KEY_CHARACTERS` | enforced at load for every service | not applicable | `test_inbound_key_grammar_is_enforced_at_load`, `test_inbound_key_grammar_accepts_token68_padding` | protocol-bound (RFC 6750 grammar); length safety-bound |
+| Encrypted-key refusal | `service_boundary._refuse_key_password` | preflight | not applicable | `test_encrypted_private_key_is_rejected_without_prompting` | safety-bound |
+| No docs routes | every service `FastAPI(...)` | not applicable | not applicable | `test_service_app_factories_expose_no_documentation_routes`, `test_gateway_exposes_no_generated_documentation_routes`, the SAM, editor, knowledge, embedding and correction boundary tests | safety-bound |
+| Required listener security | `ManagedServiceComposition.security` | no default; `_run_composition` type check | not applicable | `test_run_composition_requires_loaded_security_and_closes_the_service` | safety-bound |
+| Per-service outbound key files | `service_api_key_file` per downstream in `configs/services/correction.example.yaml` | not applicable (example invariant) | correction example | `test_correction_example_uses_one_key_file_per_downstream_service` | configurable |
+| Test CA, leaf and key material | `tests/unit/wp12_tls_material.py` | not applicable | not applicable | not applicable | test-only |
+
+**Stale evidence (do not re-bind; WP12-B re-runs).** Scanned with `.tmp/wp12a1/stale_scan.py` over every evidence module; this round touched files that were already stale after A1, plus:
+- `flux2_private_http.IMPLEMENTATION_FILES`: now also `qwen_client.py` and `editor_client.py` (with `cli.py`, `config.py`, `correction_production.py`, `editor_service.py`, `flux2_artifacts.py`, `managed_service_server.py`).
+- `qwen21_qualification.SERVICE_IMPLEMENTATION_FILES` and `HTTP_IMPLEMENTATION_FILES`: now also `editor_client.py` in the HTTP list.
+- `editor_concurrency_smoke._service_implementation_sha256` and the `flux2_service_concurrency_smoke` service list: `editor_service.py`.
+- `embedding_live_smoke._IMPLEMENTATION_FILES`: now also `managed_embeddings.py` and `knowledge_runtime.py` (with `qwen_embedding_artifacts.py`).
+- `scripts/wp10_vlm_live_requalification.IMPLEMENTATION_SOURCES`: `qwen_client.py`, `qwen_service.py`, `config.py`.
+- **Full-settings hashes:** they changed again for every profile (`tls_ca_bundle_file`, `bootstrap_lock_timeout_seconds`, `max_open_connections`).
+- `editor_smoke`, `flux2_smoke`, `flux2_reference_smoke`, `gemini_smoke`, `sam3_smoke` and `qwen_smoke` hash lists contain no changed file.
+
+**Open items and risks (QA round):**
+- The knowledge API's in-process embedding path refuses loads after a stranded lease, but its `/health` stays alive.
+- The qualification harnesses (`flux2_private_http`, `qwen21_qualification`) build loopback plain-HTTP `httpx.Client`s without a CA setting. That is correct only while they stay on loopback HTTP.
+- The uvicorn guard counts idle keep-alive connections; with `keep_alive_timeout_seconds` 5 and a guard of 16, many idle clients can make the gateway answer 503 before admission.
+- Ignored local profiles (`configs/evaluation/*.local.yaml`) also need `tls_ca_bundle_file`, `bootstrap_lock_timeout_seconds` and, for a VLM gateway, `max_open_connections`.
+- **Process deviation:** during this round one no-op Bash heredoc (`cat > /dev/null <<'X'`) was run by mistake while inspecting a file. It wrote nothing, but it breaks the no-heredoc rule. All edits used the Edit and Write tools or asserted Python patch scripts under `.tmp/`.
+
+**Suggested lessons (QA round):**
+- A `pytest.raises` that wraps both a test body and a context manager's exit hides body assertions when the exit also raises. Wrap only the call expected to raise. (Found by the mutant run: the first version of the stranded-lease test passed with the fix removed.)
+- Check new tests against a mutant of the fix before handoff; a passing test is not evidence that it detects the defect.
+- A test CA's common name must differ from the leaf's, or OpenSSL treats the leaf as self-signed.
+
+**Handoff:**
+- **Current status:** every QA finding is addressed in the working tree and every CPU gate passes. Nothing is committed. No independent re-review of this round yet.
+- **What was already done:** the fixes and tests above; docs (`configs/README.md`, `docs/architecture.md`, `docs/gpu-execution.md`, `docs/model-storage.md`, `docs/dependencies-and-environments.md`, N037 and its index row); `implementation-notes.md`; `requirements-dev.txt`. Scratch material: `.tmp/wp12a1/` (mutants, repetition runner and logs, stale scan, probes).
+- **What the next agent must do:**
+  - Re-review this round, especially `outbound_tls.py`, `vlm_gateway.validate_gateway_request`, the embedding health path and the P3-11 interpretation.
+  - Record the nine QA-round PM decisions in `tasks/STATUS.md` for user review.
+  - Add the new fields to the ignored local profiles.
+  - WP12-B must re-run every stale evidence list above; WP12-C must follow the one-user, shared-mount lease rule.
+- **What must not be repeated:**
+  - Do not re-research httpx `verify`, `load_cert_chain` password callbacks or uvicorn `limit_concurrency`; see N037.
+  - Do not add a `verify=False` or `CERT_NONE` path, or a CA bundle under `.secrets/`.
+  - Do not re-bind any stale evidence.
+
+### WP12-A1 QA round 2 (2026-09-26)
+
+QA round 2 returned APPROVE WITH FIXES with no P1 or P2 items. Same implementer (Claude Opus 5.5, `opus-implementer-high`) and constraints: CPU only, no network, no GPU, nothing committed, `.secrets/` never opened and no `.secrets/` file created. Each fix has a test that fails when the fix is removed. The mutants now patch the module source in memory (`.tmp/wp12a1/mutants_r2/wp12a1_r2_mutant.py`, one exact fragment per mutant with an asserted match count): 21 of 21 mutant runs fail with pytest exit code 1 and pass without the mutant (`.tmp/wp12a1/mutants_r2/mutants_r2.log`). The 17 round-1 mutants were re-run and still pass the same check.
+
+**Result by item:**
+1. **CA bundle containment (done).** `validate_ca_bundle_setting` compares the first path part with `casefold()`. `resolve_ca_bundle` refuses a path that resolves under `<root>/.secrets` (case-insensitive prefix), before `stat` or read. Tests: `.Secrets/x.pem` and `./.SECRETS/ca.crt` spellings; a Windows junction (`_winapi.CreateJunction`, no privilege needed) from `tls-link` to a test-owned `.secrets` stand-in under `.tmp/`; a file symlink when the host allows one (it did not on this host, so the junction case carried the test). `test_resolution_refuses_bundles_that_resolve_into_secrets`.
+2. **Gateway image type (done).** The data-URL pattern captures the declared subtype. After the byte bound and strict base64 decode, `image_headers.read_encoded_image_header` reads the header only (Pillow picks the format from the magic bytes). A different decoded type is `image_type_mismatch`; an undecodable, unsupported or over-bound image is `invalid_image`. The tests now use real 1x1 PNG, JPEG and WebP images instead of a bare PNG signature.
+3. **Gateway limits (done).** New required `vision.service` fields: `max_images_per_request` (1 to 1,024), `max_image_pixels` (1 to 67,108,864), `max_json_schema_bytes` (1,024 to 1 GiB, at most `max_request_bytes`) and `max_json_schema_depth` (2 to 64). `configs/services/vlm.example.yaml` is the only profile with a gateway `vision.service`: 66, 67,108,864, 12,582,912 and 16. Images are counted across messages before decoding (`image_count_exceeded`). Depth is measured iteratively over dicts and lists with the schema root at depth 1 (`json_schema_too_deep`), then the compact UTF-8 size of `json_schema` (`json_schema_too_large`). Real-client evidence: the visual verifier caps at 66 images (`VisualVerifierSettings.max_images`); the QA probe `.tmp/qa-wp12a1/r2/probe_gateway_contract.py` accepts all 32 real client bodies (sync and async, every stage, planner and repair schemas) under the example policy; `test_gateway_example_caps_admit_the_real_client_worst_case` admits the contract-maximum observation and verification schemas (512 requirements of 4,096 four-byte characters, about 9.7 MB, depth 6).
+4. **Gateway samplers (done).** `seed` in [0, `MAX_SEED` = 2,147,483,647] (inside uint32; below llama.cpp's 0xFFFFFFFF random-seed sentinel), `top_k` in [0, `MAX_TOP_K`], `temperature` [0, 2], `top_p` (0, 1], `min_p` [0, 1], presence and frequency penalty [-2, 2], the adapter's repetition field (0, 2]. `stop` uses `vlm_runtime.validate_stop_sequences` (at most 4 unique, non-empty, NUL-free sequences of at most 64 characters); the gateway's own 16-sequence limit is removed. `MAX_SEED`, `MAX_TOP_K` and `validate_stop_sequences` are imported; the float ranges are mirrored because they are inline literals in the hash-bound `vlm_runtime.py`, and `test_gateway_sampler_ranges_match_the_wp10_configuration_bounds` pins them to `VisionStageOverrides`.
+5. **Knowledge `/health` (done).** New `managed_embeddings.managed_embedding_health_reason` (stranded `LeasedBackendFactory` first, then a recorded backend cleanup error). `create_knowledge_app` takes `health_reason`; `compose_curator_service` passes `production_embedding_health_reason` for the owned in-process embedding. Tests compose `configs/dev.yaml` with its real host-lease factory: marking it stranded gives 503 `gpu_lease_stranded`; a cleanup error gives 503 `backend_cleanup_failed`; an external or absent provider has no reason. The embedding service's own `/health` is unchanged.
+6. **Distinct editor keys (done).** `RuntimeSettings.validate_outbound_service_key_files` collects `vision`, `segmentation`, `editor.local`, `editor.local_services.*`, `editor.services.*`, `editor.openai_images`, `retrieval` and `knowledge.embedding`. A key path shared by two different `(scheme, host, port)` listeners fails; one listener may share (the correction example's three editor bindings still load). Key paths are compared after separator and case normalization; a default port equals its explicit spelling. Every tracked profile still loads. `configs/README.md` documents the rule and that each `editor-serve --service-id` process has its own `service.inbound_api_key_file`.
+7. **Real handshake tests (done).** `test_async_and_images_transports_fail_a_real_handshake_with_another_ca`: Images Edit sync and async, async embeddings and async Qwen complete a real request with CA A and fail with `CERTIFICATE_VERIFY_FAILED` with CA B. The subject-only test stays.
+8. **Harness preflight (done).** `run_flux_http_qualification` and the Qwen `_run_http_qualification` refuse a listener whose `tls.mode` is not `none`, right after the settings-presence check and before any artifact, GPU or process work. They also refuse a listener with an `inbound_api_key_file`, because their loopback calls send no key (PM decision pending user review). Tests cover `service`, `proxy` and a key file for both harnesses.
+9. **Connection-guard exhaustion (accepted, documented).** Unauthenticated clients can fill `max_open_connections` before any key check. A remote gateway bind must sit behind a reverse proxy or network ACL; the project adds no pre-authentication limiter. Documented in `configs/README.md` and `docs/architecture.md`.
+
+**Repetitions:** the touched gateway, TLS and knowledge files (`test_wp12_vlm.py`, `test_wp12_outbound_tls.py`, `test_knowledge_server.py`; 137 tests) ran 50 times, each in a fresh process: 50/50 passed (6,850/6,850 test executions), including the new real loopback TLS handshakes. Log: `.tmp/wp12a1/repeat50_r2.log`. No embedding test file was touched; `test_embedding_server.py` ran in the full suite.
+
+**Gates (in `.venv`, with TEMP and TMP under `.tmp/`):**
+- `ruff check` and `ruff format --check` on `src tests scripts`: pass. `flake8 src tests`: pass. Bare `mypy`: no issues in 134 source files. `compileall src tests scripts`: pass.
+- Full pytest with `--cov=image_correction --cov-fail-under=85`: the first run had 1 failure, `test_model_artifacts.py::test_concurrent_bootstraps_download_only_one_complete_set`, a `PermissionError` from `os.open` on the bootstrap lock file (`.tmp/wp12a1/full_r2.log`). That code is not touched by this round and its `os.open` loop is unchanged since the last commit; it is most likely a Windows delete-pending race, where a just-unlinked lock file refuses an exclusive create. It passed 40 of 40 isolated reruns. It is recorded as a separate follow-up, not fixed here. The rerun passed: 3,657 passed, 17 skipped, 1 xfailed (the known editor deadline-rounding defect); coverage 86.63% (`.tmp/wp12a1/full_r2b.log`).
+- `cmp AGENTS.md CLAUDE.md`: identical. `git diff --check`: clean. No changed or untracked file contains a carriage return (`.tmp/wp12a1/check_lf.py`).
+- `runs/` count 162 and `models/editors` count 4: unchanged.
+- No leftover processes: a process listing after the runs shows no project Python, uvicorn or `llama-server` process.
+
+**PM decisions pending user review (QA round 2):**
+1. Example caps 66 images, 67,108,864 pixels, 12,582,912 schema bytes, depth 16; a pixel-bound failure is `invalid_image`, not a separate code.
+2. The gateway's stop contract is the WP10 one (4 sequences, 64 characters), replacing the looser gateway limit of 16.
+3. Key-file sharing is compared case-insensitively, which fails closed on a case-sensitive host.
+4. The qualification harnesses also refuse an inbound key.
+5. Finding 9 is accepted with the proxy or ACL requirement.
+
+**Configuration audit (QA round 2):**
+
+| Value or behaviour | Configuration path | Validation | Example or profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Images per request | `vision.service.max_images_per_request` | required; strict int 1 to 1,024 | `vlm.example.yaml` 66 | `test_gateway_policy_comes_from_the_vision_profile` (override 3), `test_gateway_caps_the_image_count_before_decoding` (policy 2), `test_vision_gateway_request_caps_are_validated` (0, 1,025, string), `test_vision_gateway_request_caps_have_no_hidden_default` | configurable |
+| Image pixel bound | `vision.service.max_image_pixels` | required; strict int 1 to 67,108,864 | `vlm.example.yaml` 67,108,864 | override 4,096 in the policy test; 9x8 PNG over a 64-pixel policy is `invalid_image`; range and omission tests | configurable |
+| Schema byte cap | `vision.service.max_json_schema_bytes` | required; 1,024 to 1 GiB; at most `max_request_bytes` | `vlm.example.yaml` 12,582,912 | override 65,536; `test_gateway_caps_json_schema_depth_and_bytes`; range, cross-field and omission tests; worst-case admission test | configurable |
+| Schema depth cap | `vision.service.max_json_schema_depth` | required; 2 to 64 | `vlm.example.yaml` 16 | override 5; depth 8 passes and 9 fails at cap 8, lists included; range and omission tests | configurable |
+| Magic-byte check | `vlm_gateway._inline_image_bytes` via `read_encoded_image_header` | per image | not applicable | mismatch, non-image and over-pixel cases in `test_gateway_accepts_only_the_wp10_request_contract` | protocol-bound |
+| Sampler ranges and seed bound | `vlm_gateway._FLOAT_SAMPLER_RANGES`, `_REPETITION_PENALTY_RANGE`, `_INTEGER_SAMPLER_RANGES` (`MAX_TOP_K`, `MAX_SEED`) | per request | not applicable | out-of-range and inclusive-bound tests; `test_gateway_sampler_ranges_match_the_wp10_configuration_bounds` | protocol-bound (WP10 contract) |
+| Stop sequences | `vlm_runtime.validate_stop_sequences` | per request | not applicable | five, long, duplicate and empty stop cases | protocol-bound |
+| Credential root name | `outbound_tls._SECRETS_DIRECTORY` | spelling (case-insensitive) and resolved path | not applicable | `test_ca_bundle_setting_rejects_unsafe_shapes`, `test_resolution_refuses_bundles_that_resolve_into_secrets` | safety-bound |
+| Outbound key file per listener | `RuntimeSettings.validate_outbound_service_key_files` over every `service_api_key_file` | at load | correction example (editor bindings share one listener's key) | `test_outbound_key_files_are_never_shared_between_listeners` (three spellings, another port) | safety-bound |
+| Default URL ports | `config._DEFAULT_SCHEME_PORTS` | not applicable | not applicable | same test (`:443` equals the default) | protocol-bound |
+| Knowledge unhealthy reasons | `knowledge_api` `/health`, `managed_embedding_health_reason` | not applicable | not applicable | the two knowledge health tests | protocol-bound |
+| Harness listener requirement | `flux2_private_http.run_flux_http_qualification`, `qwen21_qualification._run_http_qualification` | preflight | tracked FLUX and Qwen routes use `tls.mode: none` without a key | the two harness preflight tests (`service`, `proxy`, key) | safety-bound |
+| Test images, dummy keys, test CAs, `.secrets` stand-in under `.tmp/` | test modules | not applicable | not applicable | not applicable | test-only |
+
+**Stale evidence (do not re-bind; WP12-B re-runs).** Scanned with `.tmp/wp12a1/stale_scan.py`. New in this round:
+- `flux2_private_http.IMPLEMENTATION_FILES` now also includes `flux2_private_http.py` itself (the FLUX `http_gpu_live` report).
+- `qwen21_qualification` HTTP list now also includes `qwen21_qualification.py` and `flux2_private_http.py` (the Qwen-Image `http_gpu_live` report).
+- Already stale before this round and touched again: `config.py` (FLUX and Qwen HTTP lists, `scripts/wp10_vlm_live_requalification`), `managed_embeddings.py` (`embedding_live_smoke`).
+- Full-settings hashes changed again for `configs/services/vlm.example.yaml` (four new gateway fields). Other profiles gained no field.
+- `vlm_runtime.py` was deliberately left unchanged. `vlm_gateway.py`, `outbound_tls.py`, `knowledge_api.py`, `knowledge_server.py` and `knowledge_production.py` are in no evidence hash list.
+
+**Open items and risks (QA round 2):**
+- The gateway forwards a schema `$ref` string unchanged (QA probe case `json_schema_remote_ref`). Whether llama.cpp's grammar conversion can fetch a remote reference is not verified.
+- Distinct inbound keys per `editor-serve --service-id` process are documented, not validated.
+- Ignored local profiles with a VLM gateway need the four new fields.
+- **Process deviation:** one empty no-op Bash heredoc (`python.exe - <<'X'` with nothing between the markers) was run by mistake before a Python one-liner. It wrote nothing, but it breaks the no-heredoc rule, and it is the second occurrence. All edits used the Edit and Write tools, and `ruff format` on touched files.
+
+**Suggested lessons (QA round 2):**
+- A path check by spelling is not containment: resolve links first, then compare, case-insensitively where the filesystem is.
+- In-memory source mutants (read, replace an exact fragment with an asserted count, `exec` into `sys.modules` from a `-p` plugin before collection) remove a fix without touching disk and work for pydantic validators that runtime monkeypatching cannot reach.
+- Before an ad hoc Python one-liner, type `python -c`; never pipe a here-document into `python -`.
+
+**Handoff:**
+- **Current status:** items 1-8 are fixed with mutant-checked tests; finding 9 is documented. All CPU gates pass (see Gates). Nothing is committed. No independent re-review of this round yet.
+- **What was already done:** the fixes and tests above; docs (`configs/README.md`, `docs/architecture.md`, N037 and its index row); `implementation-notes.md`. Scratch: `.tmp/wp12a1/mutants_r2/`, `.tmp/wp12a1/repeat_r2.py`, `.tmp/wp12a1/measure_schemas.py`, `.tmp/wp12a1/check_lf.py`, logs.
+- **What the next agent must do:**
+  - Re-review this round, especially the gateway image and schema checks, the key-sharing validator and the knowledge health wiring.
+  - Record the five round-2 PM decisions in `tasks/STATUS.md` for user review.
+  - Add the four gateway fields to any ignored local VLM gateway profile.
+  - WP12-B must re-run the stale evidence lists.
+- **What must not be repeated:**
+  - Do not re-measure the real-client schema sizes; see `.tmp/wp12a1/measure_schemas.py` and the numbers above.
+  - Do not move the float sampler ranges into `vlm_runtime.py` without planning the WP10 re-qualification it stales.
+  - Do not re-bind any stale evidence.
+
+### WP12-A1 QA round 3 fixes (2026-09-26)
+
+QA round 3 returned APPROVE WITH FIXES with P3 items only. Same implementer (Claude Opus 5.5, `opus-implementer-high`) and constraints: CPU only, no network, no GPU, nothing committed, `.secrets/` never opened and no `.secrets/` file created. No heredoc, here-string or `sed -i` was used; edits used the Edit and Write tools and `ruff format`. Mutants use the round-2 in-memory mechanism (`.tmp/wp12a1/mutants_r3/`): 10 of 10 mutant runs fail with exit code 1 and pass without the mutant (`mutants_r3.log`). The 21 round-2 mutants were re-run after this round and still pass (`mutants_r2/mutants_r2_after_r3.log`). Their two key-sharing fragments were updated because the loop variable was renamed from `listener` to `owner`.
+
+**Result by item:**
+- **P3-A (done).** `vlm_gateway._in_float_range` returns `False` on `OverflowError` or `ValueError` from `float(value)`, so a JSON integer beyond the float range is `invalid_request`, not a 500. New cases in `test_gateway_accepts_only_the_wp10_request_contract`: `temperature` and `top_p` at `10**400`, `min_p` at `-(10**400)`, `presence_penalty` and `repeat_penalty` at `10**400`. The mutant that removes the guard fails 5 cases.
+- **P3-B (done).** `validate_outbound_service_key_files` gives every key file one owner, as follows. Key paths are normalized for separators and case, as before.
+  - An outbound listener `(scheme, host, port)`.
+  - An inbound listener section: `segmentation.service` and each managed editor `service` (keyed by `service_id`), `vision.service`, `knowledge.api`, `knowledge.embedding_service` or `correction.service`.
+  - The Gemini provider: `editor.gemini.api_key_file`.
+
+  `test_outbound_key_files_are_never_shared_between_listeners` now refuses:
+  - `correction.service.inbound_api_key_file` reused as `segmentation.service_api_key_file`, in the same case and in upper case;
+  - the Gemini key reused as `segmentation.service_api_key_file`;
+  - the Gemini key reused as the correction inbound key;
+  - `configs/dev.yaml` with its `flux2-klein-editor` and `qwen-image-editor` runners sharing one inbound key.
+
+  The same test accepts the editor-sdxl example, where one runner's two bindings repeat its key.
+
+  Mutants remove the inbound owners, remove the provider owner, collapse the per-`service_id` owner, remove casefold, and disable the check; each one fails the test. Managed deployments already refuse `service_api_key_file`, so a service never needs its own inbound key as an outbound key. All 36 tracked runtime profiles and examples load. `configs/evaluation/sprint4-cases.yaml` is a cases file, not a profile. `configs/README.md` lines 179-181 and `docs/architecture.md` ("Outbound keys") describe the rule.
+- **P3-C (done; pre-existing since `c07bc6a4`; flagged in QA round 2 as the separate follow-up chip `task_ffa5140f`, which this closes).**
+  - **Fix.** `model_artifacts._EXCLUSIVE_CREATE_BUSY_ERRORS` is `(FileExistsError, PermissionError)` on Windows and `(FileExistsError,)` elsewhere. `InterProcessArtifactLock.__enter__` treats both as "busy": it runs the stale check, then retries within the same deadline. The lock is held only after a successful `O_EXCL` create, so it is never double-held. A persistent `PermissionError` still ends in `ArtifactLockTimeoutError`.
+  - **Tests** (in `tests/unit/test_model_artifacts.py`):
+    - `test_lock_create_busy_errors_follow_the_platform`.
+    - Windows only: `test_windows_lock_create_retries_a_delete_pending_permission_error` (two EACCES, then success).
+    - Windows only: `test_windows_persistent_lock_create_permission_error_fails_closed`.
+    - `test_lock_create_permission_error_propagates_when_it_is_not_a_busy_signal` (the non-Windows tuple).
+    - Windows only: `test_windows_contended_lock_never_leaks_a_permission_error_or_double_holds`. It is the bounded thread form of `.tmp/qa-wp12a1/r3/stress_bootstrap_lock.py`: 4 threads × 100 rounds, which checks no escape, 400 acquisitions, at most one holder and no leftover file, in about 2.5 s.
+  - **Mutant check.** The mutant `(FileExistsError,)` fails all four platform and Windows tests; the stress test also failed under it.
+  - **Direct comparison.** `.tmp/wp12a1/r3_stress_compare.py` ran 4 threads × 300 rounds, twice. Without the fix, 15 and 17 `PermissionError(13)` escaped out of 1,200. With the fix, none escaped, and there was never more than one holder.
+
+**Existing test adjusted:** the first full run caught `test_wp12_service_boundary.py::test_knowledge_and_embedding_fail_closed_without_their_key_file`. It gave one absent key path to both `knowledge.api` and `knowledge.embedding_service`, which the P3-B rule now refuses at load (`.tmp/wp12a1/full_r3.log`). The test is about a missing key file, so each listener now names its own absent file. It still checks the same fail-closed error for both.
+
+**Repetitions:** 4 touched test files ran 20 times, each in a fresh process: `test_wp12_vlm.py`, `test_wp12_service_profiles.py`, `test_model_artifacts.py` (including the bootstrap lock tests and the concurrent bootstrap test that failed in round 2) and `test_wp12_service_boundary.py`. That is 232 tests per run. 20 of 20 runs passed, 4,640 of 4,640 test executions. Log: `.tmp/wp12a1/repeat20_r3.log`.
+
+**Gates (in `.venv`, with TEMP and TMP under `.tmp/`):**
+- `ruff check` and `ruff format --check` on `src tests scripts`: pass. `flake8 src tests`: pass. Bare `mypy`: no issues in 134 source files. `compileall src tests scripts`: pass.
+- Full pytest with `--cov=image_correction --cov-fail-under=85`: 3,667 passed, 17 skipped, 1 xfailed (the known editor deadline-rounding defect). Coverage was 86.62% (`.tmp/wp12a1/full_r3b.log`), after the test adjustment above.
+- `cmp AGENTS.md CLAUDE.md`: identical. `git diff --check`: clean. None of the 117 changed or untracked files contains a carriage return (`.tmp/wp12a1/check_lf.py`).
+- `runs/` count is 162 and `models/editors` count is 4: unchanged.
+- No leftover processes: no project Python, uvicorn or `llama-server` process after the runs.
+
+**Configuration audit (QA round 3):**
+
+| Value or behaviour | Configuration path | Validation | Example or profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Gateway float conversion | `vlm_gateway._in_float_range` | per request | not applicable | `10**400` cases in `test_gateway_accepts_only_the_wp10_request_contract` | protocol-bound |
+| One owner per key file (outbound, inbound, Gemini) | `RuntimeSettings.validate_outbound_service_key_files` over every `service_api_key_file`, `inbound_api_key_file` and `editor.gemini.api_key_file` | at load | correction example; editor-sdxl example (one runner, two bindings) | `test_outbound_key_files_are_never_shared_between_listeners` (inbound reuse, upper case, Gemini both ways, two runners) | safety-bound |
+| Busy errors for the lock create | `model_artifacts._EXCLUSIVE_CREATE_BUSY_ERRORS` | platform adapter (`os.name`) | not applicable | the four P3-C lock tests plus the stress test | protocol-bound (platform adapter) |
+| Lock timeout, stale and poll values used by the tests | test modules | not applicable | not applicable | not applicable | test-only |
+
+No user-controlled value was added or changed. The lock's timeout, stale window and poll interval remain the existing configured bootstrap settings.
+
+**Stale evidence (do not re-bind; WP12-B re-runs).** Scanned with `.tmp/wp12a1/stale_scan.py`.
+- Nothing is newly stale in this round.
+- `config.py` changed again. It was already stale in the FLUX and Qwen-Image HTTP lists and in `scripts/wp10_vlm_live_requalification`.
+- `vlm_gateway.py` and `model_artifacts.py` are in no evidence hash list.
+- No profile changed, so no full-settings hash moved.
+
+**PM decisions pending user review (QA round 3):**
+1. Within one profile, an inbound key file or the Gemini key file may not also serve as an outbound key file, and two managed editor runners may not share an inbound key file.
+2. A `PermissionError` from the lock create is treated as busy only on Windows.
+
+**Suggested lessons (QA round 3):**
+- On Windows, an exclusive create can fail with `PermissionError` while a just-deleted file is still open elsewhere. A lock loop that retries only `FileExistsError` crashes under contention there. Test the lock with a bounded contention loop, not only a single acquire.
+- `float()` of a JSON integer can raise `OverflowError`; a numeric range check on JSON input must catch it.
+
+**Handoff:**
+- **Current status:** P3-A, P3-B and P3-C are fixed with mutant-checked tests, and all CPU gates pass. Nothing is committed. No independent re-review of this round yet.
+- **What was already done:** the fixes and tests above; the adjusted service-boundary test; `configs/README.md` (already accurate for P3-B), `docs/architecture.md` and `implementation-notes.md`. Scratch: `.tmp/wp12a1/mutants_r3/`, `.tmp/wp12a1/repeat_r3.py`, `.tmp/wp12a1/r3_stress_compare.py`, and the logs.
+- **What the next agent must do:**
+  - Re-review this round.
+  - Record the round-3 PM decisions in `tasks/STATUS.md`.
+  - Dismiss chip `task_ffa5140f`.
+- **What must not be repeated:** do not re-bind stale evidence; do not retry `PermissionError` on non-Windows hosts.

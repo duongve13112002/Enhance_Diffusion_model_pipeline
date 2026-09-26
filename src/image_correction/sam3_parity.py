@@ -93,7 +93,7 @@ def run_sam3_parity(
     """Run cached then uncached inference and write redacted comparison evidence."""
 
     segmentation = resolved.settings.segmentation
-    if segmentation.deployment_mode != "managed_local":
+    if segmentation is None or segmentation.deployment_mode != "managed_local":
         raise Sam3ParityError("SAM 3 parity requires a managed local profile")
     if segmentation.local_files_only is not True or segmentation.offline_only_startup is not True:
         raise Sam3ParityError("SAM 3 parity requires offline-only local artifacts")

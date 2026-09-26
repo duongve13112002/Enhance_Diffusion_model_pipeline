@@ -5,6 +5,13 @@
 # the all-zero digest fails closed until then.
 schema_version: "0.5"
 segmentation:
+  # Default loopback HTTP endpoint; no custom CA trust.
+  tls_ca_bundle_file: null
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
   worker_startup_timeout_seconds: 180.0
   service:
     service_id: sam3
@@ -17,15 +24,23 @@ segmentation:
     graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
 
 profile: qwen_image_2_1_example
+service_profile: null
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: managed_local
   base_url: http://127.0.0.1:8080/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
@@ -98,11 +113,19 @@ vision:
   server_main_gpu: null
   server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  service: null
 model_setup:
   download_missing: true
   allow_network: true
   inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
 requirement_planner:
   enabled: true
   qwen_provider: configured_vision
@@ -139,6 +162,7 @@ editor:
     deployment_mode: managed_local
     external_protocol: null
     base_url: http://127.0.0.1:8102/v1
+    tls_ca_bundle_file: null
     allow_remote_endpoint: false
     service_api_key_file: null
     artifact_repository: Qwen/Qwen-Image-2.1
@@ -218,6 +242,11 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    gpu_sharing:
+      mode: host_lease
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 120.0
+      host_service_set: null
     service:
       service_id: qwen-image-editor
       bind_host: 127.0.0.1
@@ -229,6 +258,12 @@ editor:
       graceful_shutdown_seconds: 20
       access_log_enabled: true
       proxy_headers_enabled: false
+      inbound_api_key_file: null
+      tls:
+        mode: none
+        certificate_file: null
+        private_key_file: null
+        trusted_proxy_addresses: []
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp4-qwen-base-reference-v2/qwen21-qualification.json
       capability_evidence_sha256: 15fcf35b311885ef2d15186ea12d1829f614cfccb1f4956ba2bc0f3186df53ac
@@ -242,6 +277,7 @@ editor:
       backend: qwen_image_2_1
       model_id: qwen-image-2.1-weellm-components-v1
       base_url: http://127.0.0.1:8102/v1
+      tls_ca_bundle_file: null
       allow_remote_endpoint: false
       service_api_key_file: null
       enabled: true

@@ -304,7 +304,14 @@ def create_correction_app(
     """Create an unconfigured-by-default app without loading any model or secret."""
 
     active_limits = limits or CorrectionApiLimits()
-    app = FastAPI(title="Reviewed Image Correction API", version="0.1")
+    # QA P3-2: no generated documentation routes on a service listener.
+    app = FastAPI(
+        title="Reviewed Image Correction API",
+        version="0.1",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @app.exception_handler(RequestValidationError)
     async def redact_validation_error(

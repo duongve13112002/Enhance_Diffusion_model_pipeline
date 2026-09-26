@@ -25,6 +25,14 @@ from .concurrency import (
     ServiceDeadlineError,
     WorkerStartupTimeoutError,
 )
+from .gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    GPU_LEASE_CONFLICT_STATUS,
+    GpuLease,
+    GpuLeaseConflictError,
+    SlotGpuLeases,
+    earliest_deadline,
+)
 from .image_headers import validate_encoded_image_header
 from .sam3_adapter import Sam3AdapterError, sam3_adapter_config_from_settings
 from .sam3_artifacts import verify_sam3_snapshot
@@ -160,6 +168,8 @@ class Sam3ManagedService:
         self._adapters: dict[int, Sam3BatchAdapter] = {}
         self._adapter_dirty: set[int] = set()
         self._available_slots = list(range(config.worker_count))
+        self._gpu_leases: SlotGpuLeases | None = None
+        self._slot_leases: dict[int, GpuLease] = {}
         self._active_callbacks = 0
         self._closed = False
         self._unhealthy = False
@@ -346,6 +356,36 @@ class Sam3ManagedService:
         if len(metadata) + len(work_item.image_bytes) > self.config.max_request_body_bytes:
             raise ValueError("SAM 3 request body exceeds its configured bound")
 
+    def attach_gpu_leases(self, leases: SlotGpuLeases) -> None:
+        """Coordinate each worker slot's GPU with other services on this host."""
+
+        with self._lifecycle_lock:
+            if self._gpu_leases is not None:
+                raise RuntimeError("SAM 3 GPU leases are already attached")
+            self._gpu_leases = leases
+
+    def gpu_lease_snapshot(self) -> dict[str, Any] | None:
+        """Return the non-sensitive host-lease state, or ``None`` without sharing."""
+
+        with self._lifecycle_lock:
+            leases = self._gpu_leases
+        return None if leases is None else leases.snapshot()
+
+    def _acquire_slot_lease(self, slot: int, work_items: tuple[SamWorkItem, ...]) -> None:
+        leases = self._gpu_leases
+        if leases is None:
+            return
+        try:
+            lease = leases.acquire(
+                slot, deadline=earliest_deadline(item.deadline_monotonic for item in work_items)
+            )
+        except BaseException:
+            with self._lifecycle_lock:
+                self._available_slots.append(slot)
+            raise
+        with self._lifecycle_lock:
+            self._slot_leases[slot] = lease
+
     def _process_batch(self, work_items: tuple[SamWorkItem, ...]) -> tuple[SamResponse, ...]:
         with self._lifecycle_lock:
             if self._closed or self._unhealthy:
@@ -353,12 +393,19 @@ class Sam3ManagedService:
             if not self._available_slots:
                 raise RuntimeError("SAM 3 worker has no configured adapter slot")
             slot = self._available_slots.pop(0)
+        # Wait for the host GPU lease outside the lifecycle lock; the wait is bounded
+        # by the configured lease timeout and the batch deadline.
+        self._acquire_slot_lease(slot, work_items)
+        with self._lifecycle_lock:
             adapter = self._adapters.get(slot)
             if adapter is None:
                 try:
                     adapter = self._adapter_factory(slot)
                 except BaseException:
+                    lease = self._slot_leases.pop(slot, None)
                     self._available_slots.append(slot)
+                    if lease is not None:
+                        lease.release()
                     raise
                 self._adapters[slot] = adapter
             self._adapter_dirty.add(slot)
@@ -398,17 +445,22 @@ class Sam3ManagedService:
             raise RuntimeError("SAM 3 adapter cleanup failed") from errors[0]
 
     def _release_adapter(self, slot: int) -> None:
+        # The slot's GPU lease is released only after a successful unload; a failed
+        # unload keeps it held (fail closed) until a later unload or process exit.
         with self._lifecycle_lock:
             if slot in self._adapter_dirty:
                 self._adapters[slot].unload()
                 self._adapter_dirty.remove(slot)
+            lease = self._slot_leases.pop(slot, None)
+        if lease is not None:
+            lease.release()
 
 
 def sam3_service_config_from_settings(resolved: object) -> Sam3ServiceConfig:
     """Build a managed service configuration from validated settings."""
 
     settings = resolved.settings.segmentation  # type: ignore[attr-defined]
-    if settings.deployment_mode != "managed_local":
+    if settings is None or settings.deployment_mode != "managed_local":
         raise ValueError("external SAM 3 deployment has no managed service")
     assert settings.max_gpu_workers is not None
     assert settings.max_cpu_workers is not None
@@ -492,11 +544,16 @@ def create_sam3_app(
         or any(character in authorization_value for character in "\r\n\x00")
     ):
         raise ValueError("SAM 3 ASGI authorization value is invalid")
+    expected = None if authorization_value is None else authorization_value.encode("utf-8")
 
     def authorize(request: Request) -> None:
-        values = request.headers.getlist("authorization")
-        if authorization_value is not None and (
-            len(values) != 1 or not hmac.compare_digest(values[0], authorization_value)
+        # QA P3-1: compare raw header bytes; ``compare_digest`` rejects non-ASCII str
+        # with a TypeError, which would surface as a 500 instead of a 401.
+        values = [
+            value for name, value in request.scope.get("headers", ()) if name == b"authorization"
+        ]
+        if expected is not None and (
+            len(values) != 1 or not hmac.compare_digest(values[0], expected)
         ):
             raise HTTPException(
                 status_code=401,
@@ -510,7 +567,8 @@ def create_sam3_app(
         finally:
             await run_in_threadpool(service.close)
 
-    app = FastAPI(lifespan=lifespan)
+    # QA P3-2: no generated documentation routes on a service listener.
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     request_admission = _RequestAdmission(service.config.max_concurrent_requests)
 
     @app.exception_handler(RequestValidationError)
@@ -561,6 +619,7 @@ def create_sam3_app(
                 "worker_count": service.config.worker_count,
             },
             "concurrency": asdict(snapshot),
+            "gpu_lease": service.gpu_lease_snapshot(),
         }
 
     @app.post("/v1/segment")
@@ -603,6 +662,13 @@ def create_sam3_app(
             return _wire_error(JSONResponse, error.status_code, error.code, str(error))
         except ServiceBusyError:
             return _wire_error(JSONResponse, 429, "overloaded", "SAM 3 service is busy.")
+        except GpuLeaseConflictError:
+            return _wire_error(
+                JSONResponse,
+                GPU_LEASE_CONFLICT_STATUS,
+                GPU_LEASE_CONFLICT_CODE,
+                "A dedicated GPU is held by another process.",
+            )
         except WorkerStartupTimeoutError:
             return _wire_error(
                 JSONResponse,

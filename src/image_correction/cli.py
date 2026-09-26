@@ -23,6 +23,7 @@ from .config import (
     ConfigurationError,
     ResolvedRuntimeSettings,
     load_runtime_settings,
+    load_service_settings,
     resolve_runtime_settings,
 )
 from .correction_production import (
@@ -260,6 +261,13 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     sam3_serve.add_argument("--project-root", type=Path, default=Path.cwd())
     sam3_serve.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+
+    vlm_serve = subparsers.add_parser(
+        "vlm-serve",
+        help="Run the authenticated gateway in front of the managed Qwen VLM replicas",
+    )
+    vlm_serve.add_argument("--project-root", type=Path, default=Path.cwd())
+    vlm_serve.add_argument("--config", type=Path, required=True)
 
     editor_bootstrap = subparsers.add_parser(
         "editor-bootstrap",
@@ -515,10 +523,13 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
         vision = resolved.settings.require_vision()
-        setup = resolved.settings.model_setup
+        # Verification needs no acquisition policy; download requires the explicit one.
+        setup = resolved.settings.require_model_setup() if args.download else None
+        stale_lock_seconds = setup.bootstrap_stale_lock_seconds if setup is not None else None
+        lock_timeout_seconds = setup.bootstrap_lock_timeout_seconds if setup is not None else None
         if vision.deployment_mode != "managed_local":
             raise ConfigurationError("external Qwen services do not own local artifacts")
-        if args.download and not (setup.download_missing and setup.allow_network):
+        if setup is not None and not (setup.download_missing and setup.allow_network):
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
@@ -564,13 +575,15 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
         policy = DownloadPolicy(
             enabled=bool(args.download),
             authentication=authentication,
-            token_path=setup.hf_token_file if args.use_hf_token else None,
+            token_path=(setup.hf_token_file if setup is not None and args.use_hf_token else None),
         )
         qwen = ArtifactBootstrapper(
             resolved.project_paths,
             HuggingFaceHubDownloader(),
             policy=policy,
             secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
+            stale_lock_seconds=stale_lock_seconds,
+            lock_timeout_seconds=lock_timeout_seconds,
         ).ensure(qwen_manifest)
 
         target = _target_platform(resolved)
@@ -603,6 +616,8 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
                 GitHubReleaseDownloader(vision.runtime_release),
                 policy=DownloadPolicy(enabled=bool(args.download)),
                 target_platform=target,
+                stale_lock_seconds=stale_lock_seconds,
+                lock_timeout_seconds=lock_timeout_seconds,
             ).ensure(runtime_manifest)
             runtime_evidence = {
                 "mode": "release_archive",
@@ -664,11 +679,11 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        segmentation = resolved.settings.segmentation
-        setup = resolved.settings.model_setup
+        segmentation = resolved.settings.require_segmentation()
+        setup = resolved.settings.require_model_setup() if args.download else None
         if segmentation.deployment_mode != "managed_local":
             raise ConfigurationError("external SAM3 services do not own local artifacts")
-        if args.download and not (setup.download_missing and setup.allow_network):
+        if setup is not None and not (setup.download_missing and setup.allow_network):
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
@@ -700,7 +715,7 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
         policy = DownloadPolicy(
             enabled=bool(args.download),
             authentication=authentication,
-            token_path=setup.hf_token_file if args.use_hf_token else None,
+            token_path=(setup.hf_token_file if setup is not None and args.use_hf_token else None),
         )
         configured_snapshot = resolved.component_paths.get("segmentation_snapshot")
         if not isinstance(configured_snapshot, Path):
@@ -715,6 +730,10 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
             HuggingFaceHubDownloader(),
             policy=policy,
             secret_loader=SecretLoader(resolved.project_paths) if args.use_hf_token else None,
+            stale_lock_seconds=(setup.bootstrap_stale_lock_seconds if setup is not None else None),
+            lock_timeout_seconds=(
+                setup.bootstrap_lock_timeout_seconds if setup is not None else None
+            ),
         ).ensure(manifest)
     except (
         ArtifactBootstrapError,
@@ -753,12 +772,12 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
         _require_project_environment(resolved)
-        setup = resolved.settings.model_setup
+        setup = resolved.settings.require_model_setup() if args.download else None
         knowledge = assemble_knowledge_runtime_settings(resolved)
         managed = knowledge.managed_embedding
         if managed is None:
             raise ConfigurationError("external embedding services do not own local artifacts")
-        if args.download and not (setup.download_missing and setup.allow_network):
+        if setup is not None and not (setup.download_missing and setup.allow_network):
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
@@ -768,12 +787,16 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
         policy = DownloadPolicy(
             enabled=bool(args.download),
             authentication=authentication,
-            token_path=setup.hf_token_file if args.use_hf_token else None,
+            token_path=(setup.hf_token_file if setup is not None and args.use_hf_token else None),
         )
         verified = bootstrap_qwen3_embedding_snapshot(
             managed,
             policy=policy,
             secret_loader=(SecretLoader(resolved.project_paths) if args.use_hf_token else None),
+            stale_lock_seconds=(setup.bootstrap_stale_lock_seconds if setup is not None else None),
+            lock_timeout_seconds=(
+                setup.bootstrap_lock_timeout_seconds if setup is not None else None
+            ),
         )
     except (
         ConfigurationError,
@@ -934,9 +957,22 @@ def _sam3_live_smoke(args: argparse.Namespace) -> int:
     return 0 if result.passed else 3
 
 
+def _vlm_serve(args: argparse.Namespace) -> int:
+    from .vlm_gateway import VlmGatewayError, serve_vlm_gateway
+
+    try:
+        resolved = load_service_settings(args.config, args.project_root, "vlm")
+        _require_project_environment(resolved)
+        serve_vlm_gateway(resolved)
+    except (ConfigurationError, VlmGatewayError, OSError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "vlm_service_setup"}))
+        return 2
+    return 0
+
+
 def _sam3_serve(args: argparse.Namespace) -> int:
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
+        resolved = load_service_settings(args.config, args.project_root, "sam3")
         _require_project_environment(resolved)
         serve_sam3_service(resolved)
     except (ConfigurationError, ManagedServiceServerError, OSError, ValueError):
@@ -956,8 +992,9 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not enable a local editor")
         if local.deployment_mode != "managed_local":
             raise ConfigurationError("external editor does not own a local snapshot")
-        setup = resolved.settings.model_setup
-        if args.download and not (setup.download_missing and setup.allow_network):
+        # Verification needs no acquisition policy; download requires the explicit one.
+        setup = resolved.settings.require_model_setup() if args.download else None
+        if setup is not None and not (setup.download_missing and setup.allow_network):
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
@@ -970,7 +1007,7 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             assert local.model_snapshot_path is not None
             assert local.transformer_gguf_path is not None
             assert local.text_encoder_gguf_path is not None
-            if args.download:
+            if setup is not None:
                 bootstrap_flux2_artifact_bundle(
                     resolved.project_paths,
                     allow_download=True,
@@ -982,6 +1019,8 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                     secret_loader=(
                         SecretLoader(resolved.project_paths) if args.use_hf_token else None
                     ),
+                    stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
+                    lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
                 )
             else:
                 verify_flux2_artifact_bundle(
@@ -994,7 +1033,7 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             snapshot_path = local.model_snapshot_path
             if snapshot_path is None:
                 raise ConfigurationError("SDXL snapshot path is missing")
-            if args.download:
+            if setup is not None:
                 bootstrap_sdxl_inpaint_snapshot(
                     resolved.project_paths,
                     allow_download=True,
@@ -1003,6 +1042,8 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
                         SecretLoader(resolved.project_paths) if args.use_hf_token else None
                     ),
                     token_path=(setup.hf_token_file if args.use_hf_token else None),
+                    stale_lock_seconds=setup.bootstrap_stale_lock_seconds,
+                    lock_timeout_seconds=setup.bootstrap_lock_timeout_seconds,
                 )
             elif snapshot_path == SDXL_INPAINT_MODEL_SNAPSHOT_PATH:
                 verify_sdxl_inpaint_snapshot(resolved.project_paths)
@@ -1132,7 +1173,7 @@ def _editor_live_smoke(args: argparse.Namespace) -> int:
 
 def _editor_serve(args: argparse.Namespace) -> int:
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
+        resolved = load_service_settings(args.config, args.project_root, "editor")
         _require_project_environment(resolved)
         serve_editor_service(resolved, service_id=args.service_id)
     except (ConfigurationError, ManagedServiceServerError, OSError, ValueError):
@@ -1375,7 +1416,7 @@ def _verify_replay(args: argparse.Namespace) -> int:
 
 def _knowledge_serve(args: argparse.Namespace) -> int:
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
+        resolved = load_service_settings(args.config, args.project_root, "knowledge")
         _require_project_environment(resolved)
         serve_curator_service(resolved)
     except TrustedGatewayIntegrationRequiredError:
@@ -1391,7 +1432,7 @@ def _knowledge_serve(args: argparse.Namespace) -> int:
 
 def _embedding_serve(args: argparse.Namespace) -> int:
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
+        resolved = load_service_settings(args.config, args.project_root, "embedding")
         _require_project_environment(resolved)
         serve_managed_embedding_service(resolved)
     except (ConfigurationError, KnowledgeRuntimeConfigurationError, OSError, ValueError):
@@ -1440,7 +1481,7 @@ def _embedding_live_smoke(args: argparse.Namespace) -> int:
 
 def _correction_serve(args: argparse.Namespace) -> int:
     try:
-        resolved = load_runtime_settings(args.config, args.project_root)
+        resolved = load_service_settings(args.config, args.project_root, "correction")
         _require_project_environment(resolved)
         serve_correction_jobs(resolved)
     except CorrectionTrustedGatewayIntegrationRequiredError:
@@ -1570,6 +1611,8 @@ def main(
         return _sam3_live_smoke(args)
     if args.command == "sam3-serve":
         return _sam3_serve(args)
+    if args.command == "vlm-serve":
+        return _vlm_serve(args)
     if args.command == "editor-bootstrap":
         return _editor_bootstrap(args)
     if args.command == "qwen21-bootstrap":

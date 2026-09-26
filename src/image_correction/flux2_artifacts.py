@@ -126,8 +126,14 @@ def bootstrap_flux2_artifact_bundle(
     hf_token_path: str | None = None,
     downloader: ArtifactDownloader | None = None,
     secret_loader: SecretLoader | None = None,
+    stale_lock_seconds: float | None = None,
+    lock_timeout_seconds: float | None = None,
 ) -> Flux2ArtifactBundle:
-    """Acquire only the exact allowlist when an explicit setup command permits it."""
+    """Acquire only the exact allowlist when an explicit setup command permits it.
+
+    Acquisition requires ``stale_lock_seconds`` and ``lock_timeout_seconds`` from
+    ``model_setup``; it fails closed without them.
+    """
 
     if use_hf_token and (not allow_download or hf_token_path is None):
         raise ValueError("authenticated FLUX bootstrap requires download mode and a token path")
@@ -156,6 +162,8 @@ def bootstrap_flux2_artifact_bundle(
             selected_downloader,
             policy=policy,
             secret_loader=secret_loader if use_hf_token else None,
+            stale_lock_seconds=stale_lock_seconds,
+            lock_timeout_seconds=lock_timeout_seconds,
         ).ensure(manifest)
         for manifest in manifests
     )

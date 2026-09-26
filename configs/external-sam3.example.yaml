@@ -1,11 +1,13 @@
 schema_version: "0.5"
 profile: external_sam3_example
+service_profile: null
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: managed_local
   base_url: http://127.0.0.1:8080/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
@@ -78,6 +80,12 @@ vision:
   server_main_gpu: null
   server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  service: null
 requirement_planner:
   enabled: true
   qwen_provider: configured_vision
@@ -102,6 +110,7 @@ segmentation:
   backend: transformers_sam3
   deployment_mode: external
   base_url: https://sam3.internal.example:8443/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/sam3-service.api-key
   artifact_repository: null
@@ -139,4 +148,5 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  gpu_sharing: null
   service: null

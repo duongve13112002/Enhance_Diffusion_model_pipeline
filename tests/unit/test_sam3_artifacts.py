@@ -83,6 +83,8 @@ def _install_fixture(root: Path, manifest: ArtifactManifest, payloads: dict[str,
             ProjectPaths(root),
             FixtureDownloader(payloads),  # type: ignore[arg-type]
             policy=DownloadPolicy(enabled=True),
+            stale_lock_seconds=3600.0,
+            lock_timeout_seconds=30.0,
         )
         .ensure(manifest)
         .directory

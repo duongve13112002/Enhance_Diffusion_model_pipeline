@@ -527,6 +527,8 @@ def sam3_adapter_config_from_settings(resolved: Any, *, worker_index: int = 0) -
     """Build one device-specific adapter config from validated runtime settings."""
 
     settings = resolved.settings.segmentation
+    if settings is None:
+        raise ValueError("segmentation is not configured in this profile")
     if settings.deployment_mode != "managed_local":
         raise ValueError("external SAM 3 deployment has no local adapter")
     if settings.device == "cuda":

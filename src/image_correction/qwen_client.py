@@ -26,6 +26,11 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import ValidationError
 
 from image_correction.immutables import deep_thaw
+from image_correction.outbound_tls import (
+    client_verify,
+    require_https_for_bundle,
+    resolve_ca_bundle,
+)
 from image_correction.paths import ProjectPathError, resolve_project_path, resolve_project_root
 from image_correction.resources import run_non_abandonable_thread
 from image_correction.secrets import SecretLoader
@@ -201,12 +206,16 @@ class QwenClientConfig:
     max_total_image_bytes: int = 67_108_864
     transport_retries: int = 0
     allow_remote_endpoint: bool = False
+    # Resolved, preflighted CA bundle (``vision.tls_ca_bundle_file``); None keeps the
+    # default trust store.
+    tls_ca_bundle: Path | None = None
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(
             self.base_url,
             allow_remote_endpoint=self.allow_remote_endpoint,
         )
+        require_https_for_bundle(self.tls_ca_bundle, normalized, "Qwen")
         object.__setattr__(self, "base_url", normalized)
         if not self.expected_model or len(self.expected_model) > 256:
             raise ValueError("expected_model must be an explicit bounded model identifier")
@@ -412,7 +421,11 @@ class _OfficialOpenAITransport:
             base_url=config.base_url,
             timeout=config.timeout_seconds,
             max_retries=0,
-            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                verify=client_verify(config.tls_ca_bundle),
+            ),
         )
 
     def create_completion(
@@ -467,7 +480,11 @@ class _OfficialAsyncOpenAITransport:
             base_url=config.base_url,
             timeout=config.timeout_seconds,
             max_retries=0,
-            http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultAsyncHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                verify=client_verify(config.tls_ca_bundle),
+            ),
         )
 
     async def create_completion(
@@ -1110,7 +1127,15 @@ def qwen_client_config_from_settings(
     """Build one stage's transport contract for managed and external deployments."""
 
     vision = resolved.settings.require_vision()
+    # The CA bundle belongs to ``vision.base_url``. An explicit override is a managed
+    # loopback replica URL (plain HTTP), so it never inherits the bundle.
+    ca_bundle = (
+        resolve_ca_bundle(resolved.project_paths, vision.tls_ca_bundle_file)
+        if base_url is None and vision.tls_ca_bundle_file is not None
+        else None
+    )
     return QwenClientConfig(
+        tls_ca_bundle=ca_bundle,
         base_url=vision.base_url if base_url is None else base_url,
         expected_model=vision.model_alias,
         structured_output=vision.structured_output,

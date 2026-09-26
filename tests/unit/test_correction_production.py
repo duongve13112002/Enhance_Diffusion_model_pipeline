@@ -6,6 +6,7 @@ import hashlib
 import threading
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +33,9 @@ from image_correction.correction_production import (
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
 )
+from image_correction.paths import ProjectPaths
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class Closeable:
@@ -60,7 +64,9 @@ def test_production_composition_requires_injected_trusted_gateway_before_setup()
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             correction=SimpleNamespace(
-                service=SimpleNamespace(enabled=True, trusted_gateway_required=True)
+                service=SimpleNamespace(
+                    enabled=True, trusted_gateway_required=True, gateway_actor_id=None
+                )
             )
         )
     )
@@ -417,6 +423,7 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         enabled=True,
         trusted_gateway_required=False,
         development_actor_id="actor-1",
+        gateway_actor_id=None,
     )
     selected = SimpleNamespace(
         protocol="project_editor_v1",
@@ -729,9 +736,15 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
         access_log_enabled=False,
         proxy_headers_enabled=False,
         server_header_enabled=False,
+        inbound_api_key_file=None,
+        gateway_actor_id=None,
+        tls=SimpleNamespace(
+            mode="none", certificate_file=None, private_key_file=None, trusted_proxy_addresses=()
+        ),
     )
     resolved = SimpleNamespace(
-        settings=SimpleNamespace(correction=SimpleNamespace(service=service))
+        project_paths=ProjectPaths(ROOT),
+        settings=SimpleNamespace(correction=SimpleNamespace(service=service)),
     )
     app = object()
     monkeypatch.setattr(
@@ -748,6 +761,9 @@ def test_server_and_retention_helpers_forward_validated_configuration(monkeypatc
     assert calls[0][1]["limit_concurrency"] == 6
     assert calls[0][1]["timeout_graceful_shutdown"] == 9
     assert calls[0][1]["ws"] == "none"
+    # WP12-A1: uvicorn's env-driven proxy trust stays off; plaintext loopback has no TLS.
+    assert calls[0][1]["proxy_headers"] is False
+    assert calls[0][1]["ssl_certfile"] is None and calls[0][1]["ssl_keyfile"] is None
 
     now = datetime(2028, 1, 1, tzinfo=UTC)
     store = SimpleNamespace(retention_candidates=lambda *, now: (str(now),))
@@ -761,7 +777,9 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             correction=SimpleNamespace(
-                service=SimpleNamespace(enabled=False, trusted_gateway_required=False)
+                service=SimpleNamespace(
+                    enabled=False, trusted_gateway_required=False, gateway_actor_id=None
+                )
             )
         )
     )
@@ -772,7 +790,9 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     enabled = SimpleNamespace(
         settings=SimpleNamespace(
             correction=SimpleNamespace(
-                service=SimpleNamespace(enabled=True, trusted_gateway_required=False),
+                service=SimpleNamespace(
+                    enabled=True, trusted_gateway_required=False, gateway_actor_id=None
+                ),
                 candidate_policy=SimpleNamespace(ordered_service_ids=("gemini",)),
             ),
             editor=SimpleNamespace(services={"gemini": selected}),

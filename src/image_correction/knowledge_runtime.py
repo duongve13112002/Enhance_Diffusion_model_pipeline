@@ -15,6 +15,7 @@ from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
 from image_correction.managed_embeddings import ManagedEmbeddingSettings
 from image_correction.openai_embeddings import EmbeddingProbeEvidence, OpenAIEmbeddingConfig
+from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.reference_bundles import ReferenceBundleSettings
 from image_correction.reference_retrieval import HybridRetrievalSettings
 from image_correction.safe_artifact_io import (
@@ -188,6 +189,7 @@ def assemble_knowledge_runtime_settings(
                     embedding.backend_extension_policy,
                     "external embedding extension policy",
                 ),
+                tls_ca_bundle=_external_ca_bundle(resolved, embedding.tls_ca_bundle_file),
             ),
             project_root=resolved.project_paths.root,
             instruction=embedding.instruction,
@@ -292,6 +294,17 @@ def _required[T](value: T | None, label: str) -> T:
     if value is None:
         raise KnowledgeRuntimeConfigurationError(f"{label} is unavailable")
     return value
+
+
+def _external_ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Path | None:
+    """Resolve the external embedding CA bundle with a redacted configuration error."""
+
+    if configured is None:
+        return None
+    try:
+        return resolve_ca_bundle(resolved.project_paths, configured)
+    except OutboundTlsError as error:
+        raise KnowledgeRuntimeConfigurationError(str(error)) from None
 
 
 __all__ = [

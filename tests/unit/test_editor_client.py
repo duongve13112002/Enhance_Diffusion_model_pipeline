@@ -190,6 +190,7 @@ def test_external_settings_map_output_to_raw_and_derive_wire_capacity() -> None:
         deployment_mode="external",
         external_protocol="project_editor_v1",
         base_url="https://editor.example:443/v1",
+        tls_ca_bundle_file=None,
         request_deadline_seconds=30.0,
         # External routes have no managed worker start: the budget is inference only.
         end_to_end_deadline_seconds=30.0,

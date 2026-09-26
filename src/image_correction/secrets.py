@@ -72,6 +72,22 @@ class SecretLoader:
             raise SecretLoadError() from None
         return LoadedSecret(value)
 
+    def validate_file(self, configured_path: str | Path) -> Path:
+        """Validate location and permissions of a file another library reads (no read).
+
+        TLS certificate and private-key files are opened by the TLS stack itself, so the
+        project only proves containment and restricted permissions here.
+        """
+
+        try:
+            path = self._validate_path(configured_path)
+            self._validate_permissions(path)
+            if path.stat().st_size < 1 or path.stat().st_size > self.max_bytes:
+                raise ValueError("Secret file size is outside its bound.")
+        except (OSError, ProjectPathError, ValueError, subprocess.SubprocessError):
+            raise SecretLoadError() from None
+        return path
+
     def _validate_path(self, configured_path: str | Path) -> Path:
         supplied = Path(configured_path)
         if supplied.is_absolute() or len(supplied.parts) != 2 or supplied.parts[0] != ".secrets":

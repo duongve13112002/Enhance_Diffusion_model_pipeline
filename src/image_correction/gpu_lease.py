@@ -1,0 +1,493 @@
+"""Host-local GPU leases: OS-level per-GPU file locks shared by independent services.
+
+Every GPU service on one host coordinates only through this lease (R2 WP12-A1). A
+lease is one exclusive lock on ``<lease_directory>/gpu-<index>.lock`` per CUDA index:
+
+* Windows uses ``msvcrt.locking(fd, LK_NBLCK, 1)`` on byte 0 and Linux uses
+  ``fcntl.flock(fd, LOCK_EX | LOCK_NB)``. Both conflict across separate opens, including
+  two opens in one process, and the operating system drops both when the owning process
+  exits or is killed, so a crashed holder never strands a GPU (N037).
+* Acquisition is all-or-nothing: a poll tries every requested GPU in ascending order
+  without blocking and releases any partial set, so no holder waits while holding.
+* ``host_lease`` waits a bounded, configured time; ``dedicated`` never waits, because
+  another holder contradicts the declared host service set.
+
+A lease is taken when a model is about to become resident and released after its owner
+has unloaded; a failed unload keeps the lease held (fail closed) until process exit.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import errno
+import os
+import re
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+from .concurrency import ServiceBusyError
+
+# Protocol-bound: poll quantum of the bounded wait. It only trades wake-up latency for
+# polling cost; the configured lease timeout is the wait bound.
+_LEASE_POLL_SECONDS = 0.05
+# Safety-bound: CUDA indices the lease accepts (the config parsers accept 0..99).
+_MAX_GPU_INDEX = 99
+# Protocol-bound: errno values the OS lock APIs use for "held by another holder".
+_HELD_ERRNOS = frozenset(
+    {
+        errno.EACCES,
+        errno.EAGAIN,
+        getattr(errno, "EWOULDBLOCK", errno.EAGAIN),
+        getattr(errno, "EDEADLOCK", errno.EDEADLK),
+    }
+)
+
+GpuSharingMode = Literal["dedicated", "host_lease"]
+
+# Wire-bound (QA P3-5): every service maps ``GpuLeaseConflictError`` to this documented
+# HTTP status and error code. A lease timeout stays the busy 429/503 of each service.
+GPU_LEASE_CONFLICT_STATUS = 503
+GPU_LEASE_CONFLICT_CODE = "gpu_lease_conflict"
+
+
+class GpuLeaseError(RuntimeError):
+    """A GPU lease could not be taken or released; never exposes the lease path."""
+
+
+class GpuLeaseTimeoutError(ServiceBusyError, GpuLeaseError):
+    """Another holder kept a requested GPU past the bounded lease wait."""
+
+
+class GpuLeaseConflictError(GpuLeaseError):
+    """A dedicated GPU is held by another process, contradicting the host service set."""
+
+
+@dataclass(frozen=True, slots=True)
+class GpuLeasePolicy:
+    """Validated lease behaviour for one service process."""
+
+    mode: GpuSharingMode
+    directory: Path
+    timeout_seconds: float | None
+
+    def __post_init__(self) -> None:
+        if self.mode not in ("dedicated", "host_lease"):
+            raise ValueError("GPU sharing mode is invalid")
+        if self.mode == "dedicated" and self.timeout_seconds is not None:
+            raise ValueError("dedicated GPU leases never wait")
+        if self.mode == "host_lease" and (
+            self.timeout_seconds is None
+            or isinstance(self.timeout_seconds, bool)
+            or not 0 < float(self.timeout_seconds) <= 3_600
+        ):
+            raise ValueError("host GPU lease timeout is invalid")
+
+
+def _lock_file(descriptor: int) -> bool:
+    """Try one exclusive, non-blocking OS lock; return False when another holder has it."""
+
+    try:
+        if sys.platform == "win32":
+            import msvcrt
+
+            os.lseek(descriptor, 0, os.SEEK_SET)
+            msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except (BlockingIOError, PermissionError):
+        return False
+    except OSError as error:
+        # msvcrt reports a held region as EACCES or EDEADLOCK; flock as EWOULDBLOCK.
+        if error.errno in _HELD_ERRNOS:
+            return False
+        raise
+    return True
+
+
+def _unlock_file(descriptor: int) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(descriptor, fcntl.LOCK_UN)
+
+
+class GpuLease:
+    """Held locks for one set of GPUs; ``release`` is idempotent."""
+
+    def __init__(self, manager: GpuLeaseManager, gpu_ids: tuple[int, ...], handles: list[int]):
+        self._manager = manager
+        self.gpu_ids = gpu_ids
+        self._handles = handles
+        self._released = False
+        self._lock = threading.Lock()
+
+    @property
+    def released(self) -> bool:
+        with self._lock:
+            return self._released
+
+    def release(self) -> None:
+        with self._lock:
+            if self._released:
+                return
+            self._released = True
+            handles, self._handles = self._handles, []
+        errors: list[BaseException] = []
+        for descriptor in handles:
+            try:
+                _unlock_file(descriptor)
+            except OSError as error:
+                errors.append(error)
+            finally:
+                try:
+                    os.close(descriptor)
+                except OSError as error:
+                    errors.append(error)
+        self._manager._record_release(self.gpu_ids)
+        if errors:
+            # Closing the descriptor drops the lock even when the explicit unlock failed.
+            raise GpuLeaseError("GPU lease release failed") from errors[0]
+
+    def __enter__(self) -> GpuLease:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.release()
+
+
+class GpuLeaseManager:
+    """Take bounded, crash-safe GPU leases for one service process."""
+
+    def __init__(
+        self,
+        policy: GpuLeasePolicy,
+        *,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        poll_seconds: float = _LEASE_POLL_SECONDS,
+    ) -> None:
+        if not 0 < poll_seconds <= 1.0:
+            raise ValueError("GPU lease poll interval is invalid")
+        self.policy = policy
+        self._clock = clock
+        self._sleep = sleep
+        self._poll = poll_seconds
+        self._state = threading.Lock()
+        self._held: dict[int, int] = {}
+        self._acquired = 0
+        self._timeouts = 0
+        self._conflicts = 0
+        self._waiting = 0
+
+    def acquire(self, gpu_ids: Sequence[int], *, deadline: float | None = None) -> GpuLease:
+        """Block for a bounded time until every requested GPU is leased."""
+
+        ordered = self._validated(gpu_ids)
+        limit = self._limit(deadline)
+        with self._state:
+            self._waiting += 1
+        try:
+            while True:
+                lease = self._try(ordered)
+                if lease is not None:
+                    return lease
+                self._raise_if_exhausted(limit)
+                self._sleep(min(self._poll, max(0.0, limit - self._clock())))
+        finally:
+            with self._state:
+                self._waiting -= 1
+
+    async def acquire_async(
+        self, gpu_ids: Sequence[int], *, deadline: float | None = None
+    ) -> GpuLease:
+        """Cancellation-safe asynchronous variant: each poll is an atomic try."""
+
+        ordered = self._validated(gpu_ids)
+        limit = self._limit(deadline)
+        with self._state:
+            self._waiting += 1
+        try:
+            while True:
+                lease = self._try(ordered)
+                if lease is not None:
+                    return lease
+                self._raise_if_exhausted(limit)
+                await asyncio.sleep(min(self._poll, max(0.0, limit - self._clock())))
+        finally:
+            with self._state:
+                self._waiting -= 1
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return non-sensitive lease state for ``service-info`` (no paths)."""
+
+        with self._state:
+            return {
+                "mode": self.policy.mode,
+                "lease_timeout_seconds": self.policy.timeout_seconds,
+                "held_gpu_ids": sorted(gpu for gpu, count in self._held.items() if count),
+                "waiting": self._waiting,
+                "acquired_total": self._acquired,
+                "timeouts_total": self._timeouts,
+                "conflicts_total": self._conflicts,
+            }
+
+    def _validated(self, gpu_ids: Sequence[int]) -> tuple[int, ...]:
+        if not gpu_ids or any(
+            type(gpu) is not int or not 0 <= gpu <= _MAX_GPU_INDEX for gpu in gpu_ids
+        ):
+            raise ValueError("GPU lease requires explicit CUDA indices")
+        ordered = tuple(sorted(set(gpu_ids)))
+        if len(ordered) != len(gpu_ids):
+            raise ValueError("GPU lease names one GPU twice")
+        return ordered
+
+    def _limit(self, deadline: float | None) -> float:
+        now = self._clock()
+        if self.policy.mode == "dedicated":
+            return now
+        assert self.policy.timeout_seconds is not None
+        limit = now + float(self.policy.timeout_seconds)
+        return limit if deadline is None else min(limit, deadline)
+
+    def _raise_if_exhausted(self, limit: float) -> None:
+        if self._clock() < limit:
+            return
+        with self._state:
+            if self.policy.mode == "dedicated":
+                self._conflicts += 1
+            else:
+                self._timeouts += 1
+        if self.policy.mode == "dedicated":
+            raise GpuLeaseConflictError("a dedicated GPU is held by another process")
+        raise GpuLeaseTimeoutError("GPU lease wait exceeded its configured timeout")
+
+    def _try(self, ordered: tuple[int, ...]) -> GpuLease | None:
+        self.policy.directory.mkdir(parents=True, exist_ok=True)
+        handles: list[int] = []
+        try:
+            for gpu in ordered:
+                path = self.policy.directory / f"gpu-{gpu}.lock"
+                flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_BINARY", 0)
+                descriptor = os.open(path, flags, 0o600)
+                try:
+                    locked = _lock_file(descriptor)
+                except BaseException:
+                    # QA P3-6: an unexpected lock error must not leak the descriptor.
+                    with contextlib.suppress(OSError):
+                        os.close(descriptor)
+                    raise
+                if not locked:
+                    os.close(descriptor)
+                    self._close_all(handles)
+                    return None
+                handles.append(descriptor)
+        except BaseException:
+            self._close_all(handles)
+            raise
+        with self._state:
+            self._acquired += 1
+            for gpu in ordered:
+                self._held[gpu] = self._held.get(gpu, 0) + 1
+        return GpuLease(self, ordered, handles)
+
+    @staticmethod
+    def _close_all(handles: list[int]) -> None:
+        for descriptor in handles:
+            with contextlib.suppress(OSError):
+                _unlock_file(descriptor)
+            with contextlib.suppress(OSError):
+                os.close(descriptor)
+
+    def _record_release(self, gpu_ids: tuple[int, ...]) -> None:
+        with self._state:
+            for gpu in gpu_ids:
+                self._held[gpu] = max(0, self._held.get(gpu, 0) - 1)
+
+
+class SlotGpuLeases:
+    """Map each worker slot of one service to its configured GPUs."""
+
+    def __init__(self, manager: GpuLeaseManager, slot_gpu_ids: Mapping[int, Sequence[int]]):
+        if not slot_gpu_ids:
+            raise ValueError("slot GPU leases need at least one slot")
+        self.manager = manager
+        self._slots = {slot: tuple(ids) for slot, ids in slot_gpu_ids.items()}
+        for ids in self._slots.values():
+            manager._validated(ids)
+
+    def acquire(self, slot: int, *, deadline: float | None = None) -> GpuLease:
+        if slot not in self._slots:
+            raise GpuLeaseError("worker slot has no configured GPU")
+        return self.manager.acquire(self._slots[slot], deadline=deadline)
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            **self.manager.snapshot(),
+            "slot_gpu_ids": {str(slot): list(ids) for slot, ids in sorted(self._slots.items())},
+        }
+
+
+def earliest_deadline(deadlines: Iterable[float | None]) -> float | None:
+    """Return the earliest monotonic deadline of one batch, or ``None`` when unbounded."""
+
+    bounded = [value for value in deadlines if value is not None]
+    return min(bounded) if bounded else None
+
+
+def gpu_lease_manager_from_settings(
+    project_paths: object, sharing: Any | None
+) -> GpuLeaseManager | None:
+    """Build the manager for one validated ``gpu_sharing`` block (``None`` when absent)."""
+
+    if sharing is None:
+        return None
+    from .paths import ProjectPaths
+
+    if not isinstance(project_paths, ProjectPaths):
+        raise ValueError("GPU lease requires resolved project paths")
+    directory = project_paths.resolve(str(sharing.lease_directory), approved_directories={".tmp"})
+    return GpuLeaseManager(
+        GpuLeasePolicy(
+            mode=sharing.mode,
+            directory=directory,
+            timeout_seconds=sharing.lease_timeout_seconds,
+        )
+    )
+
+
+_CUDA_DEVICE = re.compile(r"(?:CUDA|cuda:)(0|[1-9][0-9]?)")
+
+
+def cuda_index_of(device_id: str) -> int | None:
+    """Return the CUDA index of ``CUDA<n>`` or ``cuda:<n>``; ``None`` for other devices."""
+
+    matched = _CUDA_DEVICE.fullmatch(device_id)
+    return None if matched is None else int(matched.group(1))
+
+
+class GpuLeaseStrandedError(GpuLeaseError):
+    """A failed unload kept a GPU lease; the process must restart to release it."""
+
+
+class _LeasedBackend:
+    """Delegate to one loaded backend; release its GPU lease only after ``aclose``."""
+
+    def __init__(self, backend: Any, lease: GpuLease, factory: LeasedBackendFactory) -> None:
+        self._backend = backend
+        self._lease = lease
+        self._factory = factory
+
+    async def encode(self, *args: Any, **kwargs: Any) -> Any:
+        return await self._backend.encode(*args, **kwargs)
+
+    async def aclose(self) -> None:
+        # A failed close keeps the lease held (fail closed) until process exit. The
+        # factory then refuses new loads and reports the service unhealthy (QA P3-13)
+        # instead of letting the next load wait for its own stranded lease.
+        try:
+            await self._backend.aclose()
+        except BaseException:
+            self._factory._mark_stranded()
+            raise
+        self._lease.release()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._backend, name)
+
+
+class LeasedBackendFactory:
+    """Wrap an async per-device backend factory with a host GPU lease.
+
+    The lease is taken before the inner factory loads a model and released after the
+    backend closes, or immediately when loading fails. CPU devices take no lease.
+    """
+
+    def __init__(self, inner: Any, manager: GpuLeaseManager) -> None:
+        self._inner = inner
+        self.manager = manager
+        self._state = threading.Lock()
+        self._stranded = False
+
+    @property
+    def healthy(self) -> bool:
+        """False once a failed unload stranded a lease; only a restart recovers."""
+
+        with self._state:
+            return not self._stranded
+
+    def _mark_stranded(self) -> None:
+        with self._state:
+            self._stranded = True
+
+    async def __call__(self, settings: Any, *, device_id: str) -> Any:
+        index = cuda_index_of(device_id)
+        if index is None:
+            return await self._inner(settings, device_id=device_id)
+        if not self.healthy:
+            raise GpuLeaseStrandedError("a failed unload stranded a GPU lease; restart")
+        lease = await self.manager.acquire_async((index,))
+        try:
+            backend = await self._inner(settings, device_id=device_id)
+        except BaseException:
+            lease.release()
+            raise
+        return _LeasedBackend(backend, lease, self)
+
+
+def leased_embedding_backend_factory(resolved: Any, factory: Any) -> Any:
+    """Apply ``knowledge.embedding.gpu_sharing`` to one managed embedding factory."""
+
+    knowledge = getattr(getattr(resolved, "settings", None), "knowledge", None)
+    sharing = None if knowledge is None else knowledge.embedding.gpu_sharing
+    manager = gpu_lease_manager_from_settings(getattr(resolved, "project_paths", None), sharing)
+    return factory if manager is None else LeasedBackendFactory(factory, manager)
+
+
+def slot_gpu_leases_from_settings(
+    project_paths: object,
+    sharing: object | None,
+    *,
+    gpu_ids: Sequence[int] | None,
+    worker_count: int,
+) -> SlotGpuLeases | None:
+    """Bind worker slot ``i`` to configured GPU ``gpu_ids[i]`` (the adapters' mapping)."""
+
+    manager = gpu_lease_manager_from_settings(project_paths, sharing)
+    if manager is None:
+        return None
+    if gpu_ids is None or not 0 < worker_count <= len(gpu_ids):
+        raise ValueError("GPU lease slots exceed the configured GPU IDs")
+    return SlotGpuLeases(manager, {slot: (gpu_ids[slot],) for slot in range(worker_count)})
+
+
+__all__ = [
+    "GPU_LEASE_CONFLICT_CODE",
+    "GPU_LEASE_CONFLICT_STATUS",
+    "GpuLease",
+    "GpuLeaseConflictError",
+    "GpuLeaseError",
+    "GpuLeaseManager",
+    "GpuLeasePolicy",
+    "GpuLeaseStrandedError",
+    "GpuLeaseTimeoutError",
+    "LeasedBackendFactory",
+    "SlotGpuLeases",
+    "cuda_index_of",
+    "earliest_deadline",
+    "gpu_lease_manager_from_settings",
+    "leased_embedding_backend_factory",
+    "slot_gpu_leases_from_settings",
+]

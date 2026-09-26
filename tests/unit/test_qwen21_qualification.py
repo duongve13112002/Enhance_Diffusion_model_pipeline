@@ -1420,3 +1420,49 @@ def test_http_runner_records_a_server_that_exits_before_readiness(
     monkeypatch.setattr(q, "sys", SimpleNamespace(platform="linux"))
     with pytest.raises(q.Qwen21QualificationError, match="cross-session"):
         q.run_qwen21_http_qualification(bound, **arguments)
+
+
+@pytest.mark.parametrize(
+    "service_update",
+    [
+        {"tls_mode": "service"},
+        {"tls_mode": "proxy"},
+        {"inbound_api_key_file": "./.secrets/qwen-image-inbound.api-key"},
+    ],
+)
+def test_http_runner_preflight_refuses_a_tls_or_keyed_listener_without_gpu(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, service_update: dict[str, str]
+) -> None:
+    """QA round 2 item 8: the plain loopback harness refuses before any process starts."""
+
+    resolved = load_runtime_settings("configs/qwen-image-2-1.example.yaml", project_root)
+    monkeypatch.setattr(q, "load_qwen21_route_binding", lambda *_args: object())
+    local = resolved.settings.editor.local_for_route("qwen-image")
+    assert local is not None and local.service is not None
+    assert local.service.tls.mode == "none" and local.service.inbound_api_key_file is None
+    updates: dict[str, object] = {}
+    if "tls_mode" in service_update:
+        updates["tls"] = local.service.tls.model_copy(update={"mode": service_update["tls_mode"]})
+    if "inbound_api_key_file" in service_update:
+        updates["inbound_api_key_file"] = service_update["inbound_api_key_file"]
+    # model_copy skips validation: only the harness preflight is under test here.
+    changed = local.model_copy(update={"service": local.service.model_copy(update=updates)})
+    editor = resolved.settings.editor
+    selection = (
+        {"local_services": {**editor.local_services, "qwen-image": changed}}
+        if "qwen-image" in editor.local_services
+        else {"local": changed}
+    )
+    settings = resolved.settings.model_copy(update={"editor": editor.model_copy(update=selection)})
+    with pytest.raises(
+        q.Qwen21QualificationError, match="plaintext listener without an inbound key"
+    ):
+        q._run_http_qualification(
+            SimpleNamespace(settings=settings),  # type: ignore[arg-type]
+            config_path=Path("configs/qwen-image-2-1.example.yaml"),
+            route_id="qwen-image",
+            prompt="Paint the mug cobalt blue.",
+            reference_prompt=None,
+            seed_a=1,
+            seed_b=2,
+        )

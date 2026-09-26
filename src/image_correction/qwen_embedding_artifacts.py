@@ -108,8 +108,16 @@ def bootstrap_qwen3_embedding_snapshot(
     policy: DownloadPolicy,
     secret_loader: SecretLoader | None = None,
     downloader: ArtifactDownloader | None = None,
+    stale_lock_seconds: float | None = None,
+    lock_timeout_seconds: float | None = None,
 ) -> VerifiedArtifactSet:
-    """Verify or explicitly acquire the exact runtime-offline embedding snapshot."""
+    """Verify or explicitly acquire the exact runtime-offline embedding snapshot.
+
+    ``stale_lock_seconds`` and ``lock_timeout_seconds`` are the configured
+    ``model_setup.bootstrap_stale_lock_seconds`` and
+    ``model_setup.bootstrap_lock_timeout_seconds``; acquisition (an enabled
+    policy) fails closed without them.
+    """
 
     try:
         if (
@@ -127,6 +135,8 @@ def bootstrap_qwen3_embedding_snapshot(
             downloader or HuggingFaceHubDownloader(),
             policy=policy,
             secret_loader=secret_loader,
+            stale_lock_seconds=stale_lock_seconds,
+            lock_timeout_seconds=lock_timeout_seconds,
         ).ensure(relocated)
         if verified.directory != settings.snapshot_path.resolve():
             raise ValueError("verified embedding directory does not match configuration")

@@ -65,6 +65,81 @@ These are user-confirmed requirements, answered in chat.
 22. **Final report:** a private claude.ai artifact page plus a Vietnamese chat summary. It covers per-WP results, commits and CI, the WP8 three-editor comparison with images, remaining work, and every PM decision pending user review.
 23. **Minor defects:** fix P3-B (lock heartbeat stops on a transient OSError), P3-C (the flaky `test_api_request_deadline_cancels_slow_async_body` bound) and P3-1 (a per-commit token to detect generation reuse in the three stores) in the WP12 hardening pass, with tests and QA.
 
+### 2026-09-26 User decisions (items 24-27)
+
+24. **WP12-B HTTPS smoke material:**
+    - The cluster-smoke driver (project Python code) may create uniquely named dummy files, `wp12b-smoke-*` only, directly in `.secrets/`: a test certificate, a private key and service keys.
+    - It must never read, list or touch any other entry there, and it deletes its own files afterwards, including on failure.
+    - Agents and shell tools still never open or print `.secrets/` contents. The rule for inbound certificate, key and API-key paths (direct children of `.secrets/`) is unchanged.
+25. **sRGB sources:**
+    - A source PNG whose only colour metadata is an `sRGB` chunk is treated as compatible with an `untagged` editor candidate, because untagged PNGs are conventionally interpreted as sRGB.
+    - ICC, `gAMA` or `cHRM` sources are still refused before the editor call.
+    - Implemented in WP12-A2.
+26. **VLM evidence write failure:**
+    - Dev profiles keep `on_write_failure: fail`.
+    - Production profiles (currently `configs/linux-h200.yaml`) use `warn_and_continue`: the job continues and a structured warning is logged.
+    - Implemented in WP12-A2.
+27. **VLM network exposure:** the WP12-A1 `vlm-serve` Python gateway is accepted. `llama-server` stays loopback-only, and the gateway enforces constant-time keys, TLS and request allowlisting.
+28. **Qwen-Image-2.1 geometry:**
+    - The user notes that the model natively supports 2048x2048. The 1,048,576-pixel limit is only an evidence boundary: the earlier base qualification ran at 1024x1024, and a profile may not exceed its base report (N032 rule).
+    - WP12-B first qualifies Qwen-Image-2.1 at 2048x2048 on the 8 GB GPU. If that does not fit, it falls back to 1536x1024.
+    - The route limit is then raised to the qualified geometry. Resizing is only the explicit, per-route opt-in `max_resolution` of decision 35, which is `None` in dev.
+29. **vLLM and SGLang with GGUF:** the user states that both runtimes serve GGUF. The PM is to research whether they serve the approved multimodal Qwen3.5-2B GGUF plus mmproj, at the pinned versions, from official docs and pinned source. The result is recorded as a note before any profile change.
+30. **Mask dilation:**
+    - Add a per-route `mask_dilation_px`, implemented in WP12-A2.
+    - It dilates both the mask sent to the editor and the composite support mask, so it widens the edit permission.
+    - The dilated band is recorded separately in provenance and verified separately.
+    - Every dev route uses 0.
+    - WP8 runs every case at 0 px, and re-runs 2 px and 4 px only on the subset of cases that show ghost outlines or shape change (expected 3-4). The user then picks the final value.
+31. **vLLM and SGLang identity:** N038 found that neither pinned runtime serves Qwen3.5-2B GGUF with its mmproj for image input. vLLM v0.30.0 moved GGUF to an out-of-tree plugin whose multimodal path covers Gemma3 only; SGLang v0.5.20 loads GGUF as a text-only model. The user chose this:
+    - Pin the official Qwen3.5-2B safetensors checkpoint (repository, revision and file hashes) as a separate identity for the external vLLM and SGLang profiles.
+    - llama.cpp keeps the approved GGUF.
+    - Validation rejects vLLM or SGLang with the GGUF identity.
+    - Live use stays not_run until a real server exists.
+    - Code lands in WP12-A2; the pinning research comes first.
+32. **FP8 for vLLM and SGLang:** Qwen publishes no official Qwen3.5-2B FP8 checkpoint; official FP8 exists only for 27B and larger. Third-party FP8 repositories are not used. The user chose this:
+    - The artifact stays the pinned official BF16 checkpoint.
+    - A new external-runtime setting, `weight_quantization: none|fp8`, requests online FP8 quantization at load; the example profiles use `fp8`.
+    - Before any code, the PM confirms in the pinned vLLM v0.30.0 and SGLang v0.5.20 sources that online FP8 works for `Qwen3_5ForConditionalGeneration`. It must also say how the vision tower is treated and what GPU capability is required. The result goes into N038.
+    - If a runtime does not support it, that runtime rejects `fp8` at load.
+    - **Research result (N038 Addendum B):** both pinned runtimes support online FP8 for this class on sm_90 and sm_120. vLLM quantizes the vision tower by default; SGLang hardcodes it (and some GatedDeltaNet sub-layers) to BF16.
+33. **Vision tower precision:** keep the vision tower in BF16 on both runtimes.
+    - Before WP12-A2 code, the PM verifies in the pinned vLLM source a valid way to exclude `visual.*` from online FP8.
+    - If none exists, vLLM uses `weight_quantization: none` (full BF16) and rejects `fp8` at load. It never silently quantizes the vision tower.
+    - **Research result (N038 Addendum C, source inspection only):** bare `--quantization fp8` cannot exclude layers on an unquantized checkpoint.
+      - The supported mechanism at vLLM v0.30.0 is `--quantization fp8_per_tensor --quantization-config '{"ignore": ["visual.*"]}'`. It uses the same per-tensor online FP8 kernels.
+      - WP12-A2 maps `weight_quantization: fp8` to that on vLLM. SGLang keeps the vision tower in BF16 by itself.
+      - The first live run must confirm that no `visual.*` layer was quantized.
+34. **Out-of-memory handling in WP12-B:**
+    - When a configuration does not fit in 8 GB, first retry with the adapter's CPU offload.
+    - Offload is an explicit, validated per-route setting, recorded in evidence; it is added in WP12-A2 where the adapter supports it.
+    - If it still does not fit, fall back to the largest qualified geometry or reference count, and record the larger one as `unsupported` on 8 GB.
+35. **Per-route `max_resolution` (the longest side sent to the diffusion backend):**
+    - `None` (the dev default) sends the source at its original size.
+    - When set and the source's longest side is larger:
+      - the source is downscaled so its longest side equals the value, keeping the original aspect ratio;
+      - both sides are then rounded down to the route's `source_size_multiple`, and the small ratio drift is recorded;
+      - smaller sources are never upscaled.
+    - The mask and ordered references follow the same rule; the mask uses nearest-neighbour resampling.
+    - The editor result is resized back to the exact source size with **bicubic** resampling (the user rejects Lanczos because of ringing artifacts), then composited only inside the mask. Outside-mask pixels stay exact.
+    - Provenance records:
+      - the size sent and the scale factors;
+      - the rounding;
+      - the hashes at both sizes.
+    - It is set per route: SDXL, FLUX, Qwen, Gemini and external Images Edit. It stays within the qualified geometry evidence.
+    - Implemented in WP12-A2.
+36. **Route ranking after WP8** (applies decision 20):
+    1. the number of cases that meet every mandatory requirement without a preservation violation;
+    2. the PM's visual review of naturalness and seams on the composites;
+    3. median latency, used only as a tie-break.
+    - Weaker routes are moved later, never removed.
+37. **VLM thinking after WP9 and WP8** (applies decision 21): enable thinking for a stage (planner, audit or verifier) only when all of these hold:
+    - it fixes at least one real failure compared with thinking off;
+    - it breaks no case;
+    - that stage's time is at most 2 times the thinking-off time.
+    - Otherwise thinking stays off.
+38. **Docker base images (WP12-C):** each Dockerfile uses a digest-pinned `nvidia/cuda` runtime image from the same CUDA line as that service's tested dependency profile (for example cu130 for SAM 3). It must cover Blackwell (sm_120) and the H200. The image build is `not_run` locally.
+
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 
 - **State:** `DONE` once pushed and CI passes.
@@ -112,9 +187,55 @@ These are user-confirmed requirements, answered in chat.
   - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
   - WP10 follows WP11, because both edit `config.py`.
 
-## 2026-09-26 R2 WP12-A0 done: store and test hardening
+## 2026-09-26 R2 WP12-A1 done: independently deployable services (CPU part)
 
 - **State:** `DONE` once pushed and CI passes.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`) from the WP12-A1 brief in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
+  - Independent Opus QA with a security review (`opus-qa-high`, agent review under user delegation) ran three rounds:
+    1. APPROVE WITH FIXES: P1-1 (no private-CA trust), P2-1 (VLM gateway SSRF through llama.cpp's http `image_url` fetch), P2-2 (service-info froze the gateway), and 13 P3 items.
+    2. APPROVE WITH FIXES: 8 P3 items.
+    3. APPROVE WITH FIXES: 3 P3 items.
+  - The round-3 P3 fixes (float overflow, key ownership, Windows lock race) were verified by the implementer with mutants and gates. The WP12-A2 QA re-reviews them.
+- **Result:**
+  - **Standalone profiles:** a required `service_profile` field; six examples in `configs/services/` and a host set in `configs/hosts/`.
+  - **Inbound keys:** a key file under `.secrets/` (at least 32 characters), compared in constant time, with a fixed 401. A non-loopback bind requires both a key and service TLS.
+  - **TLS:** `tls.mode: none|service|proxy`.
+  - **Outbound TLS:** `tls_ca_bundle_file` with verification always on, `trust_env=False` everywhere, and no `verify=False` anywhere.
+  - **`vlm-serve` gateway** in front of a loopback-only `llama-server` (user decision 27). It enforces a strict allowlist, inline data images with magic-byte checks, and caps on images, schema size and samplers.
+  - **GPU sharing:** `dedicated` or `host_lease` OS file locks, with crash release and state reported in service-info.
+  - **Admission and health:** 429 on admission and 503 on the connection guard. Docs routes are off. Embedding and knowledge `/health` report stranded leases.
+  - **Key ownership:** each key file has exactly one owner per profile.
+  - **Carried P3 items:** closed. The Windows bootstrap lock race (pre-existing since `c07bc6a4`) is fixed.
+  - **Dependencies:** `cryptography==50.0.1` is declared in `requirements-dev.txt`.
+- **Gates:**
+  - 3,667 passed, 17 skipped, 1 xfailed; coverage 86.62%.
+  - ruff, format, flake8, mypy (134 files), compileall, cmp, diff-check and LF are clean.
+  - Repeated runs in fresh processes of the lease, boundary, gateway, TLS and lock test files passed.
+  - `runs/` stays at 162.
+- **Evidence staled** (WP12-B re-runs it; never re-bind): the FLUX and Qwen-Image service and HTTP reports, the SDXL service concurrency report, the embedding live smoke, the WP10 manifest, and every full-settings hash.
+- **PM decisions pending user review:**
+  - **Implementer's list** (task file, A1 report and QA rounds):
+    - `proxy` mode is loopback-only;
+    - a non-loopback bind must be an IP literal;
+    - one gateway actor per key;
+    - `/health` is public;
+    - `dedicated` sharing is allowed only with a host set;
+    - dev lease timeouts: SAM 60 s, editor 120 s, VLM 60 s, embedding 30 s;
+    - embedding lease timeout returns 503;
+    - the gateway rejects streaming;
+    - a CA bundle may not live under `.secrets/`;
+    - a loopback HTTPS endpoint must name a CA bundle;
+    - gateway caps: 66 images, 67,108,864 px, a 12,582,912-byte schema and depth 16;
+    - the gateway allows 4 stop sequences;
+    - one owner per key file;
+    - two editor runners cannot share an inbound key;
+    - `PermissionError` counts as busy on Windows only.
+  - **Accepted QA finding:** a remote bind can exhaust the connection guard, so it needs a proxy or network ACL in front.
+- **Local profiles:** the PM added the new required keys to the ignored `configs/evaluation/*.local.yaml` files from `configs/dev.yaml`. Backups are in `.tmp/local-profile-backup/`.
+
+## 2026-09-26 R2 WP12-A0 done: store and test hardening
+
+- **State:** `DONE`. Commit `bdf1578` was pushed to origin/main, and CI run 36186323661 passed.
   - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`), using the WP12-A0 brief in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
   - Independent Opus QA (`opus-qa-high`, agent review under user delegation) first returned APPROVE WITH FIXES (four P2 and seven P3). After the fixes it returned APPROVE.
 - **Result:**

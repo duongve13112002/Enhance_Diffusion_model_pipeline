@@ -16,11 +16,14 @@ from image_correction.managed_service_server import (
     serve_editor_service,
     serve_sam3_service,
 )
+from image_correction.paths import ProjectPaths
 
 
 class _Service:
     def __init__(self, maximum: int = 2) -> None:
-        self.config = SimpleNamespace(max_concurrent_requests=maximum, shutdown_timeout_seconds=9.0)
+        self.config = SimpleNamespace(
+            max_concurrent_requests=maximum, shutdown_timeout_seconds=9.0, worker_count=1
+        )
         self.closed: list[float] = []
 
     def close(self, *, timeout_seconds: float) -> None:
@@ -39,6 +42,10 @@ def _api(service_id: str) -> object:
         access_log_enabled=False,
         proxy_headers_enabled=False,
         server_header_enabled=False,
+        inbound_api_key_file=None,
+        tls=SimpleNamespace(
+            mode="none", certificate_file=None, private_key_file=None, trusted_proxy_addresses=()
+        ),
         capability_evidence_path="runs/base.json",
         capability_evidence_sha256="a" * 64,
         concurrency_evidence_path="runs/concurrency.json",
@@ -50,19 +57,26 @@ def _managed_paths(tmp_path: Path) -> dict[str, Path]:
     return {"cache_root": tmp_path / ".cache", "temp_root": tmp_path / ".tmp"}
 
 
+# The runners always pass the WP12-A1 transport keywords; plaintext loopback has no files.
+_PLAINTEXT_TRANSPORT = {"ssl_certfile": None, "ssl_keyfile": None}
+
+
 def test_sam3_runner_uses_configured_server_limits_and_releases_on_return(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     service = _Service()
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
+        project_paths=ProjectPaths(tmp_path),
         settings=SimpleNamespace(
             segmentation=SimpleNamespace(deployment_mode="managed_local", service=_api("sam3"))
         ),
     )
     calls: list[dict[str, object]] = []
     monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _resolved: service)
-    monkeypatch.setattr(server_module, "create_sam3_app", lambda _service: FastAPI())
+    monkeypatch.setattr(
+        server_module, "create_sam3_app", lambda _service, *, authorization_value: FastAPI()
+    )
 
     def run(_app: FastAPI, **kwargs: object) -> None:
         calls.append(kwargs)
@@ -84,6 +98,7 @@ def test_sam3_runner_uses_configured_server_limits_and_releases_on_return(
             "reload": False,
             "factory": False,
             "ws": "none",
+            **_PLAINTEXT_TRANSPORT,
         }
     ]
     assert service.closed == [9.0]
@@ -95,12 +110,15 @@ def test_sam3_runner_releases_service_when_server_fails(
     service = _Service()
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
+        project_paths=ProjectPaths(tmp_path),
         settings=SimpleNamespace(
             segmentation=SimpleNamespace(deployment_mode="managed_local", service=_api("sam3"))
         ),
     )
     monkeypatch.setattr(server_module, "sam3_service_from_settings", lambda _resolved: service)
-    monkeypatch.setattr(server_module, "create_sam3_app", lambda _service: FastAPI())
+    monkeypatch.setattr(
+        server_module, "create_sam3_app", lambda _service, *, authorization_value: FastAPI()
+    )
 
     with pytest.raises(OSError, match="runner failed"):
         serve_sam3_service(
@@ -146,6 +164,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     )
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
+        project_paths=ProjectPaths(tmp_path),
         settings=SimpleNamespace(editor=SimpleNamespace(local=local)),
     )
     expected_capabilities = object()
@@ -158,7 +177,9 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
         "editor_service_from_settings",
         lambda _resolved, *, capabilities: calls.append(capabilities) or service,
     )
-    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+    monkeypatch.setattr(
+        server_module, "create_editor_app", lambda _service, *, authorization_value: FastAPI()
+    )
 
     serve_editor_service(
         resolved,
@@ -181,6 +202,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
         "reload": False,
         "factory": False,
         "ws": "none",
+        **_PLAINTEXT_TRANSPORT,
     }
     assert service.closed == [9.0]
 

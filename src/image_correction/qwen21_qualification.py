@@ -1441,6 +1441,12 @@ def _run_http_qualification(
     qualification = route.http_qualification
     if local is None or local.service is None or qualification is None:
         raise Qwen21QualificationError("Qwen HTTP qualification settings are absent")
+    if local.service.tls.mode != "none" or local.service.inbound_api_key_file is not None:
+        # The harness's plain loopback httpx calls carry no CA bundle and no service key,
+        # so refuse before any GPU work rather than fail mid-run (WP12-A1 QA round 2).
+        raise Qwen21QualificationError(
+            "Qwen HTTP qualification requires a plaintext listener without an inbound key"
+        )
     if local.gpu_ids is None or len(local.gpu_ids) != 1:
         raise Qwen21QualificationError("Qwen HTTP GPU topology is incomplete")
     if sys.platform == "linux":

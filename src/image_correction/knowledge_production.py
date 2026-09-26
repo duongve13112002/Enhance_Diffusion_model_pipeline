@@ -19,6 +19,7 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from image_correction.gpu_lease import GPU_LEASE_CONFLICT_CODE, GPU_LEASE_CONFLICT_STATUS
 from image_correction.knowledge_api import (
     BundleFreezeRequest,
     IndexStatus,
@@ -49,7 +50,9 @@ from image_correction.knowledge_runtime import (
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackendFactory,
+    ManagedEmbeddingError,
     ManagedEmbeddingService,
+    managed_embedding_health_reason,
 )
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
@@ -117,17 +120,33 @@ class ProductionSecretLoader(Protocol):
 
 
 class _ManagedEmbeddingRuntime:
-    def __init__(self, service: ManagedEmbeddingService) -> None:
+    def __init__(self, service: ManagedEmbeddingService, backend_factory: object = None) -> None:
         self._service = service
+        self._backend_factory = backend_factory
 
     @property
     def supports_bounded_cancellation(self) -> bool:
         return True
 
+    def health_reason(self) -> str | None:
+        """The in-process embedding's public 503 reason, mirroring ``embed-serve``."""
+
+        return managed_embedding_health_reason(self._service, self._backend_factory)
+
     async def embed(
         self, input_texts: Sequence[str], *, input_kind: Literal["query", "document"]
     ) -> EmbeddingBatchResult:
-        return await self._service.embed(input_texts, input_kind=input_kind)
+        try:
+            return await self._service.embed(input_texts, input_kind=input_kind)
+        except ManagedEmbeddingError as error:
+            if error.code != GPU_LEASE_CONFLICT_CODE:
+                raise
+            # QA P3-5: the documented dedicated-GPU conflict status, not a generic 500.
+            raise KnowledgeApiError(
+                GPU_LEASE_CONFLICT_STATUS,
+                GPU_LEASE_CONFLICT_CODE,
+                "A dedicated GPU is held by another process.",
+            ) from None
 
     async def close(self) -> None:
         await self._service.close()
@@ -284,11 +303,9 @@ def compose_production_embedding_runtime(
     if runtime.managed_embedding is not None:
         if runtime.external_embedding is not None:
             raise KnowledgeRuntimeConfigurationError("embedding providers are not disjoint")
-        service = ManagedEmbeddingService(
-            runtime.managed_embedding,
-            managed_backend_factory or TransformersQwenEmbeddingBackendFactory(),
-        )
-        return _ManagedEmbeddingRuntime(service)
+        backend_factory = managed_backend_factory or TransformersQwenEmbeddingBackendFactory()
+        service = ManagedEmbeddingService(runtime.managed_embedding, backend_factory)
+        return _ManagedEmbeddingRuntime(service, backend_factory)
     external = runtime.external_embedding
     if external is None:
         raise KnowledgeRuntimeConfigurationError("knowledge embedding provider is unavailable")
@@ -1716,6 +1733,18 @@ def _digest_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def production_embedding_health_reason(embeddings: object) -> str | None:
+    """The public 503 reason of an owned in-process embedding (QA round 2).
+
+    Only a managed embedding owns a device and a GPU lease; an external provider is
+    another service whose health this process does not own.
+    """
+
+    if isinstance(embeddings, _ManagedEmbeddingRuntime):
+        return embeddings.health_reason()
+    return None
+
+
 __all__ = [
     "ConcreteKnowledgeProductionService",
     "ExternalEmbeddingClientFactory",
@@ -1723,4 +1752,5 @@ __all__ = [
     "ProductionEmbeddingRuntime",
     "ProductionSecretLoader",
     "compose_production_embedding_runtime",
+    "production_embedding_health_reason",
 ]

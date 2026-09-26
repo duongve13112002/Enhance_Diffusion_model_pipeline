@@ -8,6 +8,7 @@ import math
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -24,6 +25,7 @@ from .editor_contracts import (
     reference_input_manifest,
 )
 from .image_headers import validate_encoded_image_header
+from .outbound_tls import client_verify, require_https_for_bundle, resolve_ca_bundle
 from .qwen_client import validate_base_url
 
 
@@ -113,9 +115,13 @@ class EditorExternalClientConfig:
     reference_contract_version: str = "0.1"
     reference_hard_limit: int = 0
     max_total_reference_pixels: int = 1
+    # Resolved, preflighted CA bundle of the route (``tls_ca_bundle_file``); None keeps
+    # the default trust store.
+    tls_ca_bundle: Path | None = None
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
+        require_https_for_bundle(self.tls_ca_bundle, normalized, "external editor")
         parsed = urlsplit(normalized)
         loopback_http = (
             self.allow_loopback_http
@@ -189,15 +195,19 @@ class EditorExternalClientConfig:
             f"max_candidate_bytes={self.max_candidate_bytes}, "
             f"max_response_bytes={self.max_response_bytes}, "
             f"max_concurrent_requests={self.max_concurrent_requests}, "
-            f"max_prompt_characters={self.max_prompt_characters})"
+            f"max_prompt_characters={self.max_prompt_characters}, "
+            f"custom_ca={self.tls_ca_bundle is not None})"
         )
 
 
 class _HttpxMultipartTransport:
-    def __init__(self) -> None:
+    def __init__(self, ca_bundle: Path | None = None) -> None:
         import httpx
 
-        self._client = httpx.Client(follow_redirects=False, trust_env=False)
+        # A verifying context or the default store; there is no unverified path.
+        self._client = httpx.Client(
+            follow_redirects=False, trust_env=False, verify=client_verify(ca_bundle)
+        )
 
     def post(
         self,
@@ -249,7 +259,9 @@ class EditorExternalClient:
         transport: EditorMultipartTransport | None = None,
     ) -> None:
         self.config = config
-        self._transport = transport if transport is not None else _HttpxMultipartTransport()
+        self._transport = (
+            transport if transport is not None else _HttpxMultipartTransport(config.tls_ca_bundle)
+        )
         self._semaphore = threading.BoundedSemaphore(config.max_concurrent_requests)
 
     def edit(self, request: EditRequest) -> EditorResult:
@@ -477,6 +489,14 @@ def editor_client_config_from_settings(
         reference_contract_version=("0.2" if settings.reference_evaluation_enabled else "0.1"),
         reference_hard_limit=settings.reference_hard_limit,
         max_total_reference_pixels=settings.max_total_reference_pixels,
+        tls_ca_bundle=(
+            None
+            if settings.tls_ca_bundle_file is None
+            else resolve_ca_bundle(
+                resolved.project_paths,  # type: ignore[attr-defined]
+                settings.tls_ca_bundle_file,
+            )
+        ),
     )
 
 

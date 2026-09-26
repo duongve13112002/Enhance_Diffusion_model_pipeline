@@ -2,25 +2,30 @@
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
 
+import image_correction.knowledge_server as knowledge_server_module
 from image_correction.config import (
     ResolvedRuntimeSettings,
     RuntimeSettings,
     load_runtime_settings,
     resolve_runtime_settings,
 )
+from image_correction.gpu_lease import LeasedBackendFactory
 from image_correction.knowledge_api import GatewayAuthContext
+from image_correction.knowledge_production import production_embedding_health_reason
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.knowledge_server import (
     DevelopmentLoopbackAuthorizer,
     compose_curator_service,
     serve_curator_service,
 )
+from image_correction.managed_embeddings import ManagedEmbeddingService
 
 
 def _resolved(project_root: Path, runtime_root: Path) -> ResolvedRuntimeSettings:
@@ -147,6 +152,76 @@ def test_enabled_production_features_compose_the_concrete_service(
     }
 
 
+def _composition_with_captured_lease_factory(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Any, list[LeasedBackendFactory]]:
+    """Compose dev.yaml (managed in-process embedding, host lease) and keep its factory."""
+
+    captured: list[LeasedBackendFactory] = []
+    original = knowledge_server_module.leased_embedding_backend_factory
+
+    def capture(resolved: Any, factory: Any) -> Any:
+        wrapped = original(resolved, factory)
+        assert isinstance(wrapped, LeasedBackendFactory)
+        captured.append(wrapped)
+        return wrapped
+
+    monkeypatch.setattr(knowledge_server_module, "leased_embedding_backend_factory", capture)
+    composition = compose_curator_service(_resolved(project_root, project_tmp))
+    assert len(captured) == 1
+    return composition, captured
+
+
+def test_knowledge_health_fails_when_the_owned_embedding_strands_its_lease(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA round 2 item 5: knowledge /health mirrors ``embed-serve`` (QA P3-13)."""
+
+    composition, captured = _composition_with_captured_lease_factory(
+        project_root, project_tmp, monkeypatch
+    )
+    with TestClient(composition.app) as client:
+        assert client.get("/health").json()["status"] == "alive"
+        captured[0]._mark_stranded()
+        health = client.get("/health")
+    assert health.status_code == 503
+    assert health.json() == {
+        "status": "unhealthy",
+        "service": "knowledge-curator",
+        "protocol_version": "v1",
+        "reason": "gpu_lease_stranded",
+    }
+
+
+def test_knowledge_health_fails_when_the_owned_embedding_close_failed(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    composition, _captured = _composition_with_captured_lease_factory(
+        project_root, project_tmp, monkeypatch
+    )
+    original = ManagedEmbeddingService.snapshot
+    failed = {"value": False}
+
+    def snapshot(self: ManagedEmbeddingService) -> Any:
+        lifecycle = original(self)
+        if not failed["value"]:
+            return lifecycle
+        return dataclasses.replace(lifecycle, cleanup_error_code="managed_embedding_cleanup_failed")
+
+    monkeypatch.setattr(ManagedEmbeddingService, "snapshot", snapshot)
+    with TestClient(composition.app) as client:
+        assert client.get("/health").status_code == 200
+        failed["value"] = True
+        health = client.get("/health")
+    assert health.status_code == 503
+    assert health.json()["reason"] == "backend_cleanup_failed"
+
+
+def test_external_embedding_has_no_owned_health_reason() -> None:
+    assert production_embedding_health_reason(None) is None
+    assert production_embedding_health_reason(object()) is None
+
+
 @pytest.mark.parametrize("flag", ["enable_asset_regions", "enable_conflicts"])
 def test_unsupported_curator_mutations_fail_at_composition(
     project_root: Path,
@@ -193,5 +268,7 @@ def test_server_runner_receives_every_operational_value(
             "reload": False,
             "factory": False,
             "ws": "none",
+            "ssl_certfile": None,
+            "ssl_keyfile": None,
         }
     ]

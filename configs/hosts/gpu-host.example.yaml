@@ -1,0 +1,19 @@
+# One host's declared GPU service set (R2 WP12-A1). Each GPU service validates
+# this file before serving: every member's GPU claims are computed from its own
+# profile, and a GPU claimed by a dedicated member cannot be claimed by any other.
+schema_version: '0.1'
+host_id: gpu-host-example
+lease_directory: ./.tmp/gpu-leases
+members:
+- profile: ./configs/services/sam3.example.yaml
+  kind: sam3
+  service_id: null
+- profile: ./configs/services/editor-sdxl.example.yaml
+  kind: editor
+  service_id: sdxl
+- profile: ./configs/services/vlm.example.yaml
+  kind: vlm
+  service_id: null
+- profile: ./configs/services/embedding.example.yaml
+  kind: embedding
+  service_id: null

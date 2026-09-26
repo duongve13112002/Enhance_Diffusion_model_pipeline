@@ -115,8 +115,19 @@ def test_authenticated_bootstrap_requires_explicit_download_and_token_path(
 class FakeBootstrapper:
     instances: ClassVar[list[FakeBootstrapper]] = []
 
-    def __init__(self, paths, downloader, *, policy, secret_loader=None) -> None:
+    def __init__(
+        self,
+        paths,
+        downloader,
+        *,
+        policy,
+        secret_loader=None,
+        stale_lock_seconds=None,
+        lock_timeout_seconds=None,
+    ) -> None:
         self.paths = paths
+        self.stale_lock_seconds = stale_lock_seconds
+        self.lock_timeout_seconds = lock_timeout_seconds
         self.downloader = downloader
         self.policy = policy
         self.secret_loader = secret_loader

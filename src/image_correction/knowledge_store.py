@@ -53,6 +53,11 @@ class KnowledgeStoreError(RuntimeError):
     """Base failure for durable knowledge persistence."""
 
 
+def _reused_generation_message(generation: int) -> str:
+    # Named like the correction and Gemini ledgers so an operator can locate the row.
+    return f"knowledge database commit generation was reused (generation {generation})"
+
+
 def _missing_commit_token_message(generation: int) -> str:
     # A build without commit tokens (schema 2) still writing after an upgrade advances
     # the generation without a token row; the message names that generation.
@@ -767,7 +772,7 @@ class KnowledgeStore:
             if reference is not None and generation < reference.generation:
                 self._poison_database_identity("knowledge database commit generation rolled back")
             if reference is not None and identity_rows[0][3] != reference.token:
-                self._poison_database_identity("knowledge database commit generation was reused")
+                self._poison_database_identity(_reused_generation_message(reference.generation))
             mark = CommitMark(generation, str(token))
             with self._identity_lock:
                 current = self._commit_mark
@@ -781,7 +786,7 @@ class KnowledgeStore:
                     if current is None or generation > current.generation:
                         self._commit_mark = mark
             if reused:
-                self._poison_database_identity("knowledge database commit generation was reused")
+                self._poison_database_identity(_reused_generation_message(generation))
         self._validate_database_path_identity()
 
     def _insert_initial_commit_token(self, connection: sqlite3.Connection, generation: int) -> None:
@@ -806,7 +811,7 @@ class KnowledgeStore:
         except sqlite3.IntegrityError:
             # Token rows are immutable, so an existing row means the counter went back.
             # Raised as a store error so the write is not reported as a revision conflict.
-            self._poison_database_identity("knowledge database commit generation was reused")
+            self._poison_database_identity(_reused_generation_message(generation))
 
     def _poison_database_identity(self, message: str) -> NoReturn:
         with self._identity_lock:

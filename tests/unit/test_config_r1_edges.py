@@ -239,6 +239,7 @@ def _with_gemini_evaluation_route() -> dict[str, object]:
         "base_url": None,
         "allow_remote_endpoint": False,
         "service_api_key_file": None,
+        "tls_ca_bundle_file": None,
         "enabled": True,
         "production_eligible": False,
         "evaluation_only": True,
@@ -383,7 +384,19 @@ def test_knowledge_api_profile_rejects_unsafe_public_or_gateway_limits(
 def test_development_curator_identity_cannot_be_exposed_on_remote_bind() -> None:
     api = _profile_payload("configs/dev.yaml")["knowledge"]["api"]
     api.update(bind_host="0.0.0.0", allow_remote_bind=True)
-    with pytest.raises(ValueError, match="development curator identity requires loopback bind"):
+    # R2 WP12-A1: a remote bind first needs service TLS and an inbound key.
+    with pytest.raises(ValueError, match="non-loopback knowledge API bind requires service TLS"):
+        KnowledgeApiSettings.model_validate(api)
+    api.update(
+        inbound_api_key_file="./.secrets/knowledge.api-key",
+        tls={
+            "mode": "service",
+            "certificate_file": "./.secrets/knowledge.crt",
+            "private_key_file": "./.secrets/knowledge.key",
+            "trusted_proxy_addresses": [],
+        },
+    )
+    with pytest.raises(ValueError, match="development identity requires a plain loopback"):
         KnowledgeApiSettings.model_validate(api)
 
 

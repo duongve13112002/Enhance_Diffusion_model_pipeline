@@ -53,6 +53,14 @@ from .flux2_editor import (
     FLUX2_PROVIDER_ID,
     Flux2BackendConfig,
 )
+from .gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    GPU_LEASE_CONFLICT_STATUS,
+    GpuLease,
+    GpuLeaseConflictError,
+    SlotGpuLeases,
+    earliest_deadline,
+)
 from .image_headers import validate_encoded_image_header
 from .local_editor import (
     EditorBackendRegistry,
@@ -290,6 +298,9 @@ class EditorManagedService:
         self._unhealthy = False
         self._batch_observer = batch_observer
         self._recent_batches: list[EditorBatchObservation] = []
+        # R2 WP12-A1 host GPU leases: held from before a batch until a successful unload.
+        self._gpu_leases: SlotGpuLeases | None = None
+        self._slot_leases: dict[int, GpuLease] = {}
         self._scheduler = ConcurrentBatchScheduler[EditorWorkItem, EditorResult, Hashable](
             self._process_batch,
             max_queue_size=config.max_queue_size,
@@ -426,9 +437,10 @@ class EditorManagedService:
             self._scheduler.close(timeout_seconds=effective_timeout)
         except BaseException as error:
             errors.append(error)
-        for registry in self._registries.values():
+        for slot, registry in self._registries.items():
             try:
                 registry.unload()
+                self._release_slot_lease(slot)
                 backend = registry.resolve(self.capabilities.backend_id)
                 close = getattr(backend, "close", None)
                 if callable(close):
@@ -495,12 +507,49 @@ class EditorManagedService:
         ):
             raise LocalEditorError("invalid_image", "Editor source and mask geometry differs.")
 
+    def attach_gpu_leases(self, leases: SlotGpuLeases) -> None:
+        """Coordinate each worker slot's GPU with other services on this host."""
+
+        with self._lock:
+            if self._gpu_leases is not None:
+                raise RuntimeError("editor GPU leases are already attached")
+            self._gpu_leases = leases
+
+    def gpu_lease_snapshot(self) -> dict[str, Any] | None:
+        with self._lock:
+            leases = self._gpu_leases
+        return None if leases is None else leases.snapshot()
+
+    def _acquire_slot_lease(self, slot: int, work_items: tuple[EditorWorkItem, ...]) -> None:
+        # Bounded by the lease timeout and the batch deadline; waits outside the lock.
+        leases = self._gpu_leases
+        if leases is None:
+            return
+        try:
+            lease = leases.acquire(
+                slot, deadline=earliest_deadline(item.deadline_monotonic for item in work_items)
+            )
+        except BaseException:
+            with self._lock:
+                self._available_slots.append(slot)
+            raise
+        with self._lock:
+            self._slot_leases[slot] = lease
+
+    def _release_slot_lease(self, slot: int) -> None:
+        # Called only after a successful unload; a failed unload keeps the lease held.
+        with self._lock:
+            lease = self._slot_leases.pop(slot, None)
+        if lease is not None:
+            lease.release()
+
     def _process_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
         with self._lock:
             if self._closed or self._unhealthy or not self._available_slots:
                 raise ServiceBusyError("editor service has no available device worker")
             slot = self._available_slots.pop(0)
             registry = self._registries[slot]
+        self._acquire_slot_lease(slot, work_items)
         started = time.monotonic()
         outcome = "completed"
         try:
@@ -526,6 +575,7 @@ class EditorManagedService:
         finally:
             try:
                 registry.unload()
+                self._release_slot_lease(slot)
             except BaseException:
                 outcome = "cleanup_failed"
                 with self._lock:
@@ -1001,11 +1051,16 @@ def create_editor_app(
         or any(character in authorization_value for character in "\r\n\x00")
     ):
         raise ValueError("editor service authorization value is invalid")
+    expected = None if authorization_value is None else authorization_value.encode("utf-8")
 
     def authorize(request: Request) -> None:
-        values = request.headers.getlist("authorization")
-        if authorization_value is not None and (
-            len(values) != 1 or not hmac.compare_digest(values[0], authorization_value)
+        # QA P3-1: compare raw header bytes; ``compare_digest`` rejects non-ASCII str
+        # with a TypeError, which would surface as a 500 instead of a 401.
+        values = [
+            value for name, value in request.scope.get("headers", ()) if name == b"authorization"
+        ]
+        if expected is not None and (
+            len(values) != 1 or not hmac.compare_digest(values[0], expected)
         ):
             raise HTTPException(status_code=401, detail="unauthorized")
 
@@ -1016,7 +1071,8 @@ def create_editor_app(
         finally:
             await run_in_threadpool(service.close)
 
-    app = FastAPI(lifespan=lifespan)
+    # QA P3-2: no generated documentation routes on a service listener.
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     endpoint_admission = _EndpointAdmission(service.config.max_concurrent_requests)
 
     @app.get("/health")
@@ -1038,6 +1094,7 @@ def create_editor_app(
             "capacity": asdict(service.config),
             "active_endpoint_requests": endpoint_admission.active,
             "concurrency": asdict(service.snapshot()),
+            "gpu_lease": service.gpu_lease_snapshot(),
             "lifecycle": service.lifecycle_snapshot(),
         }
         if flux_backend:
@@ -1093,6 +1150,8 @@ def create_editor_app(
             return response
         except ServiceBusyError:
             return _error(JSONResponse, 429, "overloaded")
+        except GpuLeaseConflictError:
+            return _error(JSONResponse, GPU_LEASE_CONFLICT_STATUS, GPU_LEASE_CONFLICT_CODE)
         except WorkerStartupTimeoutError:
             return _error(JSONResponse, 504, "startup_timed_out")
         except ServiceDeadlineError:

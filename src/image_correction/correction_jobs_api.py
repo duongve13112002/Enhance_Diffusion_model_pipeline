@@ -27,6 +27,7 @@ from image_correction.correction_jobs import (
     DurableCorrectionJob,
 )
 from image_correction.correction_runtime import (
+    CorrectionPlanningAlreadyActiveError,
     CorrectionRuntimeAdmissionError,
     CorrectionRuntimeError,
     CorrectionSubmission,
@@ -478,6 +479,9 @@ class DurableCorrectionDispatcher:
                     await start()
             except asyncio.CancelledError:
                 raise
+            except CorrectionPlanningAlreadyActiveError:
+                # A refused duplicate start leaves the active owner and the job intact.
+                pass
             except Exception:
                 await run_non_abandonable_thread(
                     self._runtime.record_background_failure,
@@ -597,10 +601,14 @@ def create_correction_jobs_app(
             finally:
                 await dispatcher.close()
 
+    # QA P3-2: no generated documentation routes on a service listener.
     app = FastAPI(
         title="Correction Jobs",
         version="correction-jobs-v1",
         lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
     )
 
     app.add_middleware(

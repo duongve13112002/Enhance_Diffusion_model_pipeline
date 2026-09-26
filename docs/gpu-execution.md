@@ -24,6 +24,44 @@ Load balance compatible tasks while keeping required data/model affinity when be
 
 The 8GB preset allows only one incompatible heavy-model service to own the GPU at a time, but the active service must still micro-batch or otherwise overlap compatible client work. A server can use multiple workers/devices without changing application source. Cloud editing uses its own rate/permission budget and is not a GPU worker simply because the application has GPUs.
 
+## Sharing GPUs between independent services (R2 WP12-A1)
+
+Services that run on one host coordinate their GPUs only through a host-local lease, never through each other's processes. Each managed GPU section (`segmentation`, each managed editor route, managed `vision` and a managed `knowledge.embedding` on CUDA) declares a required `gpu_sharing` block. It is `null` for CPU and external providers.
+
+**The `gpu_sharing` block:**
+- `mode: host_lease`: the service waits at most `lease_timeout_seconds` for its GPUs. The timeout must be below the service's own request or startup deadline. On timeout it reports busy: SAM, the editor and the VLM gateway return 429; embedding returns 503 `managed_embedding_backend_unavailable`.
+- `mode: dedicated`: never waits, and `lease_timeout_seconds` must be `null`. It is allowed only in standalone service profiles and requires `host_service_set`. Another holder of the GPU is a configuration contradiction, reported as `GpuLeaseConflictError`. Every service maps it to the documented 503 `{"error":{"code":"gpu_lease_conflict"}}`, never a 500: SAM, the editor, the VLM gateway, the embedding service and the knowledge API's in-process embedding path. The request does not reach the model, and the worker slot is returned.
+- `lease_directory` must be under `.tmp/`, for example `./.tmp/gpu-leases`. `host_service_set` names a `configs/hosts/*.yaml` file or is `null`.
+
+**How a lease works:**
+- A lease is one OS lock per CUDA index, on `gpu-<index>.lock`: `msvcrt.locking` on Windows and `fcntl.flock` on Linux.
+- It is taken all-or-nothing, in ascending index order, when a model is about to become resident. It is released only after the owner has unloaded.
+- A failed unload keeps the lease until the process exits (fail closed: the GPU may still hold the model).
+  - The embedding service then marks itself unhealthy instead of waiting on its own stranded lease. `/health` returns 503 `{"status":"unhealthy","reason":"gpu_lease_stranded"}`, and a new CUDA load is refused at once with 503. A failed backend close without a lease (for example on CPU) reports `reason: backend_cleanup_failed`, and requests get 503 `managed_embedding_cleanup_failed` (previously 400). Only a restart recovers. The `/health` reason code is public (PM decision pending user review).
+  - The knowledge API's in-process embedding path refuses new loads the same way, but its liveness endpoint does not yet report the stranded state (open item).
+- An unexpected OS error from the lock call closes the lock-file descriptor before it propagates; a lease attempt never leaks a descriptor.
+- The OS drops the lock when the holder exits or is killed, so a crash never strands a GPU. On Windows the release can lag slightly behind process exit; the bounded wait absorbs it.
+- Lease files are created with mode `0600`. Every service that shares a lease directory must therefore run as the same OS user. When WP12-C runs the services in separate containers, each container must mount the same host directory at `<project_root>/.tmp/gpu-leases` and use the same user ID. A service that cannot open the shared lock file fails; it never falls back to a private directory.
+- Each service reports its lease state in service-info (`gpu_lease`: mode, held IDs, waiting, acquired, timeouts, conflicts). See [N037](note/N037-wp12-service-boundary-libraries.md).
+
+**Host service set:**
+- `configs/hosts/*.yaml` lists the standalone GPU service profiles on one host.
+- Before serving, every member loads the file and every member profile, and computes each member's GPU claims from its own settings:
+  - SAM: `gpu_ids[:max_gpu_workers]`;
+  - editor: the route's `gpu_ids[:max_gpu_workers]`;
+  - VLM: the replica device groups;
+  - embedding: the CUDA device indices.
+- It fails closed in any of these cases:
+  - a GPU claimed by a `dedicated` member is claimed by another member;
+  - the serving process is not a member;
+  - a member uses another lease directory or host set.
+- The check compares configured CUDA indices, so every service on the host must see the same device numbering. Do not remap devices per service with `CUDA_VISIBLE_DEVICES`.
+
+**Concurrency is unchanged by leasing:**
+- Distinct GPUs run in parallel.
+- Services that share a GPU serialize only while a model is resident, and each keeps its own bounded admission, micro-batching and deadline.
+- CPU tests show overlap on distinct GPUs, parallel SAM and editor slots, and two in-flight VLM gateway requests while a third gets 429. They also show serialization on one shared GPU. They do not show real multi-GPU execution.
+
 ## Model parallelism versus task parallelism
 
 Replicating a model on multiple workers increases independent-task throughput but does not make one oversized model fit. For large-model inference, use only a sharding/tensor/pipeline-parallel or offload mechanism supported by the actual backend; otherwise report a capability/resource limit. Do not claim arbitrary GGUF or external-server engines support a distribution mode without checking.

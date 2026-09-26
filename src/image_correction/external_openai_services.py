@@ -23,6 +23,7 @@ from image_correction.openai_images_editor import (
     OpenAIImagesEditConfig,
     OpenAIImagesEditorAdapter,
 )
+from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.qwen_client import ProjectSecretCredentialProvider
 from image_correction.secrets import SecretLoader
 
@@ -86,7 +87,19 @@ def embedding_config_from_settings(
         max_response_bytes=settings.max_response_bytes,
         transport_retries=settings.transport_retries,
         backend_extension_policy=settings.backend_extension_policy,
+        tls_ca_bundle=_ca_bundle(resolved, settings.tls_ca_bundle_file),
     )
+
+
+def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Path | None:
+    """Resolve one binding's CA bundle with a redacted configuration error."""
+
+    if configured is None:
+        return None
+    try:
+        return resolve_ca_bundle(resolved.project_paths, configured)
+    except OutboundTlsError as error:
+        raise ExternalServiceConfigurationError(str(error)) from None
 
 
 def embedding_client_from_settings(
@@ -171,6 +184,7 @@ def openai_images_config_from_settings(
         transport_retries=settings.transport_retries,
         backend_extension_policy=settings.backend_extension_policy,
         capability_evidence=evidence,
+        tls_ca_bundle=_ca_bundle(resolved, settings.tls_ca_bundle_file),
     )
 
 

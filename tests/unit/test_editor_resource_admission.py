@@ -132,6 +132,7 @@ def test_cpu_and_external_profiles_never_request_gpu_discovery(project_root) -> 
         max_cpu_workers=2,
         enable_model_cpu_offload=False,
         resource_probe_timeout_seconds=0.25,
+        gpu_sharing=None,
     )
     cpu_settings = LocalEditorSettings.model_validate(payload)
     cpu_resolved = SimpleNamespace(

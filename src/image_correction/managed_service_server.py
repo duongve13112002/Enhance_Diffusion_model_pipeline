@@ -12,10 +12,10 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import uvicorn
-from fastapi import FastAPI
 
 from .editor_service import EditorManagedService, create_editor_app, editor_service_from_settings
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
+from .gpu_lease import slot_gpu_leases_from_settings
 from .private_flux_evaluation import (
     FluxRouteError,
     flux_service_from_settings,
@@ -23,6 +23,12 @@ from .private_flux_evaluation import (
 )
 from .r1_cli_manifests import R1ManifestError
 from .sam3_service import Sam3ManagedService, create_sam3_app, sam3_service_from_settings
+from .service_boundary import (
+    InboundSecurity,
+    ServiceBoundaryError,
+    load_inbound_security,
+    wrap_inbound_app,
+)
 
 
 class ManagedServiceServerError(RuntimeError):
@@ -35,7 +41,7 @@ MAX_CAPABILITY_EVIDENCE_BYTES = 4 * 1024 * 1024
 class ManagedServiceRunner(Protocol):
     def __call__(
         self,
-        app: FastAPI,
+        app: Any,
         *,
         host: str,
         port: int,
@@ -50,6 +56,8 @@ class ManagedServiceRunner(Protocol):
         reload: bool,
         factory: bool,
         ws: str,
+        ssl_certfile: str | None,
+        ssl_keyfile: str | None,
     ) -> None: ...
 
 
@@ -57,10 +65,12 @@ class ManagedServiceRunner(Protocol):
 class ManagedServiceComposition:
     """One lazy ASGI application and its owned stop-on-idle service."""
 
-    app: FastAPI
+    app: Any
     service: Sam3ManagedService | EditorManagedService
     service_id: str
     api_settings: object
+    # QA P3-8: required; there is no fail-open plaintext default.
+    security: InboundSecurity
 
 
 def serve_sam3_service(
@@ -74,19 +84,68 @@ def serve_sam3_service(
     if _required_attr(segmentation, "deployment_mode") != "managed_local":
         raise ManagedServiceServerError("external SAM deployment cannot start a managed service")
     api = _required_attr(segmentation, "service")
+    security = _inbound_security(resolved, api)
+    _validate_host_set(resolved, "sam3", None)
     with managed_runtime_environment(resolved, _required_attr(api, "service_id")):
         service = sam3_service_from_settings(resolved)
         try:
+            _attach_gpu_leases(resolved, segmentation, service)
             composition = ManagedServiceComposition(
-                app=create_sam3_app(service),
+                app=wrap_inbound_app(
+                    create_sam3_app(service, authorization_value=security.raw_authorization()),
+                    security,
+                    bearer=False,
+                ),
                 service=service,
                 service_id=_required_attr(api, "service_id"),
                 api_settings=api,
+                security=security,
             )
         except Exception:
             service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
             raise
         _run_composition(composition, run_server)
+
+
+def _attach_gpu_leases(
+    resolved: object, section: object, service: Sam3ManagedService | EditorManagedService
+) -> None:
+    """Bind worker slot ``i`` to ``gpu_ids[i]`` under the section's host GPU lease."""
+
+    sharing = getattr(section, "gpu_sharing", None)
+    if sharing is None:
+        return
+    leases = slot_gpu_leases_from_settings(
+        _required_attr(resolved, "project_paths"),
+        sharing,
+        gpu_ids=getattr(section, "gpu_ids", None),
+        worker_count=service.config.worker_count,
+    )
+    if leases is not None:
+        service.attach_gpu_leases(leases)
+
+
+def _inbound_security(resolved: object, api: object) -> InboundSecurity:
+    try:
+        return load_inbound_security(
+            _required_attr(resolved, "project_paths"),
+            inbound_api_key_file=getattr(api, "inbound_api_key_file", None),
+            tls=_required_attr(api, "tls"),
+        )
+    except ServiceBoundaryError as error:
+        raise ManagedServiceServerError(str(error)) from None
+
+
+def _validate_host_set(resolved: object, kind: Any, service_id: str | None) -> None:
+    from .config import ResolvedRuntimeSettings
+    from .host_service_set import HostServiceSetError, validate_host_service_set
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        return
+    try:
+        validate_host_service_set(resolved, kind, service_id=service_id)
+    except HostServiceSetError as error:
+        raise ManagedServiceServerError(str(error)) from error
 
 
 def serve_editor_service(
@@ -135,6 +194,8 @@ def serve_editor_service(
     configured_service_id = _required_attr(api, "service_id")
     if service_id != configured_service_id:
         raise ManagedServiceServerError("requested editor service is not configured")
+    security = _inbound_security(resolved, api)
+    _validate_host_set(resolved, "editor", selected_route_id)
     with managed_runtime_environment(resolved, configured_service_id):
         if type(http_qualification_child) is not bool:
             raise ManagedServiceServerError("HTTP qualification child flag is invalid")
@@ -183,11 +244,17 @@ def serve_editor_service(
             capabilities = _load_editor_capabilities(resolved, local, api)
             service = editor_service_from_settings(resolved, capabilities=capabilities)
         try:
+            _attach_gpu_leases(resolved, local, service)
             composition = ManagedServiceComposition(
-                app=create_editor_app(service),
+                app=wrap_inbound_app(
+                    create_editor_app(service, authorization_value=security.raw_authorization()),
+                    security,
+                    bearer=False,
+                ),
                 service=service,
                 service_id=configured_service_id,
                 api_settings=api,
+                security=security,
             )
         except Exception:
             service.close(timeout_seconds=service.config.shutdown_timeout_seconds)
@@ -292,6 +359,12 @@ def _run_composition(
     composition: ManagedServiceComposition, run_server: ManagedServiceRunner
 ) -> None:
     api = composition.api_settings
+    security = composition.security
+    if not isinstance(security, InboundSecurity):
+        composition.service.close(
+            timeout_seconds=composition.service.config.shutdown_timeout_seconds
+        )
+        raise ManagedServiceServerError("managed service listener security is not loaded")
     try:
         run_server(
             composition.app,
@@ -306,11 +379,13 @@ def _run_composition(
             timeout_keep_alive=_required_attr(api, "keep_alive_timeout_seconds"),
             timeout_graceful_shutdown=_required_attr(api, "graceful_shutdown_seconds"),
             access_log=_required_attr(api, "access_log_enabled"),
-            proxy_headers=_required_attr(api, "proxy_headers_enabled"),
             server_header=_required_attr(api, "server_header_enabled"),
             reload=False,
             factory=False,
             ws="none",
+            # proxy_headers is always False; proxy mode wraps the app with the
+            # explicit trusted-proxy list instead (service_boundary).
+            **security.uvicorn_kwargs(),
         )
     finally:
         composition.service.close(

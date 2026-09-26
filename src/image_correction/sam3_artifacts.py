@@ -66,7 +66,7 @@ def verify_sam3_snapshot(
     """Return the verified local SAM3 snapshot without network or credential access."""
 
     try:
-        settings = resolved.settings.segmentation
+        settings = resolved.settings.require_segmentation()
         if (
             settings.deployment_mode != "managed_local"
             or settings.artifact_repository != SAM3_REPOSITORY
@@ -115,7 +115,7 @@ def bootstrap_sam3_snapshot(
 ) -> VerifiedArtifactSet:
     """Reuse or acquire the exact SAM3 allowlist at its configured local path."""
 
-    settings = resolved.settings.segmentation
+    settings = resolved.settings.require_segmentation()
     if settings.deployment_mode != "managed_local":
         raise ValueError("external SAM3 services do not own local artifacts")
     if settings.artifact_manifest_path is None or settings.model_snapshot_path is None:
@@ -134,18 +134,22 @@ def bootstrap_sam3_snapshot(
         source_manifest,
         settings.model_snapshot_path,
     )
+    # Acquisition needs the profile's explicit model-setup policy; verification does not.
+    setup = resolved.settings.require_model_setup() if allow_download else None
     policy = DownloadPolicy(
         enabled=allow_download,
         authentication=(
             DownloadAuthentication.TOKEN if use_hf_token else DownloadAuthentication.ANONYMOUS
         ),
-        token_path=(resolved.settings.model_setup.hf_token_file if use_hf_token else None),
+        token_path=(setup.hf_token_file if setup is not None and use_hf_token else None),
     )
     return ArtifactBootstrapper(
         resolved.project_paths,
         downloader or HuggingFaceHubDownloader(),
         policy=policy,
         secret_loader=secret_loader if use_hf_token else None,
+        stale_lock_seconds=(setup.bootstrap_stale_lock_seconds if setup is not None else None),
+        lock_timeout_seconds=(setup.bootstrap_lock_timeout_seconds if setup is not None else None),
     ).ensure(manifest)
 
 

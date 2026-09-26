@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, Protocol, cast
@@ -19,6 +19,11 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from image_correction.config import ManagedEmbeddingApiSettings, ResolvedRuntimeSettings
+from image_correction.gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    LeasedBackendFactory,
+    leased_embedding_backend_factory,
+)
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
     assemble_knowledge_runtime_settings,
@@ -29,6 +34,12 @@ from image_correction.managed_embeddings import (
     ManagedEmbeddingService,
 )
 from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
+from image_correction.service_boundary import (
+    InboundSecurity,
+    ServiceBoundaryError,
+    load_inbound_security,
+    wrap_inbound_app,
+)
 
 _EMBEDDINGS_ROUTE: Literal["/v1/embeddings"] = "/v1/embeddings"
 _INPUT_KIND_HEADER = "X-Image-Correction-Input-Kind"
@@ -58,7 +69,7 @@ class EmbeddingHttpRequest(BaseModel):
 class EmbeddingServerRunner(Protocol):
     def __call__(
         self,
-        app: FastAPI,
+        app: Any,
         *,
         host: str,
         port: int,
@@ -73,14 +84,18 @@ class EmbeddingServerRunner(Protocol):
         reload: bool,
         factory: bool,
         ws: str,
+        ssl_certfile: str | None,
+        ssl_keyfile: str | None,
     ) -> None: ...
 
 
 @dataclass(frozen=True, slots=True)
 class ManagedEmbeddingComposition:
-    app: FastAPI
+    # ``app`` is the FastAPI application wrapped by the WP12-A1 inbound boundary.
+    app: Any
     service: ManagedEmbeddingService
     api_settings: ManagedEmbeddingApiSettings
+    security: InboundSecurity
 
 
 class _EmbeddingBoundaryMiddleware:
@@ -175,6 +190,8 @@ def create_managed_embedding_app(
     api_settings: ManagedEmbeddingApiSettings,
     model: str,
     dimensions: int,
+    gpu_lease_snapshot: Callable[[], dict[str, Any] | None] = lambda: None,
+    healthy: Callable[[], bool] = lambda: True,
 ) -> FastAPI:
     """Create the bounded API without loading the configured model."""
 
@@ -188,7 +205,15 @@ def create_managed_embedding_app(
         finally:
             await service.close()
 
-    app = FastAPI(title="Managed Embedding API", version="embedding-v1", lifespan=lifespan)
+    # QA P3-2: no generated documentation routes on a service listener.
+    app = FastAPI(
+        title="Managed Embedding API",
+        version="embedding-v1",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.add_middleware(_EmbeddingBoundaryMiddleware, settings=api_settings)
 
     @app.exception_handler(RequestValidationError)
@@ -203,6 +228,48 @@ def create_managed_embedding_app(
     @app.exception_handler(Exception)
     async def unexpected_error(_: Request, __: Exception) -> JSONResponse:
         return _error_response(500, "internal_error", "Embedding service failed.")
+
+    @app.get("/health", response_model=None)
+    async def health() -> dict[str, str] | JSONResponse:
+        # Public liveness only: no model, capacity or lease detail (WP12-A1). A failed
+        # unload that stranded a GPU lease makes the process unhealthy (QA P3-13):
+        # only a restart releases the lease, so the liveness probe asks for one.
+        # A failed backend close on any device leaves memory ownership unknown, so it
+        # is reported the same way even when no GPU lease is configured.
+        reason = (
+            "gpu_lease_stranded"
+            if not healthy()
+            else "backend_cleanup_failed"
+            if service.snapshot().cleanup_error_code is not None
+            else None
+        )
+        if reason is not None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "service": "managed-embedding",
+                    "protocol_version": "v1",
+                    "reason": reason,
+                },
+            )
+        return {"status": "alive", "service": "managed-embedding", "protocol_version": "v1"}
+
+    @app.get("/v1/service-info")
+    async def service_info() -> dict[str, Any]:
+        return {
+            "schema_version": "0.1",
+            "service": "managed-embedding",
+            "model": model,
+            "dimensions": dimensions,
+            "capacity": {
+                "max_concurrent_requests": api_settings.max_concurrent_requests,
+                "max_request_bytes": api_settings.max_request_bytes,
+                "max_response_bytes": api_settings.max_response_bytes,
+                "request_timeout_seconds": api_settings.request_timeout_seconds,
+            },
+            "gpu_lease": gpu_lease_snapshot(),
+        }
 
     @app.post(_EMBEDDINGS_ROUTE)
     async def create_embeddings(
@@ -248,6 +315,9 @@ def create_managed_embedding_app(
                     "managed_embedding_backend_unavailable",
                     "managed_embedding_closed",
                     "managed_embedding_failed",
+                    # A server-side cleanup failure is unavailability, never a client 400.
+                    "managed_embedding_cleanup_failed",
+                    GPU_LEASE_CONFLICT_CODE,
                 }
                 else 504
                 if error.code == "managed_embedding_timeout"
@@ -294,17 +364,37 @@ def compose_managed_embedding_service(
     api = runtime.managed_embedding_api
     if settings is None or not api.enabled:
         raise KnowledgeRuntimeConfigurationError("managed embedding HTTP service is unavailable")
-    service = ManagedEmbeddingService(
-        settings,
-        backend_factory or TransformersQwenEmbeddingBackendFactory(),
+    try:
+        security = load_inbound_security(
+            resolved.project_paths,
+            inbound_api_key_file=api.inbound_api_key_file,
+            tls=api.tls,
+        )
+    except ServiceBoundaryError as error:
+        raise KnowledgeRuntimeConfigurationError(str(error)) from None
+    factory = leased_embedding_backend_factory(
+        resolved, backend_factory or TransformersQwenEmbeddingBackendFactory()
     )
+    service = ManagedEmbeddingService(settings, factory)
+    lease_manager = factory.manager if isinstance(factory, LeasedBackendFactory) else None
     app = create_managed_embedding_app(
         service=service,
         api_settings=api,
         model=settings.model,
         dimensions=settings.dimensions,
+        gpu_lease_snapshot=(lambda: None) if lease_manager is None else lease_manager.snapshot,
+        healthy=(
+            (lambda: factory.healthy)
+            if isinstance(factory, LeasedBackendFactory)
+            else (lambda: True)
+        ),
     )
-    return ManagedEmbeddingComposition(app=app, service=service, api_settings=api)
+    return ManagedEmbeddingComposition(
+        app=wrap_inbound_app(app, security, bearer=True),
+        service=service,
+        api_settings=api,
+        security=security,
+    )
 
 
 def serve_managed_embedding_service(
@@ -314,6 +404,12 @@ def serve_managed_embedding_service(
 ) -> None:
     """Run one async process that owns the configured per-device scheduler."""
 
+    from image_correction.host_service_set import HostServiceSetError, validate_host_service_set
+
+    try:
+        validate_host_service_set(resolved, "embedding")
+    except HostServiceSetError as error:
+        raise KnowledgeRuntimeConfigurationError(str(error)) from error
     composition = compose_managed_embedding_service(resolved)
     api = composition.api_settings
     run_server(
@@ -328,11 +424,12 @@ def serve_managed_embedding_service(
         timeout_keep_alive=_required(api.keep_alive_timeout_seconds),
         timeout_graceful_shutdown=_required(api.server_graceful_shutdown_seconds),
         access_log=_required(api.access_log_enabled),
-        proxy_headers=_required(api.proxy_headers_enabled),
         server_header=_required(api.server_header_enabled),
         reload=False,
         factory=False,
         ws="none",
+        # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
+        **composition.security.uvicorn_kwargs(),
     )
 
 

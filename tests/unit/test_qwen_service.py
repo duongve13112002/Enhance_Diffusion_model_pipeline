@@ -441,6 +441,7 @@ def test_managed_factory_honors_cpu_placement(
                 "server_device": None,
                 "server_gpu_devices": (),
                 "mmproj_offload": False,
+                "gpu_sharing": None,
             },
         }
     )

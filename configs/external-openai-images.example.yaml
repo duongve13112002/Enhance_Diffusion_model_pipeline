@@ -1,5 +1,12 @@
 schema_version: "0.5"
 segmentation:
+  # Default loopback HTTP endpoint; no custom CA trust.
+  tls_ca_bundle_file: null
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
   worker_startup_timeout_seconds: 180.0
   service:
     service_id: sam3
@@ -12,9 +19,16 @@ segmentation:
     graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
 
 profile: external_openai_images_example
+service_profile: null
 editor:
   gemini: null
   local: null
@@ -23,6 +37,7 @@ editor:
     protocol_revision: openai-3.13.0
     endpoint_route: /images/edits
     base_url: https://images.internal.example:8443/v1
+    tls_ca_bundle_file: null
     allow_remote_endpoint: true
     service_api_key_file: ./.secrets/openai-images-service.api-key
     # Operator-declared: a provider outside the user's infrastructure. Correction then
@@ -67,6 +82,7 @@ editor:
       backend: external
       model_id: operator-qualified-image-edit-model
       base_url: null
+      tls_ca_bundle_file: null
       allow_remote_endpoint: false
       service_api_key_file: null
       enabled: true

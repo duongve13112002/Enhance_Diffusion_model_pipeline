@@ -278,3 +278,21 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Test loop-thread safety on a dedicated debug loop owned by the test, because a stranded task otherwise hangs the shared pytest loop's teardown.
   - When narrowing a registry's lifetime, keep a separate registry for the paths that wait on it, and test each drain path.
 - **Process note:** the Bash heredoc rule was broken again: one empty heredoc by the QA, and one scratch file by the implementer. Neither touched a repository file.
+
+### A regression test is not proven until it fails with the fix removed
+
+- **Symptom:** in the R2 WP12-A1 fix round, the first test for the stranded embedding lease still passed after the fix was removed. It had wrapped the whole test body in `pytest.raises`, so an early unrelated error satisfied it.
+- **Root cause:** the test was checked only against the fixed code.
+- **Prevention:**
+  - Wrap only the call that is expected to raise in `pytest.raises`.
+  - Run every new regression test against a copy of the code with the fix reverted (a mutant), and record that it fails there.
+  - For TLS tests, give the test CA a common name different from the server certificate's, so a trust mistake cannot pass by name coincidence.
+
+### New required configuration fields break test doubles and ignored local profiles
+
+- **Symptom:** WP12-A0 and A1 each added required fields. Test factories, hand-written resolved-profile doubles and all ten ignored `configs/evaluation/*.local.yaml` profiles failed to load until they were patched.
+- **Root cause:** the fields were added to the tracked profiles only.
+- **Prevention:** in the same step as a new required field, update `tests/config_factories.py` and every resolved-profile test double. List the keys that the ignored local profiles now lack in the handoff, so the PM can patch them before any live run.
+
+- **Recurrence note for "Generated patch scripts break on nested quoting" (2026-09-26):** during WP12-A1, agents again ran a Bash heredoc and `sed -i`, including a no-op `cat > /dev/null <<` while reading a file, despite the rule in every implementer definition. None changed repository content wrongly. Briefs keep restating the rule, and QA checks for LF and correctness after any shell edit.
+- **PM recurrence (2026-09-26):** the PM wrote Markdown with backticks inside a double-quoted 'python -c' Bash command. Bash ran each backtick span as command substitution and silently dropped five spans from tasks/STATUS.md (found and fixed with the Edit tool). Never put Markdown inside a double-quoted shell string; use the Edit tool or a Write-tool script.

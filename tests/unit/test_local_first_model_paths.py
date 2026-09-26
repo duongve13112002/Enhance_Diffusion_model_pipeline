@@ -108,6 +108,8 @@ def test_existing_exact_unmarked_files_are_adopted_before_downloader(project_tmp
         paths,
         downloader,
         policy=DownloadPolicy(enabled=True),
+        stale_lock_seconds=3600.0,
+        lock_timeout_seconds=30.0,
     ).ensure(manifest)
 
     assert not result.downloaded
@@ -129,6 +131,8 @@ def test_missing_relocated_artifact_downloads_exact_pin_only_when_enabled(
         paths,
         downloader,
         policy=DownloadPolicy(enabled=True),
+        stale_lock_seconds=3600.0,
+        lock_timeout_seconds=30.0,
     ).ensure(manifest)
 
     assert result.downloaded
@@ -159,6 +163,8 @@ def test_missing_or_failed_relocated_acquisition_returns_bounded_setup_errors(
             paths,
             _RecordingDownloader(b"model", fail=True),
             policy=DownloadPolicy(enabled=True),
+            stale_lock_seconds=3600.0,
+            lock_timeout_seconds=30.0,
         ).ensure(manifest)
 
 

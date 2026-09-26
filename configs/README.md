@@ -108,6 +108,87 @@ A missing block, route or key, an unknown key, or a composite value set on `nati
 
 Configuration schema changes require regression tests and updates to this file, [model storage](../docs/model-storage.md), [dependencies](../docs/dependencies-and-environments.md) and the active test report.
 
+## Standalone service profiles (R2 WP12-A1)
+
+Every YAML profile declares `service_profile`. A full single-host profile uses `null`: `dev.yaml`, `linux-h200.yaml` and the other tracked examples, which remain the managed-local development mode. A standalone profile names exactly one service kind and validates only the sections that service owns. A section owned by another service must be `null` or disabled.
+
+The serve commands load their profile with `load_service_settings` and refuse a profile of another kind: `sam3-serve`, `editor-serve --service-id`, `vlm-serve`, `knowledge-serve`, `embedding-serve` and the correction serve path. A full profile is still accepted for development.
+
+**Examples in [services/](services/):**
+
+| Example | Service | Listener | GPU sharing |
+|---|---|---|---|
+| `sam3.example.yaml` | SAM 3 | `0.0.0.0`, service TLS, raw-header key | `dedicated`, GPU 0 |
+| `editor-sdxl.example.yaml` | SDXL editor route `sdxl` | same | `dedicated`, GPU 1 |
+| `vlm.example.yaml` | Qwen VLM gateway (`vision.service`) in front of loopback `llama-server` replicas | same, Bearer key | `dedicated`, GPU 2 |
+| `embedding.example.yaml` | managed Qwen3 embedding (`knowledge.embedding_service`) | same, Bearer key | `dedicated`, GPU 3 |
+| `knowledge.example.yaml` | knowledge curator API | same, Bearer key mapped to `gateway_actor_id: knowledge-gateway` | none (external HTTPS embedding) |
+| `correction.example.yaml` | correction jobs API | same, Bearer key mapped to the correction gateway actor | none (every downstream is an HTTPS endpoint with its own key and identity) |
+
+These are templates. The `*.internal.example` hosts, the `.secrets/` key and certificate files, and the evidence paths must be replaced by the operator.
+
+**Listener fields.** They apply to SAM and editor `service`, `vision.service`, `knowledge.api`, `knowledge.embedding_service` and `correction.service`. All are required, with no default:
+- `inbound_api_key_file`: `null` or a direct child of `.secrets/`. Every service uses one key grammar: at least 32 characters of the RFC 6750 `b64token` alphabet (`A-Z a-z 0-9 - . _ ~ + /`, optionally ending in `=` padding). A key outside it fails at load, for the Bearer services and the raw-header SAM and editor services alike.
+- `tls.mode`: `none`, `service` or `proxy`.
+- `tls.certificate_file` and `tls.private_key_file`: only in `service` mode. They must be separate direct children of `.secrets/` and are checked with `load_cert_chain` before binding. An encrypted private key is refused at once with the redacted "certificate or key is invalid" error; the preflight never waits for a passphrase.
+- `tls.trusted_proxy_addresses`: only in `proxy` mode. Explicit loopback IPs or CIDRs.
+- `proxy_headers_enabled`: must be `true` exactly in `proxy` mode.
+
+**Listener rules:**
+- A non-loopback bind requires `allow_remote_bind: true`, `tls.mode: service` and a key.
+- Proxy mode keeps a loopback bind and also requires a key.
+- `gateway_actor_id` (knowledge and correction) requires a key and `trusted_gateway_required: true`.
+- A managed client URL stays on loopback and uses `https` exactly when its service uses service TLS.
+
+**`vision.service`** (the VLM gateway) additionally declares:
+- `max_concurrent_requests`: at most the replicas × `server_parallel_slots`;
+- `max_request_bytes`: must cover the image budget;
+- `max_response_bytes`;
+- `request_timeout_seconds`;
+- a graceful shutdown that covers the replica stop phases;
+- `max_open_connections` (2 to 65,535; must exceed `max_concurrent_requests`; example 16): uvicorn's `limit_concurrency` guard (PM decision pending user review).
+- `max_images_per_request` (1 to 1,024; example 66): inline images counted across all messages, checked before an image is decoded. The visual verifier sends at most 66, so a profile that serves verification must allow at least that.
+- `max_image_pixels` (1 to 67,108,864; example 67,108,864): pixel bound of the header check on every inline image.
+- `max_json_schema_bytes` (1,024 to 1 GiB, at most `max_request_bytes`; example 12,582,912): compact UTF-8 size of `response_format.json_schema`. The largest schema the requirement contract allows (512 requirements of 4,096 four-byte characters) is about 9.7 MB; real schemas are near 0.3 MB.
+- `max_json_schema_depth` (2 to 64; example 16): dict and list nesting of `json_schema.schema`, with the schema root at depth 1. Real schemas reach depth 7.
+
+These four caps are configurable (QA round 2; PM decision pending user review) and have no source default.
+
+The gateway statuses under load differ by layer. When the admitted requests reach `max_concurrent_requests`, the application answers 429 `{"error":{"code":"overloaded"}}`. When the open connections or tasks reach `max_open_connections`, uvicorn answers first with 503 `text/plain` `Service Unavailable` and `Connection: close`. That guard counts every connection, including unauthenticated and idle keep-alive ones, so a remote bind must sit behind a proxy or network ACL that limits who can connect.
+
+The gateway accepts only the WP10 chat-completions fields: `model` (the configured alias), `messages` (roles `system`, `user`, `assistant`; content parts `text` and `image_url`), `n` (absent or 1), `stream` (absent or false), `response_format`, the adapter's max-tokens field (required, at most the largest stage `max_output_tokens`), and the adapter's sampling, thinking-budget and repetition fields. An `image_url` must be `data:image/{png,jpeg,webp};base64,` within the per-image and total image budgets. Its decoded bytes must be a decodable image of the declared type within `max_image_pixels`: a mismatch is `image_type_mismatch`, an undecodable or oversized image is `invalid_image`, and too many images is `image_count_exceeded`. Samplers keep the WP10 ranges: `temperature` [0, 2], `top_p` (0, 1], `min_p` [0, 1], `presence_penalty` and `frequency_penalty` [-2, 2], the repetition field (0, 2], `top_k` [0, 65,536] and `seed` [0, 2,147,483,647] (inside uint32 and below llama.cpp's random-seed sentinel). `stop` holds at most four unique, non-empty sequences of at most 64 characters. A schema over either cap is `json_schema_too_large` or `json_schema_too_deep`. Any other field, role, part type or URL scheme is rejected with 400 before the request reaches a replica. The forwarded body is canonical JSON with `n: 1` and `stream: false`.
+
+The connection guard can be exhausted by unauthenticated clients before any key check (QA round 2 finding 9, accepted): a remote gateway bind must sit behind a reverse proxy or network ACL that limits who can open connections. The project does not add its own pre-authentication connection limiter.
+
+A full profile may set it to `null`.
+
+**`gpu_sharing`** is required on `segmentation`, each managed editor route (`editor.local` and each `local_services` entry), managed `vision` and `knowledge.embedding`. It is `null` for CPU and external providers.
+- Fields: `mode` (`host_lease` or `dedicated`), `lease_directory` (under `.tmp/`), `lease_timeout_seconds` (required for `host_lease`, below the service deadline; `null` for `dedicated`) and `host_service_set`.
+- The development profiles use `host_lease` in `./.tmp/gpu-leases` with timeouts of SAM 60 s, editors 120 s, VLM 60 s and embedding 30 s (PM decision pending user review). `dedicated` requires a standalone profile and a host service set.
+
+**Other new required fields:**
+- `model_setup.bootstrap_stale_lock_seconds` is required whenever `model_setup` is present (tracked value 3,600).
+- `model_setup.bootstrap_lock_timeout_seconds` is required whenever `model_setup` is present (above 0, at most 86,400; tracked value 30.0, the former source value). It bounds how long an acquisition waits for another process's artifact lock. The poll interval stays a protocol-bound source constant.
+- `model_setup: null` refuses acquisition.
+- `tls_ca_bundle_file` is required on every outbound binding: `vision`, `segmentation`, `knowledge.embedding`, `editor.local`, each `editor.local_services` entry, each `editor.services` route, `editor.openai_images` and an external retrieval-embedding binding (PM decision pending user review for the details below).
+  - `null` is required for plain HTTP and keeps httpx's default trust store (certifi) for a public HTTPS endpoint.
+  - An HTTPS endpoint on a loopback host (`127.0.0.1`, `::1`, `localhost`) must name a bundle, because no public CA certifies a loopback address.
+  - A bundle is a project-relative `.pem` or `.crt` file outside `.secrets/` (it is public trust material), at most 4 MiB. It is preflighted with `ssl.create_default_context(cafile=...)` and passed to the client as `verify=<context>`. Hostname and certificate verification stay on; there is no path that disables them.
+  - The examples use `./tls/internal-ca.pem` for their `*.internal.example` endpoints, and `./tls/sam3-service-ca.pem` or `./tls/sdxl-editor-service-ca.pem` where a service's own managed client reaches its loopback HTTPS listener. The operator supplies these files.
+- `configs/services/correction.example.yaml` authenticates to each downstream service with that service's own key file (`qwen-service`, `sam3-service`, `editor-service`). No key file is shared between two services or with the inbound or Gemini keys. The three editor bindings name the same editor host and so share its one key (`test_correction_example_uses_one_key_file_per_downstream_service`).
+- Every profile enforces this at load (QA round 2; PM decision pending user review). Two outbound bindings whose endpoints differ in `(scheme, host, port)` must not name the same `service_api_key_file`; bindings to one listener may share one. Key paths are compared after separator and case normalization. The outbound part covers `vision`, `segmentation`, `editor.local`, each `editor.local_services` entry, each `editor.services` route, `editor.openai_images`, `retrieval` and `knowledge.embedding`.
+- The same check (QA round 3) also covers the profile's own inbound keys and the Gemini provider key: `segmentation.service`, each managed editor `service` (per `service_id`), `vision.service`, `knowledge.api`, `knowledge.embedding_service` and `correction.service` `inbound_api_key_file`, and `editor.gemini.api_key_file`. Each has exactly one owner: an inbound key belongs to one listener, the Gemini key to the provider, and neither may reappear as an outbound key or as another listener's inbound key (`test_outbound_key_files_are_never_shared_between_listeners`).
+- Each `editor-serve --service-id` process is its own listener with its own `service.inbound_api_key_file`. The bindings of one runner (`editor.local` and its `local_services` entry) may repeat that runner's key; two runners with different `service_id` values may not share one. A client profile names its own `service_api_key_file` holding the key of the runner it reaches; within one profile that file cannot also be an inbound key file.
+
+**Host service set** ([hosts/gpu-host.example.yaml](hosts/gpu-host.example.yaml)):
+- Fields: `schema_version: '0.1'`, `host_id`, `lease_directory` and 1 to 32 `members`. Each member has a `configs/*.yaml` profile, a `kind` (`sam3`, `editor`, `vlm` or `embedding`) and a `service_id` (required exactly for editors).
+- Every member must reference the same host set and lease directory.
+- The serving process must be a member.
+- A GPU claimed by a `dedicated` member cannot be claimed by any other member.
+- The file holds no credentials.
+
+See [GPU execution](../docs/gpu-execution.md#sharing-gpus-between-independent-services-r2-wp12-a1) and [N037](../docs/note/N037-wp12-service-boundary-libraries.md).
+
 ## Switching recipe
 
 Switching the managed editor route, or which routes durable correction tries and in what order, is configuration plus a restart; it never requires a code change. See the [capability table](../docs/editors.md#capability-table) for what each backend can do before switching to it.

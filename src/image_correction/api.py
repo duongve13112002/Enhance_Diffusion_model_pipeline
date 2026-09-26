@@ -54,7 +54,14 @@ def create_app(*, service_info: ServiceInfo | None = None) -> FastAPI:
     """Build an app without starting a worker, loading a model, or making a network call."""
 
     info = service_info or unconfigured_service_info()
-    app = FastAPI(title="Image Correction Service Contracts", version="1")
+    # QA P3-2: no generated documentation routes on a service listener.
+    app = FastAPI(
+        title="Image Correction Service Contracts",
+        version="1",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     @app.exception_handler(RequestValidationError)
     async def redact_validation_error(

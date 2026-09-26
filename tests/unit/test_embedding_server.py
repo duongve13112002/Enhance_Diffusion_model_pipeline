@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -21,12 +24,23 @@ from image_correction.config import (
 )
 from image_correction.embedding_server import (
     compose_managed_embedding_service,
+    create_managed_embedding_app,
     serve_managed_embedding_service,
+)
+from image_correction.gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    GPU_LEASE_CONFLICT_STATUS,
+    GpuLeaseManager,
+    GpuLeasePolicy,
+    GpuLeaseStrandedError,
+    LeasedBackendFactory,
 )
 from image_correction.knowledge_runtime import KnowledgeRuntimeConfigurationError
 from image_correction.managed_embeddings import (
     ManagedEmbeddingBackend,
     ManagedEmbeddingBackendResult,
+    ManagedEmbeddingError,
+    ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
 
@@ -326,6 +340,8 @@ def test_server_runner_receives_all_configured_values(
             "reload": False,
             "factory": False,
             "ws": "none",
+            "ssl_certfile": None,
+            "ssl_keyfile": None,
         }
     ]
 
@@ -379,6 +395,8 @@ def test_non_default_server_values_reach_runner(
         "reload": False,
         "factory": False,
         "ws": "none",
+        "ssl_certfile": None,
+        "ssl_keyfile": None,
     }
 
 
@@ -402,7 +420,7 @@ def test_external_profile_cannot_compose_managed_service(
         ({"request_timeout_seconds": 59.0}, "inference deadline"),
         ({"cleanup_timeout_seconds": 65.0}, "cleanup deadline"),
         ({"server_workers": 2}, "Input should be 1"),
-        ({"proxy_headers_enabled": True}, "Input should be False"),
+        ({"proxy_headers_enabled": True}, "exactly in proxy TLS mode"),
         ({"server_graceful_shutdown_seconds": 4}, "cover"),
         ({"port": 8092}, "share one bind"),
     ],
@@ -432,6 +450,8 @@ def test_disabled_embedding_service_rejects_claimed_resources() -> None:
             bind_host="127.0.0.1",
             port=None,
             allow_remote_bind=False,
+            inbound_api_key_file=None,
+            tls=None,
             default_input_kind=None,
             max_request_bytes=None,
             max_response_bytes=None,
@@ -446,3 +466,155 @@ def test_disabled_embedding_service_rejects_claimed_resources() -> None:
             proxy_headers_enabled=None,
             server_header_enabled=None,
         )
+
+
+class _ClosingBackend(RecordingBackend):
+    def __init__(self, dimensions: int, *, fail_close: bool) -> None:
+        super().__init__(dimensions, [], [], [])
+        self._fail_close = fail_close
+
+    async def aclose(self) -> None:
+        if self._fail_close:
+            raise RuntimeError("synthetic unload failure")
+
+
+@contextmanager
+def _client_whose_shutdown_reports_cleanup_failure(app: Any) -> Iterator[TestClient]:
+    """The lifespan close re-raises the recorded cleanup failure (fail closed).
+
+    Only the shutdown is expected to raise. A failure in the test body must not be
+    replaced by that shutdown error, so ``pytest.raises`` wraps ``__exit__`` alone.
+    """
+
+    client = TestClient(app)
+    client.__enter__()
+    try:
+        yield client
+    finally:
+        with pytest.raises(ManagedEmbeddingError, match="cleanup failed"):
+            client.__exit__(None, None, None)
+
+
+def _cuda_app(
+    project_root: Path, project_tmp: Path, *, fail_close: bool
+) -> tuple[Any, LeasedBackendFactory, GpuLeasePolicy, list[str]]:
+    """A managed embedding app on ``cuda:0`` with a dedicated lease; no GPU is touched."""
+
+    from test_managed_embeddings import settings as embedding_settings
+
+    loads: list[str] = []
+
+    async def inner(settings: ManagedEmbeddingSettings, *, device_id: str) -> _ClosingBackend:
+        loads.append(device_id)
+        return _ClosingBackend(settings.dimensions, fail_close=fail_close)
+
+    policy = GpuLeasePolicy("dedicated", project_tmp / "gpu-leases", None)
+    factory = LeasedBackendFactory(inner, GpuLeaseManager(policy))
+    settings = embedding_settings(project_tmp, device_ids=("cuda:0",))
+    api = _resolved(project_root, project_tmp).settings.knowledge.embedding_service
+    app = create_managed_embedding_app(
+        service=ManagedEmbeddingService(settings, factory),
+        api_settings=api,
+        model=settings.model,
+        dimensions=settings.dimensions,
+        gpu_lease_snapshot=factory.manager.snapshot,
+        healthy=lambda: factory.healthy,
+    )
+    return app, factory, policy, loads
+
+
+def test_dedicated_gpu_conflict_is_a_documented_503(project_root: Path, project_tmp: Path) -> None:
+    """QA P3-5: a dedicated GPU held elsewhere is 503 ``gpu_lease_conflict``, not 500."""
+
+    app, factory, policy, loads = _cuda_app(project_root, project_tmp, fail_close=False)
+    holder = GpuLeaseManager(policy).acquire((0,))
+    payload = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": "text"}
+    try:
+        with TestClient(app) as client:
+            refused = client.post("/v1/embeddings", json=payload)
+            assert refused.status_code == GPU_LEASE_CONFLICT_STATUS == 503
+            assert refused.json()["error"]["code"] == GPU_LEASE_CONFLICT_CODE
+            assert loads == []
+            holder.release()
+            served = client.post("/v1/embeddings", json=payload)
+            assert served.status_code == 200, served.text
+            assert client.get("/health").status_code == 200
+    finally:
+        holder.release()
+    assert factory.healthy and factory.manager.snapshot()["held_gpu_ids"] == []
+
+
+def test_failed_unload_strands_the_lease_and_marks_the_service_unhealthy(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """QA P3-13: after a failed close the process reports unhealthy and never self-waits."""
+
+    app, factory, _policy, loads = _cuda_app(project_root, project_tmp, fail_close=True)
+    payload = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": "text"}
+    with _client_whose_shutdown_reports_cleanup_failure(app) as client:
+        assert client.post("/v1/embeddings", json=payload).status_code == 200
+        deadline = time.monotonic() + 5
+        while factory.healthy and time.monotonic() < deadline:
+            time.sleep(0.01)  # the idle unload runs on the service loop
+        assert not factory.healthy
+        # Fail closed: the GPU may still hold the model, so the lease stays held.
+        assert factory.manager.snapshot()["held_gpu_ids"] == [0]
+        health = client.get("/health")
+        assert health.status_code == 503
+        assert health.json()["reason"] == "gpu_lease_stranded"
+        started = time.monotonic()
+        refused = client.post("/v1/embeddings", json=payload)
+        assert time.monotonic() - started < 2, "a new load waited on its own stranded lease"
+        assert refused.status_code == 503
+    assert loads == ["cuda:0"]
+
+
+@pytest.mark.asyncio
+async def test_stranded_factory_refuses_a_cuda_load_at_once(project_tmp: Path) -> None:
+    loads: list[str] = []
+
+    async def inner(_settings: object, *, device_id: str) -> _ClosingBackend:
+        loads.append(device_id)
+        return _ClosingBackend(3, fail_close=True)
+
+    manager = GpuLeaseManager(GpuLeasePolicy("host_lease", project_tmp / "leases", 5.0))
+    factory = LeasedBackendFactory(inner, manager)
+    backend = await factory(object(), device_id="cuda:1")
+    with pytest.raises(RuntimeError, match="synthetic unload failure"):
+        await backend.aclose()
+    assert not factory.healthy
+    with pytest.raises(GpuLeaseStrandedError):
+        await factory(object(), device_id="cuda:1")
+    # CPU work takes no lease, so it is unaffected by the stranded GPU lease.
+    assert isinstance(await factory(object(), device_id="cpu"), _ClosingBackend)
+    assert loads == ["cuda:1", "cpu"] and manager.snapshot()["held_gpu_ids"] == [1]
+
+
+def test_backend_cleanup_failure_without_a_lease_is_unhealthy_and_503(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from test_managed_embeddings import settings as embedding_settings
+
+    async def inner(settings: ManagedEmbeddingSettings, *, device_id: str) -> _ClosingBackend:
+        return _ClosingBackend(settings.dimensions, fail_close=True)
+
+    settings = embedding_settings(project_tmp)
+    service = ManagedEmbeddingService(settings, inner)
+    app = create_managed_embedding_app(
+        service=service,
+        api_settings=_resolved(project_root, project_tmp).settings.knowledge.embedding_service,
+        model=settings.model,
+        dimensions=settings.dimensions,
+    )
+    payload = {"model": "Qwen/Qwen3-Embedding-0.6B", "input": "text"}
+    with _client_whose_shutdown_reports_cleanup_failure(app) as client:
+        assert client.post("/v1/embeddings", json=payload).status_code == 200
+        deadline = time.monotonic() + 5
+        while service.snapshot().cleanup_error_code is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        health = client.get("/health")
+        assert health.status_code == 503
+        assert health.json()["reason"] == "backend_cleanup_failed"
+        refused = client.post("/v1/embeddings", json=payload)
+        assert refused.status_code == 503
+        assert refused.json()["error"]["code"] == "managed_embedding_cleanup_failed"

@@ -19,6 +19,7 @@ from image_correction.correction_production import (
     _load_external_route_capabilities,
     _load_route_capabilities,
 )
+from image_correction.paths import ProjectPaths
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -167,10 +168,13 @@ def test_editor_serve_selects_named_managed_service(monkeypatch) -> None:
     payload = _two_local_routes()
     payload["editor"]["local_services"]["sdxl-second"]["inference_steps"] = 21
     settings = RuntimeSettings.model_validate(payload)
-    resolved = SimpleNamespace(settings=settings, project_paths=SimpleNamespace(root=ROOT))
+    resolved = SimpleNamespace(settings=settings, project_paths=ProjectPaths(ROOT))
     selected: list[str] = []
+    leases: list[object] = []
     service = SimpleNamespace(
-        config=SimpleNamespace(shutdown_timeout_seconds=1), close=lambda **_: None
+        config=SimpleNamespace(shutdown_timeout_seconds=1, worker_count=1),
+        close=lambda **_: None,
+        attach_gpu_leases=leases.append,
     )
     monkeypatch.setattr(
         managed_server_module,
@@ -199,12 +203,15 @@ def test_editor_serve_selects_named_managed_service(monkeypatch) -> None:
             or service
         ),
     )
-    monkeypatch.setattr(managed_server_module, "create_editor_app", lambda _service: object())
+    monkeypatch.setattr(
+        managed_server_module, "create_editor_app", lambda _service, **_kwargs: object()
+    )
     monkeypatch.setattr(managed_server_module, "_run_composition", lambda *_args: None)
 
     managed_server_module.serve_editor_service(resolved, service_id="sdxl-editor-second")
 
     assert selected == ["http://127.0.0.1:8102/v1:21"] * 2
+    assert len(leases) == int(settings.editor.local_services["sdxl-second"].gpu_sharing is not None)
     with pytest.raises(managed_server_module.ManagedServiceServerError, match="no named binding"):
         managed_server_module.serve_editor_service(resolved, service_id="unknown-editor")
 

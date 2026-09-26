@@ -1160,6 +1160,8 @@ async def test_official_transport_uses_exact_allowlisted_fields_and_closes(
     assert instances[0].arguments["http_client"].arguments == {
         "follow_redirects": False,
         "trust_env": False,
+        # Default trust store; a configured CA bundle passes a verifying context.
+        "verify": True,
     }
     assert calls == [
         {
@@ -1485,6 +1487,8 @@ def test_official_synchronous_images_transport_forbids_extensions_and_redirects(
     assert instances[0].arguments["http_client"].arguments == {
         "follow_redirects": False,
         "trust_env": False,
+        # Default trust store; a configured CA bundle passes a verifying context.
+        "verify": True,
     }
     assert "extra_body" not in calls[0] and "extra_query" not in calls[0]
     assert "mask" not in calls[0]

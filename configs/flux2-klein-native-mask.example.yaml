@@ -1,5 +1,12 @@
 schema_version: "0.5"
 segmentation:
+  # Default loopback HTTP endpoint; no custom CA trust.
+  tls_ca_bundle_file: null
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
   worker_startup_timeout_seconds: 180.0
   service:
     service_id: sam3
@@ -12,15 +19,23 @@ segmentation:
     graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
 
 profile: flux2_klein_native_mask_example
+service_profile: null
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: managed_local
   base_url: http://127.0.0.1:8080/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
@@ -93,11 +108,19 @@ vision:
   server_main_gpu: null
   server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  service: null
 model_setup:
   download_missing: true
   allow_network: true
   inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
 requirement_planner:
   enabled: true
   qwen_provider: configured_vision
@@ -134,6 +157,7 @@ editor:
     deployment_mode: managed_local
     external_protocol: null
     base_url: http://127.0.0.1:8101/v1
+    tls_ca_bundle_file: null
     allow_remote_endpoint: false
     service_api_key_file: null
     artifact_repository: black-forest-labs/FLUX.2-klein-4B
@@ -202,6 +226,11 @@ editor:
     resource_residency: unload_when_idle
     idle_grace_seconds: 0
     allow_warm_pool: false
+    gpu_sharing:
+      mode: host_lease
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 120.0
+      host_service_set: null
     service:
       service_id: flux2-klein-editor
       bind_host: 127.0.0.1
@@ -213,6 +242,12 @@ editor:
       graceful_shutdown_seconds: 20
       access_log_enabled: true
       proxy_headers_enabled: false
+      inbound_api_key_file: null
+      tls:
+        mode: none
+        certificate_file: null
+        private_key_file: null
+        trusted_proxy_addresses: []
       server_header_enabled: false
       capability_evidence_path: ./runs/r2-wp5-flux-base-v2/flux2-qualification.json
       capability_evidence_sha256: 572886e4269078e1e222b6b851eef8bd24d1b50763b5804f538e0e6de053db6d
@@ -226,6 +261,7 @@ editor:
       backend: flux2_klein_native_mask
       model_id: flux2-klein-4b-distilled-native-mask-gguf-v1
       base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
       allow_remote_endpoint: false
       service_api_key_file: null
       enabled: true

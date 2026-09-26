@@ -14,11 +14,12 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any, BinaryIO
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from image_correction.gpu_lease import GpuLease, GpuLeaseManager, gpu_lease_manager_from_settings
 from image_correction.paths import ProjectPaths
 
 
@@ -243,6 +244,7 @@ class QwenServerSupervisor:
         readiness_probe: ReadinessProbe = _default_readiness_probe,
         clock: Callable[[], float] = time.monotonic,
         wait: Callable[[float], None] = time.sleep,
+        gpu_lease: tuple[GpuLeaseManager, tuple[int, ...]] | None = None,
     ) -> None:
         self._paths = paths
         self._config = config.validate(paths)
@@ -253,6 +255,28 @@ class QwenServerSupervisor:
         self._process: subprocess.Popen[bytes] | None = None
         self._lock = threading.RLock()
         self._leases = 0
+        # R2 WP12-A1: the host GPU lease is held from before spawn until the owned
+        # server is reaped; a failed stop keeps it held until process exit.
+        self._gpu_lease_request = gpu_lease
+        self._held_gpu_lease: GpuLease | None = None
+        # QA P2-2: lease state has its own short lock, so a snapshot never waits for a
+        # start or stop that holds ``_lock`` across a spawn, readiness poll or lease wait.
+        self._lease_state = threading.Lock()
+        self._holds_gpu_lease = False
+
+    def gpu_lease_snapshot(self) -> dict[str, Any] | None:
+        """Return this replica's non-sensitive lease state, or ``None`` without sharing.
+
+        Never takes the supervisor lock: it is safe to call from an event loop while
+        another thread starts or stops the replica.
+        """
+
+        if self._gpu_lease_request is None:
+            return None
+        manager, gpu_ids = self._gpu_lease_request
+        with self._lease_state:
+            held = self._holds_gpu_lease
+        return {**manager.snapshot(), "gpu_ids": list(gpu_ids), "replica_holds_lease": held}
 
     @property
     def running(self) -> bool:
@@ -334,6 +358,7 @@ class QwenServerSupervisor:
             self._require_available_port()
             environment = self._runtime_environment()
             try:
+                self._acquire_gpu_lease(deadline)
                 self._process = self._process_factory(
                     self._config.command(),
                     env=environment,
@@ -374,7 +399,33 @@ class QwenServerSupervisor:
                 raise QwenServiceError("Qwen service still has active request leases")
             self._stop_locked()
 
+    def _acquire_gpu_lease(self, deadline: float | None) -> None:
+        if self._gpu_lease_request is None or self._held_gpu_lease is not None:
+            return
+        manager, gpu_ids = self._gpu_lease_request
+        # The lease wait is part of the startup budget, bounded by its own timeout.
+        startup_deadline = self._clock() + self._config.startup_timeout_seconds
+        limit = startup_deadline if deadline is None else min(startup_deadline, deadline)
+        self._held_gpu_lease = manager.acquire(gpu_ids, deadline=limit)
+        with self._lease_state:
+            self._holds_gpu_lease = True
+
+    def _release_gpu_lease(self) -> None:
+        lease, self._held_gpu_lease = self._held_gpu_lease, None
+        if lease is not None:
+            try:
+                lease.release()
+            finally:
+                # ``release`` closes every descriptor even when an unlock fails.
+                with self._lease_state:
+                    self._holds_gpu_lease = False
+
     def _stop_locked(self, *, deadline: float | None = None) -> None:
+        self._stop_process_locked(deadline=deadline)
+        # Reached only after the owned server was reaped (or never spawned).
+        self._release_gpu_lease()
+
+    def _stop_process_locked(self, *, deadline: float | None = None) -> None:
         process = self._process
         if process is None:
             return
@@ -599,6 +650,14 @@ def managed_qwen_supervisor_pool(
     cooldown = getattr(vision, "server_failure_cooldown_seconds", None)
     if not isinstance(cooldown, (int, float)) or isinstance(cooldown, bool):
         raise ValueError("managed Qwen failure cooldown is invalid")
+    configs = managed_qwen_server_configs(resolved)
+    manager = gpu_lease_manager_from_settings(paths, getattr(vision, "gpu_sharing", None))
+    groups: tuple[tuple[int, ...], ...] = ()
+    if manager is not None:
+        # Replica ``i`` occupies ``replica_device_groups()[i]`` (the config order).
+        groups = vision.replica_device_groups()
+        if len(groups) != len(configs):
+            raise ValueError("managed Qwen GPU lease groups do not match its replicas")
     return QwenSupervisorPool(
         tuple(
             QwenServerSupervisor(
@@ -606,8 +665,9 @@ def managed_qwen_supervisor_pool(
                 config,
                 process_factory=process_factory,
                 readiness_probe=readiness_probe,
+                gpu_lease=None if manager is None else (manager, groups[index]),
             )
-            for config in managed_qwen_server_configs(resolved)
+            for index, config in enumerate(configs)
         ),
         failure_cooldown_seconds=float(cooldown),
     )

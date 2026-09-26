@@ -186,7 +186,7 @@ def run_sam3_live_smoke(
     if settings is None or paths is None:
         raise ValueError("resolved SAM 3 settings are invalid")
     segmentation = settings.segmentation
-    if segmentation.deployment_mode != "managed_local":
+    if segmentation is None or segmentation.deployment_mode != "managed_local":
         raise Sam3LiveSmokeError("SAM 3 live smoke requires a managed local profile")
     try:
         fixture_root = resolve_project_path(

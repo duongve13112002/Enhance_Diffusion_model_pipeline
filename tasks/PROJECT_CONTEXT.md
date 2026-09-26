@@ -65,7 +65,24 @@
 - **WP12 started:** the [WP12 master brief](R2_WP12_INDEPENDENT_SERVICES_TASK.md) runs phases 0, A0, A1, A2, B, C and D.
   - WP12-0 audit: done ([N036](../docs/note/N036-wp12-service-independence-audit.md)).
   - WP12-A0 done: lock heartbeat, event-loop store I/O, per-commit tokens, colour pre-check with `candidate_color_metadata`, and thread-safe cancel (Opus QA APPROVE after fixes).
-  - WP12-A1 (service independence) is next.
+  - WP12-A1 done:
+    - standalone service profiles, inbound keys, TLS modes and outbound CA trust;
+    - the `vlm-serve` gateway;
+    - GPU `dedicated` and `host_lease`;
+    - admission and health.
+    - Opus QA with security review: three rounds.
+  - User decisions 24-38 (2026-09-26) are recorded in `tasks/STATUS.md`:
+    - smoke TLS material in `.secrets/`;
+    - sRGB compatibility;
+    - production VLM evidence `warn_and_continue`;
+    - Qwen-Image qualified at 2048x2048 first;
+    - a pinned safetensors identity plus FP8 (vision tower BF16) for vLLM and SGLang;
+    - `mask_dilation_px`;
+    - CPU offload on OOM;
+    - `max_resolution` with bicubic resize-back;
+    - the WP8 ranking and thinking thresholds;
+    - Docker bases.
+  - WP12-A2 (editor `/v1/images/edits` plus decisions 25, 26 and 30-35) is next.
 - **Next:** WP12, then WP9 (at most 15 Gemini Flash-Lite calls), WP8, and the final report.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**

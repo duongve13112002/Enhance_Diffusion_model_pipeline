@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -15,6 +16,7 @@ from uuid import uuid4
 
 import pytest
 
+from image_correction import model_artifacts
 from image_correction.model_artifacts import (
     APPROVED_LLAMA_CPP_REPOSITORY,
     APPROVED_LLAMA_CPP_REVISION,
@@ -57,6 +59,10 @@ from image_correction.paths import ProjectPathError, ProjectPaths
 from image_correction.secrets import LoadedSecret
 
 REVISION = "a" * 40
+# Test-only: equals the tracked ``model_setup.bootstrap_stale_lock_seconds``.
+TEST_STALE_LOCK_SECONDS = 3600.0
+# Test-only: equals the tracked ``model_setup.bootstrap_lock_timeout_seconds``.
+TEST_LOCK_TIMEOUT_SECONDS = 30.0
 WINDOWS_CUDA = ArtifactPlatform(
     RuntimeOperatingSystem.WINDOWS,
     RuntimeArchitecture.X86_64,
@@ -146,12 +152,82 @@ def _enabled_bootstrapper(
     downloader: ArtifactDownloader,
     **kwargs: object,
 ) -> ArtifactBootstrapper:
+    # Acquisition needs an explicit stale-lock age (``model_setup``); tests use the
+    # tracked-profile value unless they override it.
+    kwargs.setdefault("stale_lock_seconds", TEST_STALE_LOCK_SECONDS)
+    kwargs.setdefault("lock_timeout_seconds", TEST_LOCK_TIMEOUT_SECONDS)
     return ArtifactBootstrapper(
         paths=ProjectPaths(root),
         downloader=downloader,
         policy=DownloadPolicy(enabled=True),
-        **kwargs,
+        **kwargs,  # type: ignore[arg-type]
     )
+
+
+def test_acquisition_without_configured_stale_lock_age_fails_closed(project_tmp: Path) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    downloader = RecordingDownloader(payloads)
+    bootstrapper = ArtifactBootstrapper(
+        ProjectPaths(root), downloader, policy=DownloadPolicy(enabled=True)
+    )
+
+    with pytest.raises(ArtifactBootstrapError, match="configured lock age"):
+        bootstrapper.ensure(_manifest(payloads))
+    assert downloader.requests == []
+    with pytest.raises(ValueError, match="timing values"):
+        ArtifactBootstrapper(ProjectPaths(root), downloader, stale_lock_seconds=float("inf"))
+
+
+def test_configured_stale_lock_age_reaches_the_acquisition_lock(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    seen: list[float] = []
+    original = model_artifacts.InterProcessArtifactLock.__init__
+
+    def recording_init(self: object, path: Path, **kwargs: float) -> None:
+        seen.append(kwargs["stale_after_seconds"])
+        original(self, path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(model_artifacts.InterProcessArtifactLock, "__init__", recording_init)
+    _enabled_bootstrapper(root, RecordingDownloader(payloads), stale_lock_seconds=123.5).ensure(
+        _manifest(payloads)
+    )
+    assert seen == [123.5]
+
+
+def test_configured_lock_wait_reaches_the_lock_and_is_required(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA P3-9: ``model_setup.bootstrap_lock_timeout_seconds`` has no hidden default."""
+
+    root = _test_root(project_tmp)
+    payloads = {"model.gguf": b"model", "projector.gguf": b"projector"}
+    downloader = RecordingDownloader(payloads)
+    missing = ArtifactBootstrapper(
+        ProjectPaths(root),
+        downloader,
+        policy=DownloadPolicy(enabled=True),
+        stale_lock_seconds=TEST_STALE_LOCK_SECONDS,
+    )
+    with pytest.raises(ArtifactBootstrapError, match="configured lock wait"):
+        missing.ensure(_manifest(payloads))
+    assert downloader.requests == []
+    for invalid in (-1.0, float("inf"), True):
+        with pytest.raises(ValueError, match="timing values"):
+            ArtifactBootstrapper(ProjectPaths(root), downloader, lock_timeout_seconds=invalid)
+    seen: list[float] = []
+    original = model_artifacts.InterProcessArtifactLock.__init__
+
+    def recording_init(self: object, path: Path, **kwargs: float) -> None:
+        seen.append(kwargs["timeout_seconds"])
+        original(self, path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(model_artifacts.InterProcessArtifactLock, "__init__", recording_init)
+    _enabled_bootstrapper(root, downloader, lock_timeout_seconds=7.25).ensure(_manifest(payloads))
+    assert seen == [7.25]
 
 
 def test_approved_qwen_manifest_pins_exact_pair_and_rejects_moving_revision() -> None:
@@ -455,6 +531,8 @@ def test_authenticated_bootstrap_loads_only_the_explicit_token(project_tmp: Path
             token_path=".secrets/dummy.token",
         ),
         secret_loader=secret_loader,  # type: ignore[arg-type]
+        stale_lock_seconds=TEST_STALE_LOCK_SECONDS,
+        lock_timeout_seconds=30.0,
     )
 
     bootstrapper.ensure(_manifest(payloads))
@@ -662,6 +740,130 @@ def test_lock_heartbeat_survives_a_transient_read_error(
             ),
         ):
             pass
+    assert not lock_path.exists()
+
+
+def _refuse_lock_creates(
+    monkeypatch: pytest.MonkeyPatch, lock_path: Path, refusals: int | None
+) -> list[int]:
+    """Make the exclusive lock create fail with EACCES ``refusals`` times (None: always)."""
+
+    original_open = os.open
+    attempts: list[int] = []
+
+    def delete_pending_open(path: object, flags: int, *args: object, **kwargs: object) -> int:
+        if Path(os.fspath(path)) == lock_path and flags & os.O_EXCL:  # type: ignore[arg-type]
+            attempts.append(flags)
+            if refusals is None or len(attempts) <= refusals:
+                raise PermissionError(errno.EACCES, "simulated delete-pending lock file")
+        return original_open(path, flags, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(model_artifacts.os, "open", delete_pending_open)
+    return attempts
+
+
+def test_lock_create_busy_errors_follow_the_platform() -> None:
+    busy = model_artifacts._EXCLUSIVE_CREATE_BUSY_ERRORS
+    assert FileExistsError in busy
+    assert (PermissionError in busy) is (os.name == "nt")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete-pending semantics only")
+def test_windows_lock_create_retries_a_delete_pending_permission_error(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """QA round 3 P3-C: EACCES from a just-deleted lock file is 'busy', not a crash."""
+
+    lock_path = _test_root(project_tmp) / ".tmp" / "locks" / "delete-pending.lock"
+    attempts = _refuse_lock_creates(monkeypatch, lock_path, refusals=2)
+
+    with InterProcessArtifactLock(
+        lock_path, timeout_seconds=5.0, stale_after_seconds=5.0, poll_interval_seconds=0.001
+    ):
+        assert lock_path.is_file()
+    assert len(attempts) == 3
+    assert not lock_path.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete-pending semantics only")
+def test_windows_persistent_lock_create_permission_error_fails_closed(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lock_path = _test_root(project_tmp) / ".tmp" / "locks" / "denied.lock"
+    attempts = _refuse_lock_creates(monkeypatch, lock_path, refusals=None)
+
+    with (
+        pytest.raises(ArtifactLockTimeoutError, match="Timed out"),
+        InterProcessArtifactLock(
+            lock_path, timeout_seconds=0.05, stale_after_seconds=5.0, poll_interval_seconds=0.005
+        ),
+    ):
+        pytest.fail("a lock whose file cannot be created must never be held")
+    assert len(attempts) >= 2
+    assert not lock_path.exists()
+
+
+def test_lock_create_permission_error_propagates_when_it_is_not_a_busy_signal(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Outside Windows a PermissionError is a real setup error and is not retried."""
+
+    lock_path = _test_root(project_tmp) / ".tmp" / "locks" / "posix-denied.lock"
+    attempts = _refuse_lock_creates(monkeypatch, lock_path, refusals=None)
+    monkeypatch.setattr(model_artifacts, "_EXCLUSIVE_CREATE_BUSY_ERRORS", (FileExistsError,))
+
+    with (
+        pytest.raises(PermissionError),
+        InterProcessArtifactLock(
+            lock_path, timeout_seconds=5.0, stale_after_seconds=5.0, poll_interval_seconds=0.001
+        ),
+    ):
+        pytest.fail("the lock must not be held after a failed create")
+    assert len(attempts) == 1
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows delete-pending race regression")
+def test_windows_contended_lock_never_leaks_a_permission_error_or_double_holds(
+    project_tmp: Path,
+) -> None:
+    """Bounded CPU-only form of the QA round 3 stress script (threads, one lock file)."""
+
+    lock_path = _test_root(project_tmp) / ".tmp" / "locks" / "contended.lock"
+    threads, rounds = 4, 100
+    guard = Lock()
+    holders = {"current": 0, "maximum": 0, "acquired": 0}
+    escapes: list[str] = []
+
+    def worker() -> None:
+        for _ in range(rounds):
+            try:
+                with InterProcessArtifactLock(
+                    lock_path,
+                    timeout_seconds=10.0,
+                    stale_after_seconds=5.0,
+                    poll_interval_seconds=0.001,
+                ):
+                    with guard:
+                        holders["current"] += 1
+                        holders["maximum"] = max(holders["maximum"], holders["current"])
+                        holders["acquired"] += 1
+                    with guard:
+                        holders["current"] -= 1
+            except Exception as error:  # Every escape is recorded as a failure.
+                escapes.append(f"{type(error).__name__}: {error}")
+
+    pool = [Thread(target=worker) for _ in range(threads)]
+    for thread in pool:
+        thread.start()
+    for thread in pool:
+        thread.join(timeout=60.0)
+    assert not any(thread.is_alive() for thread in pool)
+    assert escapes == []
+    assert holders["acquired"] == threads * rounds
+    assert holders["maximum"] == 1
     assert not lock_path.exists()
 
 
@@ -887,6 +1089,7 @@ def test_lock_rejects_a_stale_age_without_a_positive_refresh_budget(
             _test_root(project_tmp),
             RecordingDownloader({}),
             stale_lock_seconds=stale_after_seconds,
+            lock_timeout_seconds=30.0,
         )
     minimum = InterProcessArtifactLock(
         lock_path,

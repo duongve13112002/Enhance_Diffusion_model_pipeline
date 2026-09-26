@@ -8,6 +8,7 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import urlsplit
 
@@ -15,6 +16,7 @@ from pydantic import ValidationError
 
 from .image_headers import validate_encoded_image_header
 from .masking import validate_mask_png
+from .outbound_tls import client_verify, require_https_for_bundle, resolve_ca_bundle
 from .qwen_client import validate_base_url
 from .sam3_contracts import SamRequest, SamResponse, SamWorkItem
 
@@ -68,9 +70,13 @@ class Sam3ExternalClientConfig:
     max_request_body_bytes: int = 33_554_432
     max_response_bytes: int = 134_217_728
     allow_loopback_http: bool = False
+    # Resolved, preflighted CA bundle (``segmentation.tls_ca_bundle_file``); None keeps
+    # the default trust store.
+    tls_ca_bundle: Path | None = None
 
     def __post_init__(self) -> None:
         normalized = validate_base_url(self.base_url, allow_remote_endpoint=True)
+        require_https_for_bundle(self.tls_ca_bundle, normalized, "external SAM 3")
         parsed = urlsplit(normalized)
         loopback_http = (
             self.allow_loopback_http
@@ -120,17 +126,22 @@ class Sam3ExternalClientConfig:
             f"{self.timeout_seconds!r}, max_image_bytes={self.max_image_bytes}, "
             f"max_image_pixels={self.max_image_pixels}, "
             f"max_request_body_bytes={self.max_request_body_bytes}, "
-            f"max_response_bytes={self.max_response_bytes})"
+            f"max_response_bytes={self.max_response_bytes}, "
+            f"custom_ca={self.tls_ca_bundle is not None})"
         )
 
 
 class _HttpxMultipartTransport:
     """HTTPX transport with redirects, environment proxies and retries disabled."""
 
-    def __init__(self) -> None:
+    def __init__(self, ca_bundle: Path | None = None) -> None:
         import httpx
 
-        self._client = httpx.Client(follow_redirects=False, trust_env=False)
+        # ``verify`` is a verifying context (hostname and chain checks stay on) or the
+        # default store; there is no unverified path.
+        self._client = httpx.Client(
+            follow_redirects=False, trust_env=False, verify=client_verify(ca_bundle)
+        )
 
     def post(
         self,
@@ -182,7 +193,7 @@ class Sam3ExternalClient:
         transport: Sam3MultipartTransport | None = None,
     ) -> None:
         self.config = config
-        self._transport = transport or _HttpxMultipartTransport()
+        self._transport = transport or _HttpxMultipartTransport(config.tls_ca_bundle)
 
     def segment(self, work_item: SamWorkItem) -> SamResponse:
         """Upload metadata plus source bytes once and validate every returned mask."""
@@ -317,6 +328,8 @@ def sam3_client_config_from_settings(
     """Build an external client without opening the configured credential file."""
 
     settings = resolved.settings.segmentation  # type: ignore[attr-defined]
+    if settings is None:
+        raise ValueError("segmentation is not configured in this profile")
     if settings.deployment_mode != "external":
         raise ValueError("managed-local SAM 3 deployment has no external client")
     return Sam3ExternalClientConfig(
@@ -327,6 +340,14 @@ def sam3_client_config_from_settings(
         max_image_pixels=settings.max_image_pixels,
         max_request_body_bytes=settings.max_request_body_bytes,
         max_response_bytes=settings.max_request_body_bytes,
+        tls_ca_bundle=(
+            None
+            if settings.tls_ca_bundle_file is None
+            else resolve_ca_bundle(
+                resolved.project_paths,  # type: ignore[attr-defined]
+                settings.tls_ca_bundle_file,
+            )
+        ),
     )
 
 

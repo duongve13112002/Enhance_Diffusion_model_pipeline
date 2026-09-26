@@ -15,6 +15,11 @@ from typing import Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt
 
+from image_correction.gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    GpuLeaseConflictError,
+    LeasedBackendFactory,
+)
 from image_correction.openai_embeddings import MAX_EMBEDDING_DIMENSIONS, EmbeddingBatchResult
 
 QWEN3_EMBEDDING_MODEL: Literal["Qwen/Qwen3-Embedding-0.6B"] = "Qwen/Qwen3-Embedding-0.6B"
@@ -409,8 +414,14 @@ class ManagedEmbeddingService:
                         active_batch = None
                         self._active_batches.pop(slot, None)
                         raise
-                    except Exception:
-                        self._fail_batch(batch, "managed_embedding_backend_unavailable")
+                    except Exception as error:
+                        # QA P3-5: a dedicated-GPU conflict keeps its documented code.
+                        self._fail_batch(
+                            batch,
+                            GPU_LEASE_CONFLICT_CODE
+                            if isinstance(error, GpuLeaseConflictError)
+                            else "managed_embedding_backend_unavailable",
+                        )
                         active_batch = None
                         self._active_batches.pop(slot, None)
                         continue
@@ -718,3 +729,21 @@ async def _join_worker_tasks(workers: Sequence[asyncio.Task[None]]) -> None:
     """Join cancelled workers without allowing one worker failure to orphan another."""
 
     await asyncio.gather(*workers, return_exceptions=True)
+
+
+def managed_embedding_health_reason(
+    service: ManagedEmbeddingService, backend_factory: object
+) -> str | None:
+    """Return the public 503 liveness reason of a managed embedding owner, if any.
+
+    A failed unload that stranded a GPU lease (``LeasedBackendFactory.healthy`` is
+    false) needs a restart to release the lease; a failed backend close on any device
+    leaves memory ownership unknown (QA P3-13). The embedding service and the
+    knowledge service that owns an in-process embedding report both the same way.
+    """
+
+    if isinstance(backend_factory, LeasedBackendFactory) and not backend_factory.healthy:
+        return "gpu_lease_stranded"
+    if service.snapshot().cleanup_error_code is not None:
+        return "backend_cleanup_failed"
+    return None

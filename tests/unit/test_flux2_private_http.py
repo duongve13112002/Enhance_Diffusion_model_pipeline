@@ -1759,6 +1759,62 @@ def test_runner_preflight_rejects_unbounded_prompt_and_seed_without_gpu(
         )
 
 
+@pytest.mark.parametrize(
+    "service_update",
+    [
+        {"tls_mode": "service"},
+        {"tls_mode": "proxy"},
+        {"inbound_api_key_file": "./.secrets/flux-inbound.api-key"},
+    ],
+)
+def test_runner_preflight_refuses_a_tls_or_keyed_listener_without_gpu(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, service_update: dict[str, str]
+) -> None:
+    """QA round 2 item 8: the plain loopback harness refuses before any process starts."""
+
+    import image_correction.flux2_private_http as module
+
+    resolved = load_runtime_settings(
+        "configs/r1-private-flux-evaluation.example.yaml", project_root
+    )
+    monkeypatch.setattr(
+        module,
+        "load_flux_route_binding",
+        lambda *_args: SimpleNamespace(route_id="flux2-klein"),
+    )
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.service is not None
+    assert local.service.tls.mode == "none" and local.service.inbound_api_key_file is None
+    updates: dict[str, object] = {}
+    if "tls_mode" in service_update:
+        updates["tls"] = local.service.tls.model_copy(update={"mode": service_update["tls_mode"]})
+    if "inbound_api_key_file" in service_update:
+        updates["inbound_api_key_file"] = service_update["inbound_api_key_file"]
+    # model_copy skips validation: only the harness preflight is under test here.
+    changed = local.model_copy(update={"service": local.service.model_copy(update=updates)})
+    settings = resolved.settings.model_copy(
+        update={
+            "editor": resolved.settings.editor.model_copy(
+                update={
+                    "local_services": {
+                        **resolved.settings.editor.local_services,
+                        "flux2-klein": changed,
+                    }
+                }
+            )
+        }
+    )
+    with pytest.raises(FluxHttpError, match="plaintext listener without an inbound key"):
+        module.run_flux_http_qualification(
+            SimpleNamespace(settings=settings),
+            config_path=project_root / "configs/dev.yaml",
+            route_id="flux2-klein",
+            prompt="valid",
+            seed_a=3,
+            seed_b=5,
+        )
+
+
 def test_qualification_child_entrypoint_preserves_linux_parent_death_and_windows_launcher(
     project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

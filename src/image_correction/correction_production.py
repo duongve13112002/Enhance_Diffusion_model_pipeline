@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal, cast
 from urllib.parse import urlsplit
 
@@ -85,6 +86,7 @@ from image_correction.openai_images_editor import (
     OpenAIImagesEditConfig,
     openai_images_capabilities_from_config,
 )
+from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
 from image_correction.private_flux_evaluation import (
     FluxRouteError,
     load_flux_route_binding,
@@ -102,8 +104,17 @@ from image_correction.reviewed_authorizations import (
 )
 from image_correction.sam3_client import Sam3ExternalClient, Sam3ExternalClientConfig
 from image_correction.secrets import SecretLoader
+from image_correction.service_boundary import (
+    ServiceBoundaryError,
+    gateway_key_request_authorizer,
+    load_inbound_security,
+    wrap_inbound_app,
+)
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 from image_correction.vlm_prompts import ImageManifestEntry
+
+# Protocol-bound: the correction API's liveness route stays reachable without the key.
+CORRECTION_PUBLIC_PATHS = frozenset({"/health/live"})
 
 
 class CorrectionProductionError(RuntimeError):
@@ -368,6 +379,12 @@ def correction_production_from_settings(
     correction = settings.correction
     if correction is None or not correction.service.enabled:
         raise CorrectionProductionError("correction service is not enabled")
+    if trusted_gateway_authorizer is None and correction.service.gateway_actor_id is not None:
+        # The inbound key middleware sets this actor only after a constant-time key match
+        # (R2 WP12-A1); without that middleware the authorizer refuses every request.
+        trusted_gateway_authorizer = gateway_key_request_authorizer(
+            correction.service.gateway_actor_id
+        )
     if correction.service.trusted_gateway_required and trusted_gateway_authorizer is None:
         raise CorrectionTrustedGatewayIntegrationRequiredError(
             "trusted-gateway correction mode requires an injected authorizer"
@@ -530,16 +547,30 @@ def serve_correction_jobs(
 ) -> None:
     """Run the configured durable correction API with the exact server boundary."""
 
-    composition = correction_production_from_settings(
-        resolved,
-        trusted_gateway_authorizer=trusted_gateway_authorizer,
-    )
     correction = resolved.settings.correction
     if correction is None:
         raise CorrectionProductionError("correction service is not configured")
     service = correction.service
+    try:
+        security = load_inbound_security(
+            resolved.project_paths,
+            inbound_api_key_file=service.inbound_api_key_file,
+            tls=service.tls,
+        )
+    except ServiceBoundaryError as error:
+        raise CorrectionProductionError(str(error)) from None
+    composition = correction_production_from_settings(
+        resolved,
+        trusted_gateway_authorizer=trusted_gateway_authorizer,
+    )
     run_server(
-        composition.app,
+        wrap_inbound_app(
+            composition.app,
+            security,
+            bearer=True,
+            actor_id=service.gateway_actor_id,
+            public_paths=CORRECTION_PUBLIC_PATHS,
+        ),
         host=service.bind_host,
         port=service.port,
         workers=service.server_workers,
@@ -548,11 +579,12 @@ def serve_correction_jobs(
         timeout_keep_alive=service.keep_alive_timeout_seconds,
         timeout_graceful_shutdown=int(service.graceful_shutdown_seconds),
         access_log=service.access_log_enabled,
-        proxy_headers=service.proxy_headers_enabled,
         server_header=service.server_header_enabled,
         reload=False,
         factory=False,
         ws="none",
+        # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
+        **security.uvicorn_kwargs(),
     )
 
 
@@ -851,6 +883,17 @@ def _authorization_value(
     return SecretLoader(resolved.project_paths).load(configured).value
 
 
+def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Path | None:
+    """Resolve one downstream binding's CA bundle with a redacted composition error."""
+
+    if configured is None:
+        return None
+    try:
+        return resolve_ca_bundle(resolved.project_paths, configured)
+    except OutboundTlsError as error:
+        raise CorrectionProductionError(str(error)) from None
+
+
 def _editor_client(
     resolved: ResolvedRuntimeSettings,
     service_id: str,
@@ -879,12 +922,13 @@ def _editor_client(
             reference_contract_version=("0.2" if selected.reference_evaluation_enabled else "0.1"),
             reference_hard_limit=local.reference_hard_limit,
             max_total_reference_pixels=local.max_total_reference_pixels,
+            tls_ca_bundle=_ca_bundle(resolved, selected.tls_ca_bundle_file),
         )
     )
 
 
 def _sam_client(resolved: ResolvedRuntimeSettings) -> Sam3ExternalClient:
-    segmentation = resolved.settings.segmentation
+    segmentation = resolved.settings.require_segmentation()
     loopback = urlsplit(segmentation.base_url).hostname in {"127.0.0.1", "::1"}
     return Sam3ExternalClient(
         Sam3ExternalClientConfig(
@@ -899,6 +943,7 @@ def _sam_client(resolved: ResolvedRuntimeSettings) -> Sam3ExternalClient:
             max_request_body_bytes=segmentation.max_request_body_bytes,
             max_response_bytes=segmentation.max_request_body_bytes,
             allow_loopback_http=loopback and not segmentation.allow_remote_endpoint,
+            tls_ca_bundle=_ca_bundle(resolved, segmentation.tls_ca_bundle_file),
         )
     )
 

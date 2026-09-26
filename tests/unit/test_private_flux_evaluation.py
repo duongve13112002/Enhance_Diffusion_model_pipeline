@@ -197,6 +197,7 @@ def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) ->
                 "base_url": "https://editor.example.test:8443/v1",
                 "allow_remote_endpoint": True,
                 "service_api_key_file": "./.secrets/editor.token",
+                "tls_ca_bundle_file": None,
                 "enabled": True,
                 "production_eligible": False,
                 "evaluation_only": True,
@@ -698,7 +699,14 @@ def test_named_server_uses_the_flux_factory_and_closes_on_runner_failure(
     events: list[object] = []
 
     class Service:
-        config = type("Config", (), {"max_concurrent_requests": 2, "shutdown_timeout_seconds": 4})()
+        config = type(
+            "Config",
+            (),
+            {"max_concurrent_requests": 2, "shutdown_timeout_seconds": 4, "worker_count": 1},
+        )()
+
+        def attach_gpu_leases(self, leases: Any) -> None:
+            events.append(("gpu_leases", leases.snapshot()["slot_gpu_ids"]))
 
         def close(self, *, timeout_seconds: float) -> None:
             events.append(("closed", timeout_seconds))
@@ -717,7 +725,9 @@ def test_named_server_uses_the_flux_factory_and_closes_on_runner_failure(
     monkeypatch.setattr(
         server_module,
         "create_editor_app",
-        lambda _service: events.append(("app", _service.__class__.__name__)) or FastAPI(),
+        lambda _service, **_kwargs: (
+            events.append(("app", _service.__class__.__name__)) or FastAPI()
+        ),
     )
 
     def fail_runner(_app: FastAPI, **kwargs: Any) -> None:
@@ -729,7 +739,12 @@ def test_named_server_uses_the_flux_factory_and_closes_on_runner_failure(
             resolved, service_id="flux2-klein-editor", run_server=fail_runner
         )
     assert events[0] == ("route", "flux2-klein")
-    assert events[1:] == [("app", "Service"), ("port", 8101), ("closed", 4)]
+    assert events[1:] == [
+        ("gpu_leases", {"0": [0]}),
+        ("app", "Service"),
+        ("port", 8101),
+        ("closed", 4),
+    ]
 
 
 def test_reference_route_serve_requires_current_http_evidence_except_owned_child(
@@ -744,7 +759,14 @@ def test_reference_route_serve_requires_current_http_evidence_except_owned_child
     events: list[object] = []
 
     class Service:
-        config = type("Config", (), {"max_concurrent_requests": 2, "shutdown_timeout_seconds": 4})()
+        config = type(
+            "Config",
+            (),
+            {"max_concurrent_requests": 2, "shutdown_timeout_seconds": 4, "worker_count": 1},
+        )()
+
+        def attach_gpu_leases(self, _leases: Any) -> None:
+            events.append("gpu_leases")
 
         def close(self, *, timeout_seconds: float) -> None:
             events.append("closed")
@@ -758,7 +780,7 @@ def test_reference_route_serve_requires_current_http_evidence_except_owned_child
         "flux_service_from_settings",
         lambda *_args: events.append("service") or Service(),
     )
-    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+    monkeypatch.setattr(server_module, "create_editor_app", lambda _service, **_kwargs: FastAPI())
 
     def stale(*_args: Any) -> None:
         raise http_module.FluxHttpError("stale")
@@ -775,7 +797,7 @@ def test_reference_route_serve_requires_current_http_evidence_except_owned_child
         run_server=lambda *_a, **_k: None,
         http_qualification_child=True,
     )
-    assert events[-2:] == ["service", "closed"]
+    assert events[-3:] == ["service", "gpu_leases", "closed"]
     with pytest.raises(server_module.ManagedServiceServerError, match="child flag is invalid"):
         server_module.serve_editor_service(
             resolved,

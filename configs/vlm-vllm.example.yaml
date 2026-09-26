@@ -7,6 +7,13 @@
 # Live status: not_run (no endpoint exists); mock_contract only.
 schema_version: "0.5"
 segmentation:
+  # Default loopback HTTP endpoint; no custom CA trust.
+  tls_ca_bundle_file: null
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
   worker_startup_timeout_seconds: 180.0
   service:
     service_id: sam3
@@ -19,15 +26,23 @@ segmentation:
     graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
 
 profile: vlm_vllm_external_example
+service_profile: null
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
   runtime: vllm
   deployment_mode: external
   base_url: https://vlm-vllm.internal.example:8443/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: true
   service_api_key_file: ./.secrets/qwen-service.api-key
   model_alias: qwen35-2b
@@ -108,6 +123,8 @@ vision:
   server_main_gpu: null
   server_failure_cooldown_seconds: null
   mmproj_offload: null
+  gpu_sharing: null
+  service: null
 requirement_planner:
   enabled: true
   qwen_provider: configured_vision

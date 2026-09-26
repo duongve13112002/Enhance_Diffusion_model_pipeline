@@ -53,6 +53,8 @@ SDXL, SAM 3 and FLUX live evidence from the earlier stack is stale until R2 WP2 
 
 Sprint 6 adds `requirements-knowledge-embedding.txt` for the managed Qwen3 embedding adapter. Install it only after the selected platform Torch profile; it pins Accelerate 1.15.0, Safetensors 0.8.0 and Transformers 5.17.0 while leaving platform-specific Torch selection to the existing CPU/CUDA profiles. The shared `.venv` passed API inspection, CPU contracts and the bounded Windows/RTX 5070 live smoke for the exact pinned checkpoint. That four-case smoke is not the corpus-level Vietnamese retrieval benchmark and does not imply Linux/H200 or physical multi-GPU qualification. See [N015](note/N015-qwen3-embedding-managed-backend.md).
 
+R2 WP12-A1 (2026-09-26) declares `cryptography==50.0.1` in `requirements-dev.txt`. The WP12 TLS tests use it to generate throwaway CA, server certificate and key material under `.tmp`. It was already installed transitively through `google-auth` at that version; the declaration only stops the tests from depending on a transitive pin. The runtime does not import it.
+
 Verify exact classes, arguments and returned structures before pinning versions. Record actual Python, library, server, driver/runtime and checkpoint revisions in research/implementation notes. A documentation URL ending in main is not a production version pin. A successful import is not an inference benchmark.
 
 ## CPU and GPU profiles

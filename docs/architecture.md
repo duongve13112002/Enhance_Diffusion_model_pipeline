@@ -41,6 +41,35 @@ The deployment direction is a provider-neutral pipeline with separate orchestrat
 
 Durable correction tries `correction.candidate_policy.ordered_service_ids` in order. Each route uses one of three editor protocols: `gemini_interactions` (hosted Gemini, always a third-party data boundary), `project_editor_v1` (the project's managed or external editor service, project-operated) or `openai_images_edit` (an OpenAI-compatible Images Edit server such as self-hosted vLLM-Omni or SGLang Diffusion, R2 WP7). An Images Edit route declares `data_boundary: self_hosted | third_party`. That value, not the protocol, decides whether request assets use the cloud reference projections and whether `policy.allow_cloud` is required. A third-party Images Edit route is evaluation-only. A self-hosted one may be production-eligible only with live-endpoint evidence bound to its exact endpoint, runtime, model variant and data boundary. Every route's capabilities come from hash-bound evidence, and the route is chosen by configuration only. See [editors](editors.md#durable-correction-route-r2-wp7).
 
+**Independently deployable services (R2 WP12-A1).** Each service is started from its own standalone profile.
+
+**Standalone profiles:**
+- A standalone profile (`service_profile: sam3 | editor | vlm | knowledge | embedding | correction`, examples in `configs/services/`) validates only the sections that service owns.
+- The correction profile knows each downstream only by endpoint, protocol, identity and key.
+- A full single-host profile (`service_profile: null`, for example `dev.yaml`) remains the managed-local development mode.
+- Serve commands load their profile with `load_service_settings`: `sam3-serve`, `editor-serve`, `vlm-serve`, `knowledge-serve`, `embedding-serve` and the correction serve path. A profile of another kind is refused.
+
+**Inbound boundary (`service_boundary.py`):**
+- A non-loopback bind requires `allow_remote_bind`, `tls.mode: service` and an `inbound_api_key_file` under `.secrets/` of at least 32 characters in the RFC 6750 `b64token` grammar (one grammar for every service, checked at load).
+- The key is compared in constant time with the single `Authorization` header, as raw bytes. A non-ASCII header is a 401, never a 500.
+- An encrypted TLS private key is refused at load; the preflight never prompts for a passphrase.
+- No service app serves `/docs`, `/redoc` or `/openapi.json`.
+- Wire format: SAM 3 and the editor take the raw key as the whole header value (their existing wire contract); knowledge, embedding, correction and the VLM gateway take `Bearer <key>`.
+- A failure is a fixed 401 body with no detail.
+- `GET`/`HEAD /health` (correction: `/health/live`) stays public.
+- In knowledge and correction, a key maps to exactly one configured `gateway_actor_id`.
+- `tls.mode: proxy` keeps the listener on loopback behind a same-host TLS proxy. Forwarded headers are honoured only from the listed loopback proxy addresses; uvicorn's environment-driven `proxy_headers` is always off.
+
+**Outbound trust:** every outbound HTTP binding declares `tls_ca_bundle_file`. A configured bundle becomes a verifying `ssl.SSLContext` passed to httpx or the OpenAI client as `verify=`; `null` keeps the default store. No client disables verification. See [configs/README.md](../configs/README.md#standalone-service-profiles-r2-wp12-a1).
+
+**VLM:** `llama-server` is never exposed. `vlm-serve` runs an authenticated gateway in front of the loopback replicas. The gateway forwards only the WP10 chat-completions request shape and rejects anything else with 400: inline PNG, JPEG or WebP data URLs whose decoded magic bytes match the declared type, within the image byte budgets, the configured image count and pixel bound; `n = 1`; no streaming; a capped max-tokens field; samplers, seed and stop sequences within the WP10 ranges; and a `json_schema` within configured byte and depth caps. Admission overflow is 429 `overloaded`; the uvicorn connection guard (`max_open_connections`) answers 503 before the application runs. That guard counts unauthenticated connections, so a remote gateway bind must sit behind a proxy or network ACL (accepted and documented; PM decision pending user review).
+
+**Liveness of owned GPU work:** the embedding service and the knowledge service with an in-process managed embedding answer `/health` with 503 and a public reason (`gpu_lease_stranded` or `backend_cleanup_failed`) once a failed unload leaves a lease or device memory in an unknown state; only a restart recovers.
+
+**Outbound keys:** one outbound `service_api_key_file` authenticates exactly one `(scheme, host, port)` listener. Bindings to the same listener may share it; configuration loading refuses a key shared across listeners. The same check covers the profile's own `inbound_api_key_file` values (one owner per listener section, and per `service_id` for managed editors) and `editor.gemini.api_key_file`, so no key file is both a listener's inbound key and a client or provider key.
+
+**GPUs** are shared between services only through the host-local lease described in [GPU execution](gpu-execution.md#sharing-gpus-between-independent-services-r2-wp12-a1). See [N036](note/N036-wp12-service-independence-audit.md) and [N037](note/N037-wp12-service-boundary-libraries.md).
+
 **Upgrade rule for the durable SQLite stores (R2 WP12-A0).** The correction job store (schema 6), the Gemini call ledger (schema 4) and the knowledge store (schema 3) record a random token with every commit. The first process of the new build migrates an older file additively when it opens it. Stop every process of the older build that uses a store before upgrading: an older process that is still running keeps writing commits without tokens, and the new build then fails closed with an error that names the generation, such as `commit token is missing at generation N`. That file needs a restore from a backup taken before the mixed writes, or a re-created store; it is never repaired silently. Several new-build processes may open and migrate the same file at the same time.
 
 Windows and Linux are global supported platforms, not a Sprint-specific option. Shared contracts, request payloads and lifecycle semantics are OS-neutral. Native runtime acquisition/build, executable names, permissions and live evidence are platform-specific and must be selected explicitly; Windows evidence never certifies Linux/H200 behavior.

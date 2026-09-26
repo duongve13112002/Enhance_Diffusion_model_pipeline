@@ -556,8 +556,13 @@ def create_knowledge_app(
     record_scan_limit: int,
     authorizer: TrustedGatewayAuthorizer | None,
     production_service: KnowledgeProductionService | None = None,
+    health_reason: Callable[[], str | None] = lambda: None,
 ) -> FastAPI:
-    """Compose the bounded API without loading models, networks or credentials."""
+    """Compose the bounded API without loading models, networks or credentials.
+
+    ``health_reason`` reports why an owned in-process resource makes the process
+    unhealthy (``gpu_lease_stranded`` or ``backend_cleanup_failed``); ``None`` is live.
+    """
 
     if record_scan_limit < public_runtime.page_size:
         raise ValueError("record scan limit must cover the public page size")
@@ -598,7 +603,15 @@ def create_knowledge_app(
                 if close is not None:
                     await close()
 
-    app = FastAPI(title="Knowledge Curator API", version="knowledge-v1", lifespan=lifespan)
+    # QA P3-2: no generated documentation routes on a service listener.
+    app = FastAPI(
+        title="Knowledge Curator API",
+        version="knowledge-v1",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(api_settings.allowed_origins),
@@ -652,6 +665,24 @@ def create_knowledge_app(
         if api_settings.trusted_gateway_required and principal is None:
             raise KnowledgeApiError(401, "unauthorized", "Trusted gateway authorization failed.")
         return principal
+
+    @app.get("/health", response_model=None)
+    async def health() -> dict[str, str] | JSONResponse:
+        # Public liveness only (R2 WP12-A1); no store, index or identity detail. An owned
+        # in-process embedding whose failed unload stranded a GPU lease, or whose backend
+        # close failed, needs a restart, so liveness fails as on ``embed-serve``.
+        reason = health_reason()
+        if reason is not None:
+            return JSONResponse(
+                status_code=503,
+                content={
+                    "status": "unhealthy",
+                    "service": "knowledge-curator",
+                    "protocol_version": "v1",
+                    "reason": reason,
+                },
+            )
+        return {"status": "alive", "service": "knowledge-curator", "protocol_version": "v1"}
 
     @app.get("/runtime-config.json")
     async def runtime_config() -> dict[str, object]:

@@ -1354,6 +1354,139 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 - On the new code, 21 cases (including one control) passed 1,260/1,260 over 60 runs each. The concurrency subset also passed 420/420 under 16 CPU burners.
 - Full suite: 3,415 passed, 17 skipped, 1 xfailed; coverage 86.22%.
 
+## 2026-09-26: R2 WP12-A1 service independence
+
+**Task:** WP12-A1 (steps 2-6) in [tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md](tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md). Implementer: Claude Opus 5.5 (`opus-implementer-high`). CPU only; nothing committed. Research: [N036](docs/note/N036-wp12-service-independence-audit.md) and [N037](docs/note/N037-wp12-service-boundary-libraries.md).
+
+**What changed:**
+- **Standalone profiles** (`config.py`, `configs/services/*.example.yaml`, `cli.py`).
+  - The new `service_profile` must be declared in every YAML profile. It is `null` for a full single-host profile, or one of `sam3`, `editor`, `vlm`, `knowledge`, `embedding` or `correction`.
+  - A standalone profile validates only its own sections. `load_service_settings` refuses a profile of another kind.
+  - The correction example reaches the VLM, SAM, editors and embedding only through HTTPS endpoints with their own keys and identities.
+- **Inbound boundary** (`service_boundary.py`, new).
+  - Keys are loaded through `SecretLoader` and must have at least 32 printable ASCII characters.
+  - One `Authorization` header is compared with `hmac.compare_digest`. A failure returns a fixed 401 with `WWW-Authenticate: Bearer`, and the key is never logged.
+  - Header formats: SAM 3 and the editor keep their raw-header wire format (their existing `authorization_value` is now wired from the key file); the other services use Bearer.
+  - `/health` is public; for correction the public route is `/health/live`.
+  - Knowledge and correction map the key to one configured `gateway_actor_id` through `GatewayKeyActorAuthorizer` and `gateway_key_request_authorizer`.
+  - Embedding gained `/health` and `/v1/service-info`; knowledge gained `/health`.
+- **TLS.**
+  - `tls.mode: service` preflights `load_cert_chain` and passes `ssl_certfile` and `ssl_keyfile` to uvicorn.
+  - uvicorn `proxy_headers` is always `False`, because its `FORWARDED_ALLOW_IPS` environment fallback is hidden configuration. `tls.mode: proxy` wraps the app in `ProxyHeadersMiddleware` with the explicit loopback proxy list.
+  - Remote client URLs must be HTTPS, and managed client URLs follow their service's TLS mode.
+- **VLM gateway** (`vlm_gateway.py`, new; `vlm-serve`). This is an authenticated front for the managed llama.cpp replicas, which stay on loopback without `--api-key`. It provides:
+  - bounded admission (429) and request and response byte bounds (413 and 502);
+  - a deadline (504);
+  - non-streaming chat only, for the configured alias only;
+  - `trust_env=False` on the upstream call;
+  - a per-replica GPU lease reported in service-info.
+- **GPU sharing** (`gpu_lease.py`, `host_service_set.py`, new).
+  - Every managed GPU section requires a `gpu_sharing` block.
+  - Leases are OS file locks per CUDA index, taken all-or-nothing, with a bounded wait (`host_lease`) or no wait (`dedicated`).
+  - Hooks:
+    - SAM and editor slots take the lease before creating an adapter and release it after unload;
+    - the Qwen supervisor takes it before spawning and releases it after a stop;
+    - the managed embedding factory takes it per backend, including the knowledge curator's in-process embedding.
+  - A failed unload or stop keeps the lease until process exit.
+  - The host service set enforces that no `dedicated` GPU is claimed twice, and that the server is a member.
+- **Carried P3 items:**
+  - reused-generation errors name the generation;
+  - the new `CorrectionPlanningAlreadyActiveError` is not recorded as a background failure;
+  - the drains use `asyncio.wait`;
+  - `model_setup.bootstrap_stale_lock_seconds` configures `ArtifactBootstrapper.stale_lock_seconds`.
+
+**Decisions (PM decision pending user review):** these are listed in the WP12-A1 completion report. The main ones:
+- the VLM gateway instead of llama.cpp `--api-key` or TLS;
+- proxy mode is loopback-only and requires a key;
+- the key length minimum is 32;
+- the health routes are public;
+- the development lease timeouts are SAM 60, editor 120, VLM 60 and embedding 30 seconds;
+- `dedicated` is allowed only in standalone profiles;
+- an embedding lease timeout returns 503.
+
+**Rejected alternatives:**
+- Relying on llama.cpp `--api-key`, which uses a non-constant-time comparison and partial key logging.
+- Enabling uvicorn `proxy_headers`, which has a hidden environment fallback.
+- PID-file leases, which a crash would strand.
+- Reading `CUDA_VISIBLE_DEVICES` to translate indices, which is hidden state. The host set compares configured indices, and that requirement is documented.
+
+**Evidence (unit, CPU, Windows):**
+- 99 new tests.
+- The lease, concurrency and boundary files passed 50 of 50 fresh-process runs.
+- Full suite: 3,516 passed, 17 skipped, 1 xfailed; coverage 86.51%.
+
+See the completion report for details. It includes a real loopback uvicorn TLS round trip and a killed-child lock release. Linux lock behaviour relies on documentation and CI, and live TLS or remote runs are `not_run`.
+
+**Stale evidence (do not re-bind):**
+- `flux2_private_http.IMPLEMENTATION_FILES`;
+- `qwen21_qualification.SERVICE_IMPLEMENTATION_FILES` and `HTTP_IMPLEMENTATION_FILES`;
+- `editor_concurrency_smoke._service_implementation_sha256`;
+- the `flux2_service_concurrency_smoke` service list;
+- `embedding_live_smoke._IMPLEMENTATION_FILES`;
+- `scripts/wp10_vlm_live_requalification.IMPLEMENTATION_SOURCES`;
+- the full-settings hashes of every profile.
+
+## 2026-09-26: R2 WP12-A1 QA fix round
+
+**Task:** the WP12-A1 QA and security review returned APPROVE WITH FIXES (P1-1, P2-1, P2-2, P3-1 to P3-13). Same implementer and constraints; CPU only; nothing committed. The completion report, Configuration audit and Handoff are in [the WP12 task file](tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md#wp12-a1-qa-fix-round-2026-09-26). Library evidence: [N037](docs/note/N037-wp12-service-boundary-libraries.md) (revised).
+
+**What changed:**
+- **Outbound CA trust (P1-1).** New `outbound_tls.py`. Every outbound binding declares `tls_ca_bundle_file`. A bundle is a project-relative PEM outside `.secrets/`, at most 4 MiB, preflighted with `ssl.create_default_context(cafile=...)` and passed as `verify=<context>` to httpx and to the OpenAI SDK's `http_client`. `null` keeps certifi (every client has `trust_env=False`, so `SSL_CERT_FILE` cannot change it). No client can disable verification, and a source test enforces that.
+- **VLM gateway request contract (P2-1).** `validate_gateway_request` accepts only the WP10 fields, inline PNG/JPEG/WebP data URLs within the image budgets, `n = 1`, no streaming and a required max-tokens field capped at the largest stage `max_output_tokens`. It rejects duplicate JSON keys and non-finite numbers and forwards canonical JSON.
+- **Lock-free lease snapshot (P2-2).** `QwenServerSupervisor.gpu_lease_snapshot` reads a separate small lock, so `/health` and service-info stay prompt while a replica start holds the supervisor lock.
+- **P3 items:** raw-byte key comparison in SAM and the editor (non-ASCII header is 401); no docs routes on any service app; encrypted TLS keys refused by a failing password callback; one key grammar at load; `GpuLeaseConflictError` mapped to 503 `gpu_lease_conflict` everywhere; the lease closes its descriptor on an unexpected lock error; `security` required in `_run_composition`; `model_setup.bootstrap_lock_timeout_seconds` in every profile; `vision.service.max_open_connections` as uvicorn's guard; a per-service key test for the correction example; `cryptography==50.0.1` declared in `requirements-dev.txt`; the embedding service reports unhealthy after a failed close.
+- **Extra fix found while testing P3-13:** the embedding HTTP layer mapped `managed_embedding_cleanup_failed` to 400. It is now 503, and `/health` reports `backend_cleanup_failed` for that state.
+
+**Decisions (PM decision pending user review):**
+- A loopback HTTPS endpoint must name a CA bundle; a CA bundle may not be under `.secrets/`; `null` means certifi.
+- The gateway max-tokens cap is the largest stage `max_output_tokens`; roles are `system`, `user` and `assistant`; an absent `n` or `stream` is forwarded as `1` and `false`.
+- P3-10: admission keeps 429; a new required `max_open_connections` (greater than admission) is the uvicorn guard and returns uvicorn's 503. The guard counts unauthenticated and idle connections, so a remote bind needs a proxy or ACL.
+- Docs routes are also disabled on the legacy `api.py` and `correction_api.py` apps.
+- The embedding `/health` 503 exposes a public reason code (`gpu_lease_stranded` or `backend_cleanup_failed`).
+- P3-11: the three editor bindings in the correction example name one editor host and share its one key; no key is shared between two services. This is enforced by a test rather than changed.
+
+**Rejected alternatives:** `verify=False` or a custom unverified context (never allowed); making uvicorn return 429 by patching its flow control (private API); a CA bundle under `.secrets/` (agents may not read that root); a `lock_timeout_seconds` default in source.
+
+**Open items:** the knowledge API's in-process embedding path refuses loads after a stranded lease, but its `/health` does not yet report it; the qualification harnesses (`flux2_private_http`, `qwen21_qualification`) still build loopback plain-HTTP `httpx.Client`s without a CA setting, which is correct only while they stay on loopback HTTP. (Both closed in QA round 2 below.)
+
+## 2026-09-26: R2 WP12-A1 QA round 2
+
+**Task:** QA round 2 returned APPROVE WITH FIXES with P3 items 1-8 and finding 9 to record. Same implementer and constraints; CPU only; nothing committed. Report, Configuration audit and Handoff: [the WP12 task file](tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md#wp12-a1-qa-round-2-2026-09-26). Library evidence: [N037](docs/note/N037-wp12-service-boundary-libraries.md) (revised).
+
+**What changed:**
+- **CA bundle containment (item 1).** `.secrets` is compared with `casefold()`, and `resolve_ca_bundle` refuses a resolved path under `<root>/.secrets`, so a junction or symlink cannot reach it.
+- **Gateway images (items 2-3).** The declared `data:image/<type>` must match the magic bytes read by `image_headers.read_encoded_image_header` (`image_type_mismatch`); an undecodable image or one over `max_image_pixels` is `invalid_image`; images are counted across messages against `max_images_per_request` before decoding (`image_count_exceeded`).
+- **Gateway schema caps (item 3).** `max_json_schema_bytes` (compact UTF-8 of `json_schema`, at most `max_request_bytes`) and `max_json_schema_depth` (dict and list nesting, root = 1, measured iteratively). The four new `vision.service` fields are required, validated and set in `configs/services/vlm.example.yaml` (66 images, 67,108,864 pixels, 12,582,912 bytes, depth 16). Measured real-client schemas: at most 0.3 MB and depth 7; the contract maximum is about 9.7 MB (`.tmp/wp12a1/measure_schemas.py`). The QA probe's 32 real client bodies all pass.
+- **Gateway samplers (item 4).** WP10 ranges: seed up to `MAX_SEED` (2,147,483,647, inside uint32), `top_k` up to `MAX_TOP_K`, the float ranges of `VisionStageOverrides`, and the WP10 stop contract (`validate_stop_sequences`: at most four unique, non-empty sequences of 64 characters). The old gateway-only limit of 16 stop sequences is gone.
+- **Knowledge `/health` (item 5).** Shared `managed_embeddings.managed_embedding_health_reason`; the knowledge app takes a `health_reason` callable, wired by `compose_curator_service` for an owned in-process embedding.
+- **Outbound key files (item 6).** A `RuntimeSettings` validator refuses one `service_api_key_file` shared by bindings to different `(scheme, host, port)` listeners; one listener may share. `configs/README.md` also says each `editor-serve --service-id` process has its own inbound key file.
+- **Handshake tests (item 7).** Real loopback TLS round trips for Images Edit (sync and async), async embeddings and async Qwen: CA A succeeds, CA B fails with `CERTIFICATE_VERIFY_FAILED`.
+- **Harness preflight (item 8).** The FLUX and Qwen HTTP qualification harnesses refuse a listener whose TLS mode is not `none` before any process starts. They also refuse a listener with an inbound key, because their loopback calls send none (PM decision pending user review).
+- **Finding 9 accepted:** the uvicorn connection guard can be filled before authentication; a remote gateway bind must sit behind a proxy or network ACL. Documented in `configs/README.md` and `docs/architecture.md`.
+
+**Decisions (PM decision pending user review):** the example caps above; key-path comparison is case-insensitive (fails closed on case-sensitive hosts); the harness also refuses an inbound key; the gateway float ranges are mirrored in `vlm_gateway.py` (pinned to config by a test) so the hash-bound `vlm_runtime.py` stays unchanged; a pixel-bound failure reports `invalid_image` rather than a separate code.
+
+**Rejected alternatives:** editing `vlm_runtime.py` to export the float ranges (would stale WP10 evidence); decoding images fully to check type (header read is enough); a separate schema-size field outside `vision.service`.
+
+**Open item:** the gateway still forwards a schema `$ref` string unchanged (the QA probe case `json_schema_remote_ref`); whether llama.cpp's grammar conversion can fetch a remote reference is not verified here.
+
+## 2026-09-26: R2 WP12-A1 QA round 3
+
+**Task:** QA round 3 returned APPROVE WITH FIXES with three P3 items. Same implementer and constraints; CPU only; nothing committed. Report and Configuration audit: [the WP12 task file](tasks/R2_WP12_INDEPENDENT_SERVICES_TASK.md#wp12-a1-qa-round-3-fixes-2026-09-26).
+
+**What changed:**
+- **Gateway float overflow (P3-A).** `vlm_gateway._in_float_range` catches `OverflowError` and `ValueError` from `float(value)`. A JSON integer such as `10**400` for `temperature`, `top_p`, `min_p`, `presence_penalty` or the repetition field is now `invalid_request`, not a 500.
+- **Key ownership (P3-B).** `RuntimeSettings.validate_outbound_service_key_files` now gives every key file in a profile exactly one owner. Owners are an outbound `(scheme, host, port)` listener, one inbound listener section (`segmentation.service` and each managed editor `service` per `service_id`, `vision.service`, `knowledge.api`, `knowledge.embedding_service`, `correction.service`), or the Gemini provider (`editor.gemini.api_key_file`). The comparison is still separator- and case-normalized. Managed deployments cannot set `service_api_key_file`, so a service's own client never needs to reuse its inbound key. All 36 tracked runtime profiles and examples still load.
+- **Windows bootstrap lock race (P3-C, pre-existing since `c07bc6a4`).** On Windows, the exclusive create of a lock file that another holder has just unlinked, while it is still open, fails with `PermissionError` (EACCES) until the delete completes. `model_artifacts._EXCLUSIVE_CREATE_BUSY_ERRORS` is `(FileExistsError, PermissionError)` on Windows and `(FileExistsError,)` elsewhere. `InterProcessArtifactLock.__enter__` retries both within the same deadline. The lock is held only after a successful `O_EXCL` create, so it cannot be double-held; a persistent permission error still ends in `ArtifactLockTimeoutError`. Before the fix, a 4-thread × 300-round stress leaked 15-17 `PermissionError`s per 1,200 acquisitions; after the fix it leaked none, and there was never more than one holder (`.tmp/wp12a1/r3_stress_compare.py`). This closes the follow-up flagged in QA round 2 (chip `task_ffa5140f`).
+
+**Decisions (PM decision pending user review):** an inbound key file and the Gemini key file may not also be used as an outbound key file in the same profile, even if their contents would be a different key; two managed editor runners with different `service_id` values may not share an inbound key file; a `PermissionError` from the lock create is treated as busy only on Windows.
+
+**Test adjusted:** `test_wp12_service_boundary.py::test_knowledge_and_embedding_fail_closed_without_their_key_file` had given one absent key path to two inbound listeners. P3-B now refuses that, so each listener names its own absent file; the fail-closed assertion is unchanged.
+
+**Evidence:** full suite 3,667 passed, 17 skipped, 1 xfailed, coverage 86.62%. The four touched test files passed 20 of 20 fresh-process runs. 10 of 10 round-3 mutants and 21 of 21 round-2 mutants behave as expected. Nothing is newly stale.
+
+**Rejected alternatives:** retrying `PermissionError` on every platform (on POSIX it is a real setup error and should fail at once); a separate retry budget for `PermissionError` (the one deadline keeps the fail-closed timeout).
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

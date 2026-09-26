@@ -645,6 +645,8 @@ async def test_official_transport_loads_credential_once_and_uses_exact_supported
     assert instances[0].arguments["http_client"].arguments == {
         "follow_redirects": False,
         "trust_env": False,
+        # Default trust store; a configured CA bundle passes a verifying context.
+        "verify": True,
     }
     assert calls == [
         {
@@ -1009,6 +1011,8 @@ def test_official_synchronous_transport_disables_retries_redirects_and_extension
     assert instances[0].arguments["http_client"].arguments == {
         "follow_redirects": False,
         "trust_env": False,
+        # Default trust store; a configured CA bundle passes a verifying context.
+        "verify": True,
     }
     assert "extra_body" not in calls[0]
     assert instances[0].closed

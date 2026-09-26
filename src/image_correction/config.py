@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
 from typing import Literal, cast
@@ -26,6 +27,7 @@ from pydantic import (
 
 from .deterministic_composite import MAX_INNER_FEATHER_PX, MAX_PNG_COMPRESS_LEVEL
 from .openai_transport_safety import validate_openai_model_identifier
+from .outbound_tls import validate_ca_bundle_setting
 from .paths import ProjectPathError, ProjectPaths
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
@@ -215,6 +217,196 @@ class FrozenConfigModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, str_strip_whitespace=True)
 
 
+# Protocol-bound listener vocabulary (R2 WP12-A1). Loopback binds may stay plain HTTP
+# without a key; every other bind is a network listener.
+LOOPBACK_BIND_HOSTS = frozenset({"127.0.0.1", "::1"})
+# A wildcard bind also serves loopback, so a managed profile's own client URL stays on
+# the loopback address of the same family while remote clients use the interface.
+WILDCARD_BIND_LOOPBACK: Mapping[str, str] = MappingProxyType({"0.0.0.0": "127.0.0.1", "::": "::1"})
+# Parser bound for the explicit trusted-proxy list of one listener.
+MAX_TRUSTED_PROXY_ADDRESSES = 16
+_ACTOR_ID_PATTERN = r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}"
+
+
+def _require_direct_secret_child(value: str, label: str) -> None:
+    """Reject a credential path that is not a direct ``.secrets`` child (no read)."""
+
+    relative = Path(value)
+    if (
+        relative.is_absolute()
+        or len(relative.parts) != 2
+        or relative.parts[0] != ".secrets"
+        or relative.name in {"", ".", ".."}
+    ):
+        raise ValueError(f"{label} must be a direct child of .secrets")
+
+
+class ServiceTlsSettings(FrozenConfigModel):
+    """Inbound transport security for one service listener (R2 WP12-A1).
+
+    ``service`` terminates TLS in the service process with a certificate and key under
+    ``.secrets/``. ``proxy`` trusts a TLS-terminating reverse proxy on the same host:
+    the listener stays on loopback and forwarded headers are honoured only from the
+    listed loopback proxy addresses (PM decision pending user review).
+    """
+
+    mode: Literal["none", "service", "proxy"]
+    certificate_file: str | None
+    private_key_file: str | None
+    trusted_proxy_addresses: tuple[str, ...] = Field(max_length=MAX_TRUSTED_PROXY_ADDRESSES)
+
+    @model_validator(mode="after")
+    def validate_mode(self) -> ServiceTlsSettings:
+        files = (self.certificate_file, self.private_key_file)
+        if self.mode == "service":
+            if self.certificate_file is None or self.private_key_file is None:
+                raise ValueError("service TLS requires a certificate file and a private key file")
+            _require_direct_secret_child(self.certificate_file, "TLS certificate file")
+            _require_direct_secret_child(self.private_key_file, "TLS private key file")
+            if Path(self.certificate_file) == Path(self.private_key_file):
+                raise ValueError("TLS certificate and private key must be separate files")
+        elif any(value is not None for value in files):
+            raise ValueError("only service TLS may configure certificate and key files")
+        if self.mode != "proxy":
+            if self.trusted_proxy_addresses:
+                raise ValueError("only proxy TLS may configure trusted proxy addresses")
+            return self
+        if not self.trusted_proxy_addresses:
+            raise ValueError("proxy TLS requires explicit trusted proxy addresses")
+        networks = []
+        for value in self.trusted_proxy_addresses:
+            try:
+                network = ipaddress.ip_network(value, strict=True)
+            except ValueError:
+                raise ValueError("trusted proxy address must be an explicit IP or CIDR") from None
+            if not network.is_loopback:
+                raise ValueError("trusted proxy addresses must be loopback addresses")
+            networks.append(network)
+        if len(set(networks)) != len(networks):
+            raise ValueError("trusted proxy addresses must be unique")
+        return self
+
+
+def validate_service_listener(
+    *,
+    label: str,
+    bind_host: str,
+    allow_remote_bind: bool,
+    tls: ServiceTlsSettings,
+    inbound_api_key_file: str | None,
+    proxy_headers_enabled: bool,
+) -> None:
+    """Apply the shared WP12 listener rules: key, TLS and proxy-header coupling."""
+
+    loopback = bind_host in LOOPBACK_BIND_HOSTS
+    if not loopback:
+        if not allow_remote_bind:
+            raise ValueError(f"non-loopback {label} bind requires explicit approval")
+        try:
+            ipaddress.ip_address(bind_host)
+        except ValueError:
+            raise ValueError(f"non-loopback {label} bind must be an IP address literal") from None
+        if tls.mode != "service":
+            raise ValueError(f"non-loopback {label} bind requires service TLS")
+        if inbound_api_key_file is None:
+            raise ValueError(f"non-loopback {label} bind requires an inbound API key file")
+    if tls.mode == "proxy" and inbound_api_key_file is None:
+        raise ValueError(f"proxy TLS for the {label} requires an inbound API key file")
+    if inbound_api_key_file is not None:
+        _require_direct_secret_child(inbound_api_key_file, f"{label} inbound API key file")
+    if proxy_headers_enabled != (tls.mode == "proxy"):
+        raise ValueError(f"{label} proxy headers must be enabled exactly in proxy TLS mode")
+
+
+def _validate_gateway_identity(
+    *,
+    label: str,
+    trusted_gateway_required: bool,
+    development_actor_id: str | None,
+    gateway_actor_id: str | None,
+    inbound_api_key_file: str | None,
+    tls: ServiceTlsSettings,
+) -> None:
+    """A key file maps to exactly one configured actor (PM decision pending user review)."""
+
+    if development_actor_id is not None and tls.mode != "none":
+        raise ValueError(f"{label} development identity requires a plain loopback listener")
+    if gateway_actor_id is None:
+        if trusted_gateway_required and inbound_api_key_file is not None:
+            raise ValueError(f"{label} key-file gateway mode requires a gateway actor ID")
+        return
+    if not trusted_gateway_required or inbound_api_key_file is None:
+        raise ValueError(f"{label} gateway actor requires trusted-gateway mode and a key file")
+    if re.fullmatch(_ACTOR_ID_PATTERN, gateway_actor_id) is None:
+        raise ValueError(f"{label} gateway actor identity is invalid")
+
+
+class GpuSharingSettings(FrozenConfigModel):
+    """How one managed GPU service coordinates devices with other services on its host.
+
+    ``dedicated`` never waits: another holder of a configured GPU is a configuration
+    error, and the declared host service set proves exclusivity before serving.
+    ``host_lease`` waits a bounded time for an OS-level per-GPU lock that is held only
+    while models are resident and released on unload, crash or process exit.
+    """
+
+    mode: Literal["dedicated", "host_lease"]
+    lease_directory: str = Field(min_length=1, max_length=512)
+    lease_timeout_seconds: StrictFloat | None = Field(gt=0.0, le=3_600.0)
+    host_service_set: str | None = Field(min_length=1, max_length=512)
+
+    @model_validator(mode="after")
+    def validate_sharing(self) -> GpuSharingSettings:
+        lease = PurePosixPath(self.lease_directory.replace("\\", "/"))
+        if (
+            lease.is_absolute()
+            or ":" in self.lease_directory
+            or not lease.parts
+            or lease.parts[0] != ".tmp"
+            or len(lease.parts) < 2
+            or any(part in {"", ".", ".."} for part in lease.parts)
+        ):
+            raise ValueError("GPU lease directory must be a project-local .tmp subdirectory")
+        if self.host_service_set is not None:
+            host_set = PurePosixPath(self.host_service_set.replace("\\", "/"))
+            if (
+                host_set.is_absolute()
+                or ":" in self.host_service_set
+                or host_set.parts[:2] != ("configs", "hosts")
+                or len(host_set.parts) != 3
+                or host_set.suffix != ".yaml"
+            ):
+                raise ValueError("host service set must be a configs/hosts/*.yaml file")
+        if self.mode == "dedicated":
+            if self.host_service_set is None:
+                raise ValueError("dedicated GPU sharing requires a declared host service set")
+            if self.lease_timeout_seconds is not None:
+                raise ValueError("dedicated GPU sharing never waits and cannot set a lease timeout")
+        else:
+            if self.lease_timeout_seconds is None or not math.isfinite(self.lease_timeout_seconds):
+                raise ValueError("host-lease GPU sharing requires a finite lease timeout")
+        return self
+
+
+def _validate_gpu_sharing(
+    sharing: GpuSharingSettings | None,
+    *,
+    uses_gpu: bool,
+    deadline_seconds: float,
+    label: str,
+) -> None:
+    if not uses_gpu:
+        if sharing is not None:
+            raise ValueError(f"{label} without a local GPU cannot configure GPU sharing")
+        return
+    if sharing is None:
+        raise ValueError(f"{label} on a GPU requires explicit GPU sharing settings")
+    if sharing.lease_timeout_seconds is not None and (
+        sharing.lease_timeout_seconds >= deadline_seconds
+    ):
+        raise ValueError(f"{label} GPU lease timeout must be shorter than its deadline")
+
+
 class ManagedServiceApiSettings(FrozenConfigModel):
     """Explicit ASGI runner settings for one stateful managed service."""
 
@@ -222,12 +414,14 @@ class ManagedServiceApiSettings(FrozenConfigModel):
     bind_host: str = Field(min_length=1, max_length=253)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
     server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
     access_log_enabled: StrictBool
-    proxy_headers_enabled: Literal[False]
+    proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     capability_evidence_path: str | None = None
     capability_evidence_sha256: str | None = None
@@ -250,13 +444,38 @@ class ManagedServiceApiSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_bind(self) -> ManagedServiceApiSettings:
-        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
-            raise ValueError("non-loopback managed service bind requires explicit approval")
+        validate_service_listener(
+            label="managed service",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
         if (self.capability_evidence_path is None) != (self.capability_evidence_sha256 is None):
             raise ValueError("managed capability evidence path and hash must be paired")
         if (self.concurrency_evidence_path is None) != (self.concurrency_evidence_sha256 is None):
             raise ValueError("managed concurrency evidence path and hash must be paired")
         return self
+
+    def validate_client_url(self, base_url: str, *, label: str) -> None:
+        """Bind a managed profile's own client URL to this listener (loopback only)."""
+
+        parsed = urlsplit(base_url)
+        expected_host = (
+            self.bind_host
+            if self.bind_host in LOOPBACK_BIND_HOSTS
+            else WILDCARD_BIND_LOOPBACK.get(self.bind_host)
+        )
+        if expected_host is None:
+            raise ValueError(
+                f"non-loopback {label} bind must be a wildcard address so its own "
+                "client URL can stay on loopback"
+            )
+        if parsed.hostname != expected_host or parsed.port != self.port:
+            raise ValueError(f"{label} service bind must match its configured base URL")
+        if parsed.scheme != ("https" if self.tls.mode == "service" else "http"):
+            raise ValueError(f"{label} base URL scheme must match its TLS mode")
 
 
 class PathSettings(FrozenConfigModel):
@@ -275,11 +494,22 @@ class ModelSetupSettings(FrozenConfigModel):
     allow_network: StrictBool = False
     inference_local_only: StrictBool = True
     hf_token_file: str = "./.secrets/huggingface.token"
+    # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
+    # taken over (crash recovery). A live owner refreshes the lock and fails closed
+    # before this age, so the value trades crash-recovery latency only (R2 WP12-A1).
+    bootstrap_stale_lock_seconds: StrictFloat = Field(ge=1.0, le=86_400.0)
+    # QA P3-9: how long one acquisition waits for another holder of the same artifact
+    # lock before failing closed. Explicit in every profile that declares model_setup.
+    bootstrap_lock_timeout_seconds: StrictFloat = Field(gt=0.0, le=86_400.0)
 
     @model_validator(mode="after")
     def download_requires_network_permission(self) -> ModelSetupSettings:
         if self.download_missing and not self.allow_network:
             raise ValueError("download_missing requires allow_network")
+        if not math.isfinite(self.bootstrap_stale_lock_seconds):
+            raise ValueError("bootstrap stale-lock age must be finite")
+        if not math.isfinite(self.bootstrap_lock_timeout_seconds):
+            raise ValueError("bootstrap lock wait must be finite")
         return self
 
 
@@ -389,6 +619,76 @@ class VisionReasoningEvidenceSettings(FrozenConfigModel):
         return value
 
 
+class VisionServiceSettings(FrozenConfigModel):
+    """Project-owned authenticated gateway in front of the managed llama.cpp replicas.
+
+    ``llama-server`` itself stays on loopback: its API-key comparison is not constant
+    time and the native binary would read the key (N037). The gateway owns inbound
+    authentication, TLS, admission and deadlines (PM decision pending user review).
+    """
+
+    service_id: str = Field(min_length=1, max_length=128)
+    bind_host: str = Field(min_length=1, max_length=253)
+    port: StrictInt = Field(ge=1, le=65_535)
+    allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
+    server_workers: Literal[1]
+    server_backlog: StrictInt = Field(ge=16, le=65_535)
+    keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
+    graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
+    access_log_enabled: StrictBool
+    proxy_headers_enabled: StrictBool
+    server_header_enabled: StrictBool
+    max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
+    # QA P3-10: uvicorn ``limit_concurrency``. Open connections (authenticated or not,
+    # idle keep-alive included) beyond it get uvicorn's 503; below it an admission-full
+    # gateway answers 429 ``overloaded``.
+    max_open_connections: StrictInt = Field(ge=2, le=65_535)
+    max_request_bytes: StrictInt = Field(ge=1_024, le=1_073_741_824)
+    max_response_bytes: StrictInt = Field(ge=1_024, le=268_435_456)
+    request_timeout_seconds: StrictFloat = Field(gt=0.0, le=3_600.0)
+    # QA round 2: request-shape caps enforced before any replica sees a byte. The
+    # visual verifier sends at most 66 images; the upper bounds are parser limits.
+    max_images_per_request: StrictInt = Field(ge=1, le=1_024)
+    # Pixel bound for the lazy header check of every inline image (magic bytes).
+    max_image_pixels: StrictInt = Field(ge=1, le=67_108_864)
+    # ``response_format.json_schema`` bounds: compact UTF-8 bytes of the whole object
+    # and container nesting of ``schema`` (the schema root counts as depth 1).
+    max_json_schema_bytes: StrictInt = Field(ge=1_024, le=1_073_741_824)
+    max_json_schema_depth: StrictInt = Field(ge=2, le=64)
+
+    @field_validator("service_id")
+    @classmethod
+    def validate_service_id(cls, value: str) -> str:
+        if re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", value) is None:
+            raise ValueError("vision gateway service ID is invalid")
+        return value
+
+    @model_validator(mode="after")
+    def validate_connection_guard(self) -> VisionServiceSettings:
+        # One extra slot so a request beyond admission reaches the app and gets 429.
+        if self.max_open_connections <= self.max_concurrent_requests:
+            raise ValueError("vision gateway open connections must exceed admission")
+        if self.max_json_schema_bytes > self.max_request_bytes:
+            raise ValueError("vision gateway JSON schema cap exceeds the request byte cap")
+        return self
+
+    @model_validator(mode="after")
+    def validate_listener(self) -> VisionServiceSettings:
+        validate_service_listener(
+            label="vision gateway",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        if not math.isfinite(self.request_timeout_seconds):
+            raise ValueError("vision gateway deadline must be finite")
+        return self
+
+
 class VisionSettings(FrozenConfigModel):
     provider: Literal["openai_compatible"] = "openai_compatible"
     protocol: Literal["openai_chat_completions"] = "openai_chat_completions"
@@ -398,6 +698,8 @@ class VisionSettings(FrozenConfigModel):
     base_url: str = "http://127.0.0.1:8080/v1"
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None
     model_alias: str = "qwen35-2b"
     # Candidate verification protocol: app-assembled observations or the V06 payload.
     verification_protocol: Literal["observation_first_v1", "full_payload_v06"]
@@ -469,6 +771,10 @@ class VisionSettings(FrozenConfigModel):
     server_main_gpu: StrictInt | None = Field(default=None, ge=0, le=255)
     server_failure_cooldown_seconds: StrictFloat | None = Field(gt=0, le=60)
     mmproj_offload: StrictBool | None = True
+    # R2 WP12-A1: cross-process GPU coordination for managed CUDA replicas, and the
+    # optional authenticated gateway used by ``vlm-serve``. Both are declared explicitly.
+    gpu_sharing: GpuSharingSettings | None
+    service: VisionServiceSettings | None
 
     @model_validator(mode="before")
     @classmethod
@@ -478,6 +784,19 @@ class VisionSettings(FrozenConfigModel):
         if set(cls.model_fields).difference(value):
             raise ValueError("vision profile must declare every setting explicitly")
         return value
+
+    def replica_device_groups(self) -> tuple[tuple[int, ...], ...]:
+        """Return the CUDA indices each managed server process occupies."""
+
+        if self.deployment_mode != "managed_local" or self.placement != "cuda":
+            return ()
+        devices = self.server_gpu_devices or (
+            (self.server_device,) if self.server_device is not None else ()
+        )
+        indices = tuple(int(device.removeprefix("CUDA")) for device in devices)
+        if (self.server_strategy or "replicated") == "sharded":
+            return (indices,)
+        return tuple((index,) for index in indices)
 
     @field_validator("required_quantization_bits", mode="before")
     @classmethod
@@ -531,6 +850,11 @@ class VisionSettings(FrozenConfigModel):
             seed=pick("sampling_seed", self.sampling_seed),
             stop=pick("sampling_stop", self.sampling_stop),
         )
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> VisionSettings:
+        validate_ca_bundle_setting(self.tls_ca_bundle_file, base_url=self.base_url, label="vision")
+        return self
 
     @model_validator(mode="after")
     def validate_deployment_and_artifacts(self) -> VisionSettings:
@@ -766,7 +1090,42 @@ class VisionSettings(FrozenConfigModel):
                 and not manifest.startswith("./models/")
             ):
                 raise ValueError("source-build manifest must be stored with the runtime")
+        managed_cuda = self.deployment_mode == "managed_local" and self.placement == "cuda"
+        _validate_gpu_sharing(
+            self.gpu_sharing,
+            uses_gpu=managed_cuda,
+            deadline_seconds=self.startup_timeout_seconds or 0.0,
+            label="managed Qwen vision",
+        )
+        self._validate_gateway()
         return self
+
+    def _validate_gateway(self) -> None:
+        service = self.service
+        if service is None:
+            return
+        if self.deployment_mode != "managed_local":
+            raise ValueError("only managed-local vision can run the project VLM gateway")
+        assert self.server_parallel_slots is not None
+        assert self.startup_timeout_seconds is not None
+        assert self.shutdown_timeout_seconds is not None
+        parsed = urlsplit(self.base_url)
+        assert parsed.port is not None
+        replicas = max(1, len(self.replica_device_groups()))
+        if service.port in range(parsed.port, parsed.port + replicas):
+            raise ValueError("vision gateway port collides with a managed replica port")
+        if service.max_concurrent_requests > replicas * self.server_parallel_slots:
+            raise ValueError("vision gateway admission exceeds the replicas' parallel slots")
+        if service.max_request_bytes < 4 * ((self.max_total_image_bytes + 2) // 3):
+            raise ValueError("vision gateway request limit cannot carry the image budget")
+        if service.max_response_bytes < self.max_response_bytes:
+            raise ValueError("vision gateway response limit undercuts the vision response limit")
+        if service.request_timeout_seconds < (
+            self.startup_timeout_seconds + self.request_timeout_seconds
+        ):
+            raise ValueError("vision gateway deadline must cover replica startup plus inference")
+        if service.graceful_shutdown_seconds < self.shutdown_timeout_seconds * 2:
+            raise ValueError("vision gateway shutdown must cover both replica stop phases")
 
 
 class SegmentationSettings(FrozenConfigModel):
@@ -775,6 +1134,8 @@ class SegmentationSettings(FrozenConfigModel):
     base_url: str = "http://127.0.0.1:8090/v1"
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None
     artifact_repository: str | None = SAM3_REPOSITORY
     artifact_revision: str | None = SAM3_REVISION
     artifact_manifest_path: str | None = SAM3_ARTIFACT_MANIFEST_PATH
@@ -820,6 +1181,8 @@ class SegmentationSettings(FrozenConfigModel):
     resource_residency: Literal["unload_when_idle"] = "unload_when_idle"
     idle_grace_seconds: Literal[0] = 0
     allow_warm_pool: Literal[False] = False
+    # R2 WP12-A1: required key, null for CPU or external segmentation.
+    gpu_sharing: GpuSharingSettings | None
     service: ManagedServiceApiSettings | None = None
 
     @field_validator("local_files_only", "offline_only_startup", mode="before")
@@ -856,6 +1219,13 @@ class SegmentationSettings(FrozenConfigModel):
         """Return the caller budget: worker startup plus inference when managed."""
 
         return self.request_deadline_seconds + (self.worker_startup_timeout_seconds or 0.0)
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> SegmentationSettings:
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="segmentation"
+        )
+        return self
 
     @model_validator(mode="after")
     def validate_deployment_and_limits(self) -> SegmentationSettings:
@@ -964,9 +1334,13 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("CPU segmentation cannot allocate GPU workers")
             if self.service is None:
                 raise ValueError("managed segmentation requires service runner settings")
-            parsed = urlsplit(self.base_url)
-            if parsed.hostname != self.service.bind_host or parsed.port != self.service.port:
-                raise ValueError("segmentation service bind must match its configured base URL")
+            self.service.validate_client_url(self.base_url, label="segmentation")
+            _validate_gpu_sharing(
+                self.gpu_sharing,
+                uses_gpu=self.device == "cuda",
+                deadline_seconds=self.end_to_end_deadline_seconds,
+                label="managed segmentation",
+            )
             assert self.worker_shutdown_seconds is not None
             assert self.worker_kill_seconds is not None
             if self.service.graceful_shutdown_seconds < (
@@ -984,6 +1358,8 @@ class SegmentationSettings(FrozenConfigModel):
                 raise ValueError("external segmentation cannot claim local execution settings")
             if self.service is not None:
                 raise ValueError("external segmentation cannot claim a managed service runner")
+            if self.gpu_sharing is not None:
+                raise ValueError("external segmentation cannot claim GPU sharing settings")
         return self
 
 
@@ -1141,6 +1517,8 @@ class LocalEditorSettings(FrozenConfigModel):
     base_url: str = "http://127.0.0.1:8100/v1"
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None
     artifact_repository: str | None = FLUX2_KLEIN_REPOSITORY
     artifact_revision: str | None = FLUX2_KLEIN_REVISION
     artifact_manifest_path: str | None = FLUX2_KLEIN_COMPONENT_MANIFEST_PATH
@@ -1212,19 +1590,10 @@ class LocalEditorSettings(FrozenConfigModel):
     resource_residency: Literal["unload_when_idle"] | None = "unload_when_idle"
     idle_grace_seconds: Literal[0] | None = 0
     allow_warm_pool: Literal[False] | None = False
-    service: ManagedServiceApiSettings | None = ManagedServiceApiSettings(
-        service_id="local-editor",
-        bind_host="127.0.0.1",
-        port=8100,
-        allow_remote_bind=False,
-        server_workers=1,
-        server_backlog=256,
-        keep_alive_timeout_seconds=5,
-        graceful_shutdown_seconds=20,
-        access_log_enabled=True,
-        proxy_headers_enabled=False,
-        server_header_enabled=False,
-    )
+    # R2 WP12-A1: required key (``require_explicit_profile``), null for CPU or external.
+    gpu_sharing: GpuSharingSettings | None = None
+    # Every profile declares ``service`` explicitly (``require_explicit_profile``).
+    service: ManagedServiceApiSettings | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -1322,6 +1691,13 @@ class LocalEditorSettings(FrozenConfigModel):
         # so neither a guidance scale nor a strength can be honoured (N033).
         if self.guidance_scale is not None or self.strength is not None:
             raise ValueError("Qwen-Image-2.1 editor has no guidance or strength control")
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> LocalEditorSettings:
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="local editor"
+        )
+        return self
 
     @model_validator(mode="after")
     def validate_deployment_and_limits(self) -> LocalEditorSettings:
@@ -1434,9 +1810,13 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("managed local editor cannot use remote credentials")
             if self.service is None:
                 raise ValueError("managed local editor requires service runner settings")
-            parsed = urlsplit(self.base_url)
-            if parsed.hostname != self.service.bind_host or parsed.port != self.service.port:
-                raise ValueError("editor service bind must match its configured base URL")
+            self.service.validate_client_url(self.base_url, label="editor")
+            _validate_gpu_sharing(
+                self.gpu_sharing,
+                uses_gpu=self.device == "cuda",
+                deadline_seconds=self.end_to_end_deadline_seconds,
+                label="managed local editor",
+            )
             assert self.worker_shutdown_seconds is not None
             assert self.worker_kill_seconds is not None
             if self.service.graceful_shutdown_seconds < (
@@ -1626,6 +2006,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     self.guidance_scale,
                     self.strength,
                     self.qwen_image,
+                    self.gpu_sharing,
                 )
             ):
                 raise ValueError("external editor cannot claim local artifacts or execution")
@@ -1671,6 +2052,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     base_url: str
     allow_remote_endpoint: Literal[True]
     service_api_key_file: str
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None
     # Who operates the endpoint. Only the operator knows this; an address does not prove it.
     data_boundary: OpenAIImagesDataBoundary
     model: str
@@ -1748,6 +2131,13 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         if not re.fullmatch(r"[0-9a-f]{64}", value):
             raise ValueError("capability evidence SHA-256 must be lowercase hexadecimal")
         return value
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> OpenAIImagesEditorSettings:
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="OpenAI Images Edit"
+        )
+        return self
 
     @model_validator(mode="after")
     def validate_endpoint_and_bounds(self) -> OpenAIImagesEditorSettings:
@@ -1838,6 +2228,8 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     base_url: str | None
     allow_remote_endpoint: StrictBool
     service_api_key_file: str | None
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None
     enabled: StrictBool
     production_eligible: StrictBool
     evaluation_only: StrictBool
@@ -1874,6 +2266,13 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
         if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", value) is None:
             raise ValueError("editor service identity is invalid")
         return value
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> EditorServiceSelectionSettings:
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="editor route"
+        )
+        return self
 
     @model_validator(mode="after")
     def validate_route(self) -> EditorServiceSelectionSettings:
@@ -2241,12 +2640,16 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
     base_url: str | None
     allow_remote_endpoint: StrictBool
     service_api_key_file: str | None
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None
     capability_evidence_path: str | None
     capability_evidence_sha256: str | None
     encoding_format: Literal["float"] | None
     max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
     transport_retries: Literal[0] | None
     backend_extension_policy: Literal["forbid"] | None
+    # R2 WP12-A1: required for managed CUDA devices, null for CPU or external embedding.
+    gpu_sharing: GpuSharingSettings | None
 
     @model_validator(mode="before")
     @classmethod
@@ -2257,6 +2660,23 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
         if missing:
             raise ValueError("knowledge embedding profile must declare every setting explicitly")
         return value
+
+    def cuda_device_indices(self) -> tuple[int, ...]:
+        """Return the CUDA indices of the managed workers (``CUDA<n>`` or ``cuda:<n>``)."""
+
+        indices: list[int] = []
+        for device in self.device_ids or ():
+            matched = re.fullmatch(r"(?:CUDA|cuda:)(0|[1-9][0-9]?)", device)
+            if matched is not None:
+                indices.append(int(matched.group(1)))
+        return tuple(indices)
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> KnowledgeEmbeddingSettings:
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="knowledge embedding"
+        )
+        return self
 
     @model_validator(mode="after")
     def validate_provider(self) -> KnowledgeEmbeddingSettings:
@@ -2323,10 +2743,19 @@ class KnowledgeEmbeddingSettings(FrozenConfigModel):
                 raise ValueError("managed embedding device IDs must be unique")
             if self.worker_count != len(self.device_ids):
                 raise ValueError("managed embedding workers must equal selected devices")
+            indices = self.cuda_device_indices()
+            if len(set(indices)) != len(indices):
+                raise ValueError("managed embedding devices name one CUDA index twice")
+            _validate_gpu_sharing(
+                self.gpu_sharing,
+                uses_gpu=bool(indices),
+                deadline_seconds=self.request_timeout_seconds,
+                label="managed embedding",
+            )
             return self
         from image_correction.qwen_client import validate_base_url
 
-        if any(value is not None for value in managed):
+        if any(value is not None for value in managed) or self.gpu_sharing is not None:
             raise ValueError("external embedding cannot claim managed model resources")
         if any(value is None for value in external):
             raise ValueError("external embedding requires every protocol setting")
@@ -2386,6 +2815,8 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     bind_host: str | None = Field(default=None, min_length=1, max_length=253)
     port: StrictInt | None = Field(default=None, ge=1, le=65_535)
     allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings | None
     default_input_kind: Literal["query", "document"] | None
     max_request_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
     max_response_bytes: StrictInt | None = Field(default=None, ge=1, le=268_435_456)
@@ -2397,7 +2828,7 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
     keep_alive_timeout_seconds: StrictInt | None = Field(default=None, ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt | None = Field(default=None, ge=1, le=600)
     access_log_enabled: StrictBool | None
-    proxy_headers_enabled: Literal[False] | None
+    proxy_headers_enabled: StrictBool | None
     server_header_enabled: StrictBool | None
 
     @model_validator(mode="before")
@@ -2428,16 +2859,29 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
             self.access_log_enabled,
             self.proxy_headers_enabled,
             self.server_header_enabled,
+            self.tls,
         )
         if not self.enabled:
-            if any(value is not None for value in operational) or self.allow_remote_bind:
+            if (
+                any(value is not None for value in operational)
+                or self.allow_remote_bind
+                or self.inbound_api_key_file is not None
+            ):
                 raise ValueError("disabled managed embedding API cannot claim server resources")
             return self
         if any(value is None for value in operational):
             raise ValueError("enabled managed embedding API requires every server setting")
         assert self.bind_host is not None
-        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
-            raise ValueError("non-loopback embedding API bind requires explicit approval")
+        assert self.tls is not None
+        assert self.proxy_headers_enabled is not None
+        validate_service_listener(
+            label="embedding API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
         assert self.request_timeout_seconds is not None
         assert self.cleanup_timeout_seconds is not None
         assert self.server_graceful_shutdown_seconds is not None
@@ -2456,9 +2900,13 @@ class KnowledgeApiSettings(FrozenConfigModel):
     bind_host: str = Field(min_length=1, max_length=253)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
     allowed_origins: tuple[str, ...] = Field(max_length=32)
     trusted_gateway_required: StrictBool
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # The single curator identity a valid inbound key authenticates (R2 WP12-A1).
+    gateway_actor_id: str | None = Field(min_length=1, max_length=128)
     max_request_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
     max_response_bytes: StrictInt = Field(gt=0, le=1_073_741_824)
     max_concurrent_requests: StrictInt = Field(ge=2, le=1_024)
@@ -2469,7 +2917,7 @@ class KnowledgeApiSettings(FrozenConfigModel):
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     server_graceful_shutdown_seconds: StrictInt = Field(ge=1, le=600)
     access_log_enabled: StrictBool
-    proxy_headers_enabled: Literal[False]
+    proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     record_scan_limit: StrictInt = Field(ge=1, le=1_000_000)
     public_max_payload_bytes: StrictInt = Field(ge=1_024, le=16_777_216)
@@ -2486,8 +2934,22 @@ class KnowledgeApiSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_boundary(self) -> KnowledgeApiSettings:
-        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
-            raise ValueError("non-loopback knowledge API bind requires explicit approval")
+        validate_service_listener(
+            label="knowledge API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        _validate_gateway_identity(
+            label="knowledge API",
+            trusted_gateway_required=self.trusted_gateway_required,
+            development_actor_id=self.development_actor_id,
+            gateway_actor_id=self.gateway_actor_id,
+            inbound_api_key_file=self.inbound_api_key_file,
+            tls=self.tls,
+        )
         if self.trusted_gateway_required and self.development_actor_id is not None:
             raise ValueError("trusted-gateway mode cannot mint a development curator identity")
         if self.development_actor_id is not None:
@@ -2576,6 +3038,8 @@ class RetrievalSettings(FrozenConfigModel):
     base_url: str | None = None
     allow_remote_endpoint: StrictBool = False
     service_api_key_file: str | None = None
+    # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
+    tls_ca_bundle_file: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: StrictInt | None = Field(default=None, ge=1, le=65_536)
     encoding_format: Literal["float"] | None = None
@@ -2603,6 +3067,17 @@ class RetrievalSettings(FrozenConfigModel):
             except ValueError:
                 raise ValueError("embedding model must be an explicit bounded identifier") from None
         return value
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> RetrievalSettings:
+        if self.backend == "openai_embeddings" and (
+            "tls_ca_bundle_file" not in self.model_fields_set
+        ):
+            raise ValueError("external retrieval embeddings must declare tls_ca_bundle_file")
+        validate_ca_bundle_setting(
+            self.tls_ca_bundle_file, base_url=self.base_url, label="retrieval embedding"
+        )
+        return self
 
     @model_validator(mode="after")
     def validate_backend(self) -> RetrievalSettings:
@@ -2705,15 +3180,19 @@ class CorrectionServiceSettings(FrozenConfigModel):
     bind_host: str = Field(min_length=1, max_length=253)
     port: StrictInt = Field(ge=1, le=65_535)
     allow_remote_bind: StrictBool
+    inbound_api_key_file: str | None
+    tls: ServiceTlsSettings
     allowed_origins: tuple[str, ...] = Field(max_length=32)
     trusted_gateway_required: StrictBool
     development_actor_id: str | None = Field(default=None, min_length=1, max_length=128)
+    # The single job owner a valid inbound key authenticates (R2 WP12-A1).
+    gateway_actor_id: str | None = Field(min_length=1, max_length=128)
     server_workers: Literal[1]
     server_backlog: StrictInt = Field(ge=16, le=65_535)
     keep_alive_timeout_seconds: StrictInt = Field(ge=1, le=300)
     graceful_shutdown_seconds: StrictFloat = Field(gt=0.0, le=600.0)
     access_log_enabled: StrictBool
-    proxy_headers_enabled: Literal[False]
+    proxy_headers_enabled: StrictBool
     server_header_enabled: StrictBool
     max_metadata_bytes: StrictInt = Field(ge=1, le=67_108_864)
     max_image_bytes: StrictInt = Field(ge=1, le=134_217_728)
@@ -2752,8 +3231,22 @@ class CorrectionServiceSettings(FrozenConfigModel):
         )
         if any(not math.isfinite(value) for value in deadlines):
             raise ValueError("correction service deadlines must be finite")
-        if self.bind_host not in {"127.0.0.1", "::1"} and not self.allow_remote_bind:
-            raise ValueError("non-loopback correction bind requires explicit approval")
+        validate_service_listener(
+            label="correction API",
+            bind_host=self.bind_host,
+            allow_remote_bind=self.allow_remote_bind,
+            tls=self.tls,
+            inbound_api_key_file=self.inbound_api_key_file,
+            proxy_headers_enabled=self.proxy_headers_enabled,
+        )
+        _validate_gateway_identity(
+            label="correction API",
+            trusted_gateway_required=self.trusted_gateway_required,
+            development_actor_id=self.development_actor_id,
+            gateway_actor_id=self.gateway_actor_id,
+            inbound_api_key_file=self.inbound_api_key_file,
+            tls=self.tls,
+        )
         if self.trusted_gateway_required and self.development_actor_id is not None:
             raise ValueError("trusted gateway mode cannot mint a development actor")
         if self.development_actor_id is not None and self.bind_host not in {
@@ -2976,13 +3469,77 @@ class CorrectionSettings(FrozenConfigModel):
         return self
 
 
+ServiceProfileKind = Literal["sam3", "editor", "vlm", "knowledge", "embedding", "correction"]
+SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
+    "sam3",
+    "editor",
+    "vlm",
+    "knowledge",
+    "embedding",
+    "correction",
+)
+# Top-level keys every standalone profile may declare: identity plus common paths and
+# model-setup policy. The project has no separate logging section.
+STANDALONE_COMMON_SECTIONS = frozenset(
+    {"schema_version", "profile", "service_profile", "paths", "model_setup"}
+)
+# The only service sections each standalone profile may (and must) declare. The
+# embedding service carries the whole knowledge section, because its settings live
+# there (PM decision pending user review). Correction knows every downstream only
+# through its external endpoint bindings in these sections.
+STANDALONE_SECTIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "sam3": frozenset({"segmentation"}),
+        "editor": frozenset({"editor"}),
+        "vlm": frozenset({"vision"}),
+        "knowledge": frozenset({"knowledge"}),
+        "embedding": frozenset({"knowledge"}),
+        "correction": frozenset(
+            {
+                "correction",
+                "requirement_planner",
+                "vision",
+                "segmentation",
+                "editor",
+                "policy",
+                "execution",
+            }
+        ),
+    }
+)
+
+
+# Protocol-bound: the default port of each outbound URL scheme.
+_DEFAULT_SCHEME_PORTS = {"http": 80, "https": 443}
+
+
+def _outbound_listener(base_url: str) -> tuple[str, str, int]:
+    """The ``(scheme, host, port)`` identity of one outbound endpoint."""
+
+    parsed = urlsplit(base_url)
+    scheme = parsed.scheme.lower()
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("outbound endpoint port is invalid") from None
+    return (
+        scheme,
+        (parsed.hostname or "").lower(),
+        port if port is not None else _DEFAULT_SCHEME_PORTS.get(scheme, 0),
+    )
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
+    # R2 WP12-A1: null for a full single-host profile, or one standalone service kind.
+    # ``load_runtime_settings`` requires every YAML profile to declare it.
+    service_profile: ServiceProfileKind | None = None
     paths: PathSettings = PathSettings()
-    model_setup: ModelSetupSettings = ModelSetupSettings()
+    # Null when the profile acquires no model artifact (bootstrap commands refuse it).
+    model_setup: ModelSetupSettings | None = None
     vision: VisionSettings | None = None
-    segmentation: SegmentationSettings
+    segmentation: SegmentationSettings | None = None
     editor: EditorSettings = EditorSettings()
     requirement_planner: RequirementPlannerSettings | None = None
     knowledge: KnowledgeSettings | None = None
@@ -2991,6 +3548,41 @@ class RuntimeSettings(FrozenConfigModel):
     execution: ExecutionSettings = ExecutionSettings()
     correction: CorrectionSettings | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def restrict_standalone_sections(cls, value: object) -> object:
+        if not isinstance(value, Mapping):
+            return value
+        kind = value.get("service_profile")
+        if not isinstance(kind, str) or kind not in STANDALONE_SECTIONS:
+            return value
+        sections = STANDALONE_SECTIONS[kind]
+        # A section counts as declared unless it is null or exactly its unset default,
+        # so a dumped standalone profile validates again without carrying other roles.
+        unrelated = {
+            key
+            for key in set(value).difference(STANDALONE_COMMON_SECTIONS | sections)
+            if not cls._is_unset_section(key, value[key])
+        }
+        if unrelated:
+            raise ValueError(
+                f"{kind} service profile declares unrelated sections: {sorted(unrelated)}"
+            )
+        missing = sections.difference(value)
+        if missing:
+            raise ValueError(f"{kind} service profile lacks sections: {sorted(missing)}")
+        return value
+
+    @classmethod
+    def _is_unset_section(cls, key: str, section: object) -> bool:
+        if section is None:
+            return True
+        field = cls.model_fields.get(key)
+        default = field.default if field is not None else None
+        if isinstance(default, BaseModel):
+            return section == default or section == default.model_dump(mode="python")
+        return False
+
     def require_vision(self) -> VisionSettings:
         """Return an explicitly configured Qwen profile or fail before service use."""
 
@@ -2998,11 +3590,86 @@ class RuntimeSettings(FrozenConfigModel):
             raise ConfigurationError("Qwen vision profile is not configured")
         return self.vision
 
+    def require_segmentation(self) -> SegmentationSettings:
+        """Return the configured SAM 3 binding or fail before service use."""
+
+        if self.segmentation is None:
+            raise ConfigurationError("segmentation is not configured in this profile")
+        return self.segmentation
+
+    def require_model_setup(self) -> ModelSetupSettings:
+        """Return the explicit artifact-acquisition policy or fail before bootstrap."""
+
+        if self.model_setup is None:
+            raise ConfigurationError("model_setup is not configured in this profile")
+        return self.model_setup
+
     @model_validator(mode="after")
     def require_configured_qwen_profile(self) -> RuntimeSettings:
         if self.requirement_planner is not None and self.vision is None:
             raise ValueError("configured Qwen planner requires an explicit vision profile")
         return self
+
+    @model_validator(mode="after")
+    def validate_standalone_roles(self) -> RuntimeSettings:
+        kind = self.service_profile
+        if kind == "sam3":
+            if self.require_segmentation().deployment_mode != "managed_local":
+                raise ValueError("a SAM 3 service profile must own a managed segmentation")
+        elif kind == "editor":
+            locals_ = [self.editor.local, *self.editor.local_services.values()]
+            if not any(
+                local is not None and local.deployment_mode == "managed_local" for local in locals_
+            ):
+                raise ValueError("an editor service profile must own a managed local editor")
+        elif kind == "vlm":
+            vision = self.require_vision()
+            if vision.deployment_mode != "managed_local" or vision.service is None:
+                raise ValueError("a VLM service profile must own a managed gateway")
+        elif kind in {"knowledge", "embedding"}:
+            if self.knowledge is None or not self.knowledge.enabled:
+                raise ValueError(f"a {kind} service profile requires enabled knowledge")
+            if kind == "embedding" and (
+                self.knowledge.embedding.provider != "managed_local"
+                or not self.knowledge.embedding_service.enabled
+            ):
+                raise ValueError("an embedding service profile must own the managed service")
+        elif kind == "correction":
+            vision = self.require_vision()
+            segmentation = self.require_segmentation()
+            locals_ = [self.editor.local, *self.editor.local_services.values()]
+            if (
+                vision.deployment_mode != "external"
+                or segmentation.deployment_mode != "external"
+                or any(
+                    local is not None and local.deployment_mode != "external" for local in locals_
+                )
+            ):
+                raise ValueError(
+                    "a correction service profile reaches every downstream only through "
+                    "external endpoint bindings"
+                )
+        if kind is None and any(
+            sharing is not None and sharing.mode == "dedicated"
+            for sharing in self._gpu_sharing_settings()
+        ):
+            # A host service set names standalone profiles; a full single-host
+            # profile shares its GPUs through host leases (PM decision pending user review).
+            raise ValueError("dedicated GPU sharing requires a standalone service profile")
+        return self
+
+    def _gpu_sharing_settings(self) -> tuple[GpuSharingSettings | None, ...]:
+        values: list[GpuSharingSettings | None] = []
+        if self.vision is not None:
+            values.append(self.vision.gpu_sharing)
+        if self.segmentation is not None:
+            values.append(self.segmentation.gpu_sharing)
+        if self.editor.local is not None:
+            values.append(self.editor.local.gpu_sharing)
+        values.extend(local.gpu_sharing for local in self.editor.local_services.values())
+        if self.knowledge is not None:
+            values.append(self.knowledge.embedding.gpu_sharing)
+        return tuple(values)
 
     @model_validator(mode="after")
     def require_cloud_policy_for_third_party_images(self) -> RuntimeSettings:
@@ -3112,7 +3779,10 @@ class RuntimeSettings(FrozenConfigModel):
                 raise ValueError("project editor routes cannot share one endpoint")
             route_endpoints.add(endpoint)
         service = correction.service
-        if service.support_timeout_seconds < self.segmentation.end_to_end_deadline_seconds:
+        segmentation = self.segmentation
+        if segmentation is None:
+            raise ValueError("correction runtime requires a configured segmentation binding")
+        if service.support_timeout_seconds < segmentation.end_to_end_deadline_seconds:
             raise ValueError(
                 "correction support stage must cover SAM worker startup plus its request deadline"
             )
@@ -3151,7 +3821,7 @@ class RuntimeSettings(FrozenConfigModel):
         occupied_ports: set[int] = set()
         for base_url in (
             self.vision.base_url if self.vision is not None else None,
-            self.segmentation.base_url,
+            segmentation.base_url,
             self.editor.local.base_url if self.editor.local is not None else None,
             *(local.base_url for local in self.editor.local_services.values()),
         ):
@@ -3167,6 +3837,80 @@ class RuntimeSettings(FrozenConfigModel):
                 occupied_ports.add(self.knowledge.embedding_service.port)
         if correction.service.port in occupied_ports:
             raise ValueError("correction service port collides with another configured service")
+        return self
+
+    @model_validator(mode="after")
+    def validate_outbound_service_key_files(self) -> RuntimeSettings:
+        """Every key file in the profile has exactly one owner.
+
+        Outbound ``service_api_key_file`` bindings to the same ``(scheme, host, port)``
+        listener may share a key file (an editor route and its local binding, for
+        example); bindings to different listeners never do, so one leaked or rotated
+        key never spans services (WP12-A1 QA round 2). The profile's own inbound
+        ``inbound_api_key_file`` values (one owner per listener section, and per
+        ``service_id`` for managed editors) and ``editor.gemini.api_key_file`` join the
+        same check, so no key is both a listener's inbound key and a client or provider
+        key (QA round 3). Key paths are compared after separator and case
+        normalization, which fails closed on case-insensitive hosts. PM decision
+        pending user review.
+        """
+
+        bindings: list[tuple[str | None, str | None]] = []
+        if self.vision is not None:
+            bindings.append((self.vision.base_url, self.vision.service_api_key_file))
+        if self.segmentation is not None:
+            bindings.append((self.segmentation.base_url, self.segmentation.service_api_key_file))
+        locals_ = [self.editor.local, *self.editor.local_services.values()]
+        bindings.extend(
+            (local.base_url, local.service_api_key_file) for local in locals_ if local is not None
+        )
+        bindings.extend(
+            (route.base_url, route.service_api_key_file) for route in self.editor.services.values()
+        )
+        if self.editor.openai_images is not None:
+            images = self.editor.openai_images
+            bindings.append((images.base_url, images.service_api_key_file))
+        bindings.append((self.retrieval.base_url, self.retrieval.service_api_key_file))
+        if self.knowledge is not None:
+            embedding = self.knowledge.embedding
+            bindings.append((embedding.base_url, embedding.service_api_key_file))
+        owned: list[tuple[str | None, tuple[object, ...]]] = [
+            (key_file, ("outbound", *_outbound_listener(base_url)))
+            for base_url, key_file in bindings
+            if key_file is not None and base_url is not None
+        ]
+        managed = [
+            (self.segmentation, "sam3"),
+            *((local, "editor") for local in locals_),
+        ]
+        for section, kind in managed:
+            service = getattr(section, "service", None)
+            if service is not None:
+                owned.append((service.inbound_api_key_file, ("inbound", kind, service.service_id)))
+        if self.vision is not None and self.vision.service is not None:
+            owned.append((self.vision.service.inbound_api_key_file, ("inbound", "vlm")))
+        if self.knowledge is not None:
+            owned.append((self.knowledge.api.inbound_api_key_file, ("inbound", "knowledge")))
+            owned.append(
+                (
+                    self.knowledge.embedding_service.inbound_api_key_file,
+                    ("inbound", "embedding"),
+                )
+            )
+        if self.correction is not None:
+            owned.append((self.correction.service.inbound_api_key_file, ("inbound", "correction")))
+        if self.editor.gemini is not None:
+            owned.append((self.editor.gemini.api_key_file, ("provider", "gemini")))
+        owners: dict[str, tuple[object, ...]] = {}
+        for key_file, owner in owned:
+            if key_file is None:
+                continue
+            key = PurePosixPath(key_file.replace("\\", "/").removeprefix("./")).as_posix()
+            if owners.setdefault(key.casefold(), owner) != owner:
+                raise ValueError(
+                    "a key file must not be shared by bindings to different service "
+                    "listeners or credential roles"
+                )
         return self
 
     @model_validator(mode="after")
@@ -3192,7 +3936,8 @@ class RuntimeSettings(FrozenConfigModel):
         devices = vision.server_gpu_devices or (
             (vision.server_device,) if vision.server_device is not None else ()
         )
-        if vision.placement == "cuda":
+        # A standalone VLM profile carries no execution section (R2 WP12-A1).
+        if vision.placement == "cuda" and self.service_profile != "vlm":
             device_ids = tuple(int(device.removeprefix("CUDA")) for device in devices)
             if device_ids != self.execution.gpu_ids:
                 raise ValueError("managed Qwen devices must match execution GPU IDs")
@@ -3205,7 +3950,11 @@ class RuntimeSettings(FrozenConfigModel):
         if last_port > 65_535:
             raise ValueError("Qwen replica port range exceeds the loopback port limit")
         occupied_ports: set[int] = set()
-        service_locations = [(self.segmentation.deployment_mode, self.segmentation.base_url)]
+        service_locations: list[tuple[str, str]] = []
+        if self.segmentation is not None:
+            service_locations.append(
+                (self.segmentation.deployment_mode, self.segmentation.base_url)
+            )
         if self.editor.local is not None:
             service_locations.append(
                 (self.editor.local.deployment_mode, self.editor.local.base_url)
@@ -3223,6 +3972,8 @@ class RuntimeSettings(FrozenConfigModel):
                 occupied_ports.add(other.port)
         if any(port in occupied_ports for port in range(parsed.port, last_port + 1)):
             raise ValueError("Qwen replica port range collides with another managed service")
+        if vision.service is not None and vision.service.port in occupied_ports:
+            raise ValueError("vision gateway port collides with another managed service")
         return self
 
 
@@ -3235,6 +3986,9 @@ class ResolvedRuntimeSettings:
     managed_paths: Mapping[str, Path]
     credential_paths: Mapping[str, Path]
     component_paths: Mapping[str, Path]
+    # The resolved YAML file this configuration came from, when it was loaded from one;
+    # host service sets name their members by it (R2 WP12-A1).
+    config_path: Path | None = None
 
 
 _MANAGED_PATHS: dict[str, tuple[str, frozenset[str]]] = {
@@ -3267,9 +4021,11 @@ def resolve_runtime_settings(
         configured = getattr(settings.paths, field_name)
         managed[result_name] = project_paths.resolve(configured, approved_directories=approved)
 
-    credentials = {
-        "huggingface": _resolve_direct_secret(project_paths, settings.model_setup.hf_token_file),
-    }
+    credentials: dict[str, Path] = {}
+    if settings.model_setup is not None:
+        credentials["huggingface"] = _resolve_direct_secret(
+            project_paths, settings.model_setup.hf_token_file
+        )
     if settings.editor.gemini is not None:
         credentials["gemini"] = _resolve_direct_secret(
             project_paths,
@@ -3337,8 +4093,11 @@ def resolve_runtime_settings(
                 approved_directories={"runs"},
             ),
         )
+    segmentation = settings.segmentation
     optional_model_paths = {
-        "segmentation_snapshot": settings.segmentation.model_snapshot_path,
+        "segmentation_snapshot": (
+            segmentation.model_snapshot_path if segmentation is not None else None
+        ),
         "embedding_model": settings.retrieval.embedding_model_path,
     }
     if settings.vision is not None:
@@ -3374,20 +4133,20 @@ def resolve_runtime_settings(
             settings.vision.runtime_artifact_manifest_path,
             approved_directories={"configs", "models"},
         )
-    if settings.segmentation.artifact_manifest_path is not None:
+    if segmentation is not None and segmentation.artifact_manifest_path is not None:
         components["segmentation_artifact_manifest"] = project_paths.resolve(
-            settings.segmentation.artifact_manifest_path,
+            segmentation.artifact_manifest_path,
             approved_directories={"configs"},
         )
-    if settings.segmentation.service is not None:
+    if segmentation is not None and segmentation.service is not None:
         for name, configured in (
             (
                 "segmentation_capability_evidence",
-                settings.segmentation.service.capability_evidence_path,
+                segmentation.service.capability_evidence_path,
             ),
             (
                 "segmentation_concurrency_evidence",
-                settings.segmentation.service.concurrency_evidence_path,
+                segmentation.service.concurrency_evidence_path,
             ),
         ):
             if configured is not None:
@@ -3499,10 +4258,10 @@ def resolve_runtime_settings(
             project_paths,
             settings.vision.service_api_key_file,
         )
-    if settings.segmentation.service_api_key_file is not None:
+    if segmentation is not None and segmentation.service_api_key_file is not None:
         credentials["sam3_service"] = _resolve_direct_secret(
             project_paths,
-            settings.segmentation.service_api_key_file,
+            segmentation.service_api_key_file,
         )
     if settings.editor.local is not None and settings.editor.local.service_api_key_file is not None:
         credentials["editor_service"] = _resolve_direct_secret(
@@ -3560,6 +4319,13 @@ def load_runtime_settings(
         raise ConfigurationError("configuration could not be loaded") from error
     if not isinstance(raw, dict):
         raise ConfigurationError("configuration root must be a mapping")
+    # R2 WP12-A1: every YAML profile states whether it is a full single-host profile
+    # (null) or one standalone service, and a full profile states its SAM 3 binding.
+    # Omission would otherwise silently select the full-profile composition.
+    if "service_profile" not in raw:
+        raise ConfigurationError("configuration must declare service_profile explicitly")
+    if raw.get("service_profile") is None and "segmentation" not in raw:
+        raise ConfigurationError("a full single-host profile must declare segmentation")
     vision_profile = raw.get("vision")
     planner_profile = raw.get("requirement_planner")
     if (
@@ -3596,6 +4362,25 @@ def load_runtime_settings(
             raise ConfigurationError("vision profile must declare inference settings explicitly")
     try:
         settings = RuntimeSettings.model_validate(raw)
-        return resolve_runtime_settings(settings, project_paths.root)
+        resolved = resolve_runtime_settings(settings, project_paths.root)
     except (ValueError, TypeError) as error:
         raise ConfigurationError("configuration did not pass validation") from error
+    return replace(resolved, config_path=resolved_config)
+
+
+def load_service_settings(
+    config_path: str | Path,
+    project_root: str | Path,
+    kind: ServiceProfileKind,
+) -> ResolvedRuntimeSettings:
+    """Load a profile for one serve command and require that it is that service's profile.
+
+    A full single-host profile (``service_profile: null``) remains accepted as the
+    ``managed_local`` development mode; a standalone profile of another kind is rejected.
+    """
+
+    resolved = load_runtime_settings(config_path, project_root)
+    declared = resolved.settings.service_profile
+    if declared is not None and declared != kind:
+        raise ConfigurationError(f"profile is a {declared} service profile, not {kind}")
+    return resolved

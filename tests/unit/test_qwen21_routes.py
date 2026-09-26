@@ -392,7 +392,13 @@ def test_editor_bootstrap_verifies_qwen_offline_and_refuses_download(
 
 def _service_double(events: list[object]) -> Any:
     class Service:
-        config = SimpleNamespace(max_concurrent_requests=2, shutdown_timeout_seconds=4)
+        config = SimpleNamespace(
+            max_concurrent_requests=2, shutdown_timeout_seconds=4, worker_count=1
+        )
+
+        def attach_gpu_leases(self, leases: Any) -> None:
+            # The dev profile shares its CUDA editor through a host lease (WP12-A1).
+            events.append(("gpu_leases", leases.snapshot()["slot_gpu_ids"]))
 
         def close(self, *, timeout_seconds: float) -> None:
             events.append(("closed", timeout_seconds))
@@ -411,13 +417,18 @@ def test_serve_editor_builds_the_qwen_route_from_its_binding(
         "qwen21_service_from_settings",
         lambda _resolved, route_id: events.append(("route", route_id)) or _service_double(events),
     )
-    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+    monkeypatch.setattr(server_module, "create_editor_app", lambda _service, **_kwargs: FastAPI())
 
     def runner(_app: FastAPI, **kwargs: Any) -> None:
         events.append(("port", kwargs["port"]))
 
     server_module.serve_editor_service(resolved, service_id="qwen-image-editor", run_server=runner)
-    assert events == [("route", "qwen-image"), ("port", 8102), ("closed", 4)]
+    assert events == [
+        ("route", "qwen-image"),
+        ("gpu_leases", {"0": [0]}),
+        ("port", 8102),
+        ("closed", 4),
+    ]
 
 
 def test_serve_editor_refuses_qwen_without_current_evidence(
@@ -453,7 +464,7 @@ def test_reference_route_requires_http_evidence_except_the_owned_child(
         "qwen21_service_from_settings",
         lambda *_a: events.append("service") or _service_double(events),
     )
-    monkeypatch.setattr(server_module, "create_editor_app", lambda _service: FastAPI())
+    monkeypatch.setattr(server_module, "create_editor_app", lambda _service, **_kwargs: FastAPI())
     with pytest.raises(server_module.ManagedServiceServerError, match="route evidence is invalid"):
         server_module.serve_editor_service(
             resolved, service_id="qwen-image-editor", run_server=lambda *_a, **_k: None
@@ -465,7 +476,7 @@ def test_reference_route_requires_http_evidence_except_the_owned_child(
         run_server=lambda *_a, **_k: None,
         http_qualification_child=True,
     )
-    assert events[-2:] == ["service", ("closed", 4)]
+    assert events[-3:] == ["service", ("gpu_leases", {"0": [0]}), ("closed", 4)]
 
 
 def test_reference_enabled_qwen_route_is_refused_for_correction(project_root: Path) -> None:

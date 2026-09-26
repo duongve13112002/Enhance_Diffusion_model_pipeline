@@ -105,8 +105,14 @@ def bootstrap_sdxl_inpaint_snapshot(
     downloader: ArtifactDownloader | None = None,
     secret_loader: SecretLoader | None = None,
     token_path: str | Path | None = None,
+    stale_lock_seconds: float | None = None,
+    lock_timeout_seconds: float | None = None,
 ) -> VerifiedArtifactSet:
-    """Explicitly acquire or verify SDXL; public downloads are anonymous by default."""
+    """Explicitly acquire or verify SDXL; public downloads are anonymous by default.
+
+    Acquisition requires ``stale_lock_seconds`` and ``lock_timeout_seconds`` from
+    ``model_setup``; it fails closed without them.
+    """
 
     if not allow_download and (secret_loader is not None or token_path is not None):
         raise ValueError("credentials cannot be configured when SDXL download is disabled")
@@ -134,6 +140,8 @@ def bootstrap_sdxl_inpaint_snapshot(
         downloader if downloader is not None else HuggingFaceHubDownloader(),
         policy=policy,
         secret_loader=secret_loader,
+        stale_lock_seconds=stale_lock_seconds,
+        lock_timeout_seconds=lock_timeout_seconds,
     )
     return bootstrapper.ensure(manifest)
 

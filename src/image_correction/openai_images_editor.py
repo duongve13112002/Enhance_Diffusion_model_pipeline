@@ -13,6 +13,7 @@ import threading
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal, Protocol, cast
 
@@ -60,6 +61,7 @@ from image_correction.openai_transport_safety import (
     reject_ambient_openai_configuration,
     submit_ephemeral_cpu_work,
 )
+from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
 
 OPENAI_IMAGES_EDIT_PROTOCOL: Literal["openai_images_edit"] = "openai_images_edit"
@@ -246,11 +248,19 @@ class OpenAIImagesEditConfig(BaseModel):
     transport_retries: StrictInt
     backend_extension_policy: Literal["forbid"]
     capability_evidence: OpenAIImagesEditCapabilityEvidence
+    # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
+    # keeps the default trust store.
+    tls_ca_bundle: Path | None = None
 
     @field_validator("base_url")
     @classmethod
     def normalize_base_url(cls, value: str) -> str:
         return validate_base_url(value, allow_remote_endpoint=True)
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> OpenAIImagesEditConfig:
+        require_https_for_bundle(self.tls_ca_bundle, self.base_url, "OpenAI Images Edit")
+        return self
 
     @model_validator(mode="after")
     def validate_operational_bounds(self) -> OpenAIImagesEditConfig:
@@ -382,7 +392,11 @@ class _OfficialImagesEditTransport:
             max_retries=0,
             default_headers={},
             default_query={},
-            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                verify=client_verify(config.tls_ca_bundle),
+            ),
         )
 
     def edit_image(
@@ -444,7 +458,11 @@ class _OfficialAsyncImagesEditTransport:
             max_retries=0,
             default_headers={},
             default_query={},
-            http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultAsyncHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                verify=client_verify(config.tls_ca_bundle),
+            ),
         )
 
     async def edit_image(

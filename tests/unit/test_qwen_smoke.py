@@ -27,6 +27,7 @@ from image_correction.qwen_smoke import (
     run_qwen_image_dependence_smoke,
 )
 from tests.config_factories import (
+    host_lease_sharing,
     managed_segmentation_settings,
     managed_vision_payload,
     managed_vision_settings,
@@ -417,7 +418,11 @@ def test_concurrency_smoke_uses_startup_budget_beyond_old_short_barrier(
             "profile": "delayed-startup",
             "segmentation": managed_segmentation_settings().model_dump(mode="python"),
             "vision": managed_vision_payload()
-            | {"startup_timeout_seconds": 31.0, "request_timeout_seconds": 2.0},
+            | {
+                "startup_timeout_seconds": 31.0,
+                "request_timeout_seconds": 2.0,
+                "gpu_sharing": host_lease_sharing(lease_timeout_seconds=30.0).model_dump(),
+            },
         }
     )
     resolved = resolve_runtime_settings(settings, root)

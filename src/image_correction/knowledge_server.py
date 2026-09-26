@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 import uvicorn
-from fastapi import FastAPI
 
 from image_correction.config import KnowledgeApiSettings, ResolvedRuntimeSettings
+from image_correction.gpu_lease import leased_embedding_backend_factory
 from image_correction.knowledge_api import (
     GatewayAuthContext,
     GatewayPrincipal,
@@ -23,6 +23,7 @@ from image_correction.knowledge_production import (
     ConcreteKnowledgeProductionService,
     ExternalEmbeddingClientFactory,
     compose_production_embedding_runtime,
+    production_embedding_health_reason,
 )
 from image_correction.knowledge_runtime import (
     KnowledgeRuntimeConfigurationError,
@@ -30,7 +31,15 @@ from image_correction.knowledge_runtime import (
 )
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.managed_embeddings import ManagedEmbeddingBackendFactory
+from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
 from image_correction.secrets import SecretLoader
+from image_correction.service_boundary import (
+    GatewayKeyActorAuthorizer,
+    InboundSecurity,
+    ServiceBoundaryError,
+    load_inbound_security,
+    wrap_inbound_app,
+)
 
 
 class KnowledgeServerRunner(Protocol):
@@ -38,7 +47,7 @@ class KnowledgeServerRunner(Protocol):
 
     def __call__(
         self,
-        app: FastAPI,
+        app: Any,
         *,
         host: str,
         port: int,
@@ -53,6 +62,8 @@ class KnowledgeServerRunner(Protocol):
         reload: bool,
         factory: bool,
         ws: str,
+        ssl_certfile: str | None,
+        ssl_keyfile: str | None,
     ) -> None: ...
 
 
@@ -64,10 +75,12 @@ class TrustedGatewayIntegrationRequiredError(KnowledgeRuntimeConfigurationError)
 class CuratorServiceComposition:
     """Live application plus its immutable resolved runtime identity."""
 
-    app: FastAPI
+    # The FastAPI application wrapped by the WP12-A1 inbound boundary.
+    app: Any
     store: KnowledgeStore
     public_runtime: KnowledgePublicRuntimeConfig
     api_settings: KnowledgeApiSettings
+    security: InboundSecurity
 
 
 class DevelopmentLoopbackAuthorizer:
@@ -99,6 +112,15 @@ def compose_curator_service(
 
     runtime = assemble_knowledge_runtime_settings(resolved)
     api = runtime.api
+    try:
+        security = load_inbound_security(
+            resolved.project_paths, inbound_api_key_file=api.inbound_api_key_file, tls=api.tls
+        )
+    except ServiceBoundaryError as error:
+        raise KnowledgeRuntimeConfigurationError(str(error)) from None
+    if authorizer is None and api.gateway_actor_id is not None:
+        # The inbound key middleware sets this actor only after a constant-time match.
+        authorizer = GatewayKeyActorAuthorizer(api.gateway_actor_id)
     if api.trusted_gateway_required and authorizer is None:
         raise TrustedGatewayIntegrationRequiredError(
             "trusted-gateway mode requires an injected authorizer"
@@ -115,13 +137,21 @@ def compose_curator_service(
         runtime.store_limits,
     )
     production_enabled = api.enable_index and api.enable_retrieval and api.enable_bundles
+    owned_embeddings: object = None
     if production_enabled and production_service is None:
+        if runtime.managed_embedding is not None:
+            # An in-process managed embedding shares its GPU through the host lease.
+            managed_embedding_backend_factory = leased_embedding_backend_factory(
+                resolved,
+                managed_embedding_backend_factory or TransformersQwenEmbeddingBackendFactory(),
+            )
         embeddings = compose_production_embedding_runtime(
             runtime,
             managed_backend_factory=managed_embedding_backend_factory,
             external_client_factory=external_embedding_client_factory,
             secret_loader=SecretLoader(resolved.project_paths),
         )
+        owned_embeddings = embeddings
         production_service = ConcreteKnowledgeProductionService(
             store=store,
             runtime=runtime,
@@ -154,12 +184,16 @@ def compose_curator_service(
         record_scan_limit=api.record_scan_limit,
         authorizer=authorizer,
         production_service=production_service,
+        # QA round 2: an owned in-process embedding reports a stranded lease or a
+        # failed backend close on /health, as ``embed-serve`` does.
+        health_reason=lambda: production_embedding_health_reason(owned_embeddings),
     )
     return CuratorServiceComposition(
-        app=app,
+        app=wrap_inbound_app(app, security, bearer=True, actor_id=api.gateway_actor_id),
         store=store,
         public_runtime=public_runtime,
         api_settings=api,
+        security=security,
     )
 
 
@@ -171,6 +205,15 @@ def serve_curator_service(
 ) -> None:
     """Run the configured single-process asynchronous curator service."""
 
+    from image_correction.host_service_set import HostServiceSetError, validate_host_service_set
+
+    knowledge = resolved.settings.knowledge
+    if knowledge is not None and knowledge.embedding.gpu_sharing is not None:
+        # A curator that owns an in-process managed embedding is not a host-set member.
+        try:
+            validate_host_service_set(resolved, "embedding")
+        except HostServiceSetError as error:
+            raise KnowledgeRuntimeConfigurationError(str(error)) from error
     composition = compose_curator_service(resolved, authorizer=authorizer)
     api = composition.api_settings
     run_server(
@@ -186,11 +229,12 @@ def serve_curator_service(
         timeout_keep_alive=api.keep_alive_timeout_seconds,
         timeout_graceful_shutdown=api.server_graceful_shutdown_seconds,
         access_log=api.access_log_enabled,
-        proxy_headers=api.proxy_headers_enabled,
         server_header=api.server_header_enabled,
         reload=False,
         factory=False,
         ws="none",
+        # Always proxy_headers=False; proxy TLS mode wraps the app explicitly.
+        **composition.security.uvicorn_kwargs(),
     )
 
 

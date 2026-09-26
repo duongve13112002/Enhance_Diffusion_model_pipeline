@@ -509,6 +509,12 @@ def run_flux_http_qualification(
     local = resolved.settings.editor.local_for_route(route_id)
     if local is None or local.service is None or route.http_qualification is None:
         raise FluxHttpError("FLUX HTTP qualification settings are absent")
+    if local.service.tls.mode != "none" or local.service.inbound_api_key_file is not None:
+        # The harness's plain loopback httpx calls carry no CA bundle and no service key,
+        # so refuse before any GPU work rather than fail mid-run (WP12-A1 QA round 2).
+        raise FluxHttpError(
+            "FLUX HTTP qualification requires a plaintext listener without an inbound key"
+        )
     if (
         local.model_snapshot_path is None
         or local.transformer_gguf_path is None

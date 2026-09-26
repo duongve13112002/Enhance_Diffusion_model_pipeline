@@ -431,6 +431,7 @@ def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overri
         worker_shutdown_seconds=1.25,
         worker_kill_seconds=0.75,
         max_concurrent_requests=4,
+        gpu_sharing=None,
     )
     local = payload["editor"]["local"]
     assert isinstance(local, dict)
@@ -464,6 +465,7 @@ def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overri
         worker_kill_seconds=1.5,
         max_concurrent_requests=4,
         enable_model_cpu_offload=False,
+        gpu_sharing=None,
     )
     settings = RuntimeSettings.model_validate(payload)
     resolved = type("Resolved", (), {"settings": settings})()
@@ -882,7 +884,10 @@ def test_segmentation_rejects_frame_smaller_than_one_maximum_micro_batch() -> No
         RuntimeSettings.model_validate(
             {
                 "profile": "sam3-frame-unsafe",
-                "segmentation": {"worker_max_frame_bytes": required - 1},
+                "segmentation": {
+                    **managed_segmentation_settings().model_dump(mode="python"),
+                    "worker_max_frame_bytes": required - 1,
+                },
             }
         )
 
@@ -892,7 +897,11 @@ def test_segmentation_rejects_unsafe_batch_growth_without_lowering_concurrency()
         RuntimeSettings.model_validate(
             {
                 "profile": "sam3-unsafe-batch",
-                "segmentation": {"max_batch_size": 3, "max_concurrent_requests": 3},
+                "segmentation": {
+                    **managed_segmentation_settings().model_dump(mode="python"),
+                    "max_batch_size": 3,
+                    "max_concurrent_requests": 3,
+                },
             }
         )
 
@@ -903,6 +912,7 @@ def test_segmentation_rejects_response_budget_larger_than_its_frame() -> None:
             {
                 "profile": "sam3-response-frame-conflict",
                 "segmentation": {
+                    **managed_segmentation_settings().model_dump(mode="python"),
                     "worker_max_frame_bytes": 134_217_728,
                     "worker_max_response_bytes": 134_217_729,
                 },
@@ -1278,6 +1288,7 @@ def test_cpu_vision_placement_is_authoritative() -> None:
                 "server_device": None,
                 "server_gpu_devices": (),
                 "mmproj_offload": False,
+                "gpu_sharing": None,
             },
         }
     )

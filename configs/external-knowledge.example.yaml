@@ -1,5 +1,12 @@
 schema_version: "0.5"
 segmentation:
+  # Default loopback HTTP endpoint; no custom CA trust.
+  tls_ca_bundle_file: null
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
   worker_startup_timeout_seconds: 180.0
   service:
     service_id: sam3
@@ -12,9 +19,16 @@ segmentation:
     graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
 
 profile: external_knowledge_embedding_example
+service_profile: null
 knowledge:
   enabled: true
   store:
@@ -77,6 +91,7 @@ knowledge:
     backend_revision: qwen3-embedding-service-2026-09-19
     endpoint_route: /embeddings
     base_url: https://embeddings.internal.example:8443/v1
+    tls_ca_bundle_file: null
     allow_remote_endpoint: true
     service_api_key_file: ./.secrets/embedding-service.api-key
     capability_evidence_path: ./configs/evidence/external-knowledge-embedding.example.json
@@ -85,6 +100,7 @@ knowledge:
     max_response_bytes: 67108864
     transport_retries: 0
     backend_extension_policy: forbid
+    gpu_sharing: null
   embedding_service:
     enabled: false
     bind_host: null
@@ -102,6 +118,8 @@ knowledge:
     server_graceful_shutdown_seconds: null
     access_log_enabled: null
     proxy_headers_enabled: null
+    inbound_api_key_file: null
+    tls: null
     server_header_enabled: null
   index:
     snapshot_path: ./data/knowledge/index/current.sqlite3
@@ -140,6 +158,13 @@ knowledge:
     server_graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    gateway_actor_id: null
     server_header_enabled: false
     record_scan_limit: 10000
     public_max_payload_bytes: 16777216

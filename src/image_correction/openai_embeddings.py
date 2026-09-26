@@ -12,6 +12,7 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from itertools import islice
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, StrictFloat, StrictInt, field_validator, model_validator
@@ -21,6 +22,7 @@ from image_correction.openai_transport_safety import (
     submit_ephemeral_cpu_work,
     validate_openai_model_identifier,
 )
+from image_correction.outbound_tls import client_verify, require_https_for_bundle
 from image_correction.qwen_client import CredentialProvider, validate_base_url
 
 OPENAI_EMBEDDINGS_PROTOCOL: Literal["openai_embeddings"] = "openai_embeddings"
@@ -58,6 +60,9 @@ class OpenAIEmbeddingConfig(BaseModel):
     max_response_bytes: StrictInt
     transport_retries: StrictInt
     backend_extension_policy: Literal["forbid"]
+    # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
+    # keeps the default trust store.
+    tls_ca_bundle: Path | None = None
 
     @field_validator("base_url")
     @classmethod
@@ -68,6 +73,11 @@ class OpenAIEmbeddingConfig(BaseModel):
     @classmethod
     def validate_model(cls, value: str) -> str:
         return validate_openai_model_identifier(value)
+
+    @model_validator(mode="after")
+    def validate_tls_ca_bundle(self) -> OpenAIEmbeddingConfig:
+        require_https_for_bundle(self.tls_ca_bundle, self.base_url, "OpenAI embeddings")
+        return self
 
     @model_validator(mode="after")
     def validate_operational_bounds(self) -> OpenAIEmbeddingConfig:
@@ -210,7 +220,11 @@ class _OfficialEmbeddingTransport:
             max_retries=0,
             default_headers={},
             default_query={},
-            http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                verify=client_verify(config.tls_ca_bundle),
+            ),
         )
 
     def create_embeddings(
@@ -262,7 +276,11 @@ class _OfficialAsyncEmbeddingTransport:
             max_retries=0,
             default_headers={},
             default_query={},
-            http_client=DefaultAsyncHttpxClient(follow_redirects=False, trust_env=False),
+            http_client=DefaultAsyncHttpxClient(
+                follow_redirects=False,
+                trust_env=False,
+                verify=client_verify(config.tls_ca_bundle),
+            ),
         )
 
     async def create_embeddings(

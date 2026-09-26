@@ -1,5 +1,6 @@
 schema_version: "0.5"
 profile: external_vllm_omni_flux2_klein_example
+service_profile: null
 paths:
   project_root: .
   model_root: ./models
@@ -14,12 +15,15 @@ model_setup:
   allow_network: true
   inference_local_only: true
   hf_token_file: ./.secrets/huggingface.token
+  bootstrap_stale_lock_seconds: 3600.0
+  bootstrap_lock_timeout_seconds: 30.0
 vision:
   provider: openai_compatible
   protocol: openai_chat_completions
   runtime: llama_cpp
   deployment_mode: managed_local
   base_url: http://127.0.0.1:8080/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null
   model_alias: qwen35-2b
@@ -92,10 +96,17 @@ vision:
   server_main_gpu: null
   server_failure_cooldown_seconds: 1.0
   mmproj_offload: true
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
+  service: null
 segmentation:
   backend: transformers_sam3
   deployment_mode: managed_local
   base_url: http://127.0.0.1:8090/v1
+  tls_ca_bundle_file: null
   allow_remote_endpoint: false
   service_api_key_file: null
   artifact_repository: facebook/sam3
@@ -133,6 +144,11 @@ segmentation:
   resource_residency: unload_when_idle
   idle_grace_seconds: 0
   allow_warm_pool: false
+  gpu_sharing:
+    mode: host_lease
+    lease_directory: ./.tmp/gpu-leases
+    lease_timeout_seconds: 60.0
+    host_service_set: null
   service:
     service_id: sam3
     bind_host: 127.0.0.1
@@ -144,6 +160,12 @@ segmentation:
     graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
     capability_evidence_path: null
     capability_evidence_sha256: null
@@ -162,6 +184,7 @@ editor:
     endpoint_route: /images/edits
     # Non-loopback endpoints must use HTTPS; the service key file is always required.
     base_url: https://vllm-omni.internal.example:8443/v1
+    tls_ca_bundle_file: null
     allow_remote_endpoint: true
     service_api_key_file: ./.secrets/vllm-omni-images.api-key
     # Operator-declared: this server runs on infrastructure the user controls, so the
@@ -217,6 +240,7 @@ editor:
       backend: external
       model_id: flux.2-klein-4b
       base_url: null
+      tls_ca_bundle_file: null
       allow_remote_endpoint: false
       service_api_key_file: null
       enabled: true
@@ -305,6 +329,7 @@ knowledge:
     backend_revision: null
     endpoint_route: null
     base_url: null
+    tls_ca_bundle_file: null
     allow_remote_endpoint: false
     service_api_key_file: null
     capability_evidence_path: null
@@ -313,6 +338,11 @@ knowledge:
     max_response_bytes: null
     transport_retries: null
     backend_extension_policy: null
+    gpu_sharing:
+      mode: host_lease
+      lease_directory: ./.tmp/gpu-leases
+      lease_timeout_seconds: 30.0
+      host_service_set: null
   embedding_service:
     enabled: true
     bind_host: 127.0.0.1
@@ -330,6 +360,12 @@ knowledge:
     server_graceful_shutdown_seconds: 10
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
     server_header_enabled: false
   index:
     snapshot_path: ./data/knowledge/index/current.sqlite3
@@ -368,6 +404,13 @@ knowledge:
     server_graceful_shutdown_seconds: 20
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    gateway_actor_id: null
     server_header_enabled: false
     record_scan_limit: 10000
     public_max_payload_bytes: 16777216
@@ -419,6 +462,13 @@ correction:
     graceful_shutdown_seconds: 30.0
     access_log_enabled: true
     proxy_headers_enabled: false
+    inbound_api_key_file: null
+    tls:
+      mode: none
+      certificate_file: null
+      private_key_file: null
+      trusted_proxy_addresses: []
+    gateway_actor_id: null
     server_header_enabled: false
     max_metadata_bytes: 2097152
     max_image_bytes: 33554432

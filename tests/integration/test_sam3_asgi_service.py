@@ -12,6 +12,7 @@ import threading
 import time
 import zlib
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +24,14 @@ from image_correction.concurrency import (
     ServiceBusyError,
     ServiceDeadlineError,
     WorkerStartupTimeoutError,
+)
+from image_correction.gpu_lease import (
+    GPU_LEASE_CONFLICT_CODE,
+    GPU_LEASE_CONFLICT_STATUS,
+    GpuLeaseConflictError,
+    GpuLeaseManager,
+    GpuLeasePolicy,
+    SlotGpuLeases,
 )
 from image_correction.sam3_adapter import Sam3AdapterError
 from image_correction.sam3_client import (
@@ -334,6 +343,7 @@ def test_external_client_interoperates_with_asgi_wire_contract() -> None:
         (ServiceDeadlineError("private"), 504, "deadline_exceeded"),
         (Sam3AdapterError("setup_required", "private"), 503, "setup_required"),
         (Sam3AdapterError("out_of_memory", "private"), 507, "out_of_memory"),
+        (GpuLeaseConflictError("private"), 503, "gpu_lease_conflict"),
     ],
 )
 async def test_endpoint_maps_operational_failures_without_private_details(
@@ -361,6 +371,39 @@ async def test_endpoint_maps_operational_failures_without_private_details(
     assert result.status_code == expected_status
     assert result.json()["error"]["code"] == expected_code
     assert "private" not in result.text
+
+
+@pytest.mark.asyncio
+async def test_dedicated_gpu_conflict_is_a_documented_503_and_frees_the_slot(
+    project_tmp: Path,
+) -> None:
+    """QA P3-5: a dedicated GPU held by another process is 503, never a 500."""
+
+    policy = GpuLeasePolicy("dedicated", project_tmp / "gpu-leases", None)
+    holder = GpuLeaseManager(policy).acquire((6,))
+    adapter = FakeAdapter()
+    service = managed_service(adapter)
+    service.attach_gpu_leases(SlotGpuLeases(GpuLeaseManager(policy), {0: (6,), 1: (6,)}))
+    app = create_sam3_app(service, authorization_value=AUTHORIZATION)
+    headers = {"Authorization": AUTHORIZATION}
+    try:
+        async with (
+            app.router.lifespan_context(app),
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="https://sam.example:443",
+            ) as client,
+        ):
+            refused = await client.post("/v1/segment", headers=headers, files=multipart(request(1)))
+            assert refused.status_code == GPU_LEASE_CONFLICT_STATUS == 503
+            assert refused.json()["error"]["code"] == GPU_LEASE_CONFLICT_CODE
+            assert adapter.batches == []
+            holder.release()
+            served = await client.post("/v1/segment", headers=headers, files=multipart(request(2)))
+            assert served.status_code == 200, served.text
+    finally:
+        holder.release()
+        service.close()
 
 
 async def _raw_asgi_request(

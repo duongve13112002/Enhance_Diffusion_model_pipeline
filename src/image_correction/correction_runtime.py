@@ -49,6 +49,14 @@ class CorrectionRuntimeAdmissionError(CorrectionRuntimeError):
     """The bounded planning admission queue is full."""
 
 
+class CorrectionPlanningAlreadyActiveError(CorrectionRuntimeError):
+    """A duplicate planning start was refused; the active owner keeps the job.
+
+    The refusal is not a failure of the job, so a dispatcher must not record it as a
+    background failure (WP12-A1 carried P3).
+    """
+
+
 @dataclass(frozen=True, slots=True)
 class CorrectionRuntimeSettings:
     """Operational limits injected from validated correction configuration."""
@@ -436,7 +444,7 @@ class DurableCorrectionRuntime:
         try:
             async with self._planning_slots:
                 if job_id in self._planning_owners:
-                    raise CorrectionRuntimeError("correction job is already planning")
+                    raise CorrectionPlanningAlreadyActiveError("correction job is already planning")
                 # Registered before the begin thread starts, so a cancellation request
                 # that sees the job in PLANNING always finds this task (WP12-A0 QA P3-5).
                 self._planning_owners[job_id] = planning_task
@@ -893,7 +901,9 @@ class DurableCorrectionRuntime:
             requested = self.request_cancel(job_id, expected_etag=expected_etag)
             task = self._planning_owners.get(job_id)
             if task is not None:
-                await asyncio.gather(task, return_exceptions=True)
+                # ``wait`` never cancels the planning owner when this caller is
+                # cancelled, unlike ``gather`` (WP12-A1 carried P3).
+                await asyncio.wait((task,))
             current = self._store.get_job(job_id)
             return requested if current is None else current
         return await self._candidates.request_cancel_and_interrupt(
@@ -906,7 +916,8 @@ class DurableCorrectionRuntime:
 
         task = self._planning_owners.get(job_id)
         if task is not None:
-            await asyncio.gather(task, return_exceptions=True)
+            # Drain without cancelling the owner if this caller is cancelled.
+            await asyncio.wait((task,))
             return
         await self._candidates.interrupt(job_id)
 
@@ -1135,6 +1146,7 @@ def correction_settings_from_runtime(resolved: object) -> CorrectionRuntimeSetti
 
 
 __all__ = [
+    "CorrectionPlanningAlreadyActiveError",
     "CorrectionRequestAssets",
     "CorrectionRuntimeAdmissionError",
     "CorrectionRuntimeError",

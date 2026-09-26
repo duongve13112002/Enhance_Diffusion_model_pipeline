@@ -1079,7 +1079,10 @@ def test_store_detects_a_restored_generation_reached_again_by_another_instance(
         )
     assert other._max_seen_generation == seen
 
-    with pytest.raises(KnowledgeStoreError, match="commit generation was reused"):
+    # WP12-A1 carried P3: the message names the reused generation like the other ledgers.
+    with pytest.raises(
+        KnowledgeStoreError, match=rf"commit generation was reused \(generation {seen}\)"
+    ):
         store.list_current(10)
 
 

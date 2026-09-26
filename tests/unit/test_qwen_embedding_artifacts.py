@@ -118,6 +118,8 @@ def _install_fixture(
         ProjectPaths(root),
         _Downloader(payloads),
         policy=DownloadPolicy(enabled=True),
+        stale_lock_seconds=3600.0,
+        lock_timeout_seconds=30.0,
     )
     bootstrapper.ensure(manifest)
     monkeypatch.setattr(artifacts, "load_artifact_manifest", lambda *_args: manifest)
@@ -184,6 +186,8 @@ def test_bootstrap_requires_explicit_policy_then_acquires_exact_fixture(
         settings,
         policy=DownloadPolicy(enabled=True),
         downloader=_Downloader(payloads),
+        stale_lock_seconds=3600.0,
+        lock_timeout_seconds=30.0,
     )
     assert verified.downloaded is True
     assert verified.directory == settings.snapshot_path.resolve()
