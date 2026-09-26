@@ -688,7 +688,9 @@ def test_correction_gateway_actor_replaces_the_injected_authorizer_requirement(
             correction=SimpleNamespace(
                 service=SimpleNamespace(
                     enabled=True, trusted_gateway_required=True, gateway_actor_id="gw"
-                )
+                ),
+                # R2 WP12-A2: the managed-route refusal reads the order before the store.
+                candidate_policy=SimpleNamespace(ordered_service_ids=()),
             )
         )
     )

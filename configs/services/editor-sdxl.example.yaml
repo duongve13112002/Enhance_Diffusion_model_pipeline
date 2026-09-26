@@ -25,6 +25,8 @@ model_setup:
   bootstrap_lock_timeout_seconds: 30.0
 editor:
   openai_images: null
+  # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
+  openai_images_routes: {}
   gemini:
     enabled: false
     model: gemini-3.1-flash-lite-image
@@ -53,6 +55,11 @@ editor:
     model_package_support_status: null
     deployment_mode: managed_local
     external_protocol: null
+    # R2 WP12-A2: the OpenAI Images Edit endpoint served at
+    # /v1/images/edits (docs/editors.md, "Served Images Edit").
+    images_edit:
+      mask_encoding: openai_alpha
+      extension_fields: [seed, strength]
     base_url: https://127.0.0.1:8100/v1
     tls_ca_bundle_file: ./tls/sdxl-editor-service-ca.pem
     allow_remote_endpoint: false
@@ -165,6 +172,11 @@ editor:
       model_package_support_status: null
       deployment_mode: managed_local
       external_protocol: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint served at
+      # /v1/images/edits (docs/editors.md, "Served Images Edit").
+      images_edit:
+        mask_encoding: openai_alpha
+        extension_fields: [seed, strength]
       base_url: https://127.0.0.1:8100/v1
       tls_ca_bundle_file: ./tls/sdxl-editor-service-ca.pem
       allow_remote_endpoint: false

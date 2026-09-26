@@ -23,6 +23,7 @@ from pydantic import (
 )
 
 from image_correction.audit_plan import Recommendation, RequirementStatus
+from image_correction.composite_transport import SentEdit, plan_sent_edit
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
@@ -31,6 +32,7 @@ from image_correction.deterministic_composite import (
     CompositeInterruptedError,
     CompositeProvenance,
     CompositeRefusalError,
+    CompositeResize,
     PreservationStrategy,
     PreservationStrategyName,
     composite_source_facts,
@@ -200,14 +202,24 @@ class CompositeRecord(PipelineModel):
     final: ImagePayload
     provenance: CompositeProvenance
     raw_technical_report: TechnicalVerificationReport
-    # The exact reviewed support mask the final was composited through; it is stored as
-    # a ``support_mask`` artifact so the composite can be re-verified from the store.
+    # The exact support mask the final was composited through (the dilated mask when the
+    # route sets ``mask_dilation_px``); it is stored as a ``support_mask`` artifact so the
+    # composite can be re-verified from the store.
     support_mask_png: StrictBytes = Field(min_length=1, max_length=MAX_MASK_IMAGE_BYTES, repr=False)
+    # Decision 30: the reviewed mask before dilation, stored beside the dilated one.
+    reviewed_support_mask_png: StrictBytes | None = Field(
+        default=None, min_length=1, max_length=MAX_MASK_IMAGE_BYTES, repr=False
+    )
 
     @model_validator(mode="after")
     def final_matches_provenance(self) -> Self:
         if hashlib.sha256(self.support_mask_png).hexdigest() != self.provenance.support_mask_sha256:
             raise ValueError("composite support mask does not match its provenance")
+        reviewed = self.reviewed_support_mask_png
+        if (None if reviewed is None else hashlib.sha256(reviewed).hexdigest()) != (
+            self.provenance.reviewed_support_mask_sha256
+        ):
+            raise ValueError("composite reviewed mask does not match its provenance")
         descriptor = self.final.descriptor
         if (
             descriptor.role is not ImageRole.CANDIDATE
@@ -218,9 +230,12 @@ class CompositeRecord(PipelineModel):
             != (self.provenance.width, self.provenance.height)
         ):
             raise ValueError("composite final does not match its provenance")
+        # Decision 35: a downscaled route verified the raw candidate against the sent
+        # source, whose digest the provenance binds beside the reviewed source.
+        raw_source_sha256 = self.provenance.sent_source_sha256 or self.provenance.source_sha256
         if (
             self.raw_technical_report.candidate_sha256 != self.provenance.raw_candidate_sha256
-            or self.raw_technical_report.source_sha256 != self.provenance.source_sha256
+            or self.raw_technical_report.source_sha256 != raw_source_sha256
         ):
             raise ValueError("raw technical evidence belongs to another composite")
         return self
@@ -245,6 +260,9 @@ class CorrectionPipelineResult(PipelineModel):
     visual_report: VerificationReport | None = None
     final_decision: FinalResultDecision | None = None
     composite: CompositeRecord | None = None
+    # Decision 35 / QA P3-6: the downscaled canvas this attempt sent (or would have
+    # sent), on every terminal result after the plan, not only on a composite.
+    sent_resize: CompositeResize | None = None
 
     @field_validator("reason_codes")
     @classmethod
@@ -284,7 +302,29 @@ class CorrectionPipelineResult(PipelineModel):
             raise ValueError("technical evidence belongs to another candidate")
         if self.final_decision is not None and self.technical_report is None:
             raise ValueError("a final gate decision requires technical evidence")
+        if self.sent_resize is not None:
+            if self.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE:
+                raise ValueError("a sent resize requires the deterministic_composite strategy")
+            provenance = None if self.composite is None else self.composite.provenance
+            if provenance is not None and (
+                provenance.sent_source_sha256 != self.sent_resize.sent_source_sha256
+                or provenance.sent_width != self.sent_resize.sent_width
+                or provenance.sent_height != self.sent_resize.sent_height
+            ):
+                raise ValueError("the sent resize belongs to another composite")
         return self
+
+
+def _with_sent_resize(
+    result: CorrectionPipelineResult, sent: SentEdit | None
+) -> CorrectionPipelineResult:
+    """Attach the planned resize record to a terminal result that lacks it."""
+
+    if sent is None or sent.resize is None or result.sent_resize is not None:
+        return result
+    fields = {name: getattr(result, name) for name in CorrectionPipelineResult.model_fields}
+    # Construction re-runs every validator, including the composite binding above.
+    return CorrectionPipelineResult(**{**fields, "sent_resize": sent.resize})
 
 
 class PipelineReplayRecord(PipelineModel):
@@ -378,6 +418,9 @@ class TechnicalVerifier(Protocol):
 
     The pipeline passes the keywords only under ``deterministic_composite``; the final
     is then checked against ``composite_support_mask_png`` with zero outside tolerance.
+    ``raw_support_mask_png`` is passed only when the route dilated the mask or
+    downscaled the canvas (decisions 30 and 35): the raw candidate is then checked
+    against that sent-canvas mask instead of the reviewed one.
     """
 
     def __call__(
@@ -387,6 +430,7 @@ class TechnicalVerifier(Protocol):
         *,
         final_candidate: ImagePayload | None = None,
         composite_support_mask_png: bytes | None = None,
+        raw_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport: ...
 
 
@@ -426,10 +470,15 @@ class CorrectionPipeline:
         result_gate: ResultGate = apply_result_gate,
         monotonic: Callable[[], float] = time.monotonic,
         cancel_requested: Callable[[], bool] = lambda: False,
+        size_multiple: int = 1,
     ) -> None:
         if not isinstance(preservation, PreservationStrategy):
             raise TypeError("preservation must be an explicit PreservationStrategy")
+        if type(size_multiple) is not int or size_multiple < 1:
+            raise ValueError("route size multiple must be a positive integer")
         self._preservation = preservation
+        # The route's source size multiple; a ``max_resolution`` downscale rounds to it.
+        self._size_multiple = size_multiple
         self._editor = editor
         self._technical_verifier = technical_verifier
         self._visual_verifier = visual_verifier
@@ -518,30 +567,32 @@ class CorrectionPipeline:
                 base_key,
                 disposition,
             )
-        try:
-            preflight_issues = _validate_reason_codes(self._preflight(request))
-        except Exception:
-            return _result(
-                work,
-                PipelineStatus.FAILED,
-                PipelineStage.PREFLIGHT,
-                ("capability_preflight_failed",),
-                base_key,
-                disposition,
-            )
-        if preflight_issues:
+        # A global edit changes the whole canvas, so it keeps the raw candidate and its
+        # semantic preservation even on a composite route (user decision, WP11).
+        composite_route = self._preservation.is_composite and not _is_global_edit(request)
+        if (
+            self._preservation.is_composite
+            and not composite_route
+            and _exceeds_resolution(request, self._preservation.max_resolution)
+        ):
+            # A raw global candidate cannot be restored to the source canvas exactly.
             return _result(
                 work,
                 PipelineStatus.UNSUPPORTED,
                 PipelineStage.PREFLIGHT,
-                preflight_issues,
+                (CompositeCode.RESOLUTION_UNSUPPORTED.value,),
                 base_key,
                 disposition,
             )
+        # Decision 35: a downscaling route is preflighted on the canvas it actually sends.
+        defer_preflight = composite_route and self._preservation.max_resolution is not None
+        if not defer_preflight:
+            refused = self._preflight_result(work, request, base_key, disposition)
+            if refused is not None:
+                return refused
         composite_mask: bytes | None = None
-        # A global edit changes the whole canvas, so it keeps the raw candidate and its
-        # semantic preservation even on a composite route (user decision, WP11).
-        if self._preservation.is_composite and not _is_global_edit(request):
+        sent: SentEdit | None = None
+        if composite_route:
             precall = self._composite_precall(work, request)
             if isinstance(precall, tuple):
                 status, reason = precall
@@ -554,6 +605,45 @@ class CorrectionPipeline:
                     disposition,
                 )
             composite_mask = precall
+            planned = self._plan_sent_edit(work, request, composite_mask, base_key, disposition)
+            if isinstance(planned, CorrectionPipelineResult):
+                return planned
+            sent = planned
+        return _with_sent_resize(
+            self._run_sent(
+                work,
+                request,
+                sent,
+                composite_mask,
+                base_key,
+                disposition,
+                replay,
+                defer_preflight=defer_preflight,
+            ),
+            sent,
+        )
+
+    def _run_sent(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+        sent: SentEdit | None,
+        composite_mask: bytes | None,
+        base_key: PipelineReplayKey,
+        disposition: ReplayDisposition,
+        replay: PipelineReplayRecord | None,
+        *,
+        defer_preflight: bool,
+    ) -> CorrectionPipelineResult:
+        """Run the planned request from compilation to the result gate."""
+
+        reviewed_request = request
+        if sent is not None:
+            request = sent.request
+        if defer_preflight:
+            refused = self._preflight_result(work, request, base_key, disposition)
+            if refused is not None:
+                return refused
         try:
             compiled = self._compiler(request)
         except Exception:
@@ -650,7 +740,12 @@ class CorrectionPipeline:
         if stop is not None:
             return stop
         try:
-            technical = self._technical_verifier(request, editor_result)
+            if sent is not None and sent.transformed:
+                technical = self._technical_verifier(
+                    request, editor_result, raw_support_mask_png=sent.sent_support_mask_png
+                )
+            else:
+                technical = self._technical_verifier(request, editor_result)
         except Exception:
             return _result(
                 work,
@@ -679,9 +774,12 @@ class CorrectionPipeline:
             )
 
         composite: CompositeRecord | None = None
-        if composite_mask is not None:
+        if sent is not None:
+            # The composite and every later check use the reviewed source canvas.
+            request = reviewed_request
+            composite_mask = sent.support_mask_png
             composed = self._build_composite(
-                request, editor_result, technical, composite_mask, work.deadline_monotonic
+                request, editor_result, technical, sent, work.deadline_monotonic
             )
             if composed == (_COMPOSITE_INTERRUPTED,):
                 # Cancellation or the deadline stopped the CPU composite; report which.
@@ -708,6 +806,7 @@ class CorrectionPipeline:
                 )
                 if stop is not None:
                     return stop
+                assert composite_mask is not None
                 verified = self._verify_composite_final(
                     request, editor_result, composed, composite_mask
                 )
@@ -922,13 +1021,14 @@ class CorrectionPipeline:
         request: EditRequest,
         editor_result: EditorResult,
         raw_technical: TechnicalVerificationReport,
-        mask: bytes,
+        sent: SentEdit,
         work_deadline: float | None,
     ) -> CompositeRecord | tuple[RegistryId, ...]:
         """Build the composite final beside the raw candidate, or return failure reasons."""
 
         candidate = editor_result.candidate
         assert candidate is not None
+        mask = sent.support_mask_png
         if raw_technical.outcome is TechnicalOutcome.FAILED:
             # Identity, size or decoding failed: there is no trustworthy raw to composite.
             return ("technical_verification_failed",)
@@ -941,6 +1041,8 @@ class CorrectionPipeline:
                     expected_source_sha256=request.source.descriptor.sha256,
                     expected_raw_candidate_sha256=candidate.descriptor.sha256,
                     expected_support_mask_sha256=hashlib.sha256(mask).hexdigest(),
+                    reviewed_support_mask_png=sent.reviewed_support_mask_png,
+                    resize=sent.resize,
                 ),
                 self._preservation,
                 should_stop=lambda: self._composite_should_stop(work_deadline),
@@ -972,6 +1074,74 @@ class CorrectionPipeline:
             provenance=provenance,
             raw_technical_report=raw_technical,
             support_mask_png=mask,
+            reviewed_support_mask_png=sent.reviewed_support_mask_png,
+        )
+
+    def _preflight_result(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+        key: PipelineReplayKey,
+        disposition: ReplayDisposition,
+    ) -> CorrectionPipelineResult | None:
+        """Return the terminal pre-call result, or None when the route admits ``request``."""
+
+        try:
+            issues = _validate_reason_codes(self._preflight(request))
+        except Exception:
+            return _result(
+                work,
+                PipelineStatus.FAILED,
+                PipelineStage.PREFLIGHT,
+                ("capability_preflight_failed",),
+                key,
+                disposition,
+            )
+        if issues:
+            return _result(
+                work, PipelineStatus.UNSUPPORTED, PipelineStage.PREFLIGHT, issues, key, disposition
+            )
+        return None
+
+    def _plan_sent_edit(
+        self,
+        work: CorrectionPipelineInput,
+        request: EditRequest,
+        mask: bytes,
+        key: PipelineReplayKey,
+        disposition: ReplayDisposition,
+    ) -> SentEdit | CorrectionPipelineResult:
+        """Derive the dilated and/or downscaled request, or stop before the editor call."""
+
+        try:
+            return plan_sent_edit(
+                request,
+                mask,
+                self._preservation,
+                size_multiple=self._size_multiple,
+                should_stop=lambda: self._composite_should_stop(work.deadline_monotonic),
+            )
+        except CompositeInterruptedError:
+            stop = self._stop_result(work, key, PipelineStage.PREFLIGHT, disposition)
+            reasons: tuple[RegistryId, ...] = (_COMPOSITE_INTERRUPTED,)
+            if stop is not None:
+                return stop
+        except CompositeRefusalError as refusal:
+            status = (
+                PipelineStatus.UNSUPPORTED
+                if refusal.code.value in COMPOSITE_PRECALL_REFUSALS
+                else PipelineStatus.FAILED
+            )
+            return _result(
+                work, status, PipelineStage.PREFLIGHT, (refusal.code.value,), key, disposition
+            )
+        except Exception as error:
+            reasons = (
+                "composite_sent_request_invalid",
+                *_failure_details("composite_error", error),
+            )
+        return _result(
+            work, PipelineStatus.FAILED, PipelineStage.PREFLIGHT, reasons, key, disposition
         )
 
     def _composite_should_stop(self, deadline_monotonic: float | None) -> bool:
@@ -1092,6 +1262,18 @@ class CorrectionPipeline:
 
 def _is_global_edit(request: EditRequest) -> bool:
     return any(region.support_kind is RegionSupportKind.GLOBAL for region in request.regions)
+
+
+def _exceeds_resolution(request: EditRequest, max_resolution: int | None) -> bool:
+    """True when the source or a reference is larger than the route sends (decision 35)."""
+
+    if max_resolution is None:
+        return False
+    sizes = (
+        request.source.descriptor.size,
+        *(item.image.descriptor.size for item in request.references),
+    )
+    return any(max(size.width, size.height) > max_resolution for size in sizes)
 
 
 def _contract_preflight(request: EditRequest) -> tuple[str, ...]:

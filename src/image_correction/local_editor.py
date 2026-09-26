@@ -62,6 +62,9 @@ class BackendCompatibilityKey:
     mask_transport: MaskTransport
     prompt_revision: str
     reference_identity: tuple[tuple[str, str, str], ...] = ()
+    # Per-request strength override (served Images Edit only); one native call takes one
+    # strength, so requests with different overrides never share a batch.
+    strength: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,16 +73,20 @@ class EditorWorkItem:
 
     request: EditRequest
     deadline_monotonic: float | None = None
+    # When the managed service admitted this caller (R2 P2-A evidence for sizing the
+    # batch window from measured arrival gaps); None outside a managed service.
+    admitted_monotonic: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.request, EditRequest):
             raise ValueError("editor work item request is invalid")
-        if self.deadline_monotonic is not None and (
-            isinstance(self.deadline_monotonic, bool)
-            or not isinstance(self.deadline_monotonic, (int, float))
-            or not math.isfinite(self.deadline_monotonic)
-        ):
-            raise ValueError("editor work item deadline is invalid")
+        for value in (self.deadline_monotonic, self.admitted_monotonic):
+            if value is not None and (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError("editor work item deadline or admission time is invalid")
 
 
 class EditorBackend(Protocol):
@@ -156,6 +163,8 @@ class SdxlRawInferenceItem:
     source: Image.Image
     mask: Image.Image
     seed: int
+    # None uses the configured strength; one native call admits one strength.
+    strength: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -279,6 +288,7 @@ class SdxlDiffusersBackend:
             height=request.source.descriptor.size.height,
             mask_transport=request.selected_mask_transport,
             prompt_revision=request.prompt_revision,
+            strength=request.strength,
         )
 
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
@@ -301,15 +311,21 @@ class SdxlDiffusersBackend:
             masks.append(mask)
             # The compiled V06 instruction stays the bound provenance record; SDXL is
             # not instruction-tuned and reads only 77 CLIP tokens, so it receives a
-            # deterministic projection of the same validated request.
+            # deterministic projection of the same validated request. A served Images
+            # Edit request carries the caller's already projected prompt verbatim.
             compile_edit_instruction(request)
-            prompts.append(sdxl_native_prompt(request))
+            prompts.append(
+                request.transport_prompt
+                if request.transport_prompt is not None
+                else sdxl_native_prompt(request)
+            )
         raw_items = tuple(
             SdxlRawInferenceItem(
                 prompt=prompt,
                 source=source,
                 mask=mask,
                 seed=_request_seed(item.request),
+                strength=item.request.strength,
             )
             for item, prompt, source, mask in zip(items, prompts, sources, masks, strict=True)
         )
@@ -352,6 +368,7 @@ class SdxlDiffusersBackend:
             or height % self.config.source_size_multiple != 0
         ):
             raise LocalEditorError("invalid_image", "SDXL raw batch geometry is invalid.")
+        strength = batch_strength(tuple(item.strength for item in items), self.config.strength)
         pipeline, torch = self._load()
         for item in items:
             _require_prompt_within_encoder_limits(pipeline, item.prompt)
@@ -366,7 +383,7 @@ class SdxlDiffusersBackend:
                 mask_image=[item.mask for item in items],
                 height=height,
                 width=width,
-                strength=self.config.strength,
+                strength=strength,
                 num_inference_steps=self.config.inference_steps,
                 guidance_scale=self.config.guidance_scale,
                 generator=generators,
@@ -532,6 +549,31 @@ def _decode_image(payload: ImagePayload, mode: str) -> Image.Image:
         if mode == "L" and loaded.mode not in {"1", "L", "RGB"}:
             raise ValueError("native mask mode is ambiguous")
         return loaded.convert(mode)
+
+
+def batch_strength(overrides: Sequence[float | None], configured: float) -> float:
+    """Return the one strength of a native call; mixed per-request overrides are refused."""
+
+    effective = {configured if value is None else value for value in overrides}
+    if len(effective) != 1:
+        raise LocalEditorError("incompatible_batch", "Editor batch mixes strength overrides.")
+    strength = next(iter(effective))
+    if (
+        isinstance(strength, bool)
+        or not isinstance(strength, (int, float))
+        or not math.isfinite(strength)
+        or not 0 < strength < 1
+    ):
+        raise LocalEditorError("invalid_request", "Editor strength override is invalid.")
+    return float(strength)
+
+
+def request_prompt_text(request: EditRequest) -> str:
+    """Return the backend prompt: a served transport prompt verbatim, else the V06 text."""
+
+    if request.transport_prompt is not None:
+        return request.transport_prompt
+    return compile_edit_instruction(request).text
 
 
 def _request_seed(request: EditRequest) -> int:

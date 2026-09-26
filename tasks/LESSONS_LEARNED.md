@@ -296,3 +296,19 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
 - **Recurrence note for "Generated patch scripts break on nested quoting" (2026-09-26):** during WP12-A1, agents again ran a Bash heredoc and `sed -i`, including a no-op `cat > /dev/null <<` while reading a file, despite the rule in every implementer definition. None changed repository content wrongly. Briefs keep restating the rule, and QA checks for LF and correctness after any shell edit.
 - **PM recurrence (2026-09-26):** the PM wrote Markdown with backticks inside a double-quoted 'python -c' Bash command. Bash ran each backtick span as command substitution and silently dropped five spans from tasks/STATUS.md (found and fixed with the Edit tool). Never put Markdown inside a double-quoted shell string; use the Edit tool or a Write-tool script.
+
+### A transformed request must still be verified against the reviewed original
+
+- **Symptom:** in R2 WP12-A2, the Images Edit and Gemini routes compared the stored source with the hash of the downscaled source sent to the editor. Every edit on a route with `max_resolution` set would have failed.
+- **Root cause:** once the transport transformation was added, "the source" meant two different images, and the integrity check used the wrong one.
+- **Prevention:**
+  - When a request is transformed for transport (resize, dilation, encoding), keep two separate identities: the reviewed original and the transported derivative.
+  - Integrity checks bind to the reviewed original.
+  - Provenance records both, together with the transformation parameters.
+  - Add one test per route where the transformation is active.
+
+### Written rules alone do not stop the heredoc habit
+
+- **Symptom:** after the rule was added to every agent definition and every brief, WP12-A1 and A2 agents still ran several heredocs, including an empty one and `cat > file <<'X'`. None changed repository content.
+- **Root cause:** a strong tool habit plus a rule that is only written down, never enforced.
+- **Prevention:** keep the rule and the QA LF and diff checks. The PM proposes a `PreToolUse` hook (`.claude/settings.json`) that refuses Bash commands containing `<<` or `sed -i`. The hook is left for the user's approval, because it also changes the user's own sessions.

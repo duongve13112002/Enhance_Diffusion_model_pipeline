@@ -48,14 +48,18 @@ vision:
   service_api_key_file: ./.secrets/qwen-service.api-key
   model_alias: qwen35-2b
   verification_protocol: observation_first_v1
-  # The approved Qwen3.5-2B identity is unchanged for every runtime; the operator must
-  # serve that artifact. Another weight format needs a user decision (PM decision
-  # pending user review, R2 WP10).
-  required_weight_format: gguf
-  required_quantization_bits: 2
-  quantization_variant: UD-Q2_K_XL
-  artifact_repository: null
-  artifact_revision: null
+  # R2 WP12-A2 decisions 31-33 (N038 Addenda A-C): SGLang v0.5.20 cannot serve the GGUF
+  # and mmproj pair as a vision model, so this server must serve the pinned official
+  # BF16 safetensors identity below; a GGUF identity is rejected for SGLang. With
+  # ``weight_quantization: fp8`` the operator launches ``--quantization fp8``; SGLang's
+  # Qwen3.5 class keeps the vision tower in BF16 by itself. Declared expectation only;
+  # live use is not_run.
+  required_weight_format: safetensors
+  required_quantization_bits: 16
+  quantization_variant: null
+  weight_quantization: fp8
+  artifact_repository: Qwen/Qwen3.5-2B
+  artifact_revision: 15852e8c16360a2fea060d615a32b45270f8a8fc
   gguf_filename: null
   gguf_sha256: null
   mmproj_filename: null

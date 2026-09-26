@@ -30,6 +30,7 @@ from image_correction.editor_contracts import (
 from image_correction.editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
 from image_correction.flux2_editor import (
     FLUX2_BACKEND_ID,
+    FLUX2_MAX_SEQUENCE_LENGTH,
     FLUX2_MODEL_ID,
     FLUX2_PROVIDER_ID,
     FLUX2_RUNTIME_REVISION,
@@ -49,6 +50,7 @@ from image_correction.flux2_editor import (
     _verify_flux2_klein_gguf_coverage,
     _verify_local_component_policy,
     _verify_weellm_provenance,
+    require_prompts_within_encoder_limit,
 )
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.runtime_pins import (
@@ -562,9 +564,32 @@ class FakeGenerator:
         return self
 
 
+class FakeFluxTokenizer:
+    """Qwen3 chat template stand-in: one token per whitespace-separated word."""
+
+    def __init__(self) -> None:
+        self.template_calls: list[dict[str, object]] = []
+
+    def apply_chat_template(self, messages, **kwargs):
+        self.template_calls.append({"messages": messages, **kwargs})
+        content = messages[0]["content"]
+        return (
+            f"<|im_start|>user\n{content}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n"
+        )
+
+    def __call__(self, text, *, truncation):
+        assert truncation is False
+        return {"input_ids": list(range(len(text.split())))}
+
+
+# The fake template adds five whitespace-separated words around the prompt.
+FAKE_TEMPLATE_WORDS = 5
+
+
 class NativePipeline:
     def __init__(self) -> None:
         self.calls: list[dict[str, object]] = []
+        self.tokenizer = FakeFluxTokenizer()
         self.transformer = FakeTransformer()
         self.scheduler = FakeScheduler()
         self.mask_blend_finite = True
@@ -588,6 +613,7 @@ class NativePipeline:
         return_dict,
         callback_on_step_end,
         callback_on_step_end_tensor_inputs,
+        max_sequence_length,
     ):
         if self.raise_error is not None:
             raise self.raise_error
@@ -614,6 +640,7 @@ class NativePipeline:
                 "return_dict": return_dict,
                 "callback_on_step_end": callback_on_step_end,
                 "callback_on_step_end_tensor_inputs": callback_on_step_end_tensor_inputs,
+                "max_sequence_length": max_sequence_length,
             }
         )
         images = (
@@ -822,6 +849,125 @@ def test_backend_rejects_second_call_before_reusing_weellm_pipeline(project_tmp:
     handle = pipeline.transformer.handle
     backend.unload()
     assert handle.removed
+
+
+def _flux_torch() -> SimpleNamespace:
+    return SimpleNamespace(
+        Generator=FakeGenerator,
+        Tensor=FakeTensor,
+        isfinite=lambda tensor: FakeFiniteResult(tensor.finite),
+        cuda=SimpleNamespace(empty_cache=lambda: None),
+    )
+
+
+def _flux_item(prompt: str) -> Flux2RawInferenceItem:
+    return Flux2RawInferenceItem(
+        prompt=prompt,
+        source=Image.new("RGB", (16, 16), (1, 2, 3)),
+        mask=Image.new("L", (16, 16), 255),
+        seed=1,
+    )
+
+
+def test_prompt_over_the_encoder_limit_is_refused_instead_of_truncated(
+    project_tmp: Path,
+) -> None:
+    """QA P2-2: the pinned pipeline would truncate at 512 tokens without a word."""
+
+    words = FLUX2_MAX_SEQUENCE_LENGTH - FAKE_TEMPLATE_WORDS
+    over = NativePipeline()
+    backend = Flux2KleinNativeMaskBackend(
+        backend_config(project_tmp), pipeline_loader=lambda _config: (over, _flux_torch())
+    )
+    with pytest.raises(LocalEditorError) as caught:
+        backend.infer_raw_batch((_flux_item("w " * words), _flux_item("w " * (words + 1))))
+    assert caught.value.code == "prompt_too_long"
+    # Refused before the call: the single-use core is not consumed.
+    assert over.calls == [] and backend._inference_consumed is False
+    assert over.tokenizer.template_calls[0] == {
+        "messages": [{"role": "user", "content": "w " * words}],
+        "tokenize": False,
+        "add_generation_prompt": True,
+        "enable_thinking": False,
+    }
+    exact = NativePipeline()
+    accepted = Flux2KleinNativeMaskBackend(
+        replace(backend_config(project_tmp / "exact"), max_prompt_characters=2_048),
+        pipeline_loader=lambda _config: (exact, _flux_torch()),
+    )
+    accepted.infer_raw_batch((_flux_item("w " * words),))
+    assert exact.calls[0]["max_sequence_length"] == FLUX2_MAX_SEQUENCE_LENGTH == 512
+
+
+def test_prompt_limit_needs_a_usable_tokenizer(project_tmp: Path) -> None:
+    missing = NativePipeline()
+    missing.tokenizer = None  # type: ignore[assignment]
+    backend = Flux2KleinNativeMaskBackend(
+        backend_config(project_tmp), pipeline_loader=lambda _config: (missing, _flux_torch())
+    )
+    with pytest.raises(LocalEditorError) as caught:
+        backend.infer_raw_batch((_flux_item("change"),))
+    assert caught.value.code == "setup_required" and missing.calls == []
+
+    class NoText(FakeFluxTokenizer):
+        def apply_chat_template(self, messages, **kwargs):
+            return [1, 2, 3]
+
+    with pytest.raises(LocalEditorError) as caught:
+        require_prompts_within_encoder_limit(SimpleNamespace(tokenizer=NoText()), ["x"])
+    assert caught.value.code == "setup_required"
+
+
+_PINNED_FLUX_TOKENIZER = (
+    Path(__file__).resolve().parents[2]
+    / "models"
+    / "editors"
+    / "flux2-klein-native-mask"
+    / "components"
+    / "tokenizer"
+)
+
+
+def test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer() -> None:
+    """The count equals what the pinned pipeline tokenizes before it would truncate."""
+
+    if not (_PINNED_FLUX_TOKENIZER / "tokenizer.json").is_file():
+        pytest.skip("pinned FLUX.2 Klein tokenizer files are not present locally")
+    transformers = pytest.importorskip("transformers")
+    tokenizer = transformers.AutoTokenizer.from_pretrained(
+        str(_PINNED_FLUX_TOKENIZER), local_files_only=True, trust_remote_code=False
+    )
+    pipeline = SimpleNamespace(tokenizer=tokenizer)
+
+    def templated_count(prompt: str) -> int:
+        text = tokenizer.apply_chat_template(
+            [{"role": "user", "content": prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+        return len(tokenizer(text, truncation=False)["input_ids"])
+
+    overhead = templated_count("")
+    words = " word" * (FLUX2_MAX_SEQUENCE_LENGTH - overhead)
+    at_limit = "word" + words[: -len(" word")]
+    assert templated_count(at_limit) == FLUX2_MAX_SEQUENCE_LENGTH
+    require_prompts_within_encoder_limit(pipeline, [at_limit])
+    with pytest.raises(LocalEditorError) as caught:
+        require_prompts_within_encoder_limit(pipeline, [at_limit + " word"])
+    assert caught.value.code == "prompt_too_long"
+    # The pinned pipeline's own truncating call would have kept exactly 512 tokens.
+    truncated = tokenizer(
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": at_limit + " word"}],
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        ),
+        truncation=True,
+        max_length=FLUX2_MAX_SEQUENCE_LENGTH,
+    )["input_ids"]
+    assert len(truncated) == FLUX2_MAX_SEQUENCE_LENGTH
 
 
 def test_non_finite_prompt_is_rejected_with_redacted_stage_code(project_tmp: Path) -> None:

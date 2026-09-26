@@ -128,6 +128,7 @@ class PipelineTechnicalVerifier:
         *,
         final_candidate: ImagePayload | None = None,
         composite_support_mask_png: bytes | None = None,
+        raw_support_mask_png: bytes | None = None,
     ) -> TechnicalVerificationReport:
         raw = result.candidate
         if result.status is not EditorResultStatus.COMPLETED or raw is None:
@@ -135,14 +136,24 @@ class PipelineTechnicalVerifier:
         if (final_candidate is None) != (composite_support_mask_png is None):
             raise ValueError("a composite final and its support mask are required together")
         if final_candidate is not None:
+            if raw_support_mask_png is not None:
+                raise ValueError("a composite final is checked on the reviewed canvas only")
             return self._verify_composite_final(
                 request, final_candidate, composite_support_mask_png
             )
+        if raw_support_mask_png is not None and not self._profile.preservation.is_composite:
+            raise ValueError("a sent-canvas support mask requires the composite strategy")
         candidate = raw
         width, height = _expected_canvas(request, self._profile)
         native_mask = request.native_mask
+        # Decisions 30 and 35: a dilated or downscaled route checks its raw candidate
+        # against the exact mask it sent, on the sent canvas.
         support_mask = (
-            native_mask.image.data if native_mask is not None else self._diagnostic_support_mask_png
+            raw_support_mask_png
+            if raw_support_mask_png is not None
+            else native_mask.image.data
+            if native_mask is not None
+            else self._diagnostic_support_mask_png
         )
         global_edit = any(
             region.support_kind is RegionSupportKind.GLOBAL for region in request.regions
@@ -229,6 +240,8 @@ def preservation_strategy_from_settings(
         max_final_bytes=max_final_bytes,
         max_image_pixels=max_image_pixels,
         candidate_color_metadata=CandidateColorMetadata(settings.candidate_color_metadata),
+        mask_dilation_px=settings.mask_dilation_px,
+        max_resolution=settings.max_resolution,
     )
 
 
@@ -456,6 +469,10 @@ class ReviewedCorrectionComposer:
             preservation=strategy,
             capability_preflight=route_capability_preflight(route.source_geometry),
             cancel_requested=cancel_requested,
+            # A route without a configured source envelope has no size multiple (1).
+            size_multiple=(
+                1 if route.source_geometry is None else route.source_geometry.size_multiple
+            ),
         )
         return ReviewedCorrectionBinding(
             execution_id,

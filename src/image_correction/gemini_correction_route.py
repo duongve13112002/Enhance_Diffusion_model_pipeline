@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.correction_composition import (
     CorrectionEditorRoute,
@@ -208,7 +209,7 @@ class GeminiCorrectionRouteExecutor:
         authorization: ReviewedExecutionAuthorization,
         *,
         source_sha256: str,
-    ) -> None:
+    ) -> bytes:
         assets = self._runtime_loader().load_request_assets(
             authorization.job_id,
             cloud_editor=True,
@@ -225,6 +226,7 @@ class GeminiCorrectionRouteExecutor:
             authorization,
             destination_references=assets.references,
         )
+        return assets.source_bytes
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
@@ -270,7 +272,18 @@ class GeminiCorrectionRouteExecutor:
                     return _cancelled_result(request)
                 if time.monotonic() >= context.deadline_monotonic:
                     raise TimeoutError("Gemini candidate deadline expired before transport")
-                self._revalidate(authorization, source_sha256=request.source.descriptor.sha256)
+                # Decision 35: a downscaling route sends a derived source; the durable
+                # store is always revalidated against the reviewed source digest, and
+                # QA P3-5 re-derives the planned downscale so no other image is sent.
+                # Without a configured source envelope the pipeline's multiple is 1.
+                reviewed_source = self._revalidate(authorization, source_sha256=source_sha256)
+                if not is_planned_sent_source(
+                    request.source.data,
+                    reviewed_source,
+                    self._technical_profile.preservation,
+                    size_multiple=1,
+                ):
+                    raise GeminiCorrectionRouteError("Gemini source changed")
                 if request.capabilities != self._capabilities:
                     raise GeminiCorrectionRouteError("Gemini assembled capability changed")
                 if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
@@ -293,10 +306,7 @@ class GeminiCorrectionRouteExecutor:
                         raise GeminiCorrectionRouteError("Gemini candidate was cancelled")
                     if time.monotonic() >= context.deadline_monotonic:
                         raise GeminiCorrectionRouteError("Gemini candidate deadline expired")
-                    self._revalidate(
-                        authorization,
-                        source_sha256=request.source.descriptor.sha256,
-                    )
+                    self._revalidate(authorization, source_sha256=source_sha256)
 
                 async def run_call() -> EditorResult:
                     adapter = GeminiEditorAdapter(
@@ -330,7 +340,7 @@ class GeminiCorrectionRouteExecutor:
                 try:
                     if owned.cancelled.is_set() or context.cancel_requested():
                         return _cancelled_result(request)
-                    self._revalidate(authorization, source_sha256=request.source.descriptor.sha256)
+                    self._revalidate(authorization, source_sha256=source_sha256)
                     return asyncio.run(run_call())
                 finally:
                     self._transport_slots.release()

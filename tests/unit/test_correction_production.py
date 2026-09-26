@@ -425,10 +425,13 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         development_actor_id="actor-1",
         gateway_actor_id=None,
     )
+    # R2 WP12-A2 (QA P2-3): correction composes only Images Edit (and Gemini) routes.
     selected = SimpleNamespace(
-        protocol="project_editor_v1",
-        backend="sdxl_inpainting",
+        protocol="openai_images_edit",
+        backend="external",
     )
+    images = SimpleNamespace(data_boundary="self_hosted")
+    executors: list[dict[str, object]] = []
     resolved = SimpleNamespace(
         settings=SimpleNamespace(
             correction=SimpleNamespace(
@@ -436,7 +439,9 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
                 candidate_policy=SimpleNamespace(ordered_service_ids=("sdxl",)),
             ),
             editor=SimpleNamespace(
-                services={"sdxl": selected}, local_for_route=lambda _service_id: None
+                services={"sdxl": selected},
+                local_for_route=lambda _service_id: None,
+                openai_images_for_route=lambda service_id: images if service_id == "sdxl" else None,
             ),
         )
     )
@@ -506,15 +511,74 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     )
     monkeypatch.setattr(production_module, "DurableCorrectionRuntime", FakeRuntime)
     monkeypatch.setattr(production_module, "correction_jobs_app_from_runtime", capture_app)
+    monkeypatch.setattr(
+        production_module, "_openai_images_route_config", lambda _r, _service_id: "route-config"
+    )
+    monkeypatch.setattr(
+        production_module,
+        "openai_images_credential_provider",
+        lambda _r, binding: ("credentials", binding),
+    )
+
+    class FakeImagesExecutor:
+        def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
+            executors.append(kwargs)
+
+        def supports(self, *_args):  # type: ignore[no-untyped-def]
+            raise AssertionError("composition must not run a route")
+
+        execute = cancel_and_cleanup = supports
+
+    monkeypatch.setattr(
+        production_module, "OpenAIImagesCorrectionRouteExecutor", FakeImagesExecutor
+    )
 
     composition = correction_production_from_settings(resolved)  # type: ignore[arg-type]
 
     assert composition.app is app
     assert composition.route_capability_ids == {"sdxl": capabilities.capability_id}
+    (executor,) = executors
+    assert executor["service_id"] == "sdxl" and executor["config"] == "route-config"
+    assert executor["credential_provider"] == ("credentials", images)
     resolver = captured_app["review_resolver"]
     assert resolver("missing", "actor-1") is None  # type: ignore[operator]
     resolved_review = resolver("authorization-1", "actor-1")  # type: ignore[operator]
     assert resolved_review.authorization_id == "authorization-1"
+
+
+@pytest.mark.parametrize(
+    "backend", ["external", "sdxl_inpainting", "flux2_klein_native_mask", "qwen_image_2_1"]
+)
+def test_managed_editor_project_route_is_refused_before_any_store_opens(
+    monkeypatch, backend: str
+) -> None:
+    # R2 WP12-A2 (QA P2-3): correction reaches every editor, managed or external,
+    # only through Images Edit.
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            correction=SimpleNamespace(
+                service=SimpleNamespace(
+                    enabled=True,
+                    trusted_gateway_required=False,
+                    gateway_actor_id=None,
+                ),
+                candidate_policy=SimpleNamespace(ordered_service_ids=("images", "local")),
+            ),
+            editor=SimpleNamespace(
+                services={
+                    "images": SimpleNamespace(protocol="openai_images_edit", backend="external"),
+                    "local": SimpleNamespace(protocol="project_editor_v1", backend=backend),
+                }
+            ),
+        )
+    )
+
+    def no_store(_resolved: object) -> None:
+        raise AssertionError("the store must not open for a refused composition")
+
+    monkeypatch.setattr(production_module, "correction_store_from_runtime", no_store)
+    with pytest.raises(CorrectionProductionError, match="only through an Images Edit route"):
+        correction_production_from_settings(resolved)  # type: ignore[arg-type]
 
 
 def test_composition_registration_and_import_delegate_exact_bindings(monkeypatch) -> None:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 from pathlib import Path
 
 import pytest
@@ -55,6 +56,14 @@ def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None
 def _profile_payload(path: str) -> dict[str, object]:
     root = Path(__file__).resolve().parents[2]
     return load_runtime_settings(path, root).settings.model_dump(mode="python")
+
+
+def _mirror_dev_local(payload: dict[str, object]) -> None:
+    """Keep dev's legacy ``editor.local`` and its ``sdxl`` twin one runner (QA P3-3)."""
+
+    editor = payload["editor"]
+    assert isinstance(editor, dict)
+    editor["local_services"]["sdxl"] = copy.deepcopy(editor["local"])
 
 
 def test_managed_segmentation_requires_explicit_service_runner_settings() -> None:
@@ -386,6 +395,7 @@ def test_editor_resource_fraction_above_one_remains_explicit_for_runtime_normali
     payload = _profile_payload("configs/dev.yaml")
     payload["editor"]["local"]["maximum_ram_fraction"] = 1.25
     payload["editor"]["local"]["maximum_vram_fraction"] = 2.0
+    _mirror_dev_local(payload)
 
     settings = RuntimeSettings.model_validate(payload)
 
@@ -467,6 +477,7 @@ def test_cpu_worker_counts_and_shutdown_budgets_are_effective_non_default_overri
         enable_model_cpu_offload=False,
         gpu_sharing=None,
     )
+    _mirror_dev_local(payload)
     settings = RuntimeSettings.model_validate(payload)
     resolved = type("Resolved", (), {"settings": settings})()
 
@@ -665,7 +676,10 @@ def test_qwen_inference_profiles_explicitly_select_effective_settings(
         assert vision["reasoning_evidence"] == {
             "persist_reasoning_text": False,
             "output_directory": "./runs/vlm-evidence",
-            "on_write_failure": "fail",
+            # R2 WP12-A2 decision 26: only the H200 server warns and continues.
+            "on_write_failure": (
+                "warn_and_continue" if profile == "configs/linux-h200.yaml" else "fail"
+            ),
             "retention_seconds": store.get("retention_seconds", 604_800),
             "max_records": 10_000,
         }
@@ -1531,6 +1545,7 @@ def test_editor_worker_startup_deadline_is_a_validated_non_default_override(
 
     payload = _profile_payload("configs/dev.yaml")
     payload["editor"]["local"]["worker_startup_timeout_seconds"] = 45.0
+    _mirror_dev_local(payload)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     local = resolved.settings.editor.local
     assert local is not None

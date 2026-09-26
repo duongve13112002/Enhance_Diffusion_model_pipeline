@@ -17,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 from image_correction.candidate_coordinator import CandidateExecutionContext
+from image_correction.composite_transport import is_planned_sent_source
 from image_correction.config import (
     EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES,
     ResolvedRuntimeSettings,
@@ -245,7 +246,7 @@ class OpenAIImagesCorrectionRouteExecutor:
         authorization: ReviewedExecutionAuthorization,
         *,
         source_sha256: str,
-    ) -> None:
+    ) -> bytes:
         assets = self._runtime_loader().load_request_assets(
             authorization.job_id,
             cloud_editor=self._cloud_editor,
@@ -264,6 +265,23 @@ class OpenAIImagesCorrectionRouteExecutor:
             authorization,
             destination_references=assets.references,
         )
+        return assets.source_bytes
+
+    def _check_sent_source(self, request: EditRequest, reviewed_source: bytes) -> None:
+        """Admit only the reviewed source or, on a downscaling route, its planned downscale.
+
+        Decision 35: the pipeline sends a bicubic downscale of the reviewed source, and the
+        composite re-derives it from the reviewed bytes to bind the raw candidate. QA P3-5:
+        the sent bytes are re-derived here too, so no other image reaches the provider.
+        """
+
+        if not is_planned_sent_source(
+            request.source.data,
+            reviewed_source,
+            self._technical_profile.preservation,
+            size_multiple=self._source_geometry.size_multiple,
+        ):
+            raise OpenAIImagesCorrectionRouteError("Images Edit source changed")
 
     def execute(self, context: CandidateExecutionContext) -> CorrectionPipelineResult:
         authorization = self._registry.for_job_route(context.job_id, self._service_id)
@@ -324,7 +342,8 @@ class OpenAIImagesCorrectionRouteExecutor:
                 try:
                     if cancelled():
                         return _cancelled_result(request)
-                    self._revalidate(authorization, source_sha256=request.source.descriptor.sha256)
+                    reviewed_source = self._revalidate(authorization, source_sha256=source_sha256)
+                    self._check_sent_source(request, reviewed_source)
                     bounded = min(
                         self._config.request_timeout_seconds,
                         context.deadline_monotonic - time.monotonic(),

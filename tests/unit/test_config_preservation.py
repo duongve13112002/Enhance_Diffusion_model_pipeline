@@ -24,7 +24,7 @@ from image_correction.deterministic_composite import (
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPOSITE_PROFILES = {
-    "configs/dev.yaml": {"flux2-klein", "sdxl", "qwen-image"},
+    "configs/dev.yaml": {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
     "configs/external-sglang-qwen-image-2-1.example.yaml": None,
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": None,
     "configs/external-vllm-omni-flux2-klein.example.yaml": None,
@@ -98,12 +98,14 @@ def test_native_profiles_stay_native_only(path: str) -> None:
 
 def test_non_default_feather_and_compression_reach_the_route_strategy() -> None:
     payload = _payload()
-    _preservation(payload)["sdxl"].update(inner_feather_px=8, png_compress_level=9)
+    _preservation(payload)["sdxl-images-edit"].update(inner_feather_px=8, png_compress_level=9)
     settings = RuntimeSettings.model_validate(payload)
-    strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl"].preservation
+    strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
     assert (strategy.inner_feather_px, strategy.png_compress_level) == (8, 9)
     # A per-route override leaves the other routes untouched.
-    other = technical_profiles_from_runtime(_resolved(settings))["flux2-klein"].preservation
+    other = technical_profiles_from_runtime(_resolved(settings))[
+        "flux2-klein-images-edit"
+    ].preservation
     assert (other.inner_feather_px, other.png_compress_level) == (0, 6)
 
 
@@ -121,18 +123,18 @@ def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
     payload = _payload()
     settings = RuntimeSettings.model_validate(payload)
     profiles = technical_profiles_from_runtime(_resolved(settings))
-    assert profiles["sdxl"].preservation.candidate_color_metadata is (
+    assert profiles["sdxl-images-edit"].preservation.candidate_color_metadata is (
         CandidateColorMetadata.UNTAGGED
     )
     # A non-default per-route override reaches only that route.
     payload = _payload()
-    _preservation(payload)["sdxl"]["candidate_color_metadata"] = "undeclared"
+    _preservation(payload)["sdxl-images-edit"]["candidate_color_metadata"] = "undeclared"
     settings = RuntimeSettings.model_validate(payload)
     profiles = technical_profiles_from_runtime(_resolved(settings))
-    assert profiles["sdxl"].preservation.candidate_color_metadata is (
+    assert profiles["sdxl-images-edit"].preservation.candidate_color_metadata is (
         CandidateColorMetadata.UNDECLARED
     )
-    assert profiles["flux2-klein"].preservation.candidate_color_metadata is (
+    assert profiles["flux2-klein-images-edit"].preservation.candidate_color_metadata is (
         CandidateColorMetadata.UNTAGGED
     )
 
@@ -140,21 +142,21 @@ def test_candidate_color_metadata_reaches_the_route_strategy() -> None:
 def test_a_route_can_be_switched_back_to_native_only_by_configuration() -> None:
     payload = _payload()
     # Ordered routes share one strategy, so the switch covers every ordered route.
-    for route in ("sdxl", "flux2-klein", "qwen-image"):
+    for route in ("sdxl-images-edit", "flux2-klein-images-edit", "qwen-image-images-edit"):
         _preservation(payload)[route] = dict(NATIVE_ENTRY)
     settings = RuntimeSettings.model_validate(payload)
-    strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl"].preservation
+    strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
     assert strategy.name is PreservationStrategyName.NATIVE_ONLY
 
 
 def test_ordered_routes_must_share_one_strategy() -> None:
     payload = _payload()
-    _preservation(payload)["sdxl"] = dict(NATIVE_ENTRY)
+    _preservation(payload)["sdxl-images-edit"] = dict(NATIVE_ENTRY)
     with pytest.raises(ValueError, match="share one preservation strategy"):
         RuntimeSettings.model_validate(payload)
     # A route outside the ordered policy may still differ (qwen-image is not ordered).
     payload = _payload()
-    _preservation(payload)["qwen-image"] = dict(NATIVE_ENTRY)
+    _preservation(payload)["qwen-image-images-edit"] = dict(NATIVE_ENTRY)
     RuntimeSettings.model_validate(payload)
 
 
@@ -170,23 +172,24 @@ def test_automatic_review_is_refused_for_composite_routes() -> None:
 def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
     # dev: 67,108,864 pixels and a 2^30 budget admit a feather of at most 16.
     payload = _payload()
-    _preservation(payload)["sdxl"]["inner_feather_px"] = 16
+    _preservation(payload)["sdxl-images-edit"]["inner_feather_px"] = 16
     RuntimeSettings.model_validate(payload)
     payload = _payload()
-    _preservation(payload)["sdxl"]["inner_feather_px"] = 17
+    _preservation(payload)["sdxl-images-edit"]["inner_feather_px"] = 17
     with pytest.raises(ValueError, match="exceeds max_feather_pixel_passes"):
         RuntimeSettings.model_validate(payload)
     # A larger explicit budget admits the widest band; the value reaches no route default.
     payload = _payload()
-    _preservation(payload)["sdxl"].update(
+    _preservation(payload)["sdxl-images-edit"].update(
         inner_feather_px=MAX_INNER_FEATHER_PX,
         max_feather_pixel_passes=MAX_INNER_FEATHER_PX * 67_108_864,
     )
     settings = RuntimeSettings.model_validate(payload)
     correction = settings.correction
     assert correction is not None
-    assert correction.preservation["sdxl"].max_feather_pixel_passes == 64 * 67_108_864
-    assert MAX_FEATHER_PIXEL_PASSES == MAX_INNER_FEATHER_PX * 268_435_456
+    assert correction.preservation["sdxl-images-edit"].max_feather_pixel_passes == 64 * 67_108_864
+    # Decision 30: the bound also covers the widest dilation, which runs twice.
+    assert MAX_FEATHER_PIXEL_PASSES == (MAX_INNER_FEATHER_PX + 2 * 64) * 268_435_456
 
 
 @pytest.mark.parametrize(
@@ -213,8 +216,83 @@ def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
 )
 def test_invalid_route_strategy_settings_fail(updates: dict[str, object], message: str) -> None:
     payload = _payload()
-    _preservation(payload)["sdxl"].update(updates)
+    _preservation(payload)["sdxl-images-edit"].update(updates)
     with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_tracked_profiles_declare_no_transform_by_default() -> None:
+    # R2 WP12-A2 decisions 30 and 35: dev keeps 0 and null; every route declares both.
+    for path in (*COMPOSITE_PROFILES, *NATIVE_PROFILES):
+        correction = load_runtime_settings(path, ROOT).settings.correction
+        assert correction is not None
+        for settings in correction.preservation.values():
+            assert settings.mask_dilation_px == 0 and settings.max_resolution is None
+            assert {"mask_dilation_px", "max_resolution"} <= settings.model_fields_set, path
+
+
+def test_non_default_dilation_and_resolution_reach_only_that_route() -> None:
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"].update(mask_dilation_px=4, max_resolution=1024)
+    settings = RuntimeSettings.model_validate(payload)
+    profiles = technical_profiles_from_runtime(_resolved(settings))
+    strategy = profiles["sdxl-images-edit"].preservation
+    assert (strategy.mask_dilation_px, strategy.max_resolution) == (4, 1024)
+    other = profiles["flux2-klein-images-edit"].preservation
+    assert (other.mask_dilation_px, other.max_resolution) == (0, None)
+
+
+def test_a_profile_without_the_transform_keys_loads_with_no_transform() -> None:
+    payload = _payload()
+    for entry in _preservation(payload).values():
+        del entry["mask_dilation_px"]
+        del entry["max_resolution"]
+    settings = RuntimeSettings.model_validate(payload)
+    strategy = technical_profiles_from_runtime(_resolved(settings))["sdxl-images-edit"].preservation
+    assert (strategy.mask_dilation_px, strategy.max_resolution) == (0, None)
+
+
+@pytest.mark.parametrize(
+    ("updates", "message"),
+    [
+        ({"mask_dilation_px": 65}, "mask_dilation_px"),
+        ({"mask_dilation_px": -1}, "mask_dilation_px"),
+        ({"mask_dilation_px": True}, "mask_dilation_px"),
+        ({"mask_dilation_px": None}, "mask_dilation_px"),
+        ({"max_resolution": 63}, "max_resolution"),
+        ({"max_resolution": 8193}, "max_resolution"),
+        ({"max_resolution": 512.0}, "max_resolution"),
+    ],
+)
+def test_invalid_transform_settings_fail(updates: dict[str, object], message: str) -> None:
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"].update(updates)
+    with pytest.raises(ValueError, match=message):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.parametrize("updates", [{"mask_dilation_px": 1}, {"max_resolution": 1024}])
+def test_native_only_refuses_a_transform(updates: dict[str, object]) -> None:
+    payload = _payload("configs/linux-h200.yaml")
+    _preservation(payload)["sdxl-images-edit"].update(updates)
+    with pytest.raises(ValueError, match="require deterministic_composite"):
+        RuntimeSettings.model_validate(payload)
+
+
+def test_dilation_work_counts_twice_against_the_pass_budget() -> None:
+    # dev: 67,108,864 pixels and a 2^30 budget admit 16 passes: 0 + 2 * 8 fits, 2 * 9 not.
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"]["mask_dilation_px"] = 8
+    RuntimeSettings.model_validate(payload)
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"]["mask_dilation_px"] = 9
+    with pytest.raises(ValueError, match=r"2 \* mask_dilation_px"):
+        RuntimeSettings.model_validate(payload)
+    payload = _payload()
+    _preservation(payload)["sdxl-images-edit"].update(inner_feather_px=10, mask_dilation_px=3)
+    RuntimeSettings.model_validate(payload)
+    _preservation(payload)["sdxl-images-edit"].update(inner_feather_px=11)
+    with pytest.raises(ValueError, match="exceeds max_feather_pixel_passes"):
         RuntimeSettings.model_validate(payload)
 
 
@@ -230,7 +308,7 @@ def test_invalid_route_strategy_settings_fail(updates: dict[str, object], messag
 )
 def test_every_strategy_key_is_required(key: str) -> None:
     payload = _payload()
-    del _preservation(payload)["sdxl"][key]
+    del _preservation(payload)["sdxl-images-edit"][key]
     with pytest.raises(ValueError, match=key):
         RuntimeSettings.model_validate(payload)
 
@@ -244,10 +322,12 @@ def test_preservation_block_and_route_entries_are_mandatory() -> None:
     with pytest.raises(ValueError, match="declare every setting explicitly"):
         RuntimeSettings.model_validate(missing_block)
     missing_route = copy.deepcopy(payload)
-    del _preservation(missing_route)["sdxl"]
+    del _preservation(missing_route)["sdxl-images-edit"]
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(missing_route)
     extra_route = copy.deepcopy(payload)
-    _preservation(extra_route)["unknown-route"] = dict(_preservation(extra_route)["sdxl"])
+    _preservation(extra_route)["unknown-route"] = dict(
+        _preservation(extra_route)["sdxl-images-edit"]
+    )
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(extra_route)

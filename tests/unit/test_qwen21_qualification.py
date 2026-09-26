@@ -1225,6 +1225,8 @@ def _fake_http_boundary(
     bound: Any,
     binding: q.Qwen21RouteBinding,
     process: _FakeServedProcess,
+    *,
+    admission_times: bool = True,
 ) -> list[_FakeJob]:
     """Replace the child, service-info and multipart client with labelled test doubles."""
 
@@ -1275,6 +1277,7 @@ def _fake_http_boundary(
                         "started_monotonic": 1.0,
                         "ended_monotonic": 2.0,
                         "outcome": "completed",
+                        **({"admitted_monotonic": [0.5, 0.75]} if admission_times else {}),
                     }
                 ]
                 if settled
@@ -1313,6 +1316,40 @@ def _fake_http_boundary(
     monkeypatch.setattr(q, "_owned_tree_gone", lambda _pid, _job: True)
     monkeypatch.setattr(editor_client_module, "EditorExternalClient", Client)
     return jobs
+
+
+def test_http_runner_refuses_a_batch_without_caller_admission_times(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2 P2-A: an observed batch without per-caller admission times publishes nothing."""
+
+    _payload, bound, _base_path, _service_path = _bound_qwen_route(
+        project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+    )
+    binding = q.load_qwen21_route_binding(bound, "qwen-image")
+    jobs = _fake_http_boundary(
+        monkeypatch, project_tmp, bound, binding, _FakeServedProcess(), admission_times=False
+    )
+    with pytest.raises(q.Qwen21QualificationError, match="Qwen HTTP qualification failed"):
+        q.run_qwen21_http_qualification(
+            bound,
+            config_path=Path("configs/dev.yaml"),
+            route_id="qwen-image",
+            prompt="Paint the mug cobalt blue.",
+            reference_prompt=None,
+            seed_a=1,
+            seed_b=2,
+        )
+    assert jobs[0].closed
+    output = project_root / run_dir / "http"
+    failure = json.loads((output / q.HTTP_FAILURE).read_text(encoding="utf-8"))
+    assert failure["error_reason"] == "Qwen HTTP batch lacks caller admission times"
+    assert not (output / q.HTTP_REPORT).exists()
 
 
 def test_http_runner_publishes_a_report_its_validator_accepts(
@@ -1355,9 +1392,24 @@ def test_http_runner_publishes_a_report_its_validator_accepts(
         (_without(wire, callers=[wire["callers"][0]] * 2), "callers are incomplete"),
         (
             _without(
-                wire, observed_batch={**wire["observed_batch"], "request_ids": ["qwen-http-a"]}
+                wire,
+                observed_batch={
+                    **wire["observed_batch"],
+                    "request_ids": ["qwen-http-a"],
+                    "admitted_monotonic": wire["observed_batch"]["admitted_monotonic"][:1],
+                },
             ),
             "did not coalesce",
+        ),
+        (
+            _without(
+                wire,
+                observed_batch={
+                    **wire["observed_batch"],
+                    "admitted_monotonic": wire["observed_batch"]["admitted_monotonic"][:1],
+                },
+            ),
+            "admission times are invalid",
         ),
         (_without(wire, scheduler_admitted=3), "scheduler totals"),
         (_without(wire, exercised_reference_count=1), "reference evidence"),

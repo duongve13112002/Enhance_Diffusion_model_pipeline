@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import hashlib
 from pathlib import Path
 
@@ -191,6 +192,8 @@ def test_managed_services_resolve_user_selected_project_local_model_paths(
         transformer_gguf_path="./models/custom-flux-transformer/flux-2-klein-4b-Q4_K_M.gguf",
         text_encoder_gguf_path="./models/custom-flux-text/Qwen3-4B-Q5_K_M.gguf",
     )
+    # QA P3-3: the legacy block and its twin on the same listener stay one runner.
+    payload["editor"]["local_services"]["flux2-klein"] = copy.deepcopy(local)
 
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
@@ -230,6 +233,8 @@ def test_sdxl_snapshot_directory_is_configurable_without_changing_model_identity
         weellm_vram_reserve_gb=None,
         weellm_ram_budget_gb=None,
     )
+    # QA P3-3: the legacy block and its twin on the same listener stay one runner.
+    payload["editor"]["local_services"]["sdxl"] = copy.deepcopy(local)
 
     settings = RuntimeSettings.model_validate(payload)
 

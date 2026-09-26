@@ -27,8 +27,9 @@ Original prompt + generated image + optional enhanced prompt + selections + poli
     -> instance selection and edit-support checks
     -> editor capability and permission gate
     -> ordered editor routes: Gemini (gemini_interactions),
-       project editor service (project_editor_v1), or external
-       OpenAI Images Edit server (openai_images_edit)
+       an external project editor service (project_editor_v1), or an
+       OpenAI Images Edit server (openai_images_edit), including each
+       managed editor-serve's served /v1/images/edits
     -> retain raw candidate and metadata
     -> technical checks + visual verification
     -> passed_automated_checks / needs_review / not_completed /
@@ -39,7 +40,7 @@ Boxes in this flow are responsibilities, not necessarily separate models or call
 
 The deployment direction is a provider-neutral pipeline with separate orchestrator, Qwen VLM, SAM 3, embedding and editor service boundaries. Every stage may use a project-managed process or any explicitly configured compatible external service; self-deployment and localhost are not requirements. Both modes implement the same versioned request/response, capability and concurrency contracts. External transport uses HTTPS, opaque project-local credentials and bounded bytes or logical object identities rather than shared filesystem paths. The project retains its client-side artifacts under the project root and does not claim remote service models/caches/runtimes as local artifacts. A stage never silently falls back to a public or alternate provider. See [N004](note/N004-service-runtime-and-quality-gates.md).
 
-Durable correction tries `correction.candidate_policy.ordered_service_ids` in order. Each route uses one of three editor protocols: `gemini_interactions` (hosted Gemini, always a third-party data boundary), `project_editor_v1` (the project's managed or external editor service, project-operated) or `openai_images_edit` (an OpenAI-compatible Images Edit server such as self-hosted vLLM-Omni or SGLang Diffusion, R2 WP7). An Images Edit route declares `data_boundary: self_hosted | third_party`. That value, not the protocol, decides whether request assets use the cloud reference projections and whether `policy.allow_cloud` is required. A third-party Images Edit route is evaluation-only. A self-hosted one may be production-eligible only with live-endpoint evidence bound to its exact endpoint, runtime, model variant and data boundary. Every route's capabilities come from hash-bound evidence, and the route is chosen by configuration only. See [editors](editors.md#durable-correction-route-r2-wp7).
+Durable correction tries `correction.candidate_policy.ordered_service_ids` in order. Each route uses one of three editor protocols: `gemini_interactions` (hosted Gemini, always a third-party data boundary), `project_editor_v1` (an external project editor service, project-operated) or `openai_images_edit` (an OpenAI-compatible Images Edit server such as self-hosted vLLM-Omni or SGLang Diffusion, R2 WP7). Since R2 WP12-A2, correction reaches the managed SDXL, FLUX.2 Klein and Qwen-Image-2.1 editors only through each `editor-serve`'s own `POST /v1/images/edits`, as `self_hosted` `openai_images_edit` routes; an ordered managed `project_editor_v1` route is refused, and `/v1/edit` remains for qualification and smoke tools ([served Images Edit](editors.md#served-images-edit)). An Images Edit route declares `data_boundary: self_hosted | third_party`. That value, not the protocol, decides whether request assets use the cloud reference projections and whether `policy.allow_cloud` is required. A third-party Images Edit route is evaluation-only. A self-hosted one may be production-eligible only with live-endpoint evidence bound to its exact endpoint, runtime, model variant and data boundary. Every route's capabilities come from hash-bound evidence, and the route is chosen by configuration only. See [editors](editors.md#durable-correction-route-r2-wp7).
 
 **Independently deployable services (R2 WP12-A1).** Each service is started from its own standalone profile.
 

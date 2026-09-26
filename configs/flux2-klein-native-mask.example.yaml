@@ -43,6 +43,9 @@ vision:
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
   artifact_repository: unsloth/Qwen3.5-2B-GGUF
   artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
   gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
@@ -143,6 +146,8 @@ requirement_planner:
     response_format_mode: provider_json_schema
 editor:
   openai_images: null
+  # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
+  openai_images_routes: {}
   local: &flux2_editor
     backend: flux2_klein_native_mask
     model_package_id: flux2-klein-4b-distilled-native-mask-gguf-v1
@@ -156,6 +161,11 @@ editor:
     model_package_support_status: implemented
     deployment_mode: managed_local
     external_protocol: null
+    # R2 WP12-A2: the OpenAI Images Edit endpoint served at
+    # /v1/images/edits (docs/editors.md, "Served Images Edit").
+    images_edit:
+      mask_encoding: openai_alpha
+      extension_fields: [seed, strength]
     base_url: http://127.0.0.1:8101/v1
     tls_ca_bundle_file: null
     allow_remote_endpoint: false

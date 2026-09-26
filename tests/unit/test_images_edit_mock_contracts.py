@@ -181,6 +181,7 @@ def route_config(
             "max_prompt_characters": 16_384,
             "transport_retries": 0,
             "backend_extension_policy": "forbid",
+            "prompt_projection": "edit_instruction_v06",
             "capability_evidence": evidence,
         }
     )
@@ -501,7 +502,7 @@ async def test_seed_not_on_allowlist_and_unknown_extension_never_reach_transport
                     output_format="png",
                     size="4x3",
                     timeout_seconds=5.0,
-                    extension_fields={"strength": 1},
+                    extension_fields={"guidance": 1},
                 )
         finally:
             await transport.close()

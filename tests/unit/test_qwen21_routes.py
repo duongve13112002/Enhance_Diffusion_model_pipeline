@@ -43,9 +43,9 @@ def _with_qwen_ordered(payload: dict[str, Any]) -> dict[str, Any]:
     """
 
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
-        "flux2-klein",
-        "sdxl",
-        "qwen-image",
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+        "qwen-image-images-edit",
     ]
     payload["execution"]["max_edit_rounds"] = 3
     service = payload["correction"]["service"]
@@ -61,9 +61,9 @@ def test_dev_profile_defines_qwen_outside_the_production_order(project_root: Pat
     route = settings.editor.services["qwen-image"]
     ordered = settings.correction.candidate_policy.ordered_service_ids
     # Defined, enabled and servable for evaluation, but never spent by dev correction.
-    assert ordered == ("flux2-klein", "sdxl")
+    assert ordered == ("flux2-klein-images-edit", "sdxl-images-edit")
     assert route.enabled and route.production_eligible and not route.evaluation_only
-    assert "qwen-image" in settings.correction.technical_verification
+    assert "qwen-image-images-edit" in settings.correction.technical_verification
     assert settings.execution.max_edit_rounds == len(ordered)
     assert route.backend == local.backend == "qwen_image_2_1"
     assert local.qwen_image is not None
@@ -157,7 +157,7 @@ def test_qwen_production_order_is_restorable_by_config_only(project_root: Path) 
     payload = _with_qwen_ordered(_dev_payload(project_root))
     settings = RuntimeSettings.model_validate(payload)
     assert settings.correction is not None
-    assert settings.correction.candidate_policy.ordered_service_ids[-1] == "qwen-image"
+    assert settings.correction.candidate_policy.ordered_service_ids[-1] == "qwen-image-images-edit"
     payload["execution"]["max_edit_rounds"] = 2
     with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
         RuntimeSettings.model_validate(payload)
@@ -176,7 +176,10 @@ def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path)
     )
     RuntimeSettings.model_validate(payload)
     # Removing the Qwen route lowers the requirement (non-default override).
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["flux2-klein", "sdxl"]
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = [
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    ]
     payload["execution"]["max_edit_rounds"] = 2
     service["job_timeout_seconds"] = (
         service["planning_timeout_seconds"] + 2 * service["candidate_timeout_seconds"]
@@ -187,6 +190,11 @@ def test_job_budget_must_cover_every_ordered_candidate_stage(project_root: Path)
 def test_candidate_budget_must_cover_the_slowest_editor_route(project_root: Path) -> None:
     payload = _dev_payload(project_root)
     payload["editor"]["local_services"]["qwen-image"]["request_deadline_seconds"] = 900.0
+    # R2 WP12-A2: the Images Edit binding must cover the listener's startup plus deadline.
+    with pytest.raises(ValueError, match="timeout undercuts its managed editor"):
+        RuntimeSettings.model_validate(payload)
+    binding = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    binding["request_timeout_seconds"] = 1080.0
     # An unordered route does not raise the candidate budget.
     RuntimeSettings.model_validate(payload)
     _with_qwen_ordered(payload)

@@ -32,7 +32,9 @@ from .config import (
     FLUX2_KLEIN_COMPONENT_SNAPSHOT_PATH,
     FLUX2_KLEIN_TEXT_ENCODER_PATH,
     FLUX2_KLEIN_TRANSFORMER_PATH,
+    QWEN21_MAX_REFERENCE_IMAGES,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+    ManagedImagesEditSettings,
 )
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
 from .editor_contracts import (
@@ -62,6 +64,17 @@ from .gpu_lease import (
     earliest_deadline,
 )
 from .image_headers import validate_encoded_image_header
+from .images_edit_endpoint import (
+    IMAGES_EDIT_PATH,
+    ImagesEditEndpointConfig,
+    ImagesEditInputError,
+    ImagesEditLimits,
+    build_images_edit_request,
+    images_edit_response,
+    openai_error_body,
+    read_images_edit_upload,
+    result_failure_status,
+)
 from .local_editor import (
     EditorBackendRegistry,
     EditorWorkItem,
@@ -97,7 +110,7 @@ _MAX_METADATA_BYTES = 2 * 1024 * 1024
 # ceiling of that backend: the service admits references only for these.
 _REFERENCE_CAPABILITY_PREFIXES = {
     FLUX2_BACKEND_ID: ("flux2-references-", FLUX2_PROVIDER_ID, 3),
-    QWEN21_BACKEND_ID: ("qwen21-references-", QWEN21_PROVIDER_ID, 9),
+    QWEN21_BACKEND_ID: ("qwen21-references-", QWEN21_PROVIDER_ID, QWEN21_MAX_REFERENCE_IMAGES),
 }
 _QUALIFICATION_BASE_PREFIXES = {
     FLUX2_BACKEND_ID: "flux2-capacity-one-",
@@ -149,6 +162,9 @@ class EditorBatchObservation:
     started_monotonic: float
     ended_monotonic: float
     outcome: str
+    # Per-caller service admission times in ``request_ids`` order (R2 P2-A): the arrival
+    # gaps that a batch window must cover are measured from these.
+    admitted_monotonic: tuple[float, ...] = ()
 
 
 EditorBatchObserver = Callable[[EditorBatchObservation], None]
@@ -361,8 +377,9 @@ class EditorManagedService:
             key = self._registries[0].compatibility_key(request)
             if reference_admitted:
                 key = (key, object())
+            admitted = time.monotonic()
             return self._scheduler.submit(
-                EditorWorkItem(request, time.monotonic() + timeout),
+                EditorWorkItem(request, admitted + timeout, admitted_monotonic=admitted),
                 key=key,
                 timeout_seconds=timeout,
                 on_late_completion=release_admission,
@@ -591,6 +608,11 @@ class EditorManagedService:
                     started_monotonic=started,
                     ended_monotonic=time.monotonic(),
                     outcome=outcome,
+                    admitted_monotonic=tuple(
+                        item.admitted_monotonic
+                        for item in work_items
+                        if item.admitted_monotonic is not None
+                    ),
                 )
                 with self._lock:
                     self._recent_batches.append(observation)
@@ -1029,11 +1051,24 @@ def create_editor_app(
     service: EditorManagedService,
     *,
     authorization_value: str | None = None,
+    images_edit: ManagedImagesEditSettings | None = None,
 ) -> Any:
-    """Expose the same versioned contract used by compatible external services."""
+    """Expose the versioned editor contract and, when configured, OpenAI Images Edit.
+
+    ``images_edit`` enables ``POST /v1/images/edits`` (R2 WP12-A2), the only protocol by
+    which correction reaches a managed editor; ``/v1/edit`` remains for qualification
+    and smoke tools.
+    """
 
     if service._concurrency_qualification:
         raise ValueError("qualification-only editor service cannot be exposed over ASGI")
+    endpoint_config = (
+        None if images_edit is None else ImagesEditEndpointConfig.from_settings(images_edit)
+    )
+    if endpoint_config is not None and (endpoint_config.mask_encoding == "none") != (
+        service.capabilities.mask_transport is MaskTransport.NONE
+    ):
+        raise ValueError("Images Edit mask encoding differs from the editor mask capability")
     flux_backend = service.capabilities.backend_id in _WEELLM_SERVICE_BACKENDS
     if flux_backend and (
         service.capabilities.provider_id != FLUX2_PROVIDER_ID
@@ -1052,16 +1087,18 @@ def create_editor_app(
     ):
         raise ValueError("editor service authorization value is invalid")
     expected = None if authorization_value is None else authorization_value.encode("utf-8")
+    # The OpenAI SDK sends the service key as ``Bearer <key>``; the project editor wire
+    # sends the key itself as the whole header value (protocol-bound schemes).
+    expected_bearer = None if expected is None else b"Bearer " + expected
 
-    def authorize(request: Request) -> None:
+    def authorize(request: Request, *, bearer: bool = False) -> None:
         # QA P3-1: compare raw header bytes; ``compare_digest`` rejects non-ASCII str
         # with a TypeError, which would surface as a 500 instead of a 401.
+        wanted = expected_bearer if bearer else expected
         values = [
             value for name, value in request.scope.get("headers", ()) if name == b"authorization"
         ]
-        if expected is not None and (
-            len(values) != 1 or not hmac.compare_digest(values[0], expected)
-        ):
+        if wanted is not None and (len(values) != 1 or not hmac.compare_digest(values[0], wanted)):
             raise HTTPException(status_code=401, detail="unauthorized")
 
     @asynccontextmanager
@@ -1096,6 +1133,11 @@ def create_editor_app(
             "concurrency": asdict(service.snapshot()),
             "gpu_lease": service.gpu_lease_snapshot(),
             "lifecycle": service.lifecycle_snapshot(),
+            "images_edit": (
+                None
+                if endpoint_config is None
+                else endpoint_config.advertisement(service.capabilities)
+            ),
         }
         if flux_backend:
             # The loopback-only WeeLLM HTTP qualifications bind the serving process and
@@ -1135,52 +1177,126 @@ def create_editor_app(
                     content_types,
                     max_image_pixels=service.config.max_image_pixels,
                 )
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    raise TimeoutError
                 result = await run_non_abandonable_thread(
                     service.edit,
                     edit_request,
-                    timeout_seconds=remaining,
+                    timeout_seconds=_remaining_budget(deadline, service.config),
                 )
                 response = JSONResponse(
                     _result_wire(result, max_candidate_bytes=service.config.max_output_bytes),
                     status_code=200,
                 )
             return response
-        except ServiceBusyError:
-            return _error(JSONResponse, 429, "overloaded")
-        except GpuLeaseConflictError:
-            return _error(JSONResponse, GPU_LEASE_CONFLICT_STATUS, GPU_LEASE_CONFLICT_CODE)
-        except WorkerStartupTimeoutError:
-            return _error(JSONResponse, 504, "startup_timed_out")
-        except ServiceDeadlineError:
-            return _error(JSONResponse, 504, "deadline_exceeded")
-        except LocalEditorError as error:
-            status = {
-                "out_of_memory": 507,
-                "setup_required": 503,
-                "resource_limited": 429,
-                "runtime_failed": 500,
-                "cleanup_failed": 500,
-                "deadline_exceeded": 504,
-            }.get(
-                error.code,
-                500
-                if error.code in FLUX2_FINITE_FAILURE_CODES | QWEN21_FINITE_FAILURE_CODES
-                else 422,
-            )
-            return _error(JSONResponse, status, error.code)
-        except (ValidationError, ValueError):
-            return _error(JSONResponse, 422, "invalid_request")
-        except TimeoutError:
-            return _error(JSONResponse, 504, "deadline_exceeded")
-        except RuntimeError:
-            return _error(JSONResponse, 500, "runtime_failed")
+        except Exception as error:
+            status, code = _service_failure(error, invalid_status=422)
+            return _error(JSONResponse, status, code)
         finally:
             endpoint_admission.release()
 
+    if endpoint_config is not None:
+        limits = ImagesEditLimits(
+            max_image_bytes=service.config.max_image_bytes,
+            max_request_body_bytes=service.config.max_request_body_bytes,
+            max_images=1 + service.capabilities.max_reference_images,
+        )
+
+        def openai_error(status: int, code: str) -> Any:
+            return JSONResponse(openai_error_body(code, status=status), status_code=status)
+
+        @app.post(IMAGES_EDIT_PATH)
+        async def images_edit_route(request: Request) -> Any:
+            # R2 WP12-A2: the OpenAI Images Edit protocol, sharing admission, deadline
+            # and error mapping with ``/v1/edit``.
+            deadline = (
+                asyncio.get_running_loop().time() + service.config.end_to_end_deadline_seconds
+            )
+            try:
+                authorize(request, bearer=True)
+            except HTTPException:
+                return openai_error(401, "unauthorized")
+            if not endpoint_admission.acquire():
+                return openai_error(429, "overloaded")
+            try:
+                async with asyncio.timeout_at(deadline):
+                    upload = await read_images_edit_upload(request, limits)
+                    edit_request = build_images_edit_request(
+                        upload,
+                        capabilities=service.capabilities,
+                        config=endpoint_config,
+                        max_image_pixels=service.config.max_image_pixels,
+                    )
+                    result = await run_non_abandonable_thread(
+                        service.edit,
+                        edit_request,
+                        timeout_seconds=_remaining_budget(deadline, service.config),
+                    )
+                    if result.status is not EditorResultStatus.COMPLETED:
+                        return openai_error(*result_failure_status(result))
+                    try:
+                        body = images_edit_response(
+                            result,
+                            edit_request,
+                            max_output_bytes=service.config.max_output_bytes,
+                        )
+                    except ValueError:
+                        return openai_error(500, "invalid_output")
+                    response = JSONResponse(body, status_code=200)
+                return response
+            except ImagesEditInputError as error:
+                return openai_error(error.status, error.code)
+            except Exception as error:
+                return openai_error(*_service_failure(error, invalid_status=400))
+            finally:
+                endpoint_admission.release()
+
     return app
+
+
+def _remaining_budget(deadline: float, config: EditorServiceConfig) -> float:
+    """Return the service timeout for the rest of one request's end-to-end deadline.
+
+    R2 P2-B: ``deadline - loop.time()`` read in the same loop tick can exceed the
+    configured budget by one ulp of float rounding; the service rejects any value above
+    ``end_to_end_deadline_seconds``, so the remainder is clamped to it.
+    """
+
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise TimeoutError
+    return min(remaining, config.end_to_end_deadline_seconds)
+
+
+def _service_failure(error: Exception, *, invalid_status: int) -> tuple[int, str]:
+    """Map one service or validation failure to an HTTP status and a fixed code."""
+
+    if isinstance(error, ServiceBusyError):
+        return 429, "overloaded"
+    if isinstance(error, GpuLeaseConflictError):
+        return GPU_LEASE_CONFLICT_STATUS, GPU_LEASE_CONFLICT_CODE
+    if isinstance(error, WorkerStartupTimeoutError):
+        return 504, "startup_timed_out"
+    if isinstance(error, ServiceDeadlineError):
+        return 504, "deadline_exceeded"
+    if isinstance(error, LocalEditorError):
+        status = {
+            "out_of_memory": 507,
+            "setup_required": 503,
+            "resource_limited": 429,
+            "runtime_failed": 500,
+            "cleanup_failed": 500,
+            "deadline_exceeded": 504,
+        }.get(
+            error.code,
+            500 if error.code in FLUX2_FINITE_FAILURE_CODES | QWEN21_FINITE_FAILURE_CODES else 422,
+        )
+        return status, error.code
+    if isinstance(error, (ValidationError, ValueError)):
+        return invalid_status, "invalid_request"
+    if isinstance(error, TimeoutError):
+        return 504, "deadline_exceeded"
+    if isinstance(error, RuntimeError):
+        return 500, "runtime_failed"
+    raise error
 
 
 async def _read_editor_multipart(

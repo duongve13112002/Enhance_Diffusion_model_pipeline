@@ -68,7 +68,7 @@ def _resolved(project_root: Path):
     payload["correction"]["service"]["max_image_pixels"] = 1_024
     payload["correction"]["service"]["development_actor_id"] = "actor-1"
     # Operator review is exercised on the SDXL route; dev.yaml orders FLUX first (R2 WP3).
-    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl"]
+    payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["sdxl-images-edit"]
     payload["vision"]["model_alias"] = "qwen-operator-test"
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
 
@@ -174,7 +174,7 @@ async def test_operator_review_registers_only_current_exact_evidence(
         runtime=runtime,
         registry=registry,
         resolved=resolved,
-        route_capability_ids={"sdxl": capability.capability_id},
+        route_capability_ids={"sdxl-images-edit": capability.capability_id},
     )
     evidence = SupportAssemblyEvidence(
         evidence_id="operator-support-1",
@@ -208,7 +208,7 @@ async def test_operator_review_registers_only_current_exact_evidence(
         approved_plan_sha256=outcome.review_bundle.audit_plan_sha256,
         authorization_id="reviewed-operator-1",
         idempotency_key="register-operator-1",
-        service_id="sdxl",
+        service_id="sdxl-images-edit",
         capability_id=capability.capability_id,
         reviewed_at=datetime.now(UTC),
         support_evidence=evidence,
@@ -466,7 +466,7 @@ async def test_scripted_auditor_cannot_register_qwen_live_authorization(
         runtime=runtime,
         registry=registry,
         resolved=resolved,
-        route_capability_ids={"sdxl": capability.capability_id},
+        route_capability_ids={"sdxl-images-edit": capability.capability_id},
     )
     evidence = SupportAssemblyEvidence(
         evidence_id="scripted-support",
@@ -490,7 +490,7 @@ async def test_scripted_auditor_cannot_register_qwen_live_authorization(
         approved_plan_sha256=outcome.review_bundle.audit_plan_sha256,
         authorization_id="scripted-authorization",
         idempotency_key="scripted-register",
-        service_id="sdxl",
+        service_id="sdxl-images-edit",
         capability_id=capability.capability_id,
         reviewed_at=datetime.now(UTC),
         support_evidence=evidence,

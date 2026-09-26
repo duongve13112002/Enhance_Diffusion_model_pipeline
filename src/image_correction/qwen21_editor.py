@@ -35,7 +35,6 @@ from .config import (
     QWEN21_ROPE_POSITION_LIMIT,
 )
 from .contracts import ImageSize
-from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
     CanvasMode,
     EditorResult,
@@ -67,6 +66,7 @@ from .local_editor import (
     _decode_image,
     _is_out_of_memory,
     _request_seed,
+    request_prompt_text,
 )
 from .paths import resolve_project_path, resolve_project_root
 from .qwen21_artifacts import read_safetensors_header
@@ -118,6 +118,14 @@ _FINITE_STAGE_CODES = {
 QWEN21_FINITE_FAILURE_CODES = frozenset(_FINITE_STAGE_CODES.values())
 # Deterministic request rejection raised before compute (protocol-bound code).
 QWEN21_PROMPT_TOO_LONG = "prompt_too_long"
+# Deterministic input rejection (R2 P3-A): the instruction text contains a control token
+# of the pinned chat template. The tokenizer would parse it as a real special token and
+# change the image-placeholder count or the template structure (protocol-bound code).
+QWEN21_PROMPT_RESERVED_TOKEN = "prompt_reserved_token"
+# The reserved strings are every added token of the pinned processor ``tokenizer.json``
+# (artifact-bound, WP12-A2 QA P3-1): the tokenizer parses each as one atomic token, so
+# user text containing any of them could change the template structure or the
+# image-placeholder count. They are read from the artifact, never hand-listed.
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,7 +413,7 @@ class Qwen21ReferenceEditBackend:
             source, references = self._decode_inputs(item.request)
             raw_items.append(
                 Qwen21RawInferenceItem(
-                    prompt=compile_edit_instruction(item.request).text,
+                    prompt=request_prompt_text(item.request),
                     source=source,
                     seed=_request_seed(item.request),
                     references=references,
@@ -558,6 +566,11 @@ class Qwen21ReferenceEditBackend:
         target_size: tuple[int, int],
     ) -> Qwen21PositionBudget:
         tokenizer, drop_tokens = self._tokenizer_and_drop()
+        if any(token in prompt for token in _reserved_tokens(tokenizer)):
+            raise LocalEditorError(
+                QWEN21_PROMPT_RESERVED_TOKEN,
+                "Qwen instruction contains a reserved chat-template control token.",
+            )
         try:
             budget = prompt_position_budget(
                 tokenizer,
@@ -625,7 +638,9 @@ class Qwen21ReferenceEditBackend:
             > self.config.max_total_reference_pixels
         ):
             raise LocalEditorError("resource_limited", "Qwen reference pixels exceed budget.")
-        prompt = compile_edit_instruction(request).text
+        if request.strength is not None:
+            raise LocalEditorError("unsupported", "Qwen-Image-2.1 has no strength control.")
+        prompt = request_prompt_text(request)
         if len(prompt) > self.config.max_prompt_characters:
             raise LocalEditorError(QWEN21_PROMPT_TOO_LONG, "Qwen instruction is too long.")
         self._check_prompt(
@@ -886,11 +901,34 @@ class _PinnedPromptTokenizer:
         encoding = self._tokenizer.encode(text, add_special_tokens=False)
         return {"input_ids": [int(token) for token in encoding.ids]}
 
+    def reserved_tokens(self) -> tuple[str, ...]:
+        """Every added token of the pinned ``tokenizer.json``, in id order."""
+
+        decoder = self._tokenizer.get_added_tokens_decoder()
+        return tuple(str(decoder[token_id].content) for token_id in sorted(decoder))
+
     def convert_tokens_to_ids(self, token: str) -> int:
         token_id = self._tokenizer.token_to_id(token)
         if type(token_id) is not int:
             raise KeyError("Qwen tokenizer lacks a required special token")
         return token_id
+
+
+def _reserved_tokens(tokenizer: Any) -> tuple[str, ...]:
+    """Return the pinned tokenizer's added tokens; refuse if they cannot be read."""
+
+    reader = getattr(tokenizer, "reserved_tokens", None)
+    try:
+        tokens = reader() if callable(reader) else None
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise LocalEditorError("setup_required", "Qwen reserved tokens are unreadable.") from error
+    if (
+        type(tokens) is not tuple
+        or not tokens
+        or any(type(token) is not str or not token for token in tokens)
+    ):
+        raise LocalEditorError("setup_required", "Qwen reserved tokens are unavailable.")
+    return tokens
 
 
 def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:

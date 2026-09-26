@@ -235,6 +235,12 @@ HTTP_IMPLEMENTATION_FILES = (
     "correction_production.py",
     "correction_composition.py",
     "candidate_coordinator.py",
+    "images_edit_endpoint.py",
+    "masking.py",
+    "openai_images_editor.py",
+    "openai_images_correction_route.py",
+    "composite_transport.py",
+    "vlm_identity.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT
@@ -1158,6 +1164,7 @@ def _run_service_qualification(
                     request_ids=batch.request_ids,
                     started_monotonic=batch.started_monotonic,
                     ended_monotonic=batch.ended_monotonic,
+                    admitted_monotonic=batch.admitted_monotonic or None,
                     outcome="completed",
                 ),
             ),
@@ -1602,6 +1609,9 @@ def _run_http_qualification(
         ]
         if len(batches) != 1:
             raise Qwen21QualificationError("Qwen HTTP service did not observe one 2-item batch")
+        if batches[0].admitted_monotonic is None:
+            # R2 P2-A: the report records each caller's service admission time.
+            raise Qwen21QualificationError("Qwen HTTP batch lacks caller admission times")
         data["observed_batch"] = batches[0]
     except BaseException as error:
         failure = error

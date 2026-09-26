@@ -247,7 +247,12 @@ def serve_editor_service(
             _attach_gpu_leases(resolved, local, service)
             composition = ManagedServiceComposition(
                 app=wrap_inbound_app(
-                    create_editor_app(service, authorization_value=security.raw_authorization()),
+                    create_editor_app(
+                        service,
+                        authorization_value=security.raw_authorization(),
+                        # R2 WP12-A2: absent on pre-A2 profiles, which serve no endpoint.
+                        images_edit=getattr(local, "images_edit", None),
+                    ),
                     security,
                     bearer=False,
                 ),

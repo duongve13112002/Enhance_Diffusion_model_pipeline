@@ -220,13 +220,59 @@ async def test_seed_outside_the_allowlist_is_a_precise_pre_transport_rejection()
     assert transport.calls == []
 
 
+@pytest.mark.asyncio
+async def test_allowlisted_and_proven_strength_is_sent_as_an_extension_field() -> None:
+    """R2 WP12-A2: ``strength`` is sent only when allowlisted and proven."""
+
+    proven = evidence(extension_fields_tested=frozenset({"strength"}))
+    settings = config(capability_evidence=proven, extension_fields=frozenset({"strength"}))
+    request = edit_request(strength=0.35)
+    transport = FakeTransport()
+    result = await adapter(transport, settings=settings).edit(
+        request, compile_edit_instruction(request)
+    )
+    assert result.status is EditorResultStatus.COMPLETED
+    assert dict(transport.calls[0]["extension_fields"]) == {"strength": 0.35}
+
+    not_enabled = config(capability_evidence=proven, extension_fields=frozenset())
+    refused = await adapter(transport, settings=not_enabled).edit(
+        request, compile_edit_instruction(request)
+    )
+    assert refused.status is EditorResultStatus.UNSUPPORTED
+    assert refused.reason_codes == ("openai_images_strength_not_allowed",)
+    assert len(transport.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_client_never_forwards_a_received_transport_prompt() -> None:
+    request = edit_request(transport_prompt="caller supplied text")
+    transport = FakeTransport()
+    result = await adapter(transport).edit(request, compile_edit_instruction(request))
+    # The instruction family is an invalid-input failure, as for any instruction mismatch.
+    assert result.status is EditorResultStatus.FAILED
+    assert result.reason_codes == ("openai_images_instruction_invalid",)
+    assert transport.calls == []
+
+
+def test_prompt_projection_is_bound_to_the_model_variant() -> None:
+    sdxl = evidence(model_variant="sdxl-inpaint-0.1")
+    assert config(capability_evidence=sdxl, prompt_projection="sdxl_clip_v1").prompt_projection
+    with pytest.raises(ValidationError, match="prompt projection does not fit"):
+        config(capability_evidence=sdxl, prompt_projection="edit_instruction_v06")
+    with pytest.raises(ValidationError, match="prompt projection does not fit"):
+        config(prompt_projection="sdxl_clip_v1")
+
+
 def test_allowlist_rejects_unknown_or_unproven_fields() -> None:
     with pytest.raises(ValidationError, match="lacks capability evidence"):
         config(extension_fields=frozenset({"seed"}))
-    with pytest.raises(ValidationError):
+    # R2 WP12-A2: ``strength`` is a versioned extension field, still evidence-gated.
+    with pytest.raises(ValidationError, match="lacks capability evidence"):
         config(extension_fields=frozenset({"strength"}))
     with pytest.raises(ValidationError):
-        evidence(extension_fields_tested=frozenset({"strength"}))
+        config(extension_fields=frozenset({"guidance"}))
+    with pytest.raises(ValidationError):
+        evidence(extension_fields_tested=frozenset({"guidance"}))
 
 
 def test_capabilities_are_derived_only_from_evidence() -> None:

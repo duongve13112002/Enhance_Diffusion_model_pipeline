@@ -567,6 +567,7 @@ def _build_report(
             request_ids=item.request_ids,
             started_monotonic=item.started_monotonic,
             ended_monotonic=item.ended_monotonic,
+            admitted_monotonic=item.admitted_monotonic or None,
             outcome="completed",
         )
         for item in observations

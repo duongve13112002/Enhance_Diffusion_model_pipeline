@@ -200,6 +200,12 @@ def test_qualification_only_authority_is_not_asgi_exposable() -> None:
             "qualification-request-1",
             "qualification-request-2",
         }
+        # R2 P2-A: every caller's service admission time is recorded in request order,
+        # and each precedes the batch start.
+        admitted = observed[0].admitted_monotonic
+        assert len(admitted) == 2
+        assert all(0 < value <= observed[0].started_monotonic for value in admitted)
+        assert managed.recent_batch_observations() == (observed[0],)
         with pytest.raises(ValueError, match="qualification-only"):
             create_editor_app(managed)
     finally:
@@ -436,25 +442,7 @@ def _deadline_rounding_clock_reading(budget: float) -> float:
     raise AssertionError("no rounding clock reading exists below 2**11 seconds")
 
 
-class _SameTickDeadlineRoundingError(Exception):
-    """Test-only signal for the exact open-defect response: HTTP 422 ``invalid_request``."""
-
-
-@pytest.mark.xfail(
-    strict=True,
-    raises=_SameTickDeadlineRoundingError,
-    reason=(
-        "R2 open defect: /v1/edit passes deadline - loop.time() to EditorManagedService.edit, "
-        "which rejects a value one ulp above end_to_end_deadline_seconds as invalid_request. "
-        "The fix is in evidence-hashed editor_service.py and awaits PM approval."
-    ),
-)
-def test_asgi_same_tick_deadline_rounding_is_not_an_invalid_request(monkeypatch) -> None:
-    state = tracker()
-    managed = service(1, state)
-    reading = _deadline_rounding_clock_reading(managed.config.end_to_end_deadline_seconds)
-    app = create_editor_app(managed, authorization_value="Bearer service-test")
-    request = make_request("rounding-complete", active_capabilities=managed.capabilities)
+def _post_edit_at(app: object, request: EditRequest, reading: float, monkeypatch) -> httpx.Response:
     assert request.native_mask is not None
     mask = request.native_mask.image.data
 
@@ -477,18 +465,47 @@ def test_asgi_same_tick_deadline_rounding_is_not_an_invalid_request(monkeypatch)
                 ),
             )
 
+    return asyncio.run(post())
+
+
+def test_asgi_same_tick_deadline_rounding_is_not_an_invalid_request(monkeypatch) -> None:
+    # R2 P2-B: the handler clamps ``deadline - loop.time()`` to the configured budget.
+    state = tracker()
+    managed = service(1, state)
+    budget = managed.config.end_to_end_deadline_seconds
+    control_reading = 2_040.0
+    rounding_reading = _deadline_rounding_clock_reading(budget)
+    assert (control_reading + budget) - control_reading == budget
+    assert (rounding_reading + budget) - rounding_reading > budget
+    seen: list[float] = []
+    original_edit = managed.edit
+
+    def spy_edit(request, *, timeout_seconds):  # type: ignore[no-untyped-def]
+        seen.append(timeout_seconds)
+        return original_edit(request, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(managed, "edit", spy_edit)
+    app = create_editor_app(managed, authorization_value="Bearer service-test")
     try:
-        response = asyncio.run(post())
+        control = _post_edit_at(
+            app,
+            make_request("control-complete", active_capabilities=managed.capabilities),
+            control_reading,
+            monkeypatch,
+        )
+        assert control.status_code == 200, control.text
+        rounding = _post_edit_at(
+            app,
+            make_request("rounding-complete", active_capabilities=managed.capabilities),
+            rounding_reading,
+            monkeypatch,
+        )
+        assert rounding.status_code == 200, rounding.text
+        assert rounding.json()["request_id"] == "rounding-complete"
+        # QA P3-9: exact on the control, clamped to exactly the budget on rounding.
+        assert seen == [budget, budget]
     finally:
         managed.close()
-    try:
-        error_code = response.json()["error"]["code"]
-    except (ValueError, KeyError, TypeError):
-        error_code = None
-    if response.status_code == 422 and error_code == "invalid_request":
-        # The strict xfail accepts only this signature; any other failure fails loudly.
-        raise _SameTickDeadlineRoundingError(response.text)
-    assert response.status_code == 200, response.text
 
 
 @pytest.mark.asyncio

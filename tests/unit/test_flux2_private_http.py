@@ -113,6 +113,7 @@ def _report_payload() -> dict[str, object]:
             "started_monotonic": 1.6,
             "ended_monotonic": 3.0,
             "outcome": "completed",
+            "admitted_monotonic": [1.0, 1.5],
         },
         "candidates": [
             {
@@ -1359,6 +1360,7 @@ def test_report_publication_rejects_staging_substitution(
         "resident_after",
         "cleanup_after",
         "missing_batch",
+        "missing_admission",
         "process_not_reaped",
         "tree_not_reaped",
         "report_validation",
@@ -1548,6 +1550,11 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         after["concurrency"]["completed"] = 1
     if failure_stage == "missing_batch":
         after["recent_batches"] = []
+    if failure_stage == "missing_admission":
+        # R2 P2-A: a batch recorded without per-caller admission times is refused.
+        legacy_batch = dict(_report_payload()["observed_batch"])
+        del legacy_batch["admitted_monotonic"]
+        after["recent_batches"] = [legacy_batch]
     if failure_stage == "foreign_pid_after":
         after["server_pid"] = 999
     if failure_stage == "resident_after":
@@ -1663,6 +1670,8 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         assert failure_record["error_reason"] == (
             "FLUX HTTP scheduler or idle cleanup differs: " + named_conditions[failure_stage]
         )
+    if failure_stage == "missing_admission":
+        assert failure_record["error_reason"] == "FLUX HTTP batch lacks caller admission times"
     if failure_stage == "sampler_failure":
         assert failure_record["error_reason"] is None
     assert not (output / module.REPORT_NAME).exists()

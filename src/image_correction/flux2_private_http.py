@@ -124,6 +124,12 @@ IMPLEMENTATION_FILES = (
     "correction_production.py",
     "correction_composition.py",
     "candidate_coordinator.py",
+    "images_edit_endpoint.py",
+    "masking.py",
+    "openai_images_editor.py",
+    "openai_images_correction_route.py",
+    "composite_transport.py",
+    "vlm_identity.py",
 )
 
 
@@ -742,6 +748,9 @@ def run_flux_http_qualification(
         ]
         if len(batches) != 1:
             raise FluxHttpError("FLUX HTTP service did not observe one two-request batch")
+        if batches[0].admitted_monotonic is None:
+            # R2 P2-A: the report records each caller's service admission time.
+            raise FluxHttpError("FLUX HTTP batch lacks caller admission times")
         result_data.update(scheduler=scheduler, lifecycle=lifecycle, observed_batch=batches[0])
     except BaseException as error:
         failure = error

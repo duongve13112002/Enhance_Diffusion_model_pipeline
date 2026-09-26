@@ -70,6 +70,7 @@ from image_correction.editor_contracts import (
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
+    openai_images_credential_provider,
 )
 from image_correction.flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
@@ -94,7 +95,7 @@ from image_correction.private_flux_evaluation import (
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID, QWEN21_MODEL_ID
-from image_correction.qwen_client import LocalImageAttachment, ProjectSecretCredentialProvider
+from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.reviewed_authorizations import (
@@ -389,6 +390,16 @@ def correction_production_from_settings(
         raise CorrectionTrustedGatewayIntegrationRequiredError(
             "trusted-gateway correction mode requires an injected authorizer"
         )
+    for service_id in correction.candidate_policy.ordered_service_ids:
+        selected = settings.editor.services[service_id]
+        if selected.protocol == "project_editor_v1":
+            # R2 WP12-A2 (QA P2-3, user decision 9): correction reaches every editor,
+            # managed or external, only through a served Images Edit endpoint (an
+            # ``openai_images_edit`` route); ``/v1/edit`` remains for editor-serve
+            # qualification and smoke tools. Refused before any store is opened.
+            raise CorrectionProductionError(
+                "correction reaches an editor only through an Images Edit route"
+            )
     store = correction_store_from_runtime(resolved)
     runtime_settings = correction_settings_from_runtime(resolved)
     registry = ReviewedExecutionRegistry(store, config_sha256=runtime_settings.config_sha256)
@@ -415,10 +426,7 @@ def correction_production_from_settings(
                 runtime_loader=lambda: runtime,
                 technical_profile=technical[service_id],
                 sam_client_factory=lambda: _sam_client(resolved),
-                credential_provider=ProjectSecretCredentialProvider(
-                    SecretLoader(resolved.project_paths),
-                    images.service_api_key_file,
-                ),
+                credential_provider=openai_images_credential_provider(resolved, images),
             )
         elif selected.protocol == "gemini_interactions":
             executor = GeminiCorrectionRouteExecutor(
@@ -828,7 +836,7 @@ def _openai_images_route_config(
     if resolved.settings.editor.openai_images_for_route(service_id) is None:
         raise CorrectionProductionError("OpenAI Images route lacks its endpoint settings")
     try:
-        return openai_images_config_from_settings(resolved)
+        return openai_images_config_from_settings(resolved, service_id)
     except (ExternalServiceConfigurationError, ValueError) as error:
         raise CorrectionProductionError(
             "OpenAI Images route evidence is unavailable or invalid"

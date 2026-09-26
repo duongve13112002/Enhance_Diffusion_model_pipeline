@@ -403,21 +403,20 @@ def test_full_support_mask_is_an_advanceable_precall_rejection() -> None:
     assert _may_advance(result, None)  # type: ignore[arg-type]
 
 
-def _with_srgb_chunk(png: bytes) -> bytes:
-    """Insert an sRGB chunk right after IHDR (signature 8 bytes plus a 25-byte IHDR)."""
+def _with_color_chunk(png: bytes, kind: bytes = b"sRGB", body: bytes = b"\x00") -> bytes:
+    """Insert one colour chunk right after IHDR (signature 8 bytes plus a 25-byte IHDR)."""
 
-    body = b"\x00"
-    chunk = struct.pack(">I", len(body)) + b"sRGB" + body
-    chunk += struct.pack(">I", zlib.crc32(b"sRGB" + body))
+    chunk = struct.pack(">I", len(body)) + kind + body
+    chunk += struct.pack(">I", zlib.crc32(kind + body))
     return png[:33] + chunk + png[33:]
 
 
 def test_untagged_route_refuses_a_color_tagged_source_before_the_editor(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # R2 WP12-A0 P3-A: the route declares untagged candidates, so a colour-tagged
-    # source cannot match. The refusal happens before the editor call and advances.
-    tagged = _with_srgb_chunk(assembly_fixtures.SOURCE)
+    # R2 WP12-A0 P3-A: the route declares untagged candidates, so a gAMA-tagged source
+    # cannot match. The refusal happens before the editor call and advances.
+    tagged = _with_color_chunk(assembly_fixtures.SOURCE, b"gAMA", struct.pack(">I", 45455))
     monkeypatch.setattr(assembly_fixtures, "SOURCE", tagged)
     monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(tagged).hexdigest())
 
@@ -439,6 +438,25 @@ def test_untagged_route_refuses_a_color_tagged_source_before_the_editor(
     assert result.status is PipelineStatus.FAILED
     assert result.reason_codes == ("composite_refused", "composite_candidate_color_mismatch")
     assert result.composite is None
+
+
+def test_untagged_route_composites_an_srgb_chunk_only_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # R2 WP12-A2 decision 25 (PM decision pending user review): an untagged candidate
+    # is read as sRGB for a source whose only colour metadata is an sRGB chunk.
+    tagged = _with_color_chunk(assembly_fixtures.SOURCE)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", tagged)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(tagged).hexdigest())
+
+    binding, editor, _ = _compose(_strategy(color=CandidateColorMetadata.UNTAGGED))
+    result = binding.runner(binding.work)
+    assert editor.calls == 1
+    assert result.composite is not None, result.reason_codes
+    provenance = result.composite.provenance
+    assert provenance.candidate_color_interpretation == "untagged_as_srgb"
+    assert provenance.color_chunks == ("sRGB",)
+    assert provenance.outside_mismatch_pixels == 0
 
 
 def test_untagged_route_accepts_an_untagged_source() -> None:

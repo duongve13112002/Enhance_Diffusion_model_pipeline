@@ -31,6 +31,9 @@ vision:
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
   artifact_repository: unsloth/Qwen3.5-2B-GGUF
   artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
   gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
@@ -175,6 +178,123 @@ segmentation:
     concurrency_evidence_sha256: null
 editor:
   openai_images: null
+  # R2 WP12-A2: correction reaches each managed editor-serve only through its
+  # served OpenAI Images Edit endpoint (docs/editors.md, "Served Images Edit").
+  # PM decision pending user review: the routes keep their production posture and
+  # fail closed at composition until WP12-B binds live endpoint evidence; the
+  # all-zero digests are placeholders, never evidence.
+  openai_images_routes:
+    sdxl-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8100/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: sdxl-inpaint-0.1
+      model_variant: sdxl-inpaint-0.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: diffusers:e0118ade2f60234c41bacf40330a7e2f61108849
+      mask_encoding: openai_alpha
+      extension_fields: [seed]
+      prompt_projection: sdxl_clip_v1
+      source_size_multiple: 8
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/capability-evidence/sdxl-images-edit.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    flux2-klein-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8101/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+      model_variant: flux2-klein-4b
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      mask_encoding: openai_alpha
+      extension_fields: [seed]
+      prompt_projection: edit_instruction_v06
+      source_size_multiple: 16
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/capability-evidence/flux2-klein-images-edit.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+    qwen-image-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: http://127.0.0.1:8102/v1
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      data_boundary: self_hosted
+      model: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      model_variant: qwen-image-2.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: weellm:df785ea5ed87b6bc3ef070e528ce1442157b9e35
+      mask_encoding: none
+      extension_fields: [seed]
+      prompt_projection: edit_instruction_v06
+      source_size_multiple: 32
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      max_concurrent_requests: 2
+      request_timeout_seconds: 780.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/capability-evidence/qwen-image-images-edit.json
+      capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -278,6 +398,11 @@ editor:
       lease_directory: ./.tmp/gpu-leases
       lease_timeout_seconds: 120.0
       host_service_set: null
+    # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+    # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+    images_edit:
+      mask_encoding: openai_alpha
+      extension_fields: [seed, strength]
     service:
       service_id: sdxl-editor
       bind_host: 127.0.0.1
@@ -390,6 +515,11 @@ editor:
         lease_directory: ./.tmp/gpu-leases
         lease_timeout_seconds: 120.0
         host_service_set: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      images_edit:
+        mask_encoding: openai_alpha
+        extension_fields: [seed, strength]
       service:
         service_id: flux2-klein-editor
         bind_host: 127.0.0.1
@@ -511,6 +641,11 @@ editor:
         lease_directory: ./.tmp/gpu-leases
         lease_timeout_seconds: 120.0
         host_service_set: null
+      # R2 WP12-A2: the OpenAI Images Edit endpoint this editor-serve exposes at
+      # /v1/images/edits. Correction reaches it only through its *-images-edit route.
+      images_edit:
+        mask_encoding: none
+        extension_fields: [seed]
       service:
         service_id: qwen-image-editor
         bind_host: 127.0.0.1
@@ -585,6 +720,42 @@ editor:
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
+      resource_domain: gpu-0-editors
+    sdxl-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: sdxl-inpaint-0.1
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    flux2-klein-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
+      resource_domain: gpu-0-editors
+    qwen-image-images-edit:
+      protocol: openai_images_edit
+      backend: external
+      model_id: qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
+      enabled: true
+      production_eligible: true
+      evaluation_only: false
       resource_domain: gpu-0-editors
 requirement_planner:
   enabled: true
@@ -836,9 +1007,9 @@ correction:
     mode: policy_selectable
   candidate_policy:
     mode: ordered
-    ordered_service_ids: [flux2-klein, sdxl]
+    ordered_service_ids: [flux2-klein-images-edit, sdxl-images-edit]
   technical_verification:
-    flux2-klein:
+    flux2-klein-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       max_outside_support_change_ratio: 0.02
@@ -846,7 +1017,7 @@ correction:
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
-    sdxl:
+    sdxl-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       max_outside_support_change_ratio: 0.02
@@ -854,7 +1025,7 @@ correction:
       pixel_change_threshold: 0
       fixed_canvas_width: null
       fixed_canvas_height: null
-    qwen-image:
+    qwen-image-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       max_outside_support_change_ratio: 0.02
@@ -871,10 +1042,11 @@ correction:
   # edge) after the PM's real-raster review (N035). max_feather_pixel_passes bounds
   # inner_feather_px x max_image_pixels: 2^30 is about 19 s of band work at the measured
   # 17 ns per pixel-pass, so with 67,108,864 pixels a feather above 16 fails to load.
-  # Ordered routes must share one strategy. qwen-image is not in ordered_service_ids yet
-  # but carries its strategy for WP8 (docs/editors.md, "Deterministic composite").
+  # Ordered routes must share one strategy. qwen-image-images-edit is not in
+  # ordered_service_ids yet but carries its strategy for WP8 (docs/editors.md,
+  # "Deterministic composite"). R2 WP12-A2: these keys name the Images Edit routes.
   preservation:
-    flux2-klein:
+    flux2-klein-images-edit:
       strategy: deterministic_composite
       inner_feather_px: 0
       png_compress_level: 6
@@ -884,7 +1056,11 @@ correction:
       # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
       # refused before the editor call.
       candidate_color_metadata: untagged
-    sdxl:
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
+    sdxl-images-edit:
       strategy: deterministic_composite
       inner_feather_px: 0
       png_compress_level: 6
@@ -894,7 +1070,11 @@ correction:
       # the raw candidates in runs/r2-wp11-live), so a colour-tagged source is
       # refused before the editor call.
       candidate_color_metadata: untagged
-    qwen-image:
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
+    qwen-image-images-edit:
       strategy: deterministic_composite
       inner_feather_px: 0
       png_compress_level: 6
@@ -904,6 +1084,10 @@ correction:
       # Qwen-Image raw candidate was checked), so a colour-tagged source is
       # refused before the editor call.
       candidate_color_metadata: untagged
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

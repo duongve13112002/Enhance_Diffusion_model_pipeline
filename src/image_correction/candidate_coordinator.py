@@ -9,7 +9,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 
@@ -735,6 +735,7 @@ class CandidateCoordinator:
             raw_artifact_id = raw_artifact.artifact_id
         composite_artifact_id: str | None = None
         support_mask_artifact_id: str | None = None
+        reviewed_mask_artifact_id: str | None = None
         if result.composite is not None:
             # The composite final is a separate artifact; the raw candidate stays retained.
             composite_artifact, _ = self._store.add_artifact(
@@ -752,10 +753,21 @@ class CandidateCoordinator:
                 result.composite.support_mask_png,
             )
             support_mask_artifact_id = mask_artifact.artifact_id
+            reviewed_mask = result.composite.reviewed_support_mask_png
+            if reviewed_mask is not None:
+                # Decision 30: the reviewed mask before dilation is kept beside it.
+                reviewed_artifact, _ = self._store.add_artifact(
+                    result.job_id,
+                    CorrectionArtifactKind.SUPPORT_MASK,
+                    "image/png",
+                    reviewed_mask,
+                )
+                reviewed_mask_artifact_id = reviewed_artifact.artifact_id
         summary = _result_summary(
             result,
             composite_artifact_id=composite_artifact_id,
             support_mask_artifact_id=support_mask_artifact_id,
+            reviewed_support_mask_artifact_id=reviewed_mask_artifact_id,
         )
         summary_bytes = json.dumps(
             summary,
@@ -1044,10 +1056,17 @@ def verify_stored_composite(
     ]
     if len(sources) != 1:
         raise StoredCompositeError("stored composite source is not uniquely bound")
+    reviewed_id = composite.get("reviewed_support_mask_artifact_id")
+    if (reviewed_id is None) != (provenance.reviewed_support_mask_sha256 is None) or (
+        reviewed_id is not None and not isinstance(reviewed_id, str)
+    ):
+        raise StoredCompositeError("stored composite reviewed mask is not linked")
     source = store.read_artifact(sources[0].artifact_id)
     raw = store.read_artifact(record.raw_candidate_artifact_id)
     mask = store.read_artifact(mask_id)
     final = store.read_artifact(final_id)
+    # Decisions 30 and 35: the dilation and the resize are re-checked from provenance.
+    reviewed = None if reviewed_id is None else store.read_artifact(reviewed_id)
     return verify_composite_outcome(
         CompositeInputs(
             source_bytes=source,
@@ -1056,6 +1075,7 @@ def verify_stored_composite(
             expected_source_sha256=provenance.source_sha256,
             expected_raw_candidate_sha256=provenance.raw_candidate_sha256,
             expected_support_mask_sha256=provenance.support_mask_sha256,
+            reviewed_support_mask_png=reviewed,
         ),
         CompositeOutcome(final_png=final, provenance=provenance),
         max_image_pixels=max_image_pixels,
@@ -1113,12 +1133,27 @@ def _result_summary(
     *,
     composite_artifact_id: str | None,
     support_mask_artifact_id: str | None = None,
+    reviewed_support_mask_artifact_id: str | None = None,
 ) -> dict[str, object]:
     editor = result.editor_result
     candidate = None if editor is None else editor.candidate
     compiled = result.compiled_instruction
     composite = result.composite
-    return {
+    composite_summary: dict[str, object] | None = None
+    if composite is not None:
+        composite_summary = {
+            "artifact_id": composite_artifact_id,
+            "support_mask_artifact_id": support_mask_artifact_id,
+            "image_id": composite.final.descriptor.image_id,
+            "provenance": composite.provenance.model_dump(mode="json"),
+            "raw_technical_report": composite.raw_technical_report.model_dump(mode="json"),
+        }
+        if reviewed_support_mask_artifact_id is not None:
+            # Present only for a dilated route, so earlier summaries keep their shape.
+            composite_summary["reviewed_support_mask_artifact_id"] = (
+                reviewed_support_mask_artifact_id
+            )
+    summary: dict[str, object] = {
         "job_id": result.job_id,
         "preservation_strategy": result.preservation_strategy.value,
         "status": result.status.value,
@@ -1155,18 +1190,13 @@ def _result_summary(
             None if result.final_decision is None else result.final_decision.model_dump(mode="json")
         ),
         # ``technical_report`` above describes this composite final when one exists.
-        "composite": (
-            None
-            if composite is None
-            else {
-                "artifact_id": composite_artifact_id,
-                "support_mask_artifact_id": support_mask_artifact_id,
-                "image_id": composite.final.descriptor.image_id,
-                "provenance": composite.provenance.model_dump(mode="json"),
-                "raw_technical_report": composite.raw_technical_report.model_dump(mode="json"),
-            }
-        ),
+        "composite": composite_summary,
     }
+    if result.sent_resize is not None:
+        # QA P3-6: present only for a downscaling route, on success and failure alike,
+        # so earlier summaries keep their shape.
+        summary["sent_resize"] = asdict(result.sent_resize)
+    return summary
 
 
 __all__ = [

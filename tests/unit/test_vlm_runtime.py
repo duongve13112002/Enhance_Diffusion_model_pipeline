@@ -277,6 +277,17 @@ def test_managed_local_deployment_accepts_only_llama_cpp() -> None:
         payload["vision"].update(
             runtime=runtime, runtime_release=release, runtime_revision=revision
         )
+        # R2 WP12-A2 decision 31: the GGUF identity is refused for vLLM and SGLang first.
+        with pytest.raises(ValueError, match="cannot serve the GGUF and mmproj identity"):
+            RuntimeSettings.model_validate(payload)
+        payload["vision"].update(
+            required_weight_format="safetensors",
+            required_quantization_bits=16,
+            quantization_variant=None,
+            weight_quantization="fp8",
+            artifact_repository="Qwen/Qwen3.5-2B",
+            artifact_revision="15852e8c16360a2fea060d615a32b45270f8a8fc",
+        )
         with pytest.raises(ValueError, match=r"supports only llama\.cpp"):
             RuntimeSettings.model_validate(payload)
 

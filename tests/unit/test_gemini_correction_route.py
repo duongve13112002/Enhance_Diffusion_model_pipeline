@@ -31,6 +31,9 @@ from image_correction.correction_composition import (
 from image_correction.correction_production import _load_route_capabilities
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
+    CandidateColorMetadata,
+    PreservationStrategy,
+    PreservationStrategyName,
 )
 from image_correction.editor_contracts import (
     CapabilityEvidenceBinding,
@@ -430,6 +433,144 @@ def test_durable_route_changes_edit_id_and_owns_async_call(monkeypatch) -> None:
     assert registry.validations == 4
     assert closed == ["visual"]
     assert executor._calls == {}
+
+
+@pytest.mark.parametrize(
+    ("max_resolution", "planned"), [(None, False), (64, True), (64, False), (128, False)]
+)
+def test_max_resolution_revalidates_the_reviewed_source(  # type: ignore[no-untyped-def]
+    monkeypatch, max_resolution, planned
+) -> None:
+    """Decision 35: only a downscaling route may send a source other than the reviewed one.
+
+    The durable store is then revalidated against the reviewed digest, never the sent one.
+    QA P3-5: the sent source must be the planned downscale of the reviewed bytes; any
+    other image, or any image on a route whose source already fits, is refused.
+    """
+
+    import io
+    import sys
+
+    import test_support_assembly as assembly_fixtures
+    from PIL import Image
+
+    from image_correction.deterministic_composite import canonical_rgba8, downscaled_png
+
+    # A 128x96 reviewed source: a route bounded at 64 sends its bicubic 64x48 downscale.
+    gradient = Image.new("RGB", (128, 96))
+    gradient.putdata([(x, y * 2, (x + y) % 256) for y in range(96) for x in range(128)])
+    buffer = io.BytesIO()
+    gradient.save(buffer, format="PNG")
+    large = buffer.getvalue()
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", large)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(large).hexdigest())
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", large)
+    executor, context, registry, capabilities = _executor(monkeypatch)
+    executor._technical_profile = replace(
+        executor._technical_profile,
+        preservation=PreservationStrategy(
+            name=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+            inner_feather_px=0,
+            png_compress_level=6,
+            max_final_bytes=1_000_000,
+            max_image_pixels=4_194_304,
+            candidate_color_metadata=CandidateColorMetadata.UNDECLARED,
+            max_resolution=max_resolution,
+        ),
+    )
+    reviewed = _source_bound_request(capabilities)
+    decoded = canonical_rgba8(large, max_image_pixels=4_194_304, role="source")
+    sent_bytes = downscaled_png(decoded, (64, 48), 6) if planned else _png((1, 2, 3))
+    sent_source = reviewed.source.model_copy(
+        update={
+            "data": sent_bytes,
+            "descriptor": reviewed.source.descriptor.model_copy(
+                update={
+                    "image_id": "source-1.sent",
+                    "sha256": hashlib.sha256(sent_bytes).hexdigest(),
+                    "byte_count": len(sent_bytes),
+                }
+            ),
+        }
+    )
+    sent = reviewed.model_copy(
+        update={
+            "source": sent_source,
+            "regions": tuple(
+                item.model_copy(update={"source_sha256": sent_source.descriptor.sha256})
+                for item in reviewed.regions
+            ),
+        }
+    )
+    dispatched: list[str] = []
+    raised: list[BaseException] = []
+
+    class Adapter:
+        def __init__(self, *_args) -> None:  # type: ignore[no-untyped-def]
+            pass
+
+        async def edit(  # type: ignore[no-untyped-def]
+            self, request, _instruction, *, pre_dispatch_validate
+        ):
+            pre_dispatch_validate()
+            dispatched.append(request.source.descriptor.sha256)
+            return EditorResult(
+                request_id=request.request_id,
+                capability_id=request.capabilities.capability_id,
+                status=EditorResultStatus.FAILED,
+                reason_codes=("dummy_provider_failure",),
+            )
+
+    class Work:
+        edit_request = sent
+        diagnostic_support_mask_png = b"test-owned-support-mask"
+
+        def model_copy(self, *, update):  # type: ignore[no-untyped-def]
+            result = Work()
+            result.edit_request = update["edit_request"]
+            return result
+
+    class Composer:
+        def __init__(self, *, route_resolver, sam_executor):  # type: ignore[no-untyped-def]
+            self.route_resolver = route_resolver
+
+        def compose(self, *_args, **_kwargs):  # type: ignore[no-untyped-def]
+            route = self.route_resolver(capabilities)
+            assert route is not None
+
+            def run(work):  # type: ignore[no-untyped-def]
+                from image_correction.edit_compiler import compile_edit_instruction
+
+                try:
+                    route.editor(work.edit_request, compile_edit_instruction(work.edit_request))
+                except Exception as error:  # the test records the route's refusal
+                    raised.append(error)
+                return passed_result("job-1")
+
+            return SimpleNamespace(work=Work(), runner=run)
+
+    class Visual:
+        def __call__(self, *_args):  # type: ignore[no-untyped-def]
+            return None
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(route_module, "GeminiEditorAdapter", Adapter)
+    monkeypatch.setattr(route_module, "ReviewedCorrectionComposer", Composer)
+    monkeypatch.setattr(
+        route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
+    )
+    monkeypatch.setattr(route_module, "SecretLoader", lambda _paths: object())
+    assert executor.execute(context).job_id == "job-1"
+    if not planned:
+        assert [str(error) for error in raised] == ["Gemini source changed"]
+        # Refused after the per-call revalidation and before any provider dispatch.
+        assert dispatched == [] and registry.validations == 2
+    else:
+        # The sent source reaches the provider; each revalidation used the reviewed digest.
+        assert raised == [] and dispatched == [sent_source.descriptor.sha256]
+        assert registry.validations == 4
 
 
 def test_route_cancellation_drains_async_adapter_before_releasing_ownership(monkeypatch) -> None:

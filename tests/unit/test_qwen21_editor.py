@@ -23,6 +23,7 @@ from image_correction.editor_contracts import EditRequest, MaskTransport
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.qwen21_editor import (
     QWEN21_BACKEND_ID,
+    QWEN21_PROMPT_RESERVED_TOKEN,
     QWEN21_PROMPT_TOO_LONG,
     Qwen21BackendConfig,
     Qwen21RawInferenceItem,
@@ -41,6 +42,19 @@ class FakeTokenizer:
     """Whitespace/special-token tokenizer; one id per word keeps counts predictable."""
 
     PAD = 7
+    # Stand-in for the pinned added-token table; ``<|video_pad|>`` was never hand-listed.
+    RESERVED = (
+        "<|im_start|>",
+        "<|im_end|>",
+        "<|vision_start|>",
+        "<|vision_end|>",
+        "<|image_pad|>",
+        "<|video_pad|>",
+        "<think>",
+    )
+
+    def reserved_tokens(self) -> tuple[str, ...]:
+        return self.RESERVED
 
     def __call__(self, text: str, add_special_tokens: bool = False) -> dict[str, list[int]]:
         assert add_special_tokens is False
@@ -846,6 +860,13 @@ class FakeRustTokenizer:
     def token_to_id(self, token: str) -> int | None:
         return FakeTokenizer.PAD if token == "<|image_pad|>" else None
 
+    def get_added_tokens_decoder(self) -> dict[int, SimpleNamespace]:
+        # Deliberately out of id order: the reader sorts by id.
+        return {
+            9: SimpleNamespace(content="<|im_end|>"),
+            8: SimpleNamespace(content="<|im_start|>"),
+        }
+
 
 def test_pinned_tokenizer_reads_only_tokenizer_json_and_derives_the_system_drop(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
@@ -871,6 +892,7 @@ def test_pinned_tokenizer_reads_only_tokenizer_json_and_derives_the_system_drop(
     ]
     assert tokenizer("a b", add_special_tokens=False) == {"input_ids": [100, 100]}
     assert tokenizer.convert_tokens_to_ids("<|image_pad|>") == FakeTokenizer.PAD
+    assert tokenizer.reserved_tokens() == ("<|im_start|>", "<|im_end|>")
     with pytest.raises(ValueError, match="special tokens"):
         tokenizer("a", add_special_tokens=True)
     with pytest.raises(KeyError):
@@ -979,6 +1001,55 @@ def test_admission_tokenizer_matches_the_pinned_autotokenizer(
                 resolution=1024,
                 drop_tokens=drop,
             )
+
+
+def test_reserved_tokens_are_every_added_token_of_the_pinned_tokenizer(
+    project_tmp: Path, pinned_tokenizers: tuple[Any, Any, int]
+) -> None:
+    """QA P3-1: the refusal list is the pinned added-token table, not a hand list."""
+
+    reference, admission, _drop = pinned_tokenizers
+    reserved = admission.reserved_tokens()
+    expected = tuple(token.content for _, token in sorted(reference.added_tokens_decoder.items()))
+    assert reserved == expected and len(reserved) == 26
+    for former in (
+        "<|image_pad|>",
+        "<|vision_start|>",
+        "<|vision_end|>",
+        "<|im_start|>",
+        "<|im_end|>",
+    ):
+        assert former in reserved
+    backend = Qwen21ReferenceEditBackend(
+        qwen_config(project_tmp), tokenizer_loader=lambda _config: (admission, _drop)
+    )
+    image = SimpleNamespace(size=(64, 64))
+    for token in ("<|video_pad|>", "<|box_start|>", "<think>"):
+        with pytest.raises(LocalEditorError) as caught:
+            backend._check_prompt(f"paint {token} here", [image], (64, 64))
+        assert caught.value.code == QWEN21_PROMPT_RESERVED_TOKEN
+
+
+def test_reserved_tokens_come_from_the_loaded_tokenizer(project_tmp: Path) -> None:
+    """QA P3-1: a token absent from the old hand list is refused; unreadable is setup."""
+
+    backend = Qwen21ReferenceEditBackend(
+        qwen_config(project_tmp), tokenizer_loader=_tokenizer_loader
+    )
+    image = SimpleNamespace(size=(64, 64))
+    with pytest.raises(LocalEditorError) as caught:
+        backend._check_prompt("paint <|video_pad|> here", [image], (64, 64))
+    assert caught.value.code == QWEN21_PROMPT_RESERVED_TOKEN
+
+    class Unreadable(FakeTokenizer):
+        RESERVED = ()
+
+    broken = Qwen21ReferenceEditBackend(
+        qwen_config(project_tmp), tokenizer_loader=lambda _config: (Unreadable(), 0)
+    )
+    with pytest.raises(LocalEditorError) as caught:
+        broken._check_prompt("paint here", [image], (64, 64))
+    assert caught.value.code == "setup_required"
 
 
 def _words(count: int) -> str:

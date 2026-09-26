@@ -31,6 +31,9 @@ vision:
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
   artifact_repository: unsloth/Qwen3.5-2B-GGUF
   artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
   gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
@@ -203,6 +206,8 @@ editor:
     mask_encoding: none
     # Per-request extension fields sent only when evidence proves them (N030 B.1).
     extension_fields: [seed]
+    # R2 WP12-A2: how the reviewed request becomes the prompt field.
+    prompt_projection: edit_instruction_v06
     # The pinned pipeline floors every input image to a multiple of
     # 2 * vae_scale_factor (derived from the checkpoint's VAE config, not confirmed
     # here) and only warns. 32 is the conservative choice until evidence confirms the
@@ -234,6 +239,8 @@ editor:
     # All-zero example digest: composition fails closed until real evidence exists.
     capability_evidence_path: ./runs/capability-evidence/vllm-omni-flux2-klein.json
     capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
+  openai_images_routes: {}
   services:
     vllm-omni-flux2-klein:
       protocol: openai_images_edit
@@ -521,6 +528,10 @@ correction:
       # PM decision pending user review (R2 WP12-A0 P3-A): the external runtime's
       # candidate colour metadata is not qualified; only the post-call check runs.
       candidate_color_metadata: undeclared
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

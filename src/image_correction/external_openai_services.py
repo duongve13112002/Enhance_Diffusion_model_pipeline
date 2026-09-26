@@ -10,7 +10,11 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from image_correction.config import ResolvedRuntimeSettings
+from image_correction.config import (
+    OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
+    OpenAIImagesEditorSettings,
+    ResolvedRuntimeSettings,
+)
 from image_correction.contracts import ImageSize
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
@@ -24,7 +28,7 @@ from image_correction.openai_images_editor import (
     OpenAIImagesEditorAdapter,
 )
 from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
-from image_correction.qwen_client import ProjectSecretCredentialProvider
+from image_correction.qwen_client import CredentialProvider, ProjectSecretCredentialProvider
 from image_correction.secrets import SecretLoader
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
@@ -132,15 +136,50 @@ def async_embedding_client_from_settings(
     return AsyncOpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
 
 
-def openai_images_config_from_settings(
-    resolved: ResolvedRuntimeSettings,
-) -> OpenAIImagesEditConfig:
-    """Bind a reviewed evidence file to one external Images Edit profile."""
+def _openai_images_binding(
+    resolved: ResolvedRuntimeSettings, service_id: str | None
+) -> tuple[OpenAIImagesEditorSettings, str]:
+    """Return one Images Edit binding and the component key of its evidence file.
 
-    settings = resolved.settings.editor.openai_images
+    ``service_id=None`` selects the shared ``editor.openai_images`` binding; a route ID
+    selects that route's ``editor.openai_images_routes`` entry, or the shared binding
+    when the route has none (``EditorSettings.openai_images_for_route``).
+    """
+
+    editor = resolved.settings.editor
+    if service_id is None:
+        settings = editor.openai_images
+    else:
+        settings = editor.openai_images_for_route(service_id)
     if settings is None:
         raise ExternalServiceConfigurationError("OpenAI Images Edit is not configured")
-    evidence_path = resolved.component_paths.get("openai_images_capability_evidence")
+    if service_id is not None and service_id in editor.openai_images_routes:
+        return settings, f"openai_images_route:{service_id}:capability_evidence"
+    return settings, "openai_images_capability_evidence"
+
+
+def openai_images_credential_provider(
+    resolved: ResolvedRuntimeSettings, settings: OpenAIImagesEditorSettings
+) -> CredentialProvider:
+    """Return the lazy credential of one binding; a keyless loopback sends a placeholder."""
+
+    if settings.service_api_key_file is None:
+        # Validation admits a null key file only for a loopback binding (allow_remote false).
+        return lambda: OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY
+    return ProjectSecretCredentialProvider(
+        SecretLoader(resolved.project_paths),
+        settings.service_api_key_file,
+    )
+
+
+def openai_images_config_from_settings(
+    resolved: ResolvedRuntimeSettings,
+    service_id: str | None = None,
+) -> OpenAIImagesEditConfig:
+    """Bind a reviewed evidence file to one Images Edit profile (shared or per route)."""
+
+    settings, evidence_key = _openai_images_binding(resolved, service_id)
+    evidence_path = resolved.component_paths.get(evidence_key)
     if evidence_path is None:
         raise ExternalServiceConfigurationError("capability evidence path was not resolved")
     evidence = load_openai_images_capability_evidence(
@@ -167,6 +206,7 @@ def openai_images_config_from_settings(
         runtime_revision=settings.runtime_revision,
         mask_encoding=settings.mask_encoding,
         extension_fields=frozenset(settings.extension_fields),
+        prompt_projection=settings.prompt_projection,
         source_size_multiple=settings.source_size_multiple,
         production_qualification=settings.production_qualification,
         output_format=settings.output_format,
@@ -190,34 +230,27 @@ def openai_images_config_from_settings(
 
 def openai_images_editor_from_settings(
     resolved: ResolvedRuntimeSettings,
+    service_id: str | None = None,
 ) -> OpenAIImagesEditorAdapter:
     """Create a synchronous evidence-bound Images Edit adapter."""
 
-    settings = resolved.settings.editor.openai_images
-    if settings is None:
-        raise ExternalServiceConfigurationError("OpenAI Images Edit is not configured")
-    credential = ProjectSecretCredentialProvider(
-        SecretLoader(resolved.project_paths),
-        settings.service_api_key_file,
+    settings, _ = _openai_images_binding(resolved, service_id)
+    return OpenAIImagesEditorAdapter(
+        openai_images_config_from_settings(resolved, service_id),
+        openai_images_credential_provider(resolved, settings),
     )
-    return OpenAIImagesEditorAdapter(openai_images_config_from_settings(resolved), credential)
 
 
 def async_openai_images_editor_from_settings(
     resolved: ResolvedRuntimeSettings,
+    service_id: str | None = None,
 ) -> AsyncOpenAIImagesEditorAdapter:
     """Create an asynchronous evidence-bound Images Edit adapter."""
 
-    settings = resolved.settings.editor.openai_images
-    if settings is None:
-        raise ExternalServiceConfigurationError("OpenAI Images Edit is not configured")
-    credential = ProjectSecretCredentialProvider(
-        SecretLoader(resolved.project_paths),
-        settings.service_api_key_file,
-    )
+    settings, _ = _openai_images_binding(resolved, service_id)
     return AsyncOpenAIImagesEditorAdapter(
-        openai_images_config_from_settings(resolved),
-        credential,
+        openai_images_config_from_settings(resolved, service_id),
+        openai_images_credential_provider(resolved, settings),
     )
 
 

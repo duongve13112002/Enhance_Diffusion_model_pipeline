@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import hashlib
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SerializerFunctionWrapHandler,
     StrictBool,
     StrictBytes,
+    StrictFloat,
     StrictInt,
     field_validator,
+    model_serializer,
     model_validator,
 )
 
@@ -31,6 +34,12 @@ MAX_CANDIDATE_IMAGE_BYTES = 64 * 1024 * 1024
 MAX_BINDINGS = 512
 MAX_REFERENCES = 64
 MAX_TEXT = 4_096
+# Protocol bound of a prompt received verbatim over the served Images Edit endpoint; the
+# configured ``max_prompt_characters`` of the serving route is the operational bound.
+MAX_TRANSPORT_PROMPT = 65_536
+# Optional request fields set only by a served transport (R2 WP12-A2). They are omitted
+# from serialization while unset, so every existing request dump and hash is unchanged.
+_TRANSPORT_FIELDS = ("strength", "transport_prompt")
 
 
 class EditorContractModel(BaseModel):
@@ -486,6 +495,31 @@ class EditRequest(EditorContractModel):
     canvas: CanvasRequest
     capabilities: EditorCapabilities
     seed: StrictInt | None = Field(default=None, ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
+    # Per-request denoising strength; only the served Images Edit endpoint sets it, and
+    # only when the route allowlists the ``strength`` extension field.
+    strength: StrictFloat | None = Field(default=None, gt=0, lt=1)
+    # The exact prompt received by the served Images Edit endpoint. When set, a backend
+    # uses it verbatim instead of compiling or projecting the structured bindings, which
+    # are then protocol-bound transport placeholders.
+    transport_prompt: str | None = Field(
+        default=None, min_length=1, max_length=MAX_TRANSPORT_PROMPT
+    )
+
+    @field_validator("transport_prompt")
+    @classmethod
+    def transport_prompt_is_not_blank(cls, value: str | None) -> str | None:
+        if value is not None and (not value.strip() or "\x00" in value):
+            raise ValueError("transport prompt must be non-blank text")
+        return value
+
+    @model_serializer(mode="wrap")
+    def omit_unset_transport_fields(self, handler: SerializerFunctionWrapHandler) -> Any:
+        data = handler(self)
+        if isinstance(data, dict):
+            for name in _TRANSPORT_FIELDS:
+                if name in data and data[name] is None:
+                    del data[name]
+        return data
 
     @model_validator(mode="after")
     def validate_bindings_and_capabilities(self) -> Self:

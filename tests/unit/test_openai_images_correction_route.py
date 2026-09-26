@@ -45,6 +45,8 @@ from image_correction.correction_production import (
 )
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
+    canonical_rgba8,
+    downscaled_png,
 )
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteError,
@@ -146,6 +148,7 @@ def resolved_for(
     max_input_pixels: int | None = None,
     model_variant: str = "flux2-klein-4b",
     model_license_acknowledgement: str | None = None,
+    preservation: dict[str, Any] | None = None,
 ) -> Any:
     document = evidence_document(
         base_url,
@@ -174,6 +177,8 @@ def resolved_for(
     route["production_eligible"] = production_eligible
     route["evaluation_only"] = not production_eligible
     payload["policy"]["allow_cloud"] = allow_cloud
+    if preservation is not None:
+        payload["correction"]["preservation"][ROUTE].update(preservation)
     return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
 
 
@@ -382,6 +387,114 @@ async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
     assert set(runtime.cloud_flags) == {False}
     assert registry.validations >= 2
     assert executor._calls == {}
+
+
+@pytest.mark.asyncio
+async def test_max_resolution_sends_a_downscaled_canvas_through_the_real_executor(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 WP12-A2 decisions 30 and 35 on a self-hosted Images Edit route."""
+
+    import sys
+
+    import test_support_assembly as assembly_fixtures
+
+    width, height = 160, 96
+    gradient = Image.new("RGB", (width, height))
+    gradient.putdata([(x, y * 2, (x + y) % 256) for y in range(height) for x in range(width)])
+    buffer = io.BytesIO()
+    gradient.save(buffer, format="PNG")
+    large = buffer.getvalue()
+    monkeypatch.setattr(assembly_fixtures, "SOURCE", large)
+    monkeypatch.setattr(assembly_fixtures, "SOURCE_SHA", hashlib.sha256(large).hexdigest())
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", large)
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, registry, _, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            preservation={"mask_dilation_px": 1, "max_resolution": 80},
+        )
+        # The placement region [0.25, 0.75] on the 80x48 sent canvas.
+        mock.candidate_factory = paint_box_candidate((20, 12, 60, 36))
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "resized-job", ROUTE)
+        authorization = registry.for_job_route(job.job_id, ROUTE)
+        authorization.support_request = replace(
+            authorization.support_request, max_image_pixels=width * height
+        )
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW, outcome.reason_code
+    (received,) = mock.requests
+    (source_part,) = received.image_parts()
+    with Image.open(io.BytesIO(source_part.data)) as sent:
+        assert sent.size == (80, 48)
+    (candidate,) = store.candidates_for_job(job.job_id)
+    summary = json.loads(store.read_artifact(candidate.result_artifact_id))
+    composite = summary["composite"]
+    provenance = composite["provenance"]
+    assert (provenance["sent_width"], provenance["sent_height"]) == (80, 48)
+    assert provenance["mask_dilation_px"] == 1
+    assert provenance["restore_resample"] == "bicubic"
+    assert provenance["sent_source_sha256"] == hashlib.sha256(source_part.data).hexdigest()
+    reviewed = store.read_artifact(composite["reviewed_support_mask_artifact_id"])
+    assert hashlib.sha256(reviewed).hexdigest() == provenance["reviewed_support_mask_sha256"]
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", large)
+    rechecked = verify_stored_composite(store, candidate, max_image_pixels=width * height)
+    assert rechecked.outside_mismatch_pixels == 0
+    assert executor._calls == {}
+
+
+def test_a_downscaling_route_sends_only_the_planned_downscale(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WP12-A2 QA P3-5: the sent source is re-derived from the reviewed bytes."""
+
+    width, height = 160, 96
+    gradient = Image.new("RGB", (width, height))
+    gradient.putdata([(x, y * 2, (x + y) % 256) for y in range(height) for x in range(width)])
+
+    def encoded(image: Image.Image) -> bytes:
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
+
+    large = encoded(gradient)
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, *_ = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            preservation={"mask_dilation_px": 0, "max_resolution": 80},
+        )
+    strategy = executor._technical_profile.preservation
+    assert strategy.png_compress_level is not None
+    decoded = canonical_rgba8(large, max_image_pixels=width * height, role="source")
+    planned = downscaled_png(decoded, (80, 48), strategy.png_compress_level)
+
+    def sent(data: bytes) -> Any:
+        return SimpleNamespace(source=SimpleNamespace(data=data))
+
+    executor._check_sent_source(sent(large), large)
+    executor._check_sent_source(sent(planned), large)
+    for tampered in (
+        encoded(gradient.resize((80, 48), Image.Resampling.NEAREST)),
+        downscaled_png(decoded, (64, 48), strategy.png_compress_level),
+        downscaled_png(decoded, (80, 48), 9 - strategy.png_compress_level // 9),
+        encoded(Image.new("RGB", (80, 48), (1, 2, 3))),
+    ):
+        assert tampered != planned
+        with pytest.raises(OpenAIImagesCorrectionRouteError, match="source changed"):
+            executor._check_sent_source(sent(tampered), large)
+    # A reviewed source that fits the route bound is never replaced by any image.
+    small = encoded(gradient.resize((80, 48), Image.Resampling.BICUBIC))
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="source changed"):
+        executor._check_sent_source(sent(large), small)
 
 
 @pytest.mark.asyncio

@@ -213,20 +213,21 @@ def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) ->
 
 
 @pytest.mark.parametrize(
-    "profile",
+    ("profile", "order"),
     [
-        "configs/dev.yaml",
-        "configs/r1-c06-three-route-evaluation.example.yaml",
-        "configs/r1-private-flux-evaluation.example.yaml",
+        # R2 WP12-A2: dev reaches both managed editors through their Images Edit routes.
+        ("configs/dev.yaml", ("flux2-klein-images-edit", "sdxl-images-edit")),
+        ("configs/r1-c06-three-route-evaluation.example.yaml", ("flux2-klein", "sdxl")),
+        ("configs/r1-private-flux-evaluation.example.yaml", ("flux2-klein", "sdxl")),
     ],
 )
 def test_development_and_evaluation_profiles_order_flux_before_sdxl(
-    project_root: Path, profile: str
+    project_root: Path, profile: str, order: tuple[str, str]
 ) -> None:
     settings = load_runtime_settings(profile, project_root).settings
     assert settings.correction is not None
     ordered = settings.correction.candidate_policy.ordered_service_ids
-    assert ordered[:2] == ("flux2-klein", "sdxl")
+    assert ordered[:2] == order
     route = settings.editor.services["flux2-klein"]
     local = settings.editor.local_for_route("flux2-klein")
     assert local is not None and local.model_package_support_status == "implemented"
@@ -655,8 +656,13 @@ def test_production_composition_selects_flux_first_only_with_current_evidence(
         cancel_and_cleanup=lambda _job_id: None,
     )
     # Qwen stays defined but outside the dev production order (R2 WP4 QA decision).
-    routes = candidate_routes_from_runtime(combined, {"sdxl": callback, "flux2-klein": callback})
-    assert [route.service_id for route in routes] == ["flux2-klein", "sdxl"]
+    routes = candidate_routes_from_runtime(
+        combined, {"sdxl-images-edit": callback, "flux2-klein-images-edit": callback}
+    )
+    assert [route.service_id for route in routes] == [
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
+    ]
     assert routes[0].production_eligible is True
     assert routes[0].evaluation_only is False
 
@@ -667,8 +673,9 @@ def test_evaluation_only_flux_route_stays_out_of_automatic_acceptance(
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
-    payload["editor"]["services"]["flux2-klein"]["production_eligible"] = False
-    payload["editor"]["services"]["flux2-klein"]["evaluation_only"] = True
+    # R2 WP12-A2: the ordered FLUX route is its Images Edit route.
+    payload["editor"]["services"]["flux2-klein-images-edit"]["production_eligible"] = False
+    payload["editor"]["services"]["flux2-klein-images-edit"]["evaluation_only"] = True
     _native_ordered_routes(payload)
     payload["correction"]["review"]["mode"] = "automatic"
     with pytest.raises(ValueError, match="automatic review cannot use non-production"):

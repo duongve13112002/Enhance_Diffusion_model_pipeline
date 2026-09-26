@@ -157,10 +157,12 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     service = _Service(maximum=3)
+    images_edit = object()
     local = SimpleNamespace(
         deployment_mode="managed_local",
         backend="sdxl_inpainting",
         service=_api("sdxl-editor"),
+        images_edit=images_edit,
     )
     resolved = SimpleNamespace(
         managed_paths=_managed_paths(tmp_path),
@@ -169,6 +171,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
     )
     expected_capabilities = object()
     calls: list[object] = []
+    served: list[object] = []
     monkeypatch.setattr(
         server_module, "_load_editor_capabilities", lambda *_args: expected_capabilities
     )
@@ -178,7 +181,12 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
         lambda _resolved, *, capabilities: calls.append(capabilities) or service,
     )
     monkeypatch.setattr(
-        server_module, "create_editor_app", lambda _service, *, authorization_value: FastAPI()
+        server_module,
+        "create_editor_app",
+        # R2 WP12-A2: the runner passes the route's served Images Edit settings.
+        lambda _service, *, authorization_value, images_edit: (
+            served.append(images_edit) or FastAPI()
+        ),
     )
 
     serve_editor_service(
@@ -204,6 +212,7 @@ def test_editor_runner_composes_only_verified_capabilities_and_releases(
         "ws": "none",
         **_PLAINTEXT_TRANSPORT,
     }
+    assert served == [images_edit]
     assert service.closed == [9.0]
 
 

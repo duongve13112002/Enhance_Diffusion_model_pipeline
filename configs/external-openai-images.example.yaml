@@ -54,6 +54,8 @@ editor:
     mask_encoding: openai_alpha
     # No per-request extension field is proven for this provider.
     extension_fields: []
+    # R2 WP12-A2: how the reviewed request becomes the prompt field.
+    prompt_projection: edit_instruction_v06
     # Operator placeholder: set the provider's documented size rule and bind it in
     # evidence. 1 claims no rule.
     source_size_multiple: 1
@@ -76,6 +78,8 @@ editor:
     backend_extension_policy: forbid
     capability_evidence_path: ./runs/capability-evidence/openai-images.json
     capability_evidence_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
+  openai_images_routes: {}
   services:
     external-openai-images:
       protocol: openai_images_edit

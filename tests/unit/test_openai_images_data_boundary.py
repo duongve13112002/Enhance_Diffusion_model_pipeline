@@ -129,8 +129,8 @@ def test_self_hosted_route_needs_no_cloud_policy_and_third_party_does() -> None:
     [
         ({"data_boundary": None}, "data_boundary"),
         ({"base_url": "http://vllm-omni.internal.example:8000/v1"}, "HTTPS"),
-        ({"service_api_key_file": None}, "service_api_key_file"),
-        ({"allow_remote_endpoint": False}, "remote approval"),
+        ({"service_api_key_file": None}, "requires a service key file"),
+        ({"allow_remote_endpoint": False}, "non-loopback base_url requires explicit"),
     ],
 )
 def test_self_hosted_endpoint_still_requires_https_and_a_key_file(

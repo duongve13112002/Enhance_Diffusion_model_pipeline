@@ -82,7 +82,15 @@
     - `max_resolution` with bicubic resize-back;
     - the WP8 ranking and thinking thresholds;
     - Docker bases.
-  - WP12-A2 (editor `/v1/images/edits` plus decisions 25, 26 and 30-35) is next.
+  - WP12-A2 done (Opus QA APPROVE after one fix round):
+    - every editor listener serves `POST /v1/images/edits`;
+    - correction reaches local editors only through `editor.openai_images_routes` and refuses `project_editor_v1` routes;
+    - `mask_dilation_px`, `max_resolution` (bicubic restore), `weight_quantization`, and vLLM/SGLang safetensors identities;
+    - FLUX prompts over 512 tokens are refused, never truncated;
+    - offload is WeeLLM's per-route RAM/VRAM budgets; Diffusers offload is refused.
+    - Every editor, service and HTTP evidence set is stale until WP12-B.
+  - User decisions 39-41 (2026-09-26): WeeLLM pin bump to `de0fa799329d` before WP12-B, a Vietnamese final report, and `host_lease` on the H200.
+  - Next: a small A2 hardening change (QA round-2 P3-a, c, d, e, f), then the WeeLLM pin bump, then WP12-B live re-qualification.
 - **Next:** WP12, then WP9 (at most 15 Gemini Flash-Lite calls), WP8, and the final report.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**

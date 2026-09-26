@@ -199,7 +199,7 @@ def test_editor_route_rejects_ambiguous_identity_transport_and_eligibility(
             ["not-registered"],
             "unknown editor service",
         ),
-        ("editor.services.sdxl.enabled", False, "disabled editor service"),
+        ("editor.services.sdxl-images-edit.enabled", False, "disabled editor service"),
         ("correction.technical_verification", {}, "requires technical verification profiles"),
         ("execution.max_concurrent_requests", 1, "cannot undercut correction admission"),
         ("execution.save_artifacts", False, "require artifact retention"),
@@ -277,7 +277,7 @@ def test_automatic_review_rejects_evaluation_only_route_even_with_cloud_policy()
     payload["correction"]["candidate_policy"]["ordered_service_ids"] = ["gemini-eval"]
     payload["correction"]["technical_verification"]["gemini-eval"] = payload["correction"][
         "technical_verification"
-    ]["sdxl"]
+    ]["sdxl-images-edit"]
     # native_only isolates the non-production rule from the composite review-evidence rule.
     payload["correction"]["preservation"]["gemini-eval"] = {
         "strategy": "native_only",
@@ -447,8 +447,8 @@ def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
     # R2 WP4 QA (PM decision, pending user confirmation): Qwen stays defined but out
     # of the dev production order until WP11, so dev needs two edit rounds.
     assert list(payload["correction"]["candidate_policy"]["ordered_service_ids"]) == [
-        "flux2-klein",
-        "sdxl",
+        "flux2-klein-images-edit",
+        "sdxl-images-edit",
     ]
     assert payload["execution"]["max_edit_rounds"] == 2
     RuntimeSettings.model_validate(payload)
@@ -456,8 +456,8 @@ def test_edit_round_budget_must_cover_every_explicit_editor_candidate() -> None:
     with pytest.raises(ValueError, match="edit-round limit cannot cover candidate policy"):
         RuntimeSettings.model_validate(payload)
     payload["execution"]["max_edit_rounds"] = 2
-    del payload["correction"]["technical_verification"]["flux2-klein"]
-    del payload["correction"]["preservation"]["flux2-klein"]
+    del payload["correction"]["technical_verification"]["flux2-klein-images-edit"]
+    del payload["correction"]["preservation"]["flux2-klein-images-edit"]
     with pytest.raises(ValueError, match="lacks technical verification settings"):
         RuntimeSettings.model_validate(payload)
 

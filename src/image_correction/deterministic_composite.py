@@ -22,16 +22,26 @@ from typing import Any, Literal, Self
 
 import PIL
 from PIL import Image, ImageChops, ImageFilter, PngImagePlugin
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 from image_correction.contracts import Sha256Digest
 from image_correction.editor_contracts import MAX_MASK_IMAGE_BYTES
+from image_correction.image_headers import read_png_structure
 
 COMPOSITE_PROVENANCE_SCHEMA: Literal["deterministic_composite_v1"] = "deterministic_composite_v1"
 # Bounded validation limit for the inner seam band: one 3x3 erosion pass per pixel.
 MAX_INNER_FEATHER_PX = 64
 # Bounded validation limit of zlib/PNG compression levels (protocol-bound).
 MAX_PNG_COMPRESS_LEVEL = 9
+# Bounded validation limit for mask dilation: one 3x3 dilation pass per pixel, costed
+# with the feather passes against ``max_feather_pixel_passes`` (R2 WP12-A2 decision 30).
+MAX_MASK_DILATION_PX = 64
+# Bounded validation limits for a route's longest sent side (R2 WP12-A2 decision 35).
+MIN_ROUTE_RESOLUTION = 64
+MAX_ROUTE_RESOLUTION = 8_192
+# Resampling filters (R2 WP12-A2 decision 35; Pillow 12.3.0, N039): the candidate is
+# restored with bicubic, never Lanczos; masks use nearest so they stay binary.
+RESTORE_RESAMPLE: Literal["bicubic"] = "bicubic"
 # EXIF orientation tag (protocol-bound, EXIF 2.32 table 4).
 _EXIF_ORIENTATION_TAG = 0x0112
 # Only these decoded modes map to RGBA8 without an interpretation choice (safety-bound).
@@ -63,8 +73,9 @@ class CandidateColorMetadata(StrEnum):
     """What a composite route declares about the colour metadata of its raw candidates.
 
     ``untagged``: the editor writes candidates without iCCP, gAMA, cHRM or sRGB, so a
-    source that carries any of them cannot match and is refused before the editor call.
-    An untagged candidate is never assumed to share the source colour space.
+    source that carries an ICC profile, gAMA or cHRM cannot match and is refused before
+    the editor call. Only a source whose sole colour metadata is an sRGB chunk accepts
+    an untagged candidate, read as sRGB (decision 25).
     ``undeclared``: nothing is known in advance; only the post-call comparison applies.
     """
 
@@ -82,6 +93,12 @@ class PreservationStrategy:
     max_final_bytes: int | None
     max_image_pixels: int | None
     candidate_color_metadata: CandidateColorMetadata | None
+    # R2 WP12-A2 decision 30: square (chessboard) dilation of the reviewed support mask
+    # for both the editor mask and the composite; the band is edit-permitted only here.
+    mask_dilation_px: int = 0
+    # R2 WP12-A2 decision 35: the longest side sent to the editor; None sends the source
+    # size. The candidate is resized back and composited inside the mask only.
+    max_resolution: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, PreservationStrategyName):
@@ -92,9 +109,21 @@ class PreservationStrategy:
             self.max_final_bytes,
             self.max_image_pixels,
         )
+        if type(self.mask_dilation_px) is not int or not (
+            0 <= self.mask_dilation_px <= MAX_MASK_DILATION_PX
+        ):
+            raise ValueError("composite mask dilation is out of bounds")
+        if self.max_resolution is not None and (
+            type(self.max_resolution) is not int
+            or not MIN_ROUTE_RESOLUTION <= self.max_resolution <= MAX_ROUTE_RESOLUTION
+        ):
+            raise ValueError("route max resolution is out of bounds")
         if self.name is PreservationStrategyName.NATIVE_ONLY:
-            if any(value is not None for value in values) or (
-                self.candidate_color_metadata is not None
+            if (
+                any(value is not None for value in values)
+                or self.candidate_color_metadata is not None
+                or self.mask_dilation_px
+                or self.max_resolution is not None
             ):
                 raise ValueError("native_only preservation takes no composite settings")
             return
@@ -159,6 +188,10 @@ class CompositeCode(StrEnum):
     HASH_MISSING = "composite_hash_missing"
     HASH_MISMATCH = "composite_hash_mismatch"
     VERIFICATION_FAILED = "composite_verification_failed"
+    # R2 WP12-A2 decisions 30 and 35.
+    RESOLUTION_UNSUPPORTED = "composite_resolution_unsupported"
+    RESOLUTION_MASK_LOST = "composite_resolution_mask_lost"
+    DILATION_MISMATCH = "composite_dilation_mismatch"
 
 
 # Proven pre-call rejections: no editor call happened, so the ordered candidate policy
@@ -174,6 +207,8 @@ COMPOSITE_PRECALL_REFUSALS = frozenset(
         CompositeCode.SOURCE_MULTIFRAME.value,
         CompositeCode.SOURCE_COLOR_AMBIGUOUS.value,
         CompositeCode.ROUTE_OUTPUT_COLOR_MISMATCH.value,
+        CompositeCode.RESOLUTION_UNSUPPORTED.value,
+        CompositeCode.RESOLUTION_MASK_LOST.value,
     }
 )
 
@@ -232,6 +267,7 @@ _ROLE_CODES: dict[str, dict[str, CompositeCode]] = {
 
 
 ColorChunkName = Literal["iCCP", "gAMA", "cHRM", "sRGB"]
+CandidateColorInterpretation = Literal["identical", "untagged_as_srgb"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +386,9 @@ def canonical_rgba8(
                 png_chunks: tuple[tuple[bytes, bytes], ...] = ()
                 has_iccp = False
                 if opened.format == "PNG":
+                    if read_png_structure(data).animated:
+                        # Any APNG chunk makes the default image ambiguous.
+                        raise CompositeRefusalError(codes["frames"])
                     try:
                         png_chunks, has_iccp = _png_color_facts(data)
                     except _BitDepthError as error:
@@ -479,6 +518,160 @@ def band_weights(
     return ImageChops.multiply(depth.point(table), binary)
 
 
+def dilate_mask(
+    mask: Image.Image,
+    dilation_px: int,
+    *,
+    should_stop: StopPredicate | None = None,
+) -> Image.Image:
+    """Grow a binary mask by ``dilation_px`` chessboard pixels (decision 30).
+
+    One 3x3 maximum pass per pixel, the dual of the erosion in :func:`band_weights`;
+    it never grows past the image border. ``should_stop`` is checked before each pass.
+    """
+
+    if type(dilation_px) is not int or not 0 <= dilation_px <= MAX_MASK_DILATION_PX:
+        raise ValueError("mask dilation is out of bounds")
+    current = mask.point(_BINARY_TABLE)
+    for _ in range(dilation_px):
+        _check_stop(should_stop)
+        current = current.filter(ImageFilter.MaxFilter(3))
+    return current
+
+
+def encode_mask_png(mask: Image.Image, compress_level: int) -> bytes:
+    """Encode a binary L mask as a lossless PNG."""
+
+    with io.BytesIO() as buffer:
+        mask.point(_BINARY_TABLE).save(
+            buffer, format="PNG", optimize=False, compress_level=compress_level
+        )
+        return buffer.getvalue()
+
+
+def sent_geometry(
+    width: int, height: int, max_resolution: int | None, size_multiple: int
+) -> tuple[int, int]:
+    """Return the canvas sent to the editor under a route's ``max_resolution``.
+
+    Downscale only: the longest side becomes ``max_resolution`` with the aspect ratio
+    kept, then both sides are rounded down to ``size_multiple``. A source that already
+    fits is sent unchanged. A side that would round to zero is refused.
+    """
+
+    if type(size_multiple) is not int or size_multiple < 1:
+        raise ValueError("route size multiple is invalid")
+    longest = max(width, height)
+    if max_resolution is None or longest <= max_resolution:
+        return width, height
+    scaled = (width * max_resolution // longest, height * max_resolution // longest)
+    sent = tuple(side // size_multiple * size_multiple for side in scaled)
+    if min(sent) < size_multiple:
+        raise CompositeRefusalError(CompositeCode.RESOLUTION_UNSUPPORTED)
+    return sent[0], sent[1]
+
+
+def resize_rgb(image: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Bicubic resize of opaque pixels; alpha is dropped so no premultiplication runs."""
+
+    rgb = image.convert("RGB") if image.mode != "RGB" else image
+    return rgb.resize(size, Image.Resampling.BICUBIC)
+
+
+def resize_mask(mask: Image.Image, size: tuple[int, int]) -> Image.Image:
+    """Nearest-neighbour resize, so a 0/255 mask stays strictly binary."""
+
+    return mask.point(_BINARY_TABLE).resize(size, Image.Resampling.NEAREST)
+
+
+@dataclass(frozen=True, slots=True)
+class CompositeResize:
+    """The downscaled canvas the editor received (decision 35)."""
+
+    sent_width: int
+    sent_height: int
+    size_multiple: int
+    max_resolution: int
+    sent_source_sha256: str
+
+
+def downscaled_png(image: CanonicalImage, size: tuple[int, int], compress_level: int) -> bytes:
+    """Bicubic downscale of opaque pixels, encoded with the image's own colour metadata.
+
+    Deterministic for one Pillow build, so re-verification re-derives the exact sent
+    source bytes from the reviewed source and binds the raw candidate to them.
+    """
+
+    resized = resize_rgb(image.rgba, size)
+    if image.decoded_mode == "RGBA":
+        resized = resized.convert("RGBA")
+    return encode_color_png(resized, image.color, compress_level)
+
+
+def _restored_candidate(
+    candidate: CanonicalImage,
+    source: CanonicalImage,
+    resize: CompositeResize | None,
+    max_resolution: int | None,
+    compress_level: int,
+) -> tuple[CanonicalImage, str | None]:
+    """Return the candidate on the source canvas, resized back when it was downscaled.
+
+    The sent source is re-derived from the reviewed source, so a candidate produced from
+    any other image than the bound downscale is refused.
+    """
+
+    if resize is None:
+        if max_resolution is not None and max(source.size) > max_resolution:
+            # The route bounds the sent canvas, so a full-size call is not this route's.
+            raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
+        if candidate.size != source.size:
+            raise CompositeRefusalError(CompositeCode.CANDIDATE_CANVAS_MISMATCH)
+        return candidate, None
+    expected = sent_geometry(*source.size, resize.max_resolution, resize.size_multiple)
+    if (
+        max_resolution != resize.max_resolution
+        or expected != (resize.sent_width, resize.sent_height)
+        or expected == source.size
+        or hashlib.sha256(downscaled_png(source, expected, compress_level)).hexdigest()
+        != resize.sent_source_sha256
+    ):
+        raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
+    if candidate.size != expected:
+        raise CompositeRefusalError(CompositeCode.CANDIDATE_CANVAS_MISMATCH)
+    restored = resize_rgb(candidate.rgba, source.size).convert("RGBA")
+    digest = hashlib.sha256(struct.pack(">II", *restored.size) + restored.tobytes()).hexdigest()
+    return (
+        CanonicalImage(rgba=restored, decoded_mode=candidate.decoded_mode, color=candidate.color),
+        digest,
+    )
+
+
+def _dilation_band(
+    mask: SupportMask,
+    reviewed_png: bytes | None,
+    dilation_px: int,
+    *,
+    should_stop: StopPredicate | None,
+) -> tuple[SupportMask | None, Image.Image | None]:
+    """Check the support mask is exactly the reviewed mask dilated; return the band."""
+
+    if dilation_px == 0:
+        if reviewed_png is not None:
+            raise CompositeRefusalError(CompositeCode.DILATION_MISMATCH)
+        return None, None
+    if reviewed_png is None:
+        raise CompositeRefusalError(CompositeCode.DILATION_MISMATCH)
+    width, height = mask.image.size
+    reviewed = decode_support_mask(reviewed_png, width=width, height=height)
+    support = mask.image.point(_BINARY_TABLE)
+    expected = dilate_mask(reviewed.image, dilation_px, should_stop=should_stop)
+    if expected.tobytes() != support.tobytes():
+        raise CompositeRefusalError(CompositeCode.DILATION_MISMATCH)
+    band = ImageChops.subtract(support, reviewed.image.point(_BINARY_TABLE))
+    return reviewed, band
+
+
 def _any_channel_nonzero(image: Image.Image) -> Image.Image:
     bands = image.split()
     combined = bands[0]
@@ -576,9 +769,32 @@ class CompositeProvenance(BaseModel):
     source_decoded_mode: Literal["RGB", "RGBA"]
     candidate_decoded_mode: Literal["RGB", "RGBA"]
     final_decoded_mode: Literal["RGB", "RGBA"]
-    # Source colour metadata carried into the final; the candidate's is identical.
+    # Source colour metadata carried into the final.
     color_chunks: tuple[ColorChunkName, ...] = Field(max_length=4)
     color_signature_sha256: Sha256Digest
+    # How the candidate's samples were read in the source colour space (decision 25).
+    # Records written before R2 WP12-A2 lack the field and had identical metadata.
+    candidate_color_interpretation: CandidateColorInterpretation = "identical"
+    # Decision 30: ``support_mask_sha256`` names the dilated mask; the reviewed mask and
+    # the band between them are recorded separately. Absent before R2 WP12-A2 (no band).
+    reviewed_support_mask_sha256: Sha256Digest | None = None
+    mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
+    dilation_band_pixels: StrictInt = Field(default=0, ge=0)
+    dilation_band_changed_pixels: StrictInt = Field(default=0, ge=0)
+    # Decision 35: the downscaled canvas sent to the editor, the exact scales, the sent
+    # source digest bound by the pipeline and the digest of the bicubic restoration
+    # (big-endian width and height, then the RGBA8 samples). All null without a resize.
+    sent_width: StrictInt | None = Field(default=None, gt=0)
+    sent_height: StrictInt | None = Field(default=None, gt=0)
+    sent_scale_x: StrictFloat | None = Field(default=None, gt=0, lt=1)
+    sent_scale_y: StrictFloat | None = Field(default=None, gt=0, lt=1)
+    max_resolution: StrictInt | None = Field(
+        default=None, ge=MIN_ROUTE_RESOLUTION, le=MAX_ROUTE_RESOLUTION
+    )
+    size_multiple: StrictInt | None = Field(default=None, ge=1)
+    sent_source_sha256: Sha256Digest | None = None
+    restored_candidate_sha256: Sha256Digest | None = None
+    restore_resample: Literal["bicubic"] | None = None
     inner_feather_px: StrictInt = Field(ge=0, le=MAX_INNER_FEATHER_PX)
     png_compress_level: StrictInt = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     support_pixels: StrictInt = Field(ge=0)
@@ -607,6 +823,47 @@ class CompositeProvenance(BaseModel):
             raise ValueError("composite final must keep the source pixel mode")
         if len(set(self.color_chunks)) != len(self.color_chunks):
             raise ValueError("composite colour chunks must be unique")
+        if self.candidate_color_interpretation == "untagged_as_srgb" and self.color_chunks != (
+            "sRGB",
+        ):
+            raise ValueError("an untagged candidate is read as sRGB only for an sRGB source")
+        if (self.mask_dilation_px == 0) != (self.reviewed_support_mask_sha256 is None):
+            raise ValueError("a reviewed mask is recorded exactly when the mask is dilated")
+        if self.mask_dilation_px == 0 and self.dilation_band_pixels:
+            raise ValueError("an undilated composite has no dilation band")
+        if not (
+            self.dilation_band_changed_pixels <= self.dilation_band_pixels <= self.support_pixels
+        ):
+            raise ValueError("composite dilation band counts are inconsistent")
+        resize = (
+            self.sent_width,
+            self.sent_height,
+            self.sent_scale_x,
+            self.sent_scale_y,
+            self.max_resolution,
+            self.size_multiple,
+            self.sent_source_sha256,
+            self.restored_candidate_sha256,
+            self.restore_resample,
+        )
+        if any(value is None for value in resize) and any(value is not None for value in resize):
+            raise ValueError("composite resize evidence must be complete or absent")
+        if self.sent_width is not None:
+            assert self.sent_height is not None
+            assert self.max_resolution is not None and self.size_multiple is not None
+            try:
+                expected = sent_geometry(
+                    self.width, self.height, self.max_resolution, self.size_multiple
+                )
+            except CompositeRefusalError:
+                raise ValueError("composite resize geometry is inconsistent") from None
+            if (
+                expected != (self.sent_width, self.sent_height)
+                or expected == (self.width, self.height)
+                or self.sent_scale_x != self.sent_width / self.width
+                or self.sent_scale_y != self.sent_height / self.height
+            ):
+                raise ValueError("composite resize geometry is inconsistent")
         return self
 
 
@@ -628,6 +885,11 @@ class CompositeInputs:
     expected_source_sha256: str | None
     expected_raw_candidate_sha256: str | None
     expected_support_mask_sha256: str | None
+    # Decision 30: the reviewed mask before dilation; ``support_mask_png`` is then the
+    # dilated mask both the editor and the composite used. None without dilation.
+    reviewed_support_mask_png: bytes | None = None
+    # Decision 35: the downscaled canvas the raw candidate was produced on.
+    resize: CompositeResize | None = None
 
 
 def composite_source_facts(
@@ -648,6 +910,34 @@ def composite_source_facts(
     return source, mask
 
 
+def _is_srgb_chunk_only(color: ColorSignature) -> bool:
+    """True when the only colour metadata is one PNG sRGB chunk (no ICC, gAMA or cHRM)."""
+
+    return color.icc_profile is None and tuple(kind for kind, _ in color.png_chunks) == (b"sRGB",)
+
+
+def _is_untagged(color: ColorSignature) -> bool:
+    return color.icc_profile is None and not color.png_chunks
+
+
+def candidate_color_interpretation(
+    source: ColorSignature, candidate: ColorSignature
+) -> CandidateColorInterpretation | None:
+    """Return how candidate samples are read in the source colour space, or None.
+
+    ``identical``: both carry the same colour metadata. ``untagged_as_srgb`` (R2 WP12-A2
+    decision 25; PM decision pending user review): the source carries only a PNG sRGB
+    chunk and the candidate carries no colour metadata, which PNG and CSS read as sRGB.
+    The reverse pairing and every ICC, gAMA or cHRM difference stay refused.
+    """
+
+    if candidate == source:
+        return "identical"
+    if _is_srgb_chunk_only(source) and _is_untagged(candidate):
+        return "untagged_as_srgb"
+    return None
+
+
 def route_output_color_refusal(
     strategy: PreservationStrategy,
     source_color: ColorSignature,
@@ -655,19 +945,26 @@ def route_output_color_refusal(
     """Pre-call refusal when the route's declared output cannot match the source colour.
 
     Only a certain mismatch is refused: an ``untagged`` route against a source that
-    carries colour metadata. The post-call comparison of the actual candidate stays in
-    force for every route.
+    carries an ICC profile, gAMA or cHRM. A source with only an sRGB chunk is compatible
+    with an untagged candidate (decision 25). The post-call comparison of the actual
+    candidate stays in force for every route.
     """
 
-    if strategy.candidate_color_metadata is CandidateColorMetadata.UNTAGGED and (
-        source_color.icc_profile is not None or source_color.png_chunks
+    if (
+        strategy.candidate_color_metadata is CandidateColorMetadata.UNTAGGED
+        and not _is_untagged(source_color)
+        and not _is_srgb_chunk_only(source_color)
     ):
         return CompositeCode.ROUTE_OUTPUT_COLOR_MISMATCH
     return None
 
 
-def _encode_final(output: Image.Image, color: ColorSignature, compress_level: int) -> bytes:
-    """Write the lossless final PNG carrying exactly the source colour metadata."""
+def encode_color_png(output: Image.Image, color: ColorSignature, compress_level: int) -> bytes:
+    """Write a lossless PNG carrying exactly the given colour metadata.
+
+    Used for the composite final and for the downscaled source and references sent to a
+    ``max_resolution`` route (decision 35), so their samples keep their interpretation.
+    """
 
     options: dict[str, Any] = {
         "format": "PNG",
@@ -725,22 +1022,35 @@ def deterministic_composite(
         inputs.support_mask_png,
         max_image_pixels=strategy.max_image_pixels,
     )
-    candidate = canonical_rgba8(
+    raw_candidate = canonical_rgba8(
         inputs.raw_candidate_bytes,
         max_image_pixels=strategy.max_image_pixels,
         role="candidate",
     )
-    if candidate.size != source.size:
-        raise CompositeRefusalError(CompositeCode.CANDIDATE_CANVAS_MISMATCH)
-    if candidate.color != source.color:
+    candidate, restored_sha256 = _restored_candidate(
+        raw_candidate,
+        source,
+        inputs.resize,
+        strategy.max_resolution,
+        strategy.png_compress_level,
+    )
+    interpretation = candidate_color_interpretation(source.color, candidate.color)
+    if interpretation is None:
         # Inside-mask samples would otherwise be read in another colour space.
         raise CompositeRefusalError(CompositeCode.CANDIDATE_COLOR_MISMATCH)
+    _check_stop(should_stop)
+    reviewed, dilation_band = _dilation_band(
+        mask,
+        inputs.reviewed_support_mask_png,
+        strategy.mask_dilation_px,
+        should_stop=should_stop,
+    )
     _check_stop(should_stop)
     weights = band_weights(mask.image, strategy.inner_feather_px, should_stop=should_stop)
     _check_stop(should_stop)
     blended = Image.composite(candidate.rgba, source.rgba, weights)
     output = blended if source.decoded_mode == "RGBA" else blended.convert("RGB")
-    final_png = _encode_final(output, source.color, strategy.png_compress_level)
+    final_png = encode_color_png(output, source.color, strategy.png_compress_level)
     if len(final_png) > strategy.max_final_bytes:
         raise CompositeRefusalError(CompositeCode.FINAL_TOO_LARGE)
     final = canonical_rgba8(final_png, max_image_pixels=strategy.max_image_pixels, role="final")
@@ -762,6 +1072,8 @@ def deterministic_composite(
     ):
         raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
     width, height = source.size
+    band_pixels, band_changed = _band_counts(dilation_band, final, source)
+    resize = inputs.resize
     provenance = CompositeProvenance(
         outcome="composited" if mask.support_pixels else "no_op",
         source_sha256=actual[0],
@@ -777,6 +1089,20 @@ def deterministic_composite(
         final_decoded_mode=final.decoded_mode,
         color_chunks=source.color.chunk_names,
         color_signature_sha256=source.color.sha256,
+        candidate_color_interpretation=interpretation,
+        reviewed_support_mask_sha256=None if reviewed is None else reviewed.sha256,
+        mask_dilation_px=strategy.mask_dilation_px,
+        dilation_band_pixels=band_pixels,
+        dilation_band_changed_pixels=band_changed,
+        sent_width=None if resize is None else resize.sent_width,
+        sent_height=None if resize is None else resize.sent_height,
+        sent_scale_x=None if resize is None else resize.sent_width / width,
+        sent_scale_y=None if resize is None else resize.sent_height / height,
+        max_resolution=None if resize is None else resize.max_resolution,
+        size_multiple=None if resize is None else resize.size_multiple,
+        sent_source_sha256=None if resize is None else resize.sent_source_sha256,
+        restored_candidate_sha256=restored_sha256,
+        restore_resample=None if resize is None else RESTORE_RESAMPLE,
         inner_feather_px=strategy.inner_feather_px,
         png_compress_level=strategy.png_compress_level,
         support_pixels=measurements.support_pixels,
@@ -786,6 +1112,33 @@ def deterministic_composite(
         raw_outside_changed_pixels=measurements.raw_outside_changed_pixels,
     )
     return CompositeOutcome(final_png=final_png, provenance=provenance)
+
+
+def _band_counts(
+    band: Image.Image | None, final: CanonicalImage, source: CanonicalImage
+) -> tuple[int, int]:
+    """Dilation band size and how many of its pixels the final changed (decision 30)."""
+
+    if band is None:
+        return 0, 0
+    changed = _any_channel_nonzero(ImageChops.difference(final.rgba, source.rgba))
+    return _count_nonzero(band), _count_nonzero(changed, band)
+
+
+def _resize_from_provenance(provenance: CompositeProvenance) -> CompositeResize | None:
+    if provenance.sent_width is None:
+        return None
+    assert provenance.sent_height is not None
+    assert provenance.size_multiple is not None
+    assert provenance.max_resolution is not None
+    assert provenance.sent_source_sha256 is not None
+    return CompositeResize(
+        sent_width=provenance.sent_width,
+        sent_height=provenance.sent_height,
+        size_multiple=provenance.size_multiple,
+        max_resolution=provenance.max_resolution,
+        sent_source_sha256=provenance.sent_source_sha256,
+    )
 
 
 def verify_composite_outcome(
@@ -808,15 +1161,35 @@ def verify_composite_outcome(
         or len(outcome.final_png) != provenance.final_byte_count
     ):
         raise CompositeRefusalError(CompositeCode.HASH_MISMATCH)
+    reviewed_png = inputs.reviewed_support_mask_png
+    if (reviewed_png is None) != (provenance.reviewed_support_mask_sha256 is None) or (
+        reviewed_png is not None
+        and hashlib.sha256(reviewed_png).hexdigest() != provenance.reviewed_support_mask_sha256
+    ):
+        raise CompositeRefusalError(CompositeCode.HASH_MISMATCH)
+    resize = _resize_from_provenance(provenance)
+    if inputs.resize is not None and inputs.resize != resize:
+        raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
     source = canonical_rgba8(inputs.source_bytes, max_image_pixels=max_image_pixels, role="source")
-    candidate = canonical_rgba8(
+    raw_candidate = canonical_rgba8(
         inputs.raw_candidate_bytes, max_image_pixels=max_image_pixels, role="candidate"
     )
+    candidate, restored_sha256 = _restored_candidate(
+        raw_candidate, source, resize, provenance.max_resolution, provenance.png_compress_level
+    )
     final = canonical_rgba8(outcome.final_png, max_image_pixels=max_image_pixels, role="final")
-    if candidate.color != source.color:
+    interpretation = candidate_color_interpretation(source.color, candidate.color)
+    if interpretation is None:
         raise CompositeRefusalError(CompositeCode.CANDIDATE_COLOR_MISMATCH)
     width, height = source.size
     mask = decode_support_mask(inputs.support_mask_png, width=width, height=height)
+    _, dilation_band = _dilation_band(
+        mask, reviewed_png, provenance.mask_dilation_px, should_stop=should_stop
+    )
+    if restored_sha256 != provenance.restored_candidate_sha256 or _band_counts(
+        dilation_band, final, source
+    ) != (provenance.dilation_band_pixels, provenance.dilation_band_changed_pixels):
+        raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
     measurements = measure_composite(
         source=source,
         candidate=candidate,
@@ -834,6 +1207,7 @@ def verify_composite_outcome(
         or final.color != source.color
         or source.color.sha256 != provenance.color_signature_sha256
         or source.color.chunk_names != provenance.color_chunks
+        or interpretation != provenance.candidate_color_interpretation
     ):
         raise CompositeRefusalError(CompositeCode.VERIFICATION_FAILED)
     return measurements
@@ -843,8 +1217,13 @@ __all__ = [
     "COMPOSITE_PRECALL_REFUSALS",
     "COMPOSITE_PROVENANCE_SCHEMA",
     "MAX_INNER_FEATHER_PX",
+    "MAX_MASK_DILATION_PX",
     "MAX_PNG_COMPRESS_LEVEL",
+    "MAX_ROUTE_RESOLUTION",
+    "MIN_ROUTE_RESOLUTION",
     "NATIVE_ONLY_PRESERVATION",
+    "RESTORE_RESAMPLE",
+    "CandidateColorInterpretation",
     "CandidateColorMetadata",
     "CanonicalImage",
     "ColorSignature",
@@ -855,15 +1234,24 @@ __all__ = [
     "CompositeOutcome",
     "CompositeProvenance",
     "CompositeRefusalError",
+    "CompositeResize",
     "PreservationStrategy",
     "PreservationStrategyName",
     "SupportMask",
     "band_weights",
+    "candidate_color_interpretation",
     "canonical_rgba8",
     "composite_source_facts",
     "decode_support_mask",
     "deterministic_composite",
+    "dilate_mask",
+    "downscaled_png",
+    "encode_color_png",
+    "encode_mask_png",
     "measure_composite",
+    "resize_mask",
+    "resize_rgb",
     "route_output_color_refusal",
+    "sent_geometry",
     "verify_composite_outcome",
 ]

@@ -331,6 +331,21 @@ def _png16(color_type: int) -> bytes:
     )
 
 
+def _single_frame_apng() -> bytes:
+    """A valid APNG whose only frame is the default image; Pillow reports one frame."""
+
+    control = _chunk(b"acTL", struct.pack(">II", 1, 0))
+    frame = _chunk(b"fcTL", struct.pack(">IIIIIHHBB", 0, WIDTH, HEIGHT, 0, 0, 1, 1, 0, 0))
+    png = _encode(_noise(16))
+    return png[:_AFTER_IHDR] + control + frame + png[_AFTER_IHDR:]
+
+
+def test_single_frame_apng_hides_its_structure_from_n_frames() -> None:
+    # Documents why canonical_rgba8 reads the chunk stream (QA P3-8).
+    with Image.open(io.BytesIO(_single_frame_apng())) as opened:
+        assert getattr(opened, "n_frames", 1) == 1
+
+
 def test_sixteen_bit_pngs_are_silently_truncated_by_pillow() -> None:
     # Documents the defect the bit-depth check closes (QA P2-1).
     for color_type, mode in ((2, "RGB"), (6, "RGBA")):
@@ -359,6 +374,7 @@ def test_sixteen_bit_pngs_are_silently_truncated_by_pillow() -> None:
             "color_ambiguous",
         ),
         (_animated, "multiframe"),
+        (_single_frame_apng, "multiframe"),
         (lambda: b"\x89PNG broken", "undecodable"),
     ],
 )
@@ -423,8 +439,9 @@ def test_candidate_in_another_color_space_is_refused(source: bytes, candidate: b
     "source",
     [
         _with_chunks(SOURCE, GAMA),
-        _with_chunks(SOURCE, SRGB),
         _with_chunks(SOURCE, GAMA, CHRM),
+        # An sRGB chunk plus gAMA is not sRGB-only (decision 25 covers only the chunk).
+        _with_chunks(SOURCE, GAMA, SRGB),
         _encode(_noise(1), icc_profile=b"profile-a"),
     ],
 )
@@ -440,6 +457,51 @@ def test_untagged_route_output_cannot_match_a_tagged_source(source: bytes) -> No
     assert _refusal(_inputs(source, CANDIDATE, MASK), untagged) == (
         CompositeCode.CANDIDATE_COLOR_MISMATCH.value
     )
+
+
+def test_untagged_candidate_is_read_as_srgb_for_an_srgb_chunk_only_source() -> None:
+    """R2 WP12-A2 decision 25 (PM decision pending user review)."""
+
+    source = _with_chunks(SOURCE, SRGB)
+    color = canonical_rgba8(source, max_image_pixels=PIXEL_BOUND, role="source").color
+    untagged = _strategy(color=CandidateColorMetadata.UNTAGGED)
+    assert route_output_color_refusal(untagged, color) is None
+    inputs = _inputs(source, CANDIDATE, MASK)
+    outcome = deterministic_composite(inputs, untagged)
+    provenance = outcome.provenance
+    assert provenance.candidate_color_interpretation == "untagged_as_srgb"
+    assert provenance.color_chunks == ("sRGB",)
+    # The final carries the source's sRGB chunk; outside the mask it equals the source.
+    final_color = canonical_rgba8(
+        outcome.final_png, max_image_pixels=PIXEL_BOUND, role="final"
+    ).color
+    assert final_color == color
+    assert provenance.outside_mismatch_pixels == 0
+    assert verify_composite_outcome(inputs, outcome, max_image_pixels=PIXEL_BOUND)
+    # A record that hides the interpretation fails re-verification.
+    hidden = CompositeOutcome(
+        final_png=outcome.final_png,
+        provenance=provenance.model_copy(update={"candidate_color_interpretation": "identical"}),
+    )
+    with pytest.raises(CompositeRefusalError) as caught:
+        verify_composite_outcome(inputs, hidden, max_image_pixels=PIXEL_BOUND)
+    assert caught.value.code is CompositeCode.VERIFICATION_FAILED
+    # Identical metadata keeps recording ``identical``.
+    same = deterministic_composite(_inputs(source, _with_chunks(CANDIDATE, SRGB), MASK), untagged)
+    assert same.provenance.candidate_color_interpretation == "identical"
+
+
+def test_untagged_as_srgb_provenance_requires_an_srgb_only_source() -> None:
+    outcome = deterministic_composite(_inputs(SOURCE, CANDIDATE, MASK), _strategy())
+    payload = outcome.provenance.model_dump(mode="json")
+    legacy = {
+        key: value for key, value in payload.items() if key != "candidate_color_interpretation"
+    }
+    assert CompositeProvenance.model_validate(legacy).candidate_color_interpretation == "identical"
+    with pytest.raises(ValueError, match="only for an sRGB source"):
+        CompositeProvenance.model_validate(
+            {**payload, "candidate_color_interpretation": "untagged_as_srgb"}
+        )
 
 
 def test_untagged_route_output_matches_an_untagged_source() -> None:

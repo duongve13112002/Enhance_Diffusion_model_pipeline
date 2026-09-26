@@ -302,27 +302,30 @@ def test_every_gpu_service_requires_sharing_below_its_deadline(
 ) -> None:
     payload = _payload(project_root, "configs/dev.yaml")
 
-    def target(data: dict[str, Any]) -> dict[str, Any]:
+    def targets(data: dict[str, Any]) -> list[dict[str, Any]]:
         if section == "editor":
-            return data["editor"]["local"]
+            # The legacy block mirrors its ``sdxl`` twin on one listener (QA P3-3).
+            return [data["editor"]["local"], data["editor"]["local_services"]["sdxl"]]
         if section == "embedding":
-            return data["knowledge"]["embedding"]
-        return data[section]
+            return [data["knowledge"]["embedding"]]
+        return [data[section]]
+
+    def assign(data: dict[str, Any], value: object) -> None:
+        for block in targets(data):
+            block["gpu_sharing"] = copy.deepcopy(value)
 
     missing = copy.deepcopy(payload)
-    target(missing)["gpu_sharing"] = None
+    assign(missing, None)
     with pytest.raises(ValueError, match="requires explicit GPU sharing settings"):
         RuntimeSettings.model_validate(missing)
     slow = copy.deepcopy(payload)
-    target(slow)["gpu_sharing"] = _sharing(lease_timeout_seconds=3600.0)
+    assign(slow, _sharing(lease_timeout_seconds=3600.0))
     with pytest.raises(ValueError, match="shorter than its deadline"):
         RuntimeSettings.model_validate(slow)
     overridden = copy.deepcopy(payload)
-    target(overridden)["gpu_sharing"] = _sharing(
-        lease_timeout_seconds=12.5, lease_directory="./.tmp/other-leases"
-    )
+    assign(overridden, _sharing(lease_timeout_seconds=12.5, lease_directory="./.tmp/other-leases"))
     settings = RuntimeSettings.model_validate(overridden)
-    sharing = target(settings.model_dump(mode="python"))["gpu_sharing"]
+    sharing = targets(settings.model_dump(mode="python"))[0]["gpu_sharing"]
     assert sharing["lease_timeout_seconds"] == 12.5
     assert sharing["lease_directory"] == "./.tmp/other-leases"
 
@@ -526,11 +529,9 @@ def test_outbound_key_files_are_never_shared_between_listeners(project_root: Pat
     """QA round 2 item 6: a shared key across different listeners fails validation."""
 
     payload = _payload(project_root, EXAMPLES["correction"])
-    # The example already shares one editor key between bindings to one listener.
-    assert (
-        payload["editor"]["local"]["service_api_key_file"]
-        == (payload["editor"]["services"]["external-editor"]["service_api_key_file"])
-    )
+    # The example's one editor binding is its Images Edit route (QA P2-3).
+    editor_binding = payload["editor"]["openai_images_routes"]["editor-images-edit"]
+    assert editor_binding["service_api_key_file"] == "./.secrets/editor-service.api-key"
     RuntimeSettings.model_validate(payload)
     segmentation_key = payload["segmentation"]["service_api_key_file"]
     message = "must not be shared by bindings to different service listeners"
@@ -545,11 +546,11 @@ def test_outbound_key_files_are_never_shared_between_listeners(project_root: Pat
             RuntimeSettings.model_validate(shared)
     # The same host on another port is another listener.
     moved = copy.deepcopy(payload)
-    editor_url = moved["editor"]["local"]["base_url"]
+    editor_url = moved["editor"]["openai_images_routes"]["editor-images-edit"]["base_url"]
     moved_url = editor_url.replace(":8443", ":9443")
     assert moved_url != editor_url
     moved["segmentation"]["base_url"] = moved_url
-    moved["segmentation"]["service_api_key_file"] = moved["editor"]["local"]["service_api_key_file"]
+    moved["segmentation"]["service_api_key_file"] = editor_binding["service_api_key_file"]
     with pytest.raises(ValueError, match=message):
         RuntimeSettings.model_validate(moved)
     # QA round 3 P3-B: inbound and provider keys join the check, case-insensitively.
@@ -580,6 +581,11 @@ def test_outbound_key_files_are_never_shared_between_listeners(project_root: Pat
     assert {"flux2-klein-editor", "qwen-image-editor"} <= set(runners)
     for service_id in ("flux2-klein-editor", "qwen-image-editor"):
         runners[service_id]["service"]["inbound_api_key_file"] = "./.secrets/editor-inbound.api-key"
+    # R2 WP12-A2: each keyed listener's Images Edit binding carries that listener's key.
+    for route in ("flux2-klein-images-edit", "qwen-image-images-edit"):
+        dev["editor"]["openai_images_routes"][route]["service_api_key_file"] = (
+            "./.secrets/editor-inbound.api-key"
+        )
     with pytest.raises(ValueError, match=message):
         RuntimeSettings.model_validate(dev)
     # A default port spelled explicitly is the same listener.

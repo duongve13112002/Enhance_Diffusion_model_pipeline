@@ -33,6 +33,12 @@ def _two_local_routes() -> dict[str, object]:
     local = editor["local"]
     services = editor["services"]
     assert isinstance(local, dict) and isinstance(services, dict)
+    # R2 WP12-A2: correction reaches dev's managed editors through Images Edit routes.
+    # This contract exercises the project-route bindings that editor-serve still uses,
+    # so it keeps only the SDXL project route and drops the Images Edit bindings.
+    editor["openai_images_routes"] = {}
+    for route_id in [item for item in services if item != "sdxl"]:
+        del services[route_id]
     first = copy.deepcopy(local)
     second = copy.deepcopy(local)
     second["base_url"] = "http://127.0.0.1:8102/v1"
@@ -48,10 +54,18 @@ def _two_local_routes() -> dict[str, object]:
     technical = correction["technical_verification"]
     assert isinstance(candidate, dict) and isinstance(technical, dict)
     candidate["ordered_service_ids"] = ["sdxl", "sdxl-second"]
-    technical["sdxl-second"] = copy.deepcopy(technical["sdxl"])
+    technical_entry = technical["sdxl-images-edit"]
+    correction["technical_verification"] = {
+        "sdxl": copy.deepcopy(technical_entry),
+        "sdxl-second": copy.deepcopy(technical_entry),
+    }
     preservation = correction["preservation"]
     assert isinstance(preservation, dict)
-    preservation["sdxl-second"] = copy.deepcopy(preservation["sdxl"])
+    preservation_entry = preservation["sdxl-images-edit"]
+    correction["preservation"] = {
+        "sdxl": copy.deepcopy(preservation_entry),
+        "sdxl-second": copy.deepcopy(preservation_entry),
+    }
     execution["max_edit_rounds"] = 2
     return payload
 
@@ -160,7 +174,8 @@ def test_named_local_routes_reject_normalized_endpoint_alias() -> None:
     second["base_url"] = "http://127.0.0.1:8100/v1/"
     second["service"]["port"] = 8100
     route["base_url"] = second["base_url"]
-    with pytest.raises(ValueError, match="project editor routes cannot share one endpoint"):
+    # QA P3-3: two different managed blocks on one listener are now refused first.
+    with pytest.raises(ValueError, match="two different managed editors share one listener"):
         RuntimeSettings.model_validate(payload)
 
 

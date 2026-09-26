@@ -48,6 +48,7 @@ from .paths import resolve_project_path, resolve_project_root
 from .qwen21_editor import (
     QWEN21_BACKEND_ID,
     QWEN21_FINITE_FAILURE_CODES,
+    QWEN21_PROMPT_RESERVED_TOKEN,
     QWEN21_PROMPT_TOO_LONG,
     Qwen21BackendConfig,
     Qwen21ReferenceEditBackend,
@@ -320,6 +321,7 @@ class EditorProcessAdapter:
             size.height,
             request.selected_mask_transport,
             request.prompt_revision,
+            strength=request.strength,
         )
 
     def snapshot(self) -> EditorProcessSnapshot:
@@ -480,6 +482,7 @@ class EditorProcessAdapter:
                             "deadline_exceeded",
                             "unsupported_runtime",
                             QWEN21_PROMPT_TOO_LONG,
+                            QWEN21_PROMPT_RESERVED_TOKEN,
                         }
                         | FLUX2_FINITE_FAILURE_CODES
                         | QWEN21_FINITE_FAILURE_CODES

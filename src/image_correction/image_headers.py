@@ -11,6 +11,9 @@ from typing import Literal
 from PIL import Image
 
 MAX_EXIF_BYTES = 262_144
+# PNG wire constants (protocol-bound): the signature and the APNG chunk types.
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_APNG_CHUNKS = frozenset({b"acTL", b"fcTL", b"fdAT"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,6 +45,47 @@ def validate_encoded_image_header(
         raise ValueError("image media type does not match its bytes")
     if (header.width, header.height) != (expected_width, expected_height):
         raise ValueError("image dimensions do not match metadata")
+
+
+@dataclass(frozen=True, slots=True)
+class PngStructure:
+    """IHDR sample depth and APNG presence read from the raw PNG chunk stream."""
+
+    bit_depth: int
+    animated: bool
+
+
+def read_png_structure(data: bytes) -> PngStructure:
+    """Walk every PNG chunk header; report the IHDR bit depth and any APNG chunk.
+
+    Pillow silently narrows 16-bit samples to 8 bits and exposes only the default
+    image of an APNG, so callers that need exact 8-bit single-frame semantics read the
+    declared structure here instead of trusting the decoded mode.
+    """
+
+    if type(data) is not bytes or not data.startswith(_PNG_SIGNATURE):
+        raise ValueError("PNG signature is missing")
+    offset = len(_PNG_SIGNATURE)
+    bit_depth: int | None = None
+    animated = False
+    while True:
+        if offset + 12 > len(data):
+            raise ValueError("PNG chunk stream is truncated")
+        length = int.from_bytes(data[offset : offset + 4], "big")
+        kind = data[offset + 4 : offset + 8]
+        body_end = offset + 8 + length
+        if body_end + 4 > len(data):
+            raise ValueError("PNG chunk body is truncated")
+        if bit_depth is None:
+            if kind != b"IHDR" or length != 13:
+                raise ValueError("PNG must start with IHDR")
+            # IHDR body: width (4), height (4), then the bit depth byte.
+            bit_depth = data[offset + 16]
+        elif kind in _APNG_CHUNKS:
+            animated = True
+        elif kind == b"IEND":
+            return PngStructure(bit_depth=bit_depth, animated=animated)
+        offset = body_end + 4
 
 
 def read_encoded_image_header(data: bytes, *, max_image_pixels: int) -> EncodedImageHeader:

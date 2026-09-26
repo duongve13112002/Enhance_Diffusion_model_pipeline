@@ -212,6 +212,7 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "max_prompt_characters": 16_384,
         "transport_retries": 0,
         "backend_extension_policy": "forbid",
+        "prompt_projection": "edit_instruction_v06",
         "capability_evidence": selected_evidence,
     }
     values.update(overrides)

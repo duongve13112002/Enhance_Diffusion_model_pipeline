@@ -26,8 +26,8 @@ _ROOT = Path(__file__).resolve().parents[2]
 # for a profile that intentionally has no ``correction`` section (a component/service
 # example that is not a durable-correction profile).
 _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
-    "configs/dev.yaml": ("flux2-klein", "sdxl"),
-    "configs/linux-h200.yaml": ("sdxl",),
+    "configs/dev.yaml": ("flux2-klein-images-edit", "sdxl-images-edit"),
+    "configs/linux-h200.yaml": ("sdxl-images-edit",),
     "configs/external-editor.example.yaml": None,
     "configs/external-embeddings.example.yaml": None,
     "configs/external-knowledge.example.yaml": None,
@@ -55,6 +55,9 @@ _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
 _EXPECTED_BACKEND: dict[str, str] = {
     "flux2-klein": "flux2_klein_native_mask",
     "sdxl": "sdxl_inpainting",
+    # R2 WP12-A2: Images Edit routes to the managed editor-serve listeners.
+    "flux2-klein-images-edit": "external",
+    "sdxl-images-edit": "external",
     "gemini-c06": "gemini",
     "sglang-qwen-image-2-1": "external",
     "vllm-omni-flux2-klein": "external",
@@ -103,13 +106,41 @@ def test_dev_profile_qwen_route_is_defined_but_not_ordered(project_root: Path) -
     assert settings.editor.local_services["qwen-image"].backend == "qwen_image_2_1"
 
 
+@pytest.mark.parametrize("profile_path", ["configs/dev.yaml", "configs/linux-h200.yaml"])
+def test_correction_reaches_managed_editors_only_through_images_edit(
+    project_root: Path, profile_path: str
+) -> None:
+    """R2 WP12-A2: every ordered route is an Images Edit route to a served listener."""
+
+    settings = load_runtime_settings(profile_path, project_root).settings
+    assert settings.correction is not None
+    managed = {
+        local.base_url: local
+        for local in (settings.editor.local, *settings.editor.local_services.values())
+        if local is not None and local.deployment_mode == "managed_local"
+    }
+    for route_id in settings.correction.candidate_policy.ordered_service_ids:
+        route = settings.editor.services[route_id]
+        assert route.protocol == "openai_images_edit", (profile_path, route_id)
+        binding = settings.editor.openai_images_routes[route_id]
+        assert binding.data_boundary == "self_hosted"
+        assert binding.production_qualification == "live_endpoint"
+        # Placeholder digest: composition fails closed until WP12-B binds evidence.
+        assert binding.capability_evidence_sha256 == "0" * 64
+        local = managed[binding.base_url]
+        assert local.images_edit is not None
+        assert local.images_edit.mask_encoding == binding.mask_encoding
+        assert binding.request_timeout_seconds >= local.end_to_end_deadline_seconds
+
+
 def test_removing_an_ordered_route_fails_with_the_existing_message(project_root: Path) -> None:
     """Negative case: an ``ordered_service_ids`` entry with no matching route fails closed."""
 
     payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
         mode="python"
     )
-    assert "sdxl" in payload["correction"]["candidate_policy"]["ordered_service_ids"]
-    del payload["editor"]["services"]["sdxl"]
+    assert "sdxl-images-edit" in payload["correction"]["candidate_policy"]["ordered_service_ids"]
+    del payload["editor"]["services"]["sdxl-images-edit"]
+    del payload["editor"]["openai_images_routes"]["sdxl-images-edit"]
     with pytest.raises(ValueError, match="candidate policy references an unknown editor service"):
         RuntimeSettings.model_validate(payload)

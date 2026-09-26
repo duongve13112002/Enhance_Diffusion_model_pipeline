@@ -115,6 +115,7 @@ def _run_generation(
     from .qwen21_editor import (
         QWEN21_BACKEND_ID,
         QWEN21_FINITE_FAILURE_CODES,
+        QWEN21_PROMPT_RESERVED_TOKEN,
         QWEN21_PROMPT_TOO_LONG,
         Qwen21BackendConfig,
         Qwen21ReferenceEditBackend,
@@ -207,6 +208,7 @@ def _run_generation(
                         *(item.text for item in request.preservation),
                         *(item.change_instruction for item in request.edits),
                         *(item.role_description for item in request.references),
+                        *(() if request.transport_prompt is None else (request.transport_prompt,)),
                     )
                     if text
                 },
@@ -251,6 +253,7 @@ def _run_generation(
                 "out_of_memory",
                 "deadline_exceeded",
                 QWEN21_PROMPT_TOO_LONG,
+                QWEN21_PROMPT_RESERVED_TOKEN,
             }
             | FLUX2_FINITE_FAILURE_CODES
             | QWEN21_FINITE_FAILURE_CODES

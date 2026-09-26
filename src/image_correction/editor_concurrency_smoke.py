@@ -109,6 +109,9 @@ class ServiceBatchEvidence(_EvidenceModel):
     started_monotonic: StrictFloat = Field(ge=0)
     ended_monotonic: StrictFloat = Field(ge=0)
     outcome: Literal["completed"]
+    # R2 P2-A: per-caller service admission times in ``request_ids`` order. Evidence
+    # recorded before WP12-A2 has none; every new qualification report records them.
+    admitted_monotonic: tuple[StrictFloat, ...] | None = Field(default=None, max_length=8)
 
     @model_validator(mode="after")
     def validate_batch(self) -> Self:
@@ -117,7 +120,20 @@ class ServiceBatchEvidence(_EvidenceModel):
             or self.ended_monotonic < self.started_monotonic
         ):
             raise ValueError("service batch evidence is invalid")
+        if self.admitted_monotonic is not None and (
+            len(self.admitted_monotonic) != len(self.request_ids)
+            or any(not 0 <= value <= self.started_monotonic for value in self.admitted_monotonic)
+        ):
+            raise ValueError("service batch admission times are invalid")
         return self
+
+    @property
+    def admission_gap_seconds(self) -> float | None:
+        """Return the spread of caller admissions the batch window had to cover."""
+
+        if not self.admitted_monotonic:
+            return None
+        return max(self.admitted_monotonic) - min(self.admitted_monotonic)
 
 
 class ServiceCandidateEvidence(_EvidenceModel):
@@ -880,6 +896,7 @@ def _build_report(
             request_ids=item.request_ids,
             started_monotonic=item.started_monotonic,
             ended_monotonic=item.ended_monotonic,
+            admitted_monotonic=item.admitted_monotonic or None,
             outcome="completed",
         )
         for item in observations

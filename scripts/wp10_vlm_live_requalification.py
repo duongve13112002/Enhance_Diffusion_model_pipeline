@@ -48,6 +48,7 @@ IMPLEMENTATION_SOURCES = (
     "src/image_correction/vlm_runtime.py",
     "src/image_correction/vlm_evidence.py",
     "src/image_correction/qwen_client.py",
+    "src/image_correction/vlm_identity.py",
     "src/image_correction/qwen_service.py",
     "src/image_correction/qwen_smoke.py",
     "src/image_correction/config.py",

@@ -31,6 +31,9 @@ vision:
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
   artifact_repository: unsloth/Qwen3.5-2B-GGUF
   artifact_revision: f6d5376be1edb4d416d56da11e5397a961aca8ae
   gguf_filename: Qwen3.5-2B-UD-Q2_K_XL.gguf
@@ -173,6 +176,8 @@ segmentation:
     concurrency_evidence_sha256: null
 editor:
   openai_images: null
+  # R2 WP12-A2: per-route Images Edit bindings (none in this profile).
+  openai_images_routes: {}
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -201,6 +206,8 @@ editor:
     model_package_support_status: null
     deployment_mode: managed_local
     external_protocol: null
+    # R2 WP12-A2: null serves no /v1/images/edits endpoint.
+    images_edit: null
     base_url: http://127.0.0.1:8100/v1
     tls_ca_bundle_file: null
     allow_remote_endpoint: false
@@ -313,6 +320,8 @@ editor:
       model_package_support_status: implemented
       deployment_mode: managed_local
       external_protocol: null
+      # R2 WP12-A2: null serves no /v1/images/edits endpoint.
+      images_edit: null
       base_url: http://127.0.0.1:8101/v1
       tls_ca_bundle_file: null
       allow_remote_endpoint: false
@@ -722,12 +731,20 @@ correction:
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
     flux2-klein:
       strategy: native_only
       inner_feather_px: null
       png_compress_level: null
       max_feather_pixel_passes: null
       candidate_color_metadata: null
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

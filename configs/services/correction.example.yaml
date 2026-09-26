@@ -30,6 +30,9 @@ vision:
   required_weight_format: gguf
   required_quantization_bits: 2
   quantization_variant: UD-Q2_K_XL
+  # R2 WP12-A2 decisions 31-33: llama.cpp serves the GGUF identity, so no server
+  # weight quantization applies (``fp8`` is valid only for vLLM and SGLang).
+  weight_quantization: null
   artifact_repository: null
   artifact_revision: null
   gguf_filename: null
@@ -163,6 +166,51 @@ segmentation:
   service: null
 editor:
   openai_images: null
+  # R2 WP12-A2 (QA P2-3, user decision 9): correction reaches the editor host only
+  # through its served OpenAI Images Edit endpoint (docs/editors.md, "Served Images
+  # Edit"); a standalone correction profile cannot order a project_editor_v1 route.
+  # The binding mirrors services/editor-sdxl.example.yaml (openai_alpha, multiple 8,
+  # 180 s startup + 300 s request). PM decision pending user review: the route keeps
+  # the dev production posture and fails closed at composition until WP12-B binds
+  # live endpoint evidence; the all-zero digest is a placeholder, never evidence.
+  openai_images_routes:
+    editor-images-edit:
+      protocol: openai_images_edit
+      protocol_revision: openai-3.13.0
+      endpoint_route: /images/edits
+      base_url: https://editor.internal.example:8443/v1
+      tls_ca_bundle_file: ./tls/internal-ca.pem
+      allow_remote_endpoint: true
+      service_api_key_file: ./.secrets/editor-service.api-key
+      data_boundary: self_hosted
+      model: sdxl-inpaint-0.1
+      model_variant: sdxl-inpaint-0.1
+      model_license_acknowledgement: null
+      provider_id: project-editor-serve
+      runtime_id: editor-serve
+      runtime_revision: diffusers:e0118ade2f60234c41bacf40330a7e2f61108849
+      mask_encoding: openai_alpha
+      extension_fields: [seed]
+      prompt_projection: sdxl_clip_v1
+      source_size_multiple: 8
+      production_qualification: live_endpoint
+      output_format: png
+      fixed_output_width: null
+      fixed_output_height: null
+      max_reference_images: 0
+      max_concurrent_requests: 2
+      request_timeout_seconds: 480.0
+      max_input_image_bytes: 16777216
+      max_total_input_bytes: 33554432
+      max_input_pixels: 16777216
+      max_response_bytes: 25165824
+      max_candidate_bytes: 16777216
+      max_output_pixels: 16777216
+      max_prompt_characters: 16384
+      transport_retries: 0
+      backend_extension_policy: forbid
+      capability_evidence_path: ./runs/capability-evidence/editor-images-edit.json
+      capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
   gemini:
     enabled: false
     model: gemini-3.1-flash-lite-image
@@ -178,196 +226,22 @@ editor:
     max_output_pixels: 4194304
     request_timeout_seconds: 180.0
     transport_retries: 0
-  local:
-    backend: null
-    model_package_id: null
-    model_family: null
-    model_variant: null
-    model_task: null
-    model_package_layout: null
-    model_primary_format: null
-    model_quantization_profile: null
-    model_source_key_convention: null
-    model_package_support_status: null
-    deployment_mode: external
-    external_protocol: project_editor_v1
-    base_url: https://editor.internal.example:8443/v1
-    tls_ca_bundle_file: ./tls/internal-ca.pem
-    allow_remote_endpoint: true
-    service_api_key_file: ./.secrets/editor-service.api-key
-    artifact_repository: null
-    artifact_revision: null
-    artifact_manifest_path: null
-    model_snapshot_path: null
-    transformer_artifact_repository: null
-    transformer_artifact_revision: null
-    transformer_artifact_manifest_path: null
-    transformer_gguf_path: null
-    text_encoder_artifact_repository: null
-    text_encoder_artifact_revision: null
-    text_encoder_artifact_manifest_path: null
-    text_encoder_gguf_path: null
-    weellm_revision: null
-    qwen_image: null
-    local_files_only: null
-    offline_only_startup: null
-    mask_white_means_edit: true
-    device: null
-    dtype: null
-    source_min_side: null
-    source_max_side: null
-    source_max_pixels: null
-    source_size_multiple: null
-    inference_steps: null
-    guidance_scale: null
-    strength: null
-    enable_model_cpu_offload: null
-    enable_vae_tiling: null
-    enable_vae_slicing: null
-    weellm_prefetch: null
-    weellm_cache_to_ram: null
-    weellm_vram_budget_gb: null
-    weellm_vram_reserve_gb: null
-    weellm_ram_budget_gb: null
-    minimum_host_ram_gb: null
-    minimum_device_vram_gb: null
-    maximum_ram_fraction: null
-    maximum_vram_fraction: null
-    resource_probe_timeout_seconds: null
-    max_image_bytes: 16777216
-    max_image_pixels: 16777216
-    max_request_body_bytes: 67108864
-    reference_evaluation_enabled: false
-    reference_hard_limit: 0
-    reference_soft_limit: 0
-    reference_overflow_mode: strict
-    max_total_reference_pixels: 1
-    max_output_bytes: 16777216
-    max_prompt_characters: 16384
-    max_queue_depth: null
-    max_batch_size: null
-    max_concurrent_requests: 2
-    batch_window_milliseconds: null
-    request_deadline_seconds: 480.0
-    worker_startup_timeout_seconds: null
-    gpu_ids: null
-    gpu_count: null
-    max_gpu_workers: null
-    max_cpu_workers: null
-    worker_shutdown_seconds: null
-    worker_kill_seconds: null
-    worker_max_frame_bytes: null
-    worker_cpu_threads: null
-    resource_residency: null
-    idle_grace_seconds: null
-    allow_warm_pool: null
-    gpu_sharing: null
-    service: null
-  local_services:
-    external-editor:
-      backend: null
-      model_package_id: null
-      model_family: null
-      model_variant: null
-      model_task: null
-      model_package_layout: null
-      model_primary_format: null
-      model_quantization_profile: null
-      model_source_key_convention: null
-      model_package_support_status: null
-      deployment_mode: external
-      external_protocol: project_editor_v1
-      base_url: https://editor.internal.example:8443/v1
-      tls_ca_bundle_file: ./tls/internal-ca.pem
-      allow_remote_endpoint: true
-      service_api_key_file: ./.secrets/editor-service.api-key
-      artifact_repository: null
-      artifact_revision: null
-      artifact_manifest_path: null
-      model_snapshot_path: null
-      transformer_artifact_repository: null
-      transformer_artifact_revision: null
-      transformer_artifact_manifest_path: null
-      transformer_gguf_path: null
-      text_encoder_artifact_repository: null
-      text_encoder_artifact_revision: null
-      text_encoder_artifact_manifest_path: null
-      text_encoder_gguf_path: null
-      weellm_revision: null
-      qwen_image: null
-      local_files_only: null
-      offline_only_startup: null
-      mask_white_means_edit: true
-      device: null
-      dtype: null
-      source_min_side: null
-      source_max_side: null
-      source_max_pixels: null
-      source_size_multiple: null
-      inference_steps: null
-      guidance_scale: null
-      strength: null
-      enable_model_cpu_offload: null
-      enable_vae_tiling: null
-      enable_vae_slicing: null
-      weellm_prefetch: null
-      weellm_cache_to_ram: null
-      weellm_vram_budget_gb: null
-      weellm_vram_reserve_gb: null
-      weellm_ram_budget_gb: null
-      minimum_host_ram_gb: null
-      minimum_device_vram_gb: null
-      maximum_ram_fraction: null
-      maximum_vram_fraction: null
-      resource_probe_timeout_seconds: null
-      max_image_bytes: 16777216
-      max_image_pixels: 16777216
-      max_request_body_bytes: 67108864
-      reference_evaluation_enabled: false
-      reference_hard_limit: 0
-      reference_soft_limit: 0
-      reference_overflow_mode: strict
-      max_total_reference_pixels: 1
-      max_output_bytes: 16777216
-      max_prompt_characters: 16384
-      max_queue_depth: null
-      max_batch_size: null
-      max_concurrent_requests: 2
-      batch_window_milliseconds: null
-      request_deadline_seconds: 480.0
-      worker_startup_timeout_seconds: null
-      gpu_ids: null
-      gpu_count: null
-      max_gpu_workers: null
-      max_cpu_workers: null
-      worker_shutdown_seconds: null
-      worker_kill_seconds: null
-      worker_max_frame_bytes: null
-      worker_cpu_threads: null
-      resource_residency: null
-      idle_grace_seconds: null
-      allow_warm_pool: null
-      gpu_sharing: null
-      service: null
+  # No project_editor_v1 route, so no local editor binding is needed.
+  local: null
+  local_services: {}
   services:
-    external-editor:
-      protocol: project_editor_v1
+    editor-images-edit:
+      protocol: openai_images_edit
       backend: external
-      model_id: operator-qualified-project-editor
-      base_url: https://editor.internal.example:8443/v1
-      tls_ca_bundle_file: ./tls/internal-ca.pem
-      allow_remote_endpoint: true
-      service_api_key_file: ./.secrets/editor-service.api-key
+      model_id: sdxl-inpaint-0.1
+      base_url: null
+      tls_ca_bundle_file: null
+      allow_remote_endpoint: false
+      service_api_key_file: null
       enabled: true
-      production_eligible: false
-      evaluation_only: true
+      production_eligible: true
+      evaluation_only: false
       resource_domain: remote-editor
-      capability_evidence_path: ./runs/external-editor-qualification/project-editor-capability.json
-      capability_evidence_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
-      expected_backend_id: operator-qualified-backend
-      expected_provider_id: operator-qualified-provider
-      expected_model_revision: operator-qualified-model-revision
-      expected_runtime_revision: operator-qualified-runtime-revision
 policy:
   allow_cloud: false
   allow_pose_change: false
@@ -444,9 +318,9 @@ correction:
   candidate_policy:
     mode: ordered
     ordered_service_ids:
-    - external-editor
+    - editor-images-edit
   technical_verification:
-    external-editor:
+    editor-images-edit:
       max_candidate_bytes: 33554432
       max_image_pixels: 67108864
       max_outside_support_change_ratio: 0.02
@@ -455,12 +329,16 @@ correction:
       fixed_canvas_width: null
       fixed_canvas_height: null
   preservation:
-    external-editor:
+    editor-images-edit:
       strategy: deterministic_composite
       inner_feather_px: 0
       png_compress_level: 6
       max_feather_pixel_passes: 1073741824
       candidate_color_metadata: untagged
+      # R2 WP12-A2 decisions 30 and 35: no mask dilation and no
+      # downscale; non-default values need deterministic_composite.
+      mask_dilation_px: 0
+      max_resolution: null
   cloud_budget:
     max_planner_logical_calls: 1
     max_editor_logical_calls: 1

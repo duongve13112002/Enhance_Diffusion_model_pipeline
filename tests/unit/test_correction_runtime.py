@@ -994,7 +994,9 @@ def test_configuration_factories_consume_non_default_operational_values(
     payload["correction"]["service"]["job_timeout_seconds"] = 2600.0
     payload["correction"]["service"]["request_timeout_seconds"] = 111.0
     payload["correction"]["service"]["reference_timeout_seconds"] = 77.0
-    payload["correction"]["technical_verification"]["sdxl"]["pixel_change_threshold"] = 7
+    payload["correction"]["technical_verification"]["sdxl-images-edit"][
+        "pixel_change_threshold"
+    ] = 7
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), root)
 
     job_store = correction_store_from_runtime(resolved)
@@ -1025,9 +1027,12 @@ def test_configuration_factories_consume_non_default_operational_values(
     assert runtime.reference_timeout_seconds == 77.0
     assert candidate.max_edit_rounds == resolved.settings.execution.max_edit_rounds
     assert candidate.gpu_ids == resolved.settings.execution.gpu_ids
-    assert profiles["sdxl"].pixel_change_threshold == 7
-    assert [route.service_id for route in routes] == ["flux2-klein", "sdxl"]
-    assert routes[1].resource_domain == resolved.settings.editor.services["sdxl"].resource_domain
+    assert profiles["sdxl-images-edit"].pixel_change_threshold == 7
+    assert [route.service_id for route in routes] == ["flux2-klein-images-edit", "sdxl-images-edit"]
+    assert (
+        routes[1].resource_domain
+        == resolved.settings.editor.services["sdxl-images-edit"].resource_domain
+    )
 
 
 @pytest.mark.parametrize(

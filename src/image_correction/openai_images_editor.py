@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import math
+import re
 import threading
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -56,6 +57,7 @@ from image_correction.editor_contracts import (
     ReferenceSupport,
 )
 from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
+from image_correction.local_editor import sdxl_native_prompt
 from image_correction.masking import MaskValidationError, validate_mask_png
 from image_correction.openai_transport_safety import (
     reject_ambient_openai_configuration,
@@ -83,9 +85,13 @@ _MASK_CONVENTIONS = MappingProxyType(
 MultipartFile = tuple[str, bytes, str]
 OutputFormat = Literal["png", "jpeg", "webp"]
 MaskEncoding = Literal["openai_alpha", "binary", "none"]
-ExtensionField = Literal["seed"]
+ExtensionField = Literal["seed", "strength"]
 DataBoundary = Literal["self_hosted", "third_party"]
-ModelVariant = Literal["flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "operator-declared"]
+ModelVariant = Literal[
+    "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "sdxl-inpaint-0.1", "operator-declared"
+]
+PromptProjection = Literal["edit_instruction_v06", "sdxl_clip_v1"]
+ExtensionValue = int | float
 ProductionQualification = Literal["none", "live_endpoint"]
 # ``contract_probe`` records a reviewed request-shape probe; ``live_endpoint`` records a
 # live qualification of the exact endpoint, the only kind that may authorize production.
@@ -102,8 +108,9 @@ class _PreparedEdit:
 
     images: tuple[MultipartFile, ...]
     mask: MultipartFile | None
-    extension_fields: Mapping[str, int]
+    extension_fields: Mapping[str, ExtensionValue]
     output_size: ImageSize
+    prompt: str
 
 
 class OpenAIImagesLifecycleError(RuntimeError):
@@ -231,6 +238,8 @@ class OpenAIImagesEditConfig(BaseModel):
     runtime_revision: RegistryId
     mask_encoding: MaskEncoding
     extension_fields: frozenset[ExtensionField]
+    # How the reviewed request becomes the ``prompt`` field (R2 WP12-A2).
+    prompt_projection: PromptProjection
     source_size_multiple: StrictInt
     production_qualification: ProductionQualification
     output_format: OutputFormat
@@ -297,6 +306,8 @@ class OpenAIImagesEditConfig(BaseModel):
 
         if not self.extension_fields.issubset(OPENAI_IMAGES_EXTENSION_FIELDS):
             raise ValueError("extension field is not a supported Images Edit extension")
+        if (self.model_variant == "sdxl-inpaint-0.1") != (self.prompt_projection == "sdxl_clip_v1"):
+            raise ValueError("Images Edit prompt projection does not fit the model variant")
 
         evidence = self.capability_evidence
         identity = (
@@ -341,7 +352,7 @@ class AsyncImagesEditTransport(Protocol):
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
-        extension_fields: Mapping[str, int],
+        extension_fields: Mapping[str, ExtensionValue],
     ) -> Any: ...
 
     async def close(self) -> None: ...
@@ -360,7 +371,7 @@ class ImagesEditTransport(Protocol):
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
-        extension_fields: Mapping[str, int],
+        extension_fields: Mapping[str, ExtensionValue],
     ) -> Any: ...
 
     def close(self) -> None: ...
@@ -409,7 +420,7 @@ class _OfficialImagesEditTransport:
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
-        extension_fields: Mapping[str, int],
+        extension_fields: Mapping[str, ExtensionValue],
     ) -> Any:
         kwargs: dict[str, Any] = {
             "image": list(images),
@@ -475,7 +486,7 @@ class _OfficialAsyncImagesEditTransport:
         output_format: OutputFormat,
         size: str,
         timeout_seconds: float,
-        extension_fields: Mapping[str, int],
+        extension_fields: Mapping[str, ExtensionValue],
     ) -> Any:
         kwargs: dict[str, Any] = {
             "image": list(images),
@@ -606,7 +617,7 @@ class AsyncOpenAIImagesEditorAdapter:
             transport_task = asyncio.create_task(
                 self._transport.edit_image(
                     images=prepared.images,
-                    prompt=instruction.text,
+                    prompt=prepared.prompt,
                     mask=prepared.mask,
                     model=self._config.model,
                     output_format=self._config.output_format,
@@ -735,12 +746,26 @@ class AsyncOpenAIImagesEditorAdapter:
         if source_size.width % multiple or source_size.height % multiple:
             # A runtime may silently resize or crop other sizes; refuse instead.
             return "openai_images_source_geometry_unsupported"
-        extension_fields: dict[str, int] = {}
+        extension_fields: dict[str, ExtensionValue] = {}
         if request.seed is not None:
             if "seed" not in self._config.extension_fields:
                 return "openai_images_seed_not_allowed"
             extension_fields["seed"] = request.seed
-        if len(instruction.text) > self._config.max_prompt_characters:
+        if request.strength is not None:
+            if "strength" not in self._config.extension_fields:
+                return "openai_images_strength_not_allowed"
+            extension_fields["strength"] = request.strength
+        if request.transport_prompt is not None:
+            # A client never forwards a transport prompt it received; it projects its own.
+            return "openai_images_instruction_invalid"
+        if self._config.prompt_projection == "sdxl_clip_v1":
+            try:
+                prompt = sdxl_native_prompt(request)
+            except (TypeError, ValueError):
+                return "openai_images_instruction_invalid"
+        else:
+            prompt = instruction.text
+        if len(prompt) > self._config.max_prompt_characters:
             return "openai_images_prompt_too_large"
         try:
             if compile_edit_instruction(request) != instruction:
@@ -801,6 +826,7 @@ class AsyncOpenAIImagesEditorAdapter:
             mask=multipart_mask,
             extension_fields=MappingProxyType(extension_fields),
             output_size=output_size,
+            prompt=prompt,
         )
 
     def _output_size(self, request: EditRequest) -> ImageSize:
@@ -1037,7 +1063,7 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
             try:
                 response = self._sync_transport.edit_image(
                     images=prepared.images,
-                    prompt=instruction.text,
+                    prompt=prepared.prompt,
                     mask=prepared.mask,
                     model=self._config.model,
                     output_format=self._config.output_format,
@@ -1206,15 +1232,25 @@ def _validate_openai_alpha_mask(png: bytes, *, expected_editable: Image.Image) -
         raise MaskValidationError("OpenAI alpha mask does not match the support mask")
 
 
-def _extension_body(extension_fields: Mapping[str, int]) -> dict[str, int]:
-    """Return only allowlisted integer extension fields for the multipart form."""
+def _extension_body(extension_fields: Mapping[str, ExtensionValue]) -> dict[str, ExtensionValue]:
+    """Return only allowlisted, typed extension fields for the multipart form.
 
-    body: dict[str, int] = {}
+    ``seed`` is an integer; ``strength`` is a finite float in (0, 1). The SDK writes each
+    as its ``str`` form in one multipart text part.
+    """
+
+    body: dict[str, ExtensionValue] = {}
     for name, value in extension_fields.items():
         if name not in OPENAI_IMAGES_EXTENSION_FIELDS:
             raise ValueError("Images Edit extension field is not allowlisted")
-        if not isinstance(value, int) or isinstance(value, bool):
-            raise ValueError("Images Edit extension field must be an integer")
+        if isinstance(value, bool):
+            raise ValueError("Images Edit extension field type is invalid")
+        if name == "seed" and not isinstance(value, int):
+            raise ValueError("Images Edit seed extension field must be an integer")
+        if name == "strength" and (
+            not isinstance(value, float) or not math.isfinite(value) or not 0 < value < 1
+        ):
+            raise ValueError("Images Edit strength extension field must be a float in (0, 1)")
         body[name] = value
     return body
 
@@ -1228,6 +1264,11 @@ _HTTP_STATUS_REASONS = MappingProxyType(
         429: "openai_images_rate_limited",
     }
 )
+# Protocol-bound: a served ``editor-serve`` answers 422 with one fixed error code
+# (``prompt_too_long``, ``unsupported``...). Only a short snake_case code is kept, as
+# a second reason code; anything else from a server is dropped, never echoed.
+_SERVER_ERROR_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
+_SERVER_CODE_PREFIX = "openai_images_server_code_"
 
 
 def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
@@ -1242,7 +1283,23 @@ def _transport_failure(request: EditRequest, error: Exception) -> EditorResult:
         reason = "openai_images_server_error"
     else:
         reason = "openai_images_http_error"
-    return _failed(request, EditorResultStatus.FAILED, reason)
+    code = _server_error_code(error) if status_code == 422 else None
+    if code is None:
+        return _failed(request, EditorResultStatus.FAILED, reason)
+    # WP12-A2 QA P3-2: keep the served endpoint's 422 code on the correction path.
+    return EditorResult(
+        request_id=request.request_id,
+        capability_id=request.capabilities.capability_id,
+        status=EditorResultStatus.FAILED,
+        reason_codes=(reason, _SERVER_CODE_PREFIX + code),
+    )
+
+
+def _server_error_code(error: Exception) -> str | None:
+    code = getattr(error, "code", None)
+    if type(code) is not str or _SERVER_ERROR_CODE.fullmatch(code) is None:
+        return None
+    return code
 
 
 def _http_status_code(error: Exception) -> int | None:

@@ -25,7 +25,13 @@ from pydantic import (
     model_validator,
 )
 
-from .deterministic_composite import MAX_INNER_FEATHER_PX, MAX_PNG_COMPRESS_LEVEL
+from .deterministic_composite import (
+    MAX_INNER_FEATHER_PX,
+    MAX_MASK_DILATION_PX,
+    MAX_PNG_COMPRESS_LEVEL,
+    MAX_ROUTE_RESOLUTION,
+    MIN_ROUTE_RESOLUTION,
+)
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import validate_ca_bundle_setting
 from .paths import ProjectPathError, ProjectPaths
@@ -33,6 +39,13 @@ from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
     MAX_RETENTION_SECONDS,
     EvidenceWriteFailurePolicy,
+)
+from .vlm_identity import (
+    QWEN35_2B_SAFETENSORS_REPOSITORY,
+    QWEN35_2B_SAFETENSORS_REVISION,
+    RUNTIME_WEIGHT_FORMAT,
+    WEIGHT_FORMAT_BITS,
+    expected_server_quantization_arguments,
 )
 from .vlm_runtime import (
     MAX_SEED,
@@ -47,6 +60,8 @@ from .vlm_runtime import (
 
 MAX_CONFIG_BYTES = 262_144
 MAX_QWEN_GPU_DEVICES = 16
+# Vision keys added after profiles were written (R2 WP12-A2); absent means null.
+_OPTIONAL_VISION_KEYS = frozenset({"weight_quantization"})
 
 
 def _validate_explicit_origins(
@@ -596,7 +611,8 @@ class VisionReasoningEvidenceSettings(FrozenConfigModel):
     # ``fail`` rejects a completion whose record cannot be written; ``warn_and_continue``
     # keeps the completion and logs a warning; the mark stays on the internal raw
     # response and never reaches a job result (R2 WP10 QA P2-1 and P3-3, PM decision
-    # pending review). Every tracked profile uses ``fail``.
+    # pending review). ``configs/linux-h200.yaml`` uses ``warn_and_continue`` (R2 WP12-A2
+    # decision 26); every other tracked profile uses ``fail``.
     on_write_failure: EvidenceWriteFailurePolicy
     # Oldest-first pruning bounds inside ``output_directory`` only.
     retention_seconds: StrictInt = Field(ge=1, le=MAX_RETENTION_SECONDS)
@@ -703,9 +719,14 @@ class VisionSettings(FrozenConfigModel):
     model_alias: str = "qwen35-2b"
     # Candidate verification protocol: app-assembled observations or the V06 payload.
     verification_protocol: Literal["observation_first_v1", "full_payload_v06"]
-    required_weight_format: Literal["gguf"] = "gguf"
-    required_quantization_bits: Literal[2] = 2
+    # Weight identity per runtime (R2 WP12-A2 decisions 31-33; ``vlm_identity.py``):
+    # llama.cpp serves the 2-bit GGUF; vLLM and SGLang serve the pinned BF16 safetensors
+    # identity, optionally with online FP8 (``weight_quantization``) on that server.
+    required_weight_format: Literal["gguf", "safetensors"] = "gguf"
+    required_quantization_bits: Literal[2, 16] = 2
     quantization_variant: str | None = "UD-Q2_K_XL"
+    # Optional key: absent means null, the only valid value for llama.cpp.
+    weight_quantization: Literal["none", "fp8"] | None = None
     artifact_repository: str | None = "unsloth/Qwen3.5-2B-GGUF"
     artifact_revision: str | None = "f6d5376be1edb4d416d56da11e5397a961aca8ae"
     gguf_filename: str | None = "Qwen3.5-2B-UD-Q2_K_XL.gguf"
@@ -781,7 +802,7 @@ class VisionSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        if set(cls.model_fields).difference(value):
+        if set(cls.model_fields).difference(value, _OPTIONAL_VISION_KEYS):
             raise ValueError("vision profile must declare every setting explicitly")
         return value
 
@@ -801,9 +822,45 @@ class VisionSettings(FrozenConfigModel):
     @field_validator("required_quantization_bits", mode="before")
     @classmethod
     def require_exact_invariants(cls, value: object) -> object:
-        if type(value) is not int or value != 2:
+        if type(value) is not int or value not in WEIGHT_FORMAT_BITS.values():
             raise ValueError("vision safety invariant has the wrong exact type or value")
         return value
+
+    @model_validator(mode="after")
+    def validate_weight_identity(self) -> VisionSettings:
+        """Bind each runtime to the one Qwen3.5-2B identity it can serve (N038)."""
+
+        expected_format = RUNTIME_WEIGHT_FORMAT[self.runtime]
+        if self.required_weight_format != expected_format:
+            if self.runtime == "llama_cpp":
+                raise ValueError("llama.cpp serves only the approved Qwen3.5-2B GGUF identity")
+            raise ValueError(
+                f"{self.runtime} cannot serve the GGUF and mmproj identity as a vision model; "
+                "declare the pinned Qwen/Qwen3.5-2B safetensors identity"
+            )
+        if self.required_quantization_bits != WEIGHT_FORMAT_BITS[expected_format]:
+            raise ValueError("vision weight bits do not match the approved weight format")
+        if expected_format == "gguf":
+            if self.weight_quantization is not None:
+                raise ValueError("llama.cpp GGUF identity cannot set a server weight quantization")
+            return self
+        if self.weight_quantization is None:
+            raise ValueError(f"{self.runtime} requires an explicit weight_quantization")
+        if self.quantization_variant is not None:
+            raise ValueError("the safetensors identity has no GGUF quantization variant")
+        if (
+            self.artifact_repository != QWEN35_2B_SAFETENSORS_REPOSITORY
+            or self.artifact_revision != QWEN35_2B_SAFETENSORS_REVISION
+        ):
+            raise ValueError("the safetensors identity must name the pinned repository revision")
+        return self
+
+    def expected_server_arguments(self) -> tuple[str, ...]:
+        """Return the weight arguments the external vLLM or SGLang server must use."""
+
+        if self.weight_quantization is None:
+            return ()
+        return expected_server_quantization_arguments(self.runtime, self.weight_quantization)
 
     @field_validator("transport_retries", mode="before")
     @classmethod
@@ -924,9 +981,12 @@ class VisionSettings(FrozenConfigModel):
             value is None for value in artifact_values
         ):
             raise ValueError("managed-local vision deployment requires pinned artifacts")
-        if self.deployment_mode == "external" and any(
-            value is not None for value in artifact_values
-        ):
+        # The safetensors identity names the repository revision the external server
+        # must serve (a declared expectation); it still owns no local artifact.
+        claimed = (
+            artifact_values[2:] if self.required_weight_format == "safetensors" else artifact_values
+        )
+        if self.deployment_mode == "external" and any(value is not None for value in claimed):
             raise ValueError("external vision deployment cannot claim local artifacts")
         if (
             self.deployment_mode == "managed_local"
@@ -1486,6 +1546,41 @@ _QWEN21_PACKAGE_IDENTITY = (
 )
 # Managed backends that run through the pinned WeeLLM streamer (artifact-bound).
 WEELLM_EDITOR_BACKENDS = frozenset({"flux2_klein_native_mask", "qwen_image_2_1"})
+# Versioned Images Edit extension form fields and mask encodings (protocol-bound).
+ImagesEditExtensionField = Literal["seed", "strength"]
+ImagesEditMaskEncoding = Literal["openai_alpha", "binary", "none"]
+
+
+class ManagedImagesEditSettings(FrozenConfigModel):
+    """The OpenAI Images Edit endpoint served by one managed ``editor-serve`` (R2 WP12-A2).
+
+    ``mask_encoding`` declares how the endpoint reads the ``mask`` part: ``openai_alpha``
+    (alpha 0 is editable, alpha 255 is preserved), ``binary`` (white is editable) or
+    ``none`` (an instruction-only backend receives no mask). ``extension_fields`` is the
+    versioned allowlist of non-OpenAI form fields the endpoint accepts.
+    """
+
+    mask_encoding: ImagesEditMaskEncoding
+    extension_fields: tuple[ImagesEditExtensionField, ...] = Field(max_length=8)
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_explicit_profile(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("served Images Edit settings must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_extension_fields(self) -> ManagedImagesEditSettings:
+        if len(set(self.extension_fields)) != len(self.extension_fields):
+            raise ValueError("served Images Edit extension fields must be unique")
+        return self
+
+
+# Keys added by WP12-A2 whose omission keeps the pre-A2 behavior (no served Images Edit
+# endpoint), so the ignored local evaluation profiles keep loading. Tracked profiles
+# declare them (``tests/unit/test_wp12_a2_profiles.py``).
+_LOCAL_EDITOR_OPTIONAL_KEYS = frozenset({"images_edit"})
 
 
 class LocalEditorSettings(FrozenConfigModel):
@@ -1594,13 +1689,15 @@ class LocalEditorSettings(FrozenConfigModel):
     gpu_sharing: GpuSharingSettings | None = None
     # Every profile declares ``service`` explicitly (``require_explicit_profile``).
     service: ManagedServiceApiSettings | None = None
+    # R2 WP12-A2: the served ``POST /v1/images/edits`` endpoint; null serves none.
+    images_edit: ManagedImagesEditSettings | None = None
 
     @model_validator(mode="before")
     @classmethod
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value)
+        missing = set(cls.model_fields).difference(value) - _LOCAL_EDITOR_OPTIONAL_KEYS
         if missing:
             raise ValueError("local editor profile must declare every setting explicitly")
         return value
@@ -1825,6 +1922,14 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("editor server shutdown cannot cover worker teardown")
             if self.service.capability_evidence_path is None:
                 raise ValueError("managed local editor requires capability evidence")
+            if self.images_edit is not None:
+                # Qwen-Image-2.1 is instruction-only (no mask, no strength); SDXL and FLUX
+                # are native-mask inpainters and require a mask part.
+                instruction_only = self.backend == "qwen_image_2_1"
+                if (self.images_edit.mask_encoding == "none") != instruction_only:
+                    raise ValueError("served Images Edit mask encoding does not fit the backend")
+                if instruction_only and "strength" in self.images_edit.extension_fields:
+                    raise ValueError("Qwen-Image-2.1 cannot serve a strength extension field")
             if self.backend != "qwen_image_2_1" and self.qwen_image is not None:
                 raise ValueError("Qwen-Image settings belong only to a Qwen-Image-2.1 editor")
             if self.backend != "qwen_image_2_1" and (
@@ -1903,12 +2008,27 @@ class LocalEditorSettings(FrozenConfigModel):
                 ):
                     raise ValueError("FLUX editor paths must identify the pinned GGUF filenames")
             assert self.source_max_pixels is not None
+            if (
+                self.backend in {"flux2_klein_native_mask", "qwen_image_2_1"}
+                and self.enable_model_cpu_offload
+            ):
+                # R2 WP12-A2 decision 34 (PM decision pending user review): the pinned
+                # WeeLLM 0.1.0 builds every FLUX.2 and Qwen-Image component as a streamer
+                # with meta-parameter placeholders and already streams weights from RAM
+                # into VRAM under the WeeLLM budgets. Diffusers 0.41.0.dev0 model offload
+                # would move the whole pipeline to CPU and re-hook each component, and
+                # sequential offload needs materialised weights; neither is supported by
+                # the pinned stack, so the setting is refused rather than ignored (N039).
+                raise ValueError(
+                    "FLUX.2 and Qwen-Image editors cannot enable Diffusers model CPU offload "
+                    "on WeeLLM-streamed components; bound memory with weellm_vram_budget_gb "
+                    "and weellm_ram_budget_gb"
+                )
             if self.backend == "flux2_klein_native_mask" and (
                 self.device != "cuda"
                 or self.dtype != "bfloat16"
                 or self.gpu_count == 0
                 or self.source_size_multiple != 16
-                or self.enable_model_cpu_offload
             ):
                 raise ValueError("FLUX editor dtype, geometry, or offload policy is unsupported")
             if self.backend == "qwen_image_2_1" and (
@@ -1916,7 +2036,6 @@ class LocalEditorSettings(FrozenConfigModel):
                 or self.dtype != "bfloat16"
                 or self.gpu_count == 0
                 or self.source_size_multiple != 32
-                or self.enable_model_cpu_offload
             ):
                 raise ValueError(
                     "Qwen-Image-2.1 editor dtype, geometry, or offload policy is unsupported"
@@ -1992,6 +2111,8 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("external editor must declare the project editor protocol")
             if self.service is not None:
                 raise ValueError("external editor cannot claim a managed service runner")
+            if self.images_edit is not None:
+                raise ValueError("an external editor binding serves no Images Edit endpoint")
             if self.backend is not None:
                 raise ValueError("external editor backend identity comes from capabilities")
             if any(
@@ -2023,15 +2144,29 @@ class LocalEditorSettings(FrozenConfigModel):
 
 # Per-request Images Edit extension fields the adapter knows how to send (protocol-bound).
 # A route enables a subset explicitly, and only when its capability evidence proves it.
-OPENAI_IMAGES_EXTENSION_FIELDS = frozenset({"seed"})
+OPENAI_IMAGES_EXTENSION_FIELDS = frozenset({"seed", "strength"})
 OpenAIImagesDataBoundary = Literal["self_hosted", "third_party"]
 EditorRouteDataBoundary = Literal["project_operated", "self_hosted", "third_party"]
 # Explicit served-model variant identity. It is declared by the operator, bound in
 # capability evidence and never inferred from ``model`` (the server's served name).
 # ``operator-declared`` names a third-party model the project does not catalogue.
+# ``sdxl-inpaint-0.1`` is the project's managed SDXL editor served over Images Edit.
 OpenAIImagesModelVariant = Literal[
-    "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "operator-declared"
+    "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "sdxl-inpaint-0.1", "operator-declared"
 ]
+# How the correction client turns a reviewed request into the Images Edit ``prompt``
+# (R2 WP12-A2): the compiled V06 instruction, or the deterministic short projection an
+# SDXL CLIP encoder can read without truncation (``local_editor.sdxl_native_prompt``).
+ImagesEditPromptProjection = Literal["edit_instruction_v06", "sdxl_clip_v1"]
+# Keys added by WP12-A2 whose omission keeps the pre-A2 behavior (V06 prompt), so the
+# ignored local evaluation profiles keep loading. Tracked profiles declare them.
+_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection"})
+# Protocol-bound SDK credential for an unauthenticated loopback Images Edit binding: the
+# OpenAI SDK needs a non-empty key, and such a listener checks none (it is not a secret).
+OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY = "loopback-no-service-key"
+# Protocol-bound allowance for multipart framing and the short Images Edit text fields
+# when a client binding's byte budget is checked against a managed listener's body bound.
+_IMAGES_EDIT_MULTIPART_ALLOWANCE = 65_536
 # Variants whose weights carry a restrictive license; each needs the operator's
 # explicit acknowledgement of exactly that license (see docs/note/N030 addendum).
 OPENAI_IMAGES_RESTRICTED_LICENSES = MappingProxyType(
@@ -2050,8 +2185,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     protocol_revision: Literal["openai-3.13.0"]
     endpoint_route: Literal["/images/edits"]
     base_url: str
-    allow_remote_endpoint: Literal[True]
-    service_api_key_file: str
+    # True for any non-loopback endpoint (HTTPS). False is valid only for a loopback
+    # endpoint, such as a managed ``editor-serve`` on the same host (R2 WP12-A2).
+    allow_remote_endpoint: StrictBool
+    # Null only for a loopback binding whose listener checks no key; the SDK then sends
+    # the protocol-bound ``OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY``.
+    service_api_key_file: str | None
     # R2 WP12-A1 QA P1-1: explicit CA trust for this HTTPS binding (null: defaults).
     tls_ca_bundle_file: str | None
     # Who operates the endpoint. Only the operator knows this; an address does not prove it.
@@ -2063,8 +2202,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     provider_id: str
     runtime_id: str
     runtime_revision: str
-    mask_encoding: Literal["openai_alpha", "binary", "none"]
-    extension_fields: tuple[Literal["seed"], ...] = Field(max_length=8)
+    mask_encoding: ImagesEditMaskEncoding
+    extension_fields: tuple[ImagesEditExtensionField, ...] = Field(max_length=8)
+    # Optional key (``_OPENAI_IMAGES_OPTIONAL_KEYS``); the SDXL variant requires sdxl_clip_v1.
+    prompt_projection: ImagesEditPromptProjection = "edit_instruction_v06"
     # Source width and height must both be multiples of this value; a violating source
     # is refused before transport and never resized.
     source_size_multiple: StrictInt = Field(ge=1, le=256)
@@ -2094,7 +2235,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value)
+        missing = set(cls.model_fields).difference(value) - _OPENAI_IMAGES_OPTIONAL_KEYS
         if missing:
             raise ValueError("OpenAI Images Edit profile must declare every setting explicitly")
         return value
@@ -2104,13 +2245,6 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     def require_zero_retries(cls, value: object) -> object:
         if type(value) is not int or value != 0:
             raise ValueError("OpenAI Images Edit does not permit automatic retries")
-        return value
-
-    @field_validator("allow_remote_endpoint", mode="before")
-    @classmethod
-    def require_explicit_remote_approval(cls, value: object) -> object:
-        if type(value) is not bool or value is not True:
-            raise ValueError("OpenAI Images Edit requires explicit boolean remote approval")
         return value
 
     @field_validator("model", mode="before")
@@ -2144,6 +2278,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         from image_correction.qwen_client import validate_base_url
 
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
+        if self.service_api_key_file is None and self.allow_remote_endpoint:
+            raise ValueError("a remote OpenAI Images Edit binding requires a service key file")
+        if (self.model_variant == "sdxl-inpaint-0.1") != (self.prompt_projection == "sdxl_clip_v1"):
+            # SDXL reads 77 CLIP tokens; the V06 instruction would be refused as too long,
+            # and the short projection is meaningless for an instruction-tuned editor.
+            raise ValueError("Images Edit prompt projection does not fit the model variant")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
@@ -2409,9 +2549,13 @@ class EditorSettings(FrozenConfigModel):
     local: LocalEditorSettings | None = None
     local_services: dict[str, LocalEditorSettings] = Field(default_factory=dict)
     openai_images: OpenAIImagesEditorSettings | None = None
+    # R2 WP12-A2: one Images Edit binding per ``openai_images_edit`` route, for example a
+    # route to each managed ``editor-serve``. A route without an entry here uses
+    # ``openai_images``. Optional key: an empty mapping keeps the single-binding profile.
+    openai_images_routes: dict[str, OpenAIImagesEditorSettings] = Field(default_factory=dict)
     services: dict[str, EditorServiceSelectionSettings] = Field(default_factory=dict)
 
-    @field_validator("services")
+    @field_validator("services", "openai_images_routes")
     @classmethod
     def validate_service_names(
         cls,
@@ -2446,7 +2590,13 @@ class EditorSettings(FrozenConfigModel):
         route = self.services.get(service_id)
         if route is None or route.protocol != "openai_images_edit":
             return None
-        return self.openai_images
+        return self.openai_images_routes.get(service_id, self.openai_images)
+
+    def openai_images_bindings(self) -> tuple[OpenAIImagesEditorSettings, ...]:
+        """Return every configured Images Edit binding: the shared one, then per route."""
+
+        shared = () if self.openai_images is None else (self.openai_images,)
+        return (*shared, *self.openai_images_routes.values())
 
     def route_data_boundary(self, service_id: str) -> EditorRouteDataBoundary:
         """Classify who operates one route's endpoint for reference and cloud policy.
@@ -2475,8 +2625,14 @@ class EditorSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def validate_openai_images_route_eligibility(self) -> EditorSettings:
-        images = self.openai_images
-        for route in self.services.values():
+        for route_id in self.openai_images_routes:
+            route = self.services.get(route_id)
+            if route is None or route.protocol != "openai_images_edit":
+                raise ValueError(
+                    "a per-route Images Edit binding needs its openai_images_edit route"
+                )
+        for route_id, route in self.services.items():
+            images = self.openai_images_for_route(route_id)
             if not route.enabled or route.protocol != "openai_images_edit" or images is None:
                 continue
             if images.data_boundary in EVALUATION_ONLY_IMAGES_DATA_BOUNDARIES and (
@@ -2487,6 +2643,64 @@ class EditorSettings(FrozenConfigModel):
                 raise ValueError(
                     "production OpenAI Images route requires live endpoint qualification"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def validate_managed_images_edit_bindings(self) -> EditorSettings:
+        """An Images Edit binding to a managed ``editor-serve`` must fit what it serves.
+
+        R2 WP12-A2: the binding and the listener's ``images_edit`` settings are two
+        halves of one wire contract on the same host; a mismatch would only surface as
+        a refused request at run time.
+        """
+
+        from image_correction.qwen_client import validate_base_url
+
+        managed: dict[str, LocalEditorSettings] = {}
+        for local in (self.local, *self.local_services.values()):
+            if local is None or local.deployment_mode != "managed_local" or not local.base_url:
+                continue
+            url = validate_base_url(local.base_url, allow_remote_endpoint=True)
+            # One listener URL is one runner: a legacy ``editor.local`` block may mirror
+            # its ``local_services`` entry exactly, but two different managed blocks on
+            # one URL would make the cross-check below pick one silently (QA P3-3).
+            if managed.setdefault(url, local) != local:
+                raise ValueError("two different managed editors share one listener URL")
+        for images in self.openai_images_bindings():
+            local = managed.get(validate_base_url(images.base_url, allow_remote_endpoint=True))
+            if local is None:
+                continue
+            served = local.images_edit
+            if served is None:
+                raise ValueError("Images Edit binding targets an editor that serves no endpoint")
+            listener_key = None if local.service is None else local.service.inbound_api_key_file
+            if (
+                images.data_boundary != "self_hosted"
+                or images.mask_encoding != served.mask_encoding
+                or not set(images.extension_fields).issubset(served.extension_fields)
+                or images.source_size_multiple != local.source_size_multiple
+            ):
+                raise ValueError("Images Edit binding differs from its managed editor endpoint")
+            if (listener_key is None) != (images.service_api_key_file is None):
+                raise ValueError("Images Edit binding key differs from its managed listener")
+            served_references = (
+                local.reference_hard_limit if local.reference_evaluation_enabled else 0
+            )
+            if (
+                images.max_reference_images > served_references
+                or images.max_concurrent_requests > local.max_concurrent_requests
+                or images.max_input_image_bytes > local.max_image_bytes
+                or images.max_input_pixels > local.max_image_pixels
+                or images.max_candidate_bytes < local.max_output_bytes
+                or images.max_total_input_bytes
+                + 4 * images.max_prompt_characters
+                + _IMAGES_EDIT_MULTIPART_ALLOWANCE
+                > local.max_request_body_bytes
+            ):
+                raise ValueError("Images Edit binding bounds exceed its managed editor")
+            if images.request_timeout_seconds < local.end_to_end_deadline_seconds:
+                # The listener may spend worker startup plus inference on one request.
+                raise ValueError("Images Edit binding timeout undercuts its managed editor")
         return self
 
     @model_validator(mode="after")
@@ -3344,8 +3558,11 @@ class CorrectionTechnicalVerificationSettings(FrozenConfigModel):
         return self
 
 
-# Bounded validation limit: the widest band over the largest technical canvas.
-MAX_FEATHER_PIXEL_PASSES = MAX_INNER_FEATHER_PX * MAX_TECHNICAL_IMAGE_PIXELS
+# Bounded validation limit: the widest band plus the widest dilation (run twice: once for
+# the editor mask, once when the composite re-checks it) over the largest technical canvas.
+MAX_FEATHER_PIXEL_PASSES = (
+    MAX_INNER_FEATHER_PX + 2 * MAX_MASK_DILATION_PX
+) * MAX_TECHNICAL_IMAGE_PIXELS
 
 
 class CorrectionPreservationSettings(FrozenConfigModel):
@@ -3363,10 +3580,21 @@ class CorrectionPreservationSettings(FrozenConfigModel):
 
     ``candidate_color_metadata`` declares the colour metadata of the route's raw
     candidates (R2 WP12-A0 P3-A; PM decision pending user review). ``untagged`` means
-    the editor writes no iCCP, gAMA, cHRM or sRGB, so a source that carries any of them
-    is refused before the editor call with an advanceable pre-call code. ``undeclared``
-    keeps only the post-call comparison. An untagged candidate is never treated as
-    sharing the source colour space.
+    the editor writes no iCCP, gAMA, cHRM or sRGB, so a source that carries an ICC
+    profile, gAMA or cHRM is refused before the editor call with an advanceable pre-call
+    code. A source whose only colour metadata is an sRGB chunk is compatible with an
+    untagged candidate, which is then recorded as read as sRGB (R2 WP12-A2 decision 25).
+    ``undeclared`` keeps only the post-call comparison.
+
+    ``mask_dilation_px`` (R2 WP12-A2 decision 30) grows the reviewed support mask by that
+    many chessboard pixels for both the editor mask or guide and the composite, so the
+    band becomes edit-permitted only on this route; the band is recorded separately.
+    ``max_resolution`` (decision 35) bounds the longest side sent to the editor: a larger
+    source is downscaled (bicubic, aspect kept, sides rounded down to the route's size
+    multiple, masks nearest-neighbour), and the candidate is resized back with bicubic
+    and composited inside the mask only. Both keys are optional for ignored local
+    profiles written before WP12-A2 and default to no transform (0 and null); tracked
+    profiles declare them. A non-default value requires ``deterministic_composite``.
     """
 
     strategy: Literal["native_only", "deterministic_composite"]
@@ -3374,6 +3602,10 @@ class CorrectionPreservationSettings(FrozenConfigModel):
     png_compress_level: StrictInt | None = Field(ge=0, le=MAX_PNG_COMPRESS_LEVEL)
     max_feather_pixel_passes: StrictInt | None = Field(ge=0, le=MAX_FEATHER_PIXEL_PASSES)
     candidate_color_metadata: Literal["untagged", "undeclared"] | None
+    mask_dilation_px: StrictInt = Field(default=0, ge=0, le=MAX_MASK_DILATION_PX)
+    max_resolution: StrictInt | None = Field(
+        default=None, ge=MIN_ROUTE_RESOLUTION, le=MAX_ROUTE_RESOLUTION
+    )
 
     @model_validator(mode="after")
     def validate_strategy_settings(self) -> CorrectionPreservationSettings:
@@ -3385,6 +3617,13 @@ class CorrectionPreservationSettings(FrozenConfigModel):
         )
         if self.strategy == "native_only" and any(item is not None for item in composite_values):
             raise ValueError("native_only preservation must set composite settings to null")
+        if self.strategy == "native_only" and (
+            self.mask_dilation_px or self.max_resolution is not None
+        ):
+            raise ValueError(
+                "mask_dilation_px and max_resolution require deterministic_composite, which "
+                "restores source pixels outside the mask"
+            )
         if self.strategy == "deterministic_composite" and any(
             item is None for item in composite_values
         ):
@@ -3443,13 +3682,13 @@ class CorrectionSettings(FrozenConfigModel):
                 continue
             assert preservation.inner_feather_px is not None
             assert preservation.max_feather_pixel_passes is not None
-            work = preservation.inner_feather_px * (
-                self.technical_verification[route].max_image_pixels
-            )
+            # The dilation runs twice: for the editor mask and in the composite's check.
+            passes = preservation.inner_feather_px + 2 * preservation.mask_dilation_px
+            work = passes * self.technical_verification[route].max_image_pixels
             if work > preservation.max_feather_pixel_passes:
                 raise ValueError(
-                    "composite inner_feather_px times max_image_pixels exceeds "
-                    "max_feather_pixel_passes"
+                    "composite (inner_feather_px + 2 * mask_dilation_px) times "
+                    "max_image_pixels exceeds max_feather_pixel_passes"
                 )
         ordered = self.candidate_policy.ordered_service_ids
         strategies = {
@@ -3674,12 +3913,13 @@ class RuntimeSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def require_cloud_policy_for_third_party_images(self) -> RuntimeSettings:
         # Like the Gemini rule, this holds for every profile, with or without correction.
-        images = self.editor.openai_images
-        if images is None or images.data_boundary != "third_party" or self.policy.allow_cloud:
+        if self.policy.allow_cloud:
             return self
         if any(
-            route.enabled and route.protocol == "openai_images_edit"
-            for route in self.editor.services.values()
+            route.enabled
+            and (images := self.editor.openai_images_for_route(route_id)) is not None
+            and images.data_boundary == "third_party"
+            for route_id, route in self.editor.services.items()
         ):
             raise ValueError(
                 "enabled third-party OpenAI Images route requires cloud policy approval"
@@ -3701,6 +3941,16 @@ class RuntimeSettings(FrozenConfigModel):
             raise ValueError("candidate policy references a disabled editor service")
         if set(ordered).difference(correction.technical_verification):
             raise ValueError("candidate policy lacks technical verification settings")
+        if self.service_profile == "correction" and any(
+            self.editor.services[service_id].protocol == "project_editor_v1"
+            for service_id in ordered
+        ):
+            # R2 WP12-A2 QA P2-3 (user decision 9): a standalone correction service
+            # reaches every editor only through an Images Edit route. Full profiles
+            # keep loading for editor-serve, qualification and the recorded R1/WP10
+            # reproductions; their correction composition refuses the same routes
+            # before any store opens (PM decision pending user review).
+            raise ValueError("standalone correction orders editors only through Images Edit routes")
         if self.execution.max_edit_rounds < len(ordered):
             raise ValueError("execution edit-round limit cannot cover candidate policy")
         if self.execution.max_concurrent_requests < correction.service.max_concurrent_jobs:
@@ -3714,8 +3964,8 @@ class RuntimeSettings(FrozenConfigModel):
             < self.requirement_planner.request_timeout_seconds
         ):
             raise ValueError("correction planning stage cannot undercut planner deadline")
-        openai_routes = 0
-        for route in self.editor.services.values():
+        shared_openai_routes = 0
+        for route_id, route in self.editor.services.items():
             if not route.enabled:
                 continue
             if route.protocol == "gemini_interactions":
@@ -3726,18 +3976,35 @@ class RuntimeSettings(FrozenConfigModel):
                 if not self.policy.allow_cloud:
                     raise ValueError("enabled Gemini route requires cloud policy approval")
             elif route.protocol == "openai_images_edit":
-                openai_routes += 1
-                if self.editor.openai_images is None:
+                images = self.editor.openai_images_for_route(route_id)
+                if images is None:
                     raise ValueError("enabled OpenAI Images route requires its adapter")
-                if route.model_id != self.editor.openai_images.model:
+                if route_id not in self.editor.openai_images_routes:
+                    shared_openai_routes += 1
+                if route.model_id != images.model:
                     raise ValueError("OpenAI Images route model identity changed")
-        if openai_routes > 1:
-            # One ``editor.openai_images`` endpoint binding exists per profile.
+        if shared_openai_routes > 1:
+            # The shared ``editor.openai_images`` binding serves at most one route; more
+            # routes each declare their own ``editor.openai_images_routes`` entry.
             raise ValueError("OpenAI Images routes cannot share one endpoint binding")
         from image_correction.qwen_client import validate_base_url
 
         route_endpoints: set[str] = set()
-        for service_id in ordered:
+        # R2 WP12-A2: correction reaches a managed editor through its Images Edit route,
+        # so its project route is no longer ordered; editor-serve and the qualification
+        # tools still select it, and its local binding is validated all the same.
+        project_routes = (
+            *ordered,
+            *(
+                service_id
+                for service_id, route in self.editor.services.items()
+                if route.enabled
+                and route.protocol == "project_editor_v1"
+                and route.backend != "external"
+                and service_id not in ordered
+            ),
+        )
+        for service_id in project_routes:
             route = self.editor.services[service_id]
             if route.protocol != "project_editor_v1":
                 continue
@@ -3867,9 +4134,10 @@ class RuntimeSettings(FrozenConfigModel):
         bindings.extend(
             (route.base_url, route.service_api_key_file) for route in self.editor.services.values()
         )
-        if self.editor.openai_images is not None:
-            images = self.editor.openai_images
-            bindings.append((images.base_url, images.service_api_key_file))
+        bindings.extend(
+            (images.base_url, images.service_api_key_file)
+            for images in self.editor.openai_images_bindings()
+        )
         bindings.append((self.retrieval.base_url, self.retrieval.service_api_key_file))
         if self.knowledge is not None:
             embedding = self.knowledge.embedding
@@ -4222,6 +4490,11 @@ def resolve_runtime_settings(
             settings.editor.openai_images.capability_evidence_path,
             approved_directories={"configs", "runs"},
         )
+    for route_id, images in settings.editor.openai_images_routes.items():
+        components[f"openai_images_route:{route_id}:capability_evidence"] = project_paths.resolve(
+            images.capability_evidence_path,
+            approved_directories={"configs", "runs"},
+        )
     for service_id, service in settings.editor.services.items():
         if service.http_qualification is not None:
             http_output = project_paths.resolve(
@@ -4268,11 +4541,20 @@ def resolve_runtime_settings(
             project_paths,
             settings.editor.local.service_api_key_file,
         )
-    if settings.editor.openai_images is not None:
+    if (
+        settings.editor.openai_images is not None
+        and settings.editor.openai_images.service_api_key_file is not None
+    ):
         credentials["openai_images_service"] = _resolve_direct_secret(
             project_paths,
             settings.editor.openai_images.service_api_key_file,
         )
+    for route_id, images in settings.editor.openai_images_routes.items():
+        if images.service_api_key_file is not None:
+            credentials[f"openai_images_route:{route_id}"] = _resolve_direct_secret(
+                project_paths,
+                images.service_api_key_file,
+            )
     if settings.retrieval.backend == "openai_embeddings":
         assert settings.retrieval.service_api_key_file is not None
         credentials["embedding_service"] = _resolve_direct_secret(

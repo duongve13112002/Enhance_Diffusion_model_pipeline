@@ -139,6 +139,20 @@ These are user-confirmed requirements, answered in chat.
     - that stage's time is at most 2 times the thinking-off time.
     - Otherwise thinking stays off.
 38. **Docker base images (WP12-C):** each Dockerfile uses a digest-pinned `nvidia/cuda` runtime image from the same CUDA line as that service's tested dependency profile (for example cu130 for SAM 3). It must cover Blackwell (sm_120) and the H200. The image build is `not_run` locally.
+39. **WeeLLM update** (the user asked on 2026-09-26 to pick up the latest upstream fixes):
+    - The project pin is `df785ea5ed87` (N031). Upstream `main` is now `de0fa799329d`, five commits ahead with none behind.
+    - The five commits touch only:
+      - the MiniMax H3 video pipeline and its VAE;
+      - the Hugging Face download helper `weellm/io/utils.py::resolve_model_path` (a `len(value) == 2` check becomes `>= 2`);
+      - the README.
+    - The earlier fixes (VAE infinite loop `dae39891`, GGUF floating-point patch `978ccef`, T5 device mismatch `6824ab19`/`57999bd3`/`aab461d5`, GLM GGUF detection `e668079f`, unquantized integer GGUF keys `9ba38ac8`) are already ancestors of the current pin.
+    - PM plan:
+      - Move the pin to `de0fa799329d` after WP12-A2 lands and before WP12-B, because B re-qualifies FLUX.2 and Qwen-Image anyway.
+      - Scope of the change: `requirements-flux-private-eval.txt`, the wheel hash, `config.WEELLM_REVISION`, the profile `weellm_revision` values and N031.
+      - Stale `QWEN21_WEELLM_REVISION` handled per N031.
+      - Doing it before A2 lands would reinstall into `.venv` while the A2 agent runs tests.
+40. **Final report language:** the private claude.ai artifact report is written in Vietnamese, keeping technical terms, file names and codes unchanged. Repository documents stay in English.
+41. **H200 GPU sharing:** `configs/linux-h200.yaml` uses `host_lease` for every GPU service until the real server topology is known. Switching to `dedicated` with a host set is configuration only.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 
@@ -187,9 +201,57 @@ These are user-confirmed requirements, answered in chat.
   - WP11 was dispatched to a delegated Opus 5.5 agent (`opus-implementer-high`) with the PX-01 brief amendment and decisions 1, 5-17.
   - WP10 follows WP11, because both edit `config.py`.
 
+## 2026-09-26 R2 WP12-A2 done: served Images Edit endpoint and transport options
+
+- **State:** `DONE` once pushed and CI passes. This section is updated with the commit and CI run.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`) from the WP12-A2 brief in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
+  - Independent Opus QA (`opus-qa-high`, agent review under user delegation) ran two rounds:
+    1. APPROVE WITH FIXES: three P2 and ten P3.
+    2. APPROVE: seven follow-up P3 items, none blocking.
+  - The desktop app restarted for a Microsoft Store auto-update between the fix round and the QA re-check. No work was lost, and both agents resumed from their transcripts.
+- **Result:**
+  - **Served endpoint:** every self-hosted editor listener serves `POST /v1/images/edits` (`images_edit_endpoint.py`). Correction reaches local editors only through `editor.openai_images_routes` (user decision 9).
+    - The dev order is `[flux2-klein-images-edit, sdxl-images-edit]`.
+    - Correction refuses every ordered `project_editor_v1` route before any store opens.
+    - A standalone `service_profile: correction` also refuses it at load. Full profiles still load, but cannot compose correction with such a route.
+  - **Mask checks:** `openai_alpha` and `binary` masks are refused unless they are 8-bit and single-frame, checked from the PNG structure rather than Pillow's decoded mode.
+  - **Transport options** (user decisions 25, 26, 30-35):
+    - `candidate_color_metadata`;
+    - per-route `mask_dilation_px` (dev 0), applied to both the editor mask and the composite mask;
+    - per-route `max_resolution` (dev None): downscale only, longest side equal to the value, sides rounded down to the size multiple, bicubic restore and composite inside the mask, with a `sent_resize` record on every result, failed ones included;
+    - `weight_quantization none|fp8`;
+    - separate vLLM and SGLang safetensors identities (`vlm_identity.py`).
+  - **Prompt limits:** the FLUX.2 Klein prompt is counted with the pipeline's own tokenizer and chat template before compute. A prompt over the explicit `max_sequence_length=512` is refused as `prompt_too_long`, never truncated.
+  - **Qwen-Image tokens:** the reserved tokens come from the loaded tokenizer's added-token table (26 tokens).
+  - **Offload (decision 34):** Diffusers CPU offload is refused because WeeLLM streams weights itself. The offload lever is the explicit, validated per-route WeeLLM `vram_budget_gb`, `ram_budget_gb` and `cache_to_ram`, which are hashed into editor evidence.
+  - **Evidence hash lists:** extended with `images_edit_endpoint.py`, `masking.py`, `openai_images_editor.py`, `openai_images_correction_route.py`, `composite_transport.py` and `vlm_identity.py`.
+- **Gates:**
+  - 3,877 passed, 28 skipped; coverage 86.80%.
+  - ruff, format, flake8, mypy (137 files), compileall, diff-check and LF are clean; `AGENTS.md` and `CLAUDE.md` are identical.
+  - 36 of 36 profiles load; `runs/` stays at 162.
+  - 65 implementer mutants and 7 independent QA mutants were all killed.
+- **Evidence staled** (WP12-B re-qualifies it; never re-bind): every FLUX.2, Qwen-Image and SDXL service and HTTP report, and the WP10 manifest.
+- **Pre-existing flake:** `test_active_timeout_keeps_admission_until_the_batch_really_drains` failed 1 of 40 runs at HEAD and passed 40 of 40 on the A2 tree. Its 0.05 s caller can expire while its item is still queued. Recorded as a follow-up.
+- **Not run:** GPU, network and live endpoints; the Linux suite, which runs in CI on push.
+- **PM decisions pending user review:**
+  - Only a standalone correction profile refuses `project_editor_v1` at load; full profiles are refused at composition. Four tracked R1 examples and ten ignored local profiles still order project routes, so they load but cannot run correction. WP8 uses Images Edit routes.
+  - `configs/services/correction.example.yaml` orders one SDXL Images Edit route.
+  - All 26 added Qwen tokens are refused in prompts, including `<think>` and `<tool_call>`.
+  - A served 422 keeps its short error code as the second reason code `openai_images_server_code_<code>`, only when it matches `[a-z][a-z0-9_]{0,63}`.
+  - The sent source must match the reviewed source or its exact planned downscale byte for byte.
+  - Binary masks accept only 8-bit mode `L`.
+- **Follow-ups (QA round 2, all P3):** handled in a small hardening change before WP12-B, except where noted:
+  - P3-a: the client forwards a mode-`1` binary mask that the endpoint now refuses.
+  - P3-b: one over-long FLUX prompt fails its whole batch after a model load (SDXL behaves the same). Deferred to WP12-B design.
+  - P3-c: `correction_production._RouteExecutor` is dead code.
+  - P3-d: the FLUX and Qwen HTTP hash lists omit `deterministic_composite.py` and `correction_pipeline.py`.
+  - P3-e: Gemini's size multiple is a literal instead of the route's `source_geometry`.
+  - P3-f: animated sources and references still reach the editor as frame 0 on the served endpoint and `/v1/edit`.
+  - P3-g: the CPU suite writes worker logs into the real `runs/` directory (over 12,000 files since 2026-09-12). Separate follow-up.
+
 ## 2026-09-26 R2 WP12-A1 done: independently deployable services (CPU part)
 
-- **State:** `DONE` once pushed and CI passes.
+- **State:** `DONE`. Commit `241f81f` was pushed to origin/main, and CI run 36208850988 passed.
   - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`) from the WP12-A1 brief in [R2 WP12](R2_WP12_INDEPENDENT_SERVICES_TASK.md).
   - Independent Opus QA with a security review (`opus-qa-high`, agent review under user delegation) ran three rounds:
     1. APPROVE WITH FIXES: P1-1 (no private-CA trust), P2-1 (VLM gateway SSRF through llama.cpp's http `image_url` fetch), P2-2 (service-info froze the gateway), and 13 P3 items.

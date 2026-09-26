@@ -28,7 +28,6 @@ from .config import (
     WEELLM_REVISION,
 )
 from .contracts import ImageSize
-from .edit_compiler import compile_edit_instruction
 from .editor_contracts import (
     CanvasMode,
     EditorResult,
@@ -51,6 +50,8 @@ from .local_editor import (
     _decode_image,
     _is_out_of_memory,
     _request_seed,
+    batch_strength,
+    request_prompt_text,
 )
 from .paths import resolve_project_path, resolve_project_root
 from .references import EDITOR_INPUT_ROLES
@@ -94,8 +95,14 @@ _REQUIRED_CALL_PARAMETERS = frozenset(
         "return_dict",
         "callback_on_step_end",
         "callback_on_step_end_tensor_inputs",
+        "max_sequence_length",
     }
 )
+# Artifact-bound: the pinned ``Flux2KleinInpaintPipeline`` encodes the chat-templated
+# prompt into at most this many Qwen3 tokens (its ``max_sequence_length`` default) and
+# truncates anything longer silently. The value is passed explicitly and every prompt
+# is counted with the pipeline's own tokenizer first (WP12-A2 QA P2-2).
+FLUX2_MAX_SEQUENCE_LENGTH = 512
 
 _FINITE_STAGE_CODES = {
     "prompt": "flux_non_finite_prompt",
@@ -253,6 +260,8 @@ class Flux2RawInferenceItem:
     mask: Image.Image
     seed: int
     references: tuple[Image.Image, ...] = ()
+    # None uses the configured strength; one native call admits one strength.
+    strength: float | None = None
 
 
 FluxPipelineLoader = Callable[[Flux2BackendConfig], tuple[Any, ModuleType]]
@@ -292,6 +301,7 @@ class Flux2KleinNativeMaskBackend:
                 (ref.reference_id, ref.role.value, ref.image.descriptor.sha256)
                 for ref in request.references
             ),
+            strength=request.strength,
         )
 
     def edit_batch(self, work_items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
@@ -308,11 +318,12 @@ class Flux2KleinNativeMaskBackend:
             source, mask, references = self._decode_inputs(item.request)
             raw_items.append(
                 Flux2RawInferenceItem(
-                    prompt=compile_edit_instruction(item.request).text,
+                    prompt=request_prompt_text(item.request),
                     source=source,
                     mask=mask,
                     seed=_request_seed(item.request),
                     references=references,
+                    strength=item.request.strength,
                 )
             )
         images = self.infer_raw_batch(raw_items)
@@ -351,6 +362,7 @@ class Flux2KleinNativeMaskBackend:
                 "FLUX reference conditioning is limited to one request per inference call.",
             )
         self._validate_geometry(*first_size)
+        strength = batch_strength(tuple(item.strength for item in items), self.config.strength)
         pipeline, torch = self._load()
         generators = [
             torch.Generator(device=self._generator_device()).manual_seed(item.seed)
@@ -363,7 +375,7 @@ class Flux2KleinNativeMaskBackend:
             "mask_image": [item.mask for item in items],
             "height": height,
             "width": width,
-            "strength": self.config.strength,
+            "strength": strength,
             "num_inference_steps": self.config.inference_steps,
             "guidance_scale": self.config.guidance_scale,
             "generator": generators,
@@ -372,10 +384,14 @@ class Flux2KleinNativeMaskBackend:
             "return_dict": True,
             "callback_on_step_end": _finite_denoise_callback(torch),
             "callback_on_step_end_tensor_inputs": ["latents"],
+            "max_sequence_length": FLUX2_MAX_SEQUENCE_LENGTH,
         }
         if items[0].references:
             kwargs["image_reference"] = list(items[0].references)
         _validate_native_inpaint_call(pipeline, require_references=bool(items[0].references))
+        # Refuse before the single-use core is consumed: a rejected prompt is an input
+        # rejection, not a spent inference.
+        require_prompts_within_encoder_limit(pipeline, [item.prompt for item in items])
         if self._inference_consumed:
             raise LocalEditorError(
                 "lifecycle_reuse_unsupported",
@@ -548,6 +564,38 @@ class Flux2KleinNativeMaskBackend:
 
     def _generator_device(self) -> str:
         return f"cuda:{self.config.gpu_id}" if self.config.device == "cuda" else "cpu"
+
+
+def require_prompts_within_encoder_limit(pipeline: Any, prompts: Sequence[str]) -> None:
+    """Fail instead of letting the Qwen3 text encoder silently truncate an edit prompt.
+
+    Each prompt is chat-templated exactly as the pinned pipeline does it and counted
+    with the pipeline's own tokenizer, without truncation.
+    """
+
+    tokenizer = getattr(pipeline, "tokenizer", None)
+    template = getattr(tokenizer, "apply_chat_template", None)
+    if not callable(tokenizer) or not callable(template):
+        raise LocalEditorError("setup_required", "FLUX tokenizer is unavailable.")
+    for prompt in prompts:
+        try:
+            text = template(
+                [{"role": "user", "content": prompt}],
+                tokenize=False,
+                add_generation_prompt=True,
+                enable_thinking=False,
+            )
+            if type(text) is not str:
+                raise TypeError("chat template did not return text")
+            count = len(tokenizer(text, truncation=False)["input_ids"])
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise LocalEditorError(
+                "setup_required", "FLUX prompt tokens could not be counted."
+            ) from error
+        if count > FLUX2_MAX_SEQUENCE_LENGTH:
+            raise LocalEditorError(
+                "prompt_too_long", "FLUX prompt exceeds the text encoder token limit."
+            )
 
 
 def _validate_native_inpaint_call(pipeline: object, *, require_references: bool = False) -> None:
