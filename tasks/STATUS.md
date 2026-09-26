@@ -184,6 +184,18 @@ These are user-confirmed requirements, answered in chat.
 48. **WP9 ceiling 25 (user, 2026-09-26):**
     - The 22 ceiling was set before the 3 probes, so only 7 of the 10 re-run calls fit.
     - The user chose to raise the ceiling to 25 and run the full 10-call schema plan, so the ledger ends at 25 of 25.
+49. **WP8 comparison page (user, 2026-09-26):** produce both a local HTML file under ignored `runs/` and a private claude.ai artifact with the same content.
+50. **Qwen-Image-2.1 size on 8 GB (user):**
+    - If 1536x1024 does not fit even with the WeeLLM budget levers, try lower resolutions. PM order: 1024x1024, then 768x768.
+    - Never label the model `unsupported`. The limit is the 8 GB hardware profile, not the model.
+    - Record the largest size that fits as the 8 GB profile's qualified size. Larger sizes are "not fitting the 8 GB profile" and are left for the H200.
+    - WP8 then runs Qwen-Image at that size, with the resolution difference stated.
+51. **WeeLLM runtime bug (user):** if FLUX.2 or Qwen-Image fails because of a bug in pin `de0fa799`, record the evidence and report `BLOCKED` for that route. Do not patch the library and do not roll back. Continue B3 and WP8 with the qualified editors.
+52. **Planner prompt task (user):** add a task that improves the requirement-planner prompt so Qwen3.5-2B segments vi/zh prompts atomically.
+    - Verify it with Qwen only; the Gemini ledger is at 25 of 25, so there are no Gemini calls.
+    - A new prompt revision stales the VLM evidence, so the VLM re-qualification re-runs after it.
+    - PM order: after WP12-B2 and before B3 and WP8, so both use the improved planner.
+    - PM guard: it must not overfit the 5 WP9 cases. It keeps the English and control cases green and checks held-out multilingual prompts.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 

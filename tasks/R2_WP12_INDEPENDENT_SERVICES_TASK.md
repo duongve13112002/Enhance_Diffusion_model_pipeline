@@ -1366,3 +1366,55 @@ Not applicable: this task made no runtime code, schema or profile change (the br
 ### Lessons learned
 
 No new mistake requiring several attempts occurred in this task. One process note worth recording for future doc-only tasks: verifying every Markdown anchor's real slug against the target file's actual heading text (rather than assuming a heading matches its section title in the task brief) caught that this task's draft anchors already matched pre-existing headings on the first pass — but the link-checker script written for this task is a reusable pattern any future doc-only WP12 phase can copy instead of re-deriving GitHub's slug rules by hand.
+
+## WP12-B2 brief: FLUX.2 Klein and Qwen-Image-2.1 live re-qualification (PM, 2026-09-26)
+
+- **Assignment:**
+  - Host Claude Code. Model Opus 5.5, agent `opus-implementer-xhigh`, task difficulty hard.
+  - Effort xhigh, because the task edits the evidence-hashed served-endpoint driver and re-qualifies two WeeLLM backends whose evidence binds `config.py`, `editor_service.py` and the driver bytes.
+  - Skills: gpu-live-run, config-audit, handoff-report. QA is an independent Opus review.
+- **Context:**
+  - HEAD carries B1 (`b44e871`), WP9-B (`f1e7f85`, `66f46bc`) and the B1 VLM re-qualification after the `config.py` ceiling change.
+  - The WeeLLM pin is `de0fa799329d24448fbdad65fcea57eaa6d653ba`.
+  - All FLUX.2 and Qwen-Image base, service and HTTP evidence is stale (A2, the pin bump, the `config.py` edits). Never re-bind it.
+- **Scope:**
+  1. **Served-endpoint driver:** extend `images_edit_qualification.py`, or add a sibling module that reuses it, to the WeeLLM FLUX.2 Klein and Qwen-Image-2.1 routes.
+     - Cover WeeLLM runtime identity (`validate_weellm_runtime_label`), ordered reference images uploaded as bytes, the fixed canvas, refusals, edits and concurrent micro-batched rounds.
+     - Add the missing locality check on round candidates (B1 known gap) and invert `test_round_candidates_are_not_locality_checked_known_gap`.
+     - If `images_edit_qualification.py` changes, re-run the SDXL served qualification once on the final code and bind its new evidence. Do not re-run the SDXL base or service qualification for the timer (decision 45).
+  2. **FLUX.2 Klein** (the user's preferred editor, decision 45): base qualification, service concurrency smoke and served HTTP evidence, with 3 ordered references at 1536x1024 (decision 4).
+  3. **Qwen-Image-2.1:** base qualification, service and served HTTP.
+     - Try 2048x2048 first, then 1536x1024 (decision 28).
+     - On OOM, use only the WeeLLM per-route `vram_budget_gb`, `ram_budget_gb` and `cache_to_ram` levers (decision 34); Diffusers offload stays refused.
+     - If 1536x1024 still fails, try 1024x1024, then 768x768 (user decision 50).
+     - Never label the model `unsupported`. Record the largest size that fits as the 8 GB profile's qualified size, and record each larger attempt as "does not fit the 8 GB profile", left for the H200.
+     - If the failure is a bug in WeeLLM `de0fa799`, record the evidence and report that route `BLOCKED`. Do not patch the library or roll back the pin (user decision 51).
+  4. **Batch windows:** size each WeeLLM route's window from served-HTTP arrival gaps.
+     - The Windows monotonic clock ticks every 15.625 ms, so a window under about 16 ms is a single tick (decision 45).
+     - Record the gaps and the chosen value.
+  5. **Listener budgets:** record the listener's WeeLLM budgets in the correction-side Images Edit evidence (the A2 gap).
+  6. **Binding:** bind every new digest in `configs/dev.yaml`, the example profiles and the ignored local profiles, with a failure test on a mismatched digest.
+- **Order on the GPU:** one heavy model at a time. FLUX first, then Qwen-Image, then the SDXL served re-run if needed.
+  - Record `nvidia-smi` and the compute processes before each heavy step.
+  - If another project holds VRAM, wait with a bounded check and report `BLOCKED`. Never stop it (decision 44).
+  - Stop every process and confirm the GPU baseline at the end.
+- **Constraints:**
+  - `.venv` only. `TEMP`/`TMP` under `.tmp/wp12b2/os-temp`. Never export `CUDA_VISIBLE_DEVICES`.
+  - Do not run pytest while a live run holds the GPU.
+  - Mutants only on an isolated copy with `-o pythonpath=<forward-slash path>/src` and an import-origin assertion.
+  - PowerShell only: no heredocs, no here-strings, no `sed -i`.
+  - Never read `.secrets/`. No paid or cloud call (`allow_cloud=false`). No commit.
+  - Read `tasks/LESSONS_LEARNED.md` first.
+- **Configuration impact:**
+  - Evidence digests and paths for the FLUX, Qwen-Image and possibly SDXL served routes in `configs/dev.yaml`, the example profiles and the local profiles.
+  - `batch_window_milliseconds` for each WeeLLM route, from measurement.
+  - Any WeeLLM `vram_budget_gb`, `ram_budget_gb` or `cache_to_ram` value needed for a Qwen-Image size.
+  - The Qwen-Image size qualified on the 8 GB profile.
+  - Each value needs a non-default override or failure test. Classification: artifact-bound (digests) or configurable (windows, budgets).
+- **Acceptance:**
+  - Live evidence for FLUX.2 Klein and Qwen-Image-2.1 base, service and served HTTP, bound and recomputable against HEAD.
+  - The round-candidate locality check is live.
+  - Full CPU suite with coverage of at least 86.77%, and ruff, format, flake8 and mypy clean.
+  - GPU at baseline.
+  - A task record with the configuration audit and the four handoff headings.
+- **Not run:** Linux GPU, vLLM-Omni and SGLang servers, a real multi-host run.

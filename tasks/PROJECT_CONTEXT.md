@@ -104,7 +104,8 @@
     - User decision 47: capture Google's error, then bisect. Three probes showed that Gemini rejects `minItems`/`maxItems`, although they are documented; integer `enum` is fine.
     - Fix: array bounds are local-only. The ceiling goes from 15 to 22 in `config.py`, so the VLM re-qualification re-runs, and then the Gemini schema arm re-runs (at most 10 calls).
   - Bash is broken in this session since the desktop-app update, so agents use PowerShell. Agent definitions that preload `code-review` or `security-review` fail to start; run them as general-purpose agents that follow the definition.
-- **Next:** WP9-B (fix, VLM re-qualification, schema re-run), then WP12-B2, WP12-B3, WP8 and the final report.
+- **Next:** the VLM re-qualification (running), WP12-B2 (FLUX.2 Klein, then Qwen-Image-2.1), the planner prompt task (decision 52) with its VLM re-qualification, WP12-B3, WP8 (decisions 46 and 49-51), and the final report.
+  - WP9 is done: the schema fix was live-verified at 10 of 10, and the ledger is at 25 of 25.
 - **Order:** WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP12 → WP9 → WP8. Run in sequence (one `.venv`, one 8 GB GPU).
 - **New user requirement (decisions 20-23):**
   - Every service (correction, VLM, SAM 3, each editor, knowledge/embedding) runs on its own across clusters.
