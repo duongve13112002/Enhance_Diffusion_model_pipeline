@@ -790,7 +790,7 @@ vlm_diagnostic:
   model: gemini-3.1-flash-lite
   thinking_level: minimal
   api_key_file: ./.secrets/gemini.api-key
-  max_paid_calls: 22
+  max_paid_calls: 25
   transport_retries: 0
   max_attempts_per_call: 1
   call_ledger_path: ./.tmp/gemini-diagnostic-call-ledger.sqlite3

@@ -873,7 +873,7 @@ def test_ledger_busy_timeout_reaches_the_ledger_and_open_failure_is_refused(
         wp9.main(run_args(profile, "--confirm-live", "--confirm-paid-calls", "3"), root=project)
         == 2
     )
-    assert seen == {"diagnostic_limit": 22, "busy_timeout_ms": 2_500}
+    assert seen == {"diagnostic_limit": 25, "busy_timeout_ms": 2_500}
     assert "could not be read" in capsys.readouterr().err
     assert not (project / "runs" / "wp9" / "unit" / "wp9-manifest.json").exists()
 

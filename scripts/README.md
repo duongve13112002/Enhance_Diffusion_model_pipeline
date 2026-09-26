@@ -20,7 +20,7 @@ The installed `image-correction` console entrypoint and `python -m image_correct
     - `run --provider-schema-omit integer_enum,array_bounds,additional_properties` leaves those keyword groups out of the Gemini schema. It works only with `provider_json_schema`.
     - The groups are still checked locally on every arm, after its stage validator, and the manifest and evidence record the omission.
     - The 2026-09-26 probes showed that gemini-3.1-flash-lite rejects `minItems`/`maxItems` in the planner schema. They are now always local-only, and `array_bounds` no longer changes the request.
-  - **Ceiling.** `vlm_diagnostic.max_paid_calls` is at most 22 (user decisions 18 and 47). The ledger counts across runs.
+  - **Ceiling.** `vlm_diagnostic.max_paid_calls` is at most 25 (user decisions 18, 47 and 48). The ledger counts across runs.
   - **Stops.** A deterministic local failure (`local_request_error`, `local_transport_error`) also stops the run. An aborted run's manifest keeps every finished stage, so its call counts stay accurate.
 - `sam3-bootstrap --project-root . --config <profile>` verifies the exact Transformers snapshot offline. Add `--download --use-hf-token` only for an explicitly authorized gated acquisition.
 - `sam3-live-smoke --fixture-dir <runs/...> --output-dir <runs/...>` runs the generated semantic/concurrency matrix with continuous parent/child/GPU sampling and requires every compute generation to exit and be reaped.

@@ -180,6 +180,10 @@ These are user-confirmed requirements, answered in chat.
       - Record Google's error status and message in the evidence, then make 1 diagnostic call with `provider_json_schema`.
       - If the cause is a project defect that can be fixed, re-run the Gemini schema arm: at most 10 more calls, with the ledger ceiling raised from 15 to 22.
       - The ceiling is a `config.py` constant. Raising it stales the WP12-B1 VLM manifest, so the VLM re-qualification is re-run with it.
+    - **Follow-up approval (user):** at most 3 bisect probes, bringing the ledger to 15 of 15.
+48. **WP9 ceiling 25 (user, 2026-09-26):**
+    - The 22 ceiling was set before the 3 probes, so only 7 of the 10 re-run calls fit.
+    - The user chose to raise the ceiling to 25 and run the full 10-call schema plan, so the ledger ends at 25 of 25.
 
 ## 2026-09-25 R2 WP7 done: external Images Edit routes in durable correction
 
@@ -316,7 +320,7 @@ These are user-confirmed requirements, answered in chat.
   - Google's error `status` and message are recorded as `provider_error`, with the key redacted and a bounded length. Evidence schema v2 also records the exact provider schema.
   - `run --provider-schema-omit` is a diagnostic-only option.
   - `minItems`/`maxItems` are now local-only in the Gemini projection. `check_structural_constraints` (`enum`, `const`, `required`, `additionalProperties`, array bounds) runs on every arm after its stage validator.
-  - The ceiling is 22 in `config.py`, `gemini_call_ledger.py` and `configs/dev.yaml`.
+  - The ceiling is 25 in `config.py`, `gemini_call_ledger.py` and `configs/dev.yaml` (decisions 47 and 48). `f1e7f85` set it to 22, and the follow-up commit sets 25.
 - **Staled:** the `config.py` change stales the WP12-B1 WP10 VLM manifest. It is re-run before WP12-B2, and never re-bound.
 
 ## 2026-09-26 R2 WP12-B1 done: SAM 3, managed llama.cpp and SDXL live re-qualification

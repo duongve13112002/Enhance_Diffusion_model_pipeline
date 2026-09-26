@@ -278,7 +278,7 @@ QA round 2 approved the change and asked for four P3 items before the live run. 
 
 - **Assignment:** done directly by the PM (host Claude Code, Opus 5.5). It was a bounded fix, and the paid-call control stayed with the PM.
 - **Configuration impact:**
-  - `vlm_diagnostic.max_paid_calls`: the ceiling moves from 15 to 22 in `config.py` `VLM_DIAGNOSTIC_PAID_CALL_CEILING` and `gemini_call_ledger.GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM`, and `configs/dev.yaml` declares 22 (user decision 47).
+  - `vlm_diagnostic.max_paid_calls`: the ceiling moves from 15 to 25 (decisions 47 and 48) in `config.py` `VLM_DIAGNOSTIC_PAID_CALL_CEILING` and `gemini_call_ledger.GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM`, and `configs/dev.yaml` declares 25.
   - New run-time CLI option `--provider-schema-omit`.
   - No other profile key changes.
 
@@ -304,7 +304,7 @@ See N029, "Addendum 2026-09-26: WP9 live runs and the schema rejection". Ledger 
 
 | Value or behaviour | Configuration path | Validation | Example/profile | Override or failure test | Classification |
 |---|---|---|---|---|---|
-| Paid-call ceiling 22 | `vlm_diagnostic.max_paid_calls` (≤ `VLM_DIAGNOSTIC_PAID_CALL_CEILING`), ledger `diagnostic_limit` | pydantic `le=22`; ledger `_validate_limit` | `configs/dev.yaml` 22; `configs/README.md` | `test_paid_call_cap_is_bounded_by_the_user_decision[23]`, `test_dev_profile_declares_a_disabled_block_and_production_declares_null`, `test_vlm_diagnostic.py` ledger bound test (`GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM + 1`) | safety-bound (user decision 47) |
+| Paid-call ceiling 25 | `vlm_diagnostic.max_paid_calls` (≤ `VLM_DIAGNOSTIC_PAID_CALL_CEILING`), ledger `diagnostic_limit` | pydantic `le=25`; ledger `_validate_limit` | `configs/dev.yaml` 25; `configs/README.md` | `test_paid_call_cap_is_bounded_by_the_user_decision[26]`, `test_dev_profile_declares_a_disabled_block_and_production_declares_null`, `test_vlm_diagnostic.py` ledger bound test (`GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM + 1`) | safety-bound (user decisions 47 and 48) |
 | Schema omissions | `run --provider-schema-omit` | argparse name check, client check, projection check | scripts README | `test_a_schema_omission_reaches_the_provider_request_and_the_manifest`, `test_a_schema_omission_is_refused_without_the_provider_schema`, `test_the_client_refuses_an_unknown_or_prompt_only_omission`, `test_schema_omissions_leave_out_only_their_keyword_group` | configurable (CLI); group names protocol-bound |
 | `minItems`/`maxItems` local-only | none (projection rule) | `_LOCAL_ONLY_SCHEMA_KEYWORDS` | N029 | `test_schema_omissions_leave_out_only_their_keyword_group[*]` (always absent), `test_omittable_constraints_are_always_checked_locally[minItems/maxItems]` | protocol-bound (live probe evidence) |
 | Provider error message bound 2048 | none | `MAX_PROVIDER_ERROR_CHARACTERS` | none | `test_provider_error_evidence_is_bounded_and_printable`, `test_a_provider_rejection_keeps_googles_status_and_redacted_message` | safety-bound (parser bound) |
@@ -325,7 +325,7 @@ No retained literal is classified as a defect.
 - **Current status:** the fix is CPU-tested. The live schema-arm re-run and the VLM re-qualification are pending.
 - **What the next agent must do:**
   - re-run the WP10 VLM re-qualification for the `config.py` change and bind its new manifest;
-  - run the full plan with `provider_json_schema` under a new label: 10 calls, bringing the ledger to 22 of 22;
+  - run the full plan with `provider_json_schema` under a new label: 10 calls, bringing the ledger to 25 of 25;
   - record the comparison in N029.
 - **What must not be repeated:**
   - the three bisect probes;

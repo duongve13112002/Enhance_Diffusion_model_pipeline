@@ -60,7 +60,7 @@ def test_dev_profile_declares_a_disabled_block_and_production_declares_null() ->
     diagnostic = dev.settings.vlm_diagnostic
     assert diagnostic is not None and diagnostic.enabled is False
     assert diagnostic.stage_providers.gemini_stages() == ()
-    assert diagnostic.max_paid_calls == VLM_DIAGNOSTIC_PAID_CALL_CEILING == 22
+    assert diagnostic.max_paid_calls == VLM_DIAGNOSTIC_PAID_CALL_CEILING == 25
     assert diagnostic.transport_retries == 0 and diagnostic.max_attempts_per_call == 1
     assert dev.credential_paths["vlm_diagnostic_gemini"].parent.name == ".secrets"
     assert (
@@ -193,7 +193,7 @@ def test_attempts_per_call_must_be_exactly_one(value: object) -> None:
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_attempts_per_call=value))
 
 
-@pytest.mark.parametrize("value", [0, 23, True, 3.0])
+@pytest.mark.parametrize("value", [0, 26, True, 3.0])
 def test_paid_call_cap_is_bounded_by_the_user_decision(value: object) -> None:
     with pytest.raises(ValidationError, match="max_paid_calls"):
         VlmDiagnosticSettings.model_validate(diagnostic_block(max_paid_calls=value))

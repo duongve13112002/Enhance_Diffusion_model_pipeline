@@ -29,8 +29,8 @@ from image_correction.resources import run_non_abandonable_thread
 GEMINI_IMAGE_EDIT_CALL_LIMIT = 5
 GEMINI_PLANNER_CALL_LIMIT = 6
 GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
-# User decisions 18 and 47 (R2 WP9): at most 22 logical diagnostic calls.
-GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 22
+# User decisions 18, 47 and 48 (R2 WP9): at most 25 logical diagnostic calls.
+GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 25
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
