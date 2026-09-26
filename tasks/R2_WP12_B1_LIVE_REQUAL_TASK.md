@@ -49,7 +49,7 @@
 | SDXL base capability and editor smoke | `sdxl-base/sdxl-editor-qualification.json` (manifest `sdxl-base-request.json`) | `36020fa60bf9…` | Passed, 5 cases at 1536x1024. Single calls: 31.6 s (empty), 22.6 s (full), 23.7 s (partial). Two-item batch 42.2 s. Partial inside/outside MAE 5.67/1.95; full 25.47. Peak 7,254 MiB, then 0. `config_sha256 31f7ffec…`, implementation `d3c9c61f…`. 16:12:34-16:15:07. |
 | SDXL service concurrency (bound) | `sdxl-service-4/sdxl-editor-service-concurrency.json` | `4c5ac5bedcc1…` | Passed at the 100 ms window. Two requests were admitted in the same tick and coalesced into one batch of 2. Startup 8.3 s, inference 25.7 s, batch 55.3 s wall. Deadline sibling isolated. Peak 7,254 MiB, then 0. Service config `b3e6e808…`, implementation `504f2617…`. 17:07:05-17:09:12. |
 | SDXL served `POST /v1/images/edits` (bound) | `sdxl-images-edit-4/images-edit-qualification.json` and `images-edit-capability.json` | report `a040ced85037…`, evidence `6fe487cadc04…` | Passed; see below. 10:11:43-10:18:32 UTC. |
-| Managed llama.cpp VLM | `vlm/evidence-manifest.json` (schema `r2-wp10-live-evidence-manifest-v2`, 6 files, 13 per-call records) | `112b2ab1f9c3…` | All passed; see below. 10:20:25-10:22:10 UTC. |
+| Managed llama.cpp VLM | `vlm/evidence-manifest.json` (schema `r2-wp10-live-evidence-manifest-v2`, 6 files, 13 per-call records) | `112b2ab1f9c3…` | All passed; see below. 10:20:25-10:22:10 UTC. **Superseded:** stale after the WP9 `config.py` change. The current manifest is `vlm-post-wp9/` (`af34764208c2…`); see the last section. |
 
 **Superseded or failed runs, kept as records:**
 - `sdxl-service/` (run 1): passed, but may have overlapped the accidental spawn described in `tasks/LESSONS_LEARNED.md`.
@@ -197,3 +197,58 @@ All results below are CPU-only (unit, mock_contract and in-process loopback); no
 - **Evidence re-verification:** `.tmp/qa-b1/verify_evidence.py` ran 88 checks and 86 passed. The 2 failures are the expected fail-closed composition of the GPU-1 `editor-sdxl.example.yaml`. The per-file HTTP implementation hashes are unchanged.
 - **Composition:** `.tmp/wp12b1/check_sdxl_composition.py` shows all nine bound profiles composing `sdxl-qualified-e23d53e4bb67282ee3186dfc`.
 - **Repository checks:** `git diff --check` clean; the changed files are LF with no trailing whitespace.
+
+## VLM re-qualification after the WP9 ceiling change
+
+**Why.** WP9-B raised `VLM_DIAGNOSTIC_PAID_CALL_CEILING` from 15 to 25 in `src/image_correction/config.py` (commits `f1e7f85` and `66f46bc`, user decisions 47 and 48). `scripts/wp10_vlm_live_requalification.IMPLEMENTATION_SOURCES` hashes the `config.py` bytes, so the B1 manifest `runs/r2-wp12b1/vlm/evidence-manifest.json` (`112b2ab1…`) is stale. Recomputed against HEAD, its only mismatch is `config.py` (39 of 40 entries still match). It is kept as a superseded record and must not be rebound.
+
+**Procedure.** The procedure was identical to B1: same driver, base profile, inputs, timeouts and step order. Only the new `b1r-*` labels and a new output root differ, so the B1 evidence stays intact.
+- **Code and host:**
+  - Tree: HEAD `5282ef8`, clean. Its only change after `66f46bc` is in `docs/note/N029…` and `tasks/STATUS.md`, so source, scripts and configs equal `66f46bc`.
+  - `config.py` SHA-256 was `cb8597c4…` before and after the run.
+  - Host: RTX 5070 Laptop 8 GB, driver 616.92, managed llama.cpp b10883 (`91f6a6cf…`).
+- **Commands**, with `TEMP`/`TMP` under `.tmp/wp12b1/os-temp` and `CUDA_VISIBLE_DEVICES` unset:
+  - `scripts/wp10_vlm_live_requalification.py profile --base configs/dev.yaml --label <b1r-off-image|b1r-off-audit|b1r-off-concurrency|b1r-off-stages> --output-root runs/r2-wp12b1/vlm-post-wp9 --thinking off`;
+  - `... profile --base configs/dev.yaml --label b1r-on-probe --output-root runs/r2-wp12b1/vlm-post-wp9 --thinking on --thinking-budget 1024 --persist-reasoning-text`;
+  - `.tmp/wp12b1/run_vlm_sequence_rerun.py`, which runs in order:
+    - `qwen-live-smoke` (fox/car);
+    - `qwen-audit-smoke` (fox, "a red fox sitting in the snow");
+    - `qwen-concurrency-smoke`;
+    - `stages` for `b1r-off-stages` and `b1r-on-probe`, both with the same job, authorization and verifier directory as B1, `--gpu-sample-seconds 0.5 --confirm-live`, and a 900 s bound per step;
+  - `... manifest --output-root runs/r2-wp12b1/vlm-post-wp9 --exclude logs --profile <each of the five b1r profiles> --evidence-class "gpu_live (managed llama.cpp b10883, R2 WP12-B1 re-run after the WP9 ceiling change): …"`.
+- **GPU baselines:**
+  - `runs/r2-wp12b1/gpu-log/vlm-post-wp9-before.txt` and `-after.txt`: 0 MiB of 8,151 MiB at both ends.
+  - Every step also read 0 MiB before and after (`vlm-b1r-*-before.txt` and `-after.txt`).
+  - No foreign GPU process or pytest was running, and no `llama-server` remained.
+  - No paid or cloud call was made.
+
+**Result (GPU live, 11:53:42-11:55:16 UTC; all passed):**
+
+| Run | Result | Peak board |
+|---|---|---|
+| `qwen-live-smoke` | startup 2.7 s; calls 3.5 s and 0.7 s; fox orange, car blue | 2,340 MiB |
+| `qwen-audit-smoke` | passed; recommendation `unchanged` (same snow/grass quality observation as B1) | 2,340 MiB |
+| `qwen-concurrency-smoke` | overlap 4.02 s within 4.09 s wall; 2 leases | 2,190 MiB |
+| `stages` thinking off (token `445ca874727b`) | 4 requirements; gate `awaiting_review` (`reviewed_replay_required`); verifier `reject`; 19.7 s | 2,340 MiB |
+| `stages` thinking on, budget 1,024 (token `cc2d615a82f5`) | gate `needs_review` (`observation_unresolved`); verifier `reject`; 32.9 s | 2,340 MiB |
+
+The audit-plan digests equal B1 and WP10 (`14d46946…` off, `f527326f…` on), and there were no cleanup errors.
+
+**New manifest.** `runs/r2-wp12b1/vlm-post-wp9/evidence-manifest.json`, SHA-256 **`af34764208c29c2985a15226cde082be0f242d4b8e0c2118a52e40a803fd05cf`**. Schema `r2-wp10-live-evidence-manifest-v2`, with 6 evidence files, 13 per-call records, and `config.py` bound at `cb8597c4…`.
+
+**Binding.** No profile or tracked configuration binds a VLM manifest digest. The WP10 manifest is a record, not an enforced gate, and a search of `configs/` for `112b2ab1`, `evidence-manifest` and the B1 VLM path found only the per-run `output_directory` of the `wp10-b1-*` local profiles.
+- **Replacement.** The rerun is bound through the five new ignored per-run profiles, `configs/evaluation/wp10-b1r-*.local.yaml`, which the manifest hashes, and through this record, where the component row now points to the new manifest.
+- **Unchanged.** The `wp10-b1-*` and `wp10-p2-*` profiles are historical run profiles and stay as they are.
+- **For the PM.** `tasks/STATUS.md` still cites `112b2ab1…`; it is PM-owned and was not edited.
+
+**Verification** (`.tmp/wp12b1/verify_vlm_manifest.py`, which recomputes every digest a manifest binds against the working tree):
+- **New manifest:** 40 of 40 match HEAD (evidence, implementation sources including `config.py`, profiles, 13 records and the reasoning texts).
+- **Old manifest:** 1 mismatch, `config.py`.
+- **QA's script:** `.tmp/qa-b1/verify_evidence.py`, unedited, still checks the old manifest. It reports 88 checks with 3 expected failures: the old manifest's `config.py`, and the fail-closed GPU-1 `editor-sdxl.example.yaml` twice. Every SDXL base, service and HTTP binding and every profile composition still passes after the WP9 commits.
+
+**Gates (CPU):**
+- Full suite: `pytest -q -p no:cacheprovider --basetemp=.tmp/wp12b1/pytest-full4 --cov=image_correction --cov-branch --cov-fail-under=86.77`, with `TEMP`/`TMP` under `.tmp/wp12b1/os-temp` and no `CUDA_VISIBLE_DEVICES`. Result: 4,291 passed, 28 skipped, 1 warning; branch coverage 87.12 %.
+- Static checks: `ruff check src tests scripts` clean; `ruff format --check` 325 files formatted; `flake8` exit 0; `mypy` no issues in 139 source files.
+- Repository checks: `git diff --check` clean; this record and the five new local profiles are LF.
+
+Nothing is committed.

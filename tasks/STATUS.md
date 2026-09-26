@@ -323,7 +323,7 @@ These are user-confirmed requirements, answered in chat.
 - **State:** `DONE` for WP9. The PM did this work directly.
   - The fix is live-verified: `full-schema-fixed` (`66f46bc`) returned 10 of 10 valid Gemini replies with `provider_json_schema`, and the ledger is at 25 of 25.
   - Planner ledger complete: Qwen thinking off 3/5, Qwen thinking on 3/5 (5–6x the latency), Gemini 5/5. See N029.
-  - The VLM re-qualification for the `config.py` ceiling change is pending before WP12-B2.
+  - The VLM re-qualification for the `config.py` ceiling change is done: `af347642…`, 5 of 5 steps passed, full suite 4,291 passed, 87.12%.
 - **Live results:** see [N029](../docs/note/N029-vlm-multilingual-weakness-and-runtime-settings.md), under the addendum on the live runs and the schema rejection.
   - **Canary:** HTTP 400.
   - **Full `prompt_only` run:** 30 of 30 results valid.
@@ -342,7 +342,8 @@ These are user-confirmed requirements, answered in chat.
   - Implemented by a delegated Opus 5.5 agent (`opus-implementer-high`).
 - **Live results on the 8 GB GPU**, which was at 0 MiB before and after:
   - **SAM 3:** 7 cases, peak 2,994 MiB.
-  - **VLM:** the WP10 manifest was re-qualified (`112b2ab1…`).
+  - **VLM:** the WP10 manifest was re-qualified (`112b2ab1…`). It was superseded after the WP9 `config.py` change by `runs/r2-wp12b1/vlm-post-wp9/` (`af347642…`), which matches 40 of 40 against `66f46bc` sources, peak 2,340 MiB, GPU 0 MiB before and after.
+    - The VLM manifest is a record, not a profile-bound gate, so nothing in `configs/` needed re-binding.
   - **SDXL:** base qualification peak 7,254 MiB. The service micro-batched with a 100 ms window.
   - **Served `/v1/images/edits` endpoint:** 3 refusals, 3 edits, and 5 of 5 concurrent rounds micro-batched.
   - **Quality limit:** partial SDXL edits did not make the mug blue.
