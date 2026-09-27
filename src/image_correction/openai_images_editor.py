@@ -356,6 +356,7 @@ class OpenAIImagesEditConfig(BaseModel):
     # Decision 55: the largest reference the client sends. Required, with no default
     # (WP12-B2c, QA P3-3): a FLUX.2 Klein reference route sets it, every other route None.
     reference_max_pixels: StrictInt | None
+    reference_max_aspect_error: StrictFloat
     # Decision 63: the largest raw reference admitted and decoded before that downscale;
     # set exactly where ``reference_max_pixels`` is.
     max_raw_reference_pixels: StrictInt | None
@@ -416,6 +417,10 @@ class OpenAIImagesEditConfig(BaseModel):
             raise ValueError("automatic Images Edit transport retries are disabled")
         if not 1 <= self.source_size_multiple <= 256:
             raise ValueError("source_size_multiple is outside its finite supported range")
+        if not math.isfinite(self.reference_max_aspect_error) or not (
+            0 < self.reference_max_aspect_error < 1
+        ):
+            raise ValueError("reference_max_aspect_error must be finite and in (0, 1)")
         if self.max_input_pixels < self.source_size_multiple**2:
             raise ValueError("input pixel budget cannot admit one source size multiple")
         if self.fixed_output_size is not None:

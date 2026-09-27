@@ -2419,6 +2419,37 @@ def test_http_harness_sends_each_reference_at_the_size_multiple(
     assert all(item.sent_width % 64 == 0 and item.sent_width <= sent for item in coarse.records)
 
 
+def test_http_harness_uses_non_default_listener_aspect_tolerance(project_root: Path) -> None:
+    """The private HTTP reference path reads the local listener's tolerance."""
+
+    import image_correction.flux2_private_http as module
+    from image_correction.contracts import ImageSize
+
+    local = load_runtime_settings(REFERENCE_PROFILE, project_root).settings.editor.local_for_route(
+        "flux2-klein"
+    )
+    assert local is not None
+    size = ImageSize(width=1_024, height=992)
+    request = module._reference_request(
+        png(size.width, size.height, color=20),
+        png(size.width, size.height, color=255),
+        size,
+        SimpleNamespace(capabilities=_reference_capabilities()),
+        prompt="Improve local texture",
+        seed=7,
+        count=1,
+    )
+    coarse = local.model_copy(
+        update={"source_size_multiple": 64, "reference_max_aspect_error": 0.04}
+    )
+    capped = module._capped_reference_request(request, coarse)
+    assert [(item.sent_width, item.sent_height) for item in capped.records] == [(1_024, 960)]
+    with pytest.raises(FluxHttpError, match="cannot be brought under the cap"):
+        module._capped_reference_request(
+            request, coarse.model_copy(update={"reference_max_aspect_error": 0.02})
+        )
+
+
 def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
     reference_case = {
         "request_id": "flux-http-reference",

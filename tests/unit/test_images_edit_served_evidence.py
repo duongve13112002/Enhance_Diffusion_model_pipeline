@@ -66,6 +66,7 @@ from image_correction.qwen_client import validate_base_url
 FLUX_ROUTE = "flux2-klein-images-edit"
 CAPACITY_ONE_ROUTE = "qwen-image-2048-images-edit"
 SERVED_FIELDS = ("capability_id", "backend_id", "model_revision")
+pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 
 
 @pytest.fixture
@@ -456,13 +457,111 @@ def test_a_report_that_does_not_describe_the_current_route_is_refused(
         _validate(project_root, editor, path, bound)
 
 
-def test_the_runtime_identity_names_every_compared_distribution() -> None:
+@pytest.mark.parametrize("absent", [False, True], ids=["installed", "absent"])
+def test_the_runtime_identity_names_every_compared_distribution(
+    monkeypatch: pytest.MonkeyPatch, stub_served_runtime_metadata: Any, absent: bool
+) -> None:
+    assert all(
+        value is None or type(value) is str for value in stub_served_runtime_metadata.values()
+    )
+
+    if absent:
+        stub_version = served_module.importlib.metadata.version
+
+        def version(name: str) -> str:
+            if name == "torch":
+                raise served_module.importlib.metadata.PackageNotFoundError(name)
+            return stub_version(name)
+
+        monkeypatch.setattr(served_module.importlib.metadata, "version", version)
+
     identity = served_runtime_identity()
-    assert set(identity) == {"python", "os", "machine", "distributions"}
+    assert set(identity) == {"python", "os", "machine", "distributions", "git_installs"}
+    assert set(identity["git_installs"]) == {"weellm", "diffusers"}
+    assert all(
+        len(item["commit"]) == 40 and item["editable"] is False
+        for item in identity["git_installs"].values()
+    )
     assert tuple(identity["distributions"]) == SERVED_RUNTIME_DISTRIBUTIONS
-    # The listener's compute and wire libraries are installed in this environment.
-    for name in ("torch", "diffusers", "transformers", "tokenizers", "jinja2", "openai"):
-        assert type(identity["distributions"][name]) is str
+    if absent:
+        assert identity["distributions"]["torch"] is None
+    else:
+        assert type(identity["distributions"]["torch"]) is str
+    assert all(value is None or type(value) is str for value in identity["distributions"].values())
+
+
+@pytest.mark.parametrize("change", ["different_commit", "missing_provenance", "editable_changed"])
+def test_git_install_provenance_is_required_even_when_versions_match(
+    project_root: Path, project_tmp: Path, editor: EditorSettings, change: str
+) -> None:
+    binding, listener = _route(editor, FLUX_ROUTE)
+    evidence = _evidence_payload(binding, listener)
+    report = _report(editor, evidence, project_root=project_root)
+    if change == "different_commit":
+        report["runtime"]["git_installs"]["diffusers"]["commit"] = "a" * 40
+        expected = "runtime differs"
+    elif change == "missing_provenance":
+        report["runtime"].pop("git_installs")
+        expected = "no complete Git install provenance"
+    else:
+        report["runtime"]["git_installs"]["weellm"]["editable"] = True
+        expected = "runtime differs"
+    path, bound = _bind(project_tmp, report, evidence)
+    with pytest.raises(ServedReportError, match=expected):
+        _validate(project_root, editor, path, bound)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "wrong_commit",
+        "missing_direct_url",
+        "absent_distribution",
+        "mixed_vcs_and_dir",
+        "mixed_vcs_and_dir_not_editable",
+        "editable_file_url",
+    ],
+)
+def test_current_git_install_must_match_the_pinned_requirement(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    original = served_module.importlib.metadata.distribution
+
+    class ChangedDistribution:
+        def __init__(self, installed: Any) -> None:
+            self.installed = installed
+            self.version = installed.version
+
+        def read_text(self, name: str) -> str | None:
+            text = self.installed.read_text(name)
+            if name != "direct_url.json" or case == "missing_direct_url":
+                return None if name == "direct_url.json" else text
+            assert text is not None
+            payload = json.loads(text)
+            if case == "wrong_commit":
+                payload["vcs_info"]["commit_id"] = "a" * 40
+            elif case == "mixed_vcs_and_dir":
+                payload["dir_info"] = {"editable": True}
+            elif case == "mixed_vcs_and_dir_not_editable":
+                payload["dir_info"] = {"editable": False}
+            elif case == "editable_file_url":
+                payload = {"url": "file:///project/weellm", "dir_info": {"editable": True}}
+            return json.dumps(payload)
+
+    def distribution(name: str) -> Any:
+        if name == "weellm" and case == "absent_distribution":
+            raise served_module.importlib.metadata.PackageNotFoundError(name)
+        installed = original(name)
+        return ChangedDistribution(installed) if name == "weellm" else installed
+
+    monkeypatch.setattr(served_module.importlib.metadata, "distribution", distribution)
+    expected = {
+        "mixed_vcs_and_dir": "mixes VCS and directory provenance",
+        "mixed_vcs_and_dir_not_editable": "mixes VCS and directory provenance",
+        "editable_file_url": "editable Git installation",
+    }.get(case, r"weellm.*Git")
+    with pytest.raises(ServedReportError, match=expected):
+        served_runtime_identity()
 
 
 def test_a_missing_distribution_is_recorded_and_compared_as_absent(

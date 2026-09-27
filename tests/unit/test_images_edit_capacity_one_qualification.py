@@ -80,6 +80,7 @@ from image_correction.openai_images_editor import managed_listener_budget
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 
 CAPACITY_ROUTE = "qwen-image-2048-images-edit"
+pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 CAPACITY_LISTENER = "qwen-image-2048"
 QWEN_ROUTE = "qwen-image-images-edit"
 PROMPT = "Paint the mug cobalt blue."
@@ -774,7 +775,7 @@ def test_runner_publishes_capacity_one_evidence_through_an_in_process_endpoint(
     assert job.spawned[0]["argv"][-1] == "qwen-image-2048-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_capacity_one_qualification_v2"
+    assert report["schema_version"] == "images_edit_capacity_one_qualification_v3"
     assert report["test"] == "managed_images_edit_capacity_one_endpoint"
     assert report["listener_mode"] == "capacity_one"
     assert report["capacity_rejection_observed"] is True

@@ -1,5 +1,13 @@
 # Implementation Status
 
+## 2026-09-27 WP12-B2f Attempt 4 (Astra 2)
+
+**State:** `REVIEWING`; P1 **FIXED** by retiring the mechanism, CPU acceptance complete. QA3's NOT READY verdict applied to Attempt 3's class-creation-hook bypass. **PM decision pending user review:** retire definitions-only exemptions entirely. Full entry-root closure equality rejects copied-manifest removal/addition in all four scopes (8/8); all 16 historical exclusions stay hashed. Focused suite: **47 passed in 44.80s**. Full Windows suite: **4766 passed, 28 skipped, 1 warning in 420.49s (0:07:00)**. Ruff/format, source-backed mypy and scoped diff checks pass. Four scope sizes, ordered lists and digests remain identical at 134/134/136/137; runtime, evidence and WP13 work are untouched. The 13-report stale inventory is unchanged. Audit and handoff: `R2_WP12_B2F_TASK.md`, Attempt 4. Independent QA and live requalification remain pending; no Git delivery. Automatic approval review blocked cleanup of the obsolete ignored mutation script/results; these remain labelled historical and are not used by the tests.
+
+## 2026-09-27 WP12-B2f Attempt 3 (Astra 1)
+
+CPU P1 repair `DONE`; combined milestone `TESTING` pending independent QA and GPU qualification. QA2's remaining definitions-only P1 is fixed by an explicit statement/expression allowlist. PM decision pending user review: apply the constants-or-names annotation rule literally, including postponed annotations. All 16 former exclusions fail it and are now hashed, together with 13 dependencies; no exception was added. Focused scope tests: 116 passed; copied-source mutation: 8/8 killed. Full Windows CPU suite, including WP13: **4835 passed, 28 skipped, 1 warning in 420.70s (0:07:00)**. Ruff check/format, flake8, source-backed mypy and scoped diff checks pass. Runtime changes are limited to protocol-bound scope manifests. Existing bindings still match their files (zero digest mismatches); the two Qwen base reports and Qwen service report now join the earlier ten stale reports. See [Attempt 3 audit and 13-report handoff](R2_WP12_B2F_TASK.md) and [policy note](../docs/note/WP12-B2f-definitions-allowlist.md). No evidence rebinding or Git delivery.
+
 ## 2026-09-25 User decisions on open R2 questions
 
 These are user-confirmed requirements, answered in chat.
@@ -317,7 +325,61 @@ These are user-confirmed requirements, answered in chat.
 79. **WP8 visual scoring (user, 2026-09-27).** Codex Sol scores every image against a fixed rubric, if its sandbox can view images. The PM reviews all images of the best and worst cases and a random sample of about 20%. Every score names its scorer; if Codex cannot view images, the PM scores them all.
 80. **Claude quota exhausted before a GPU step (user, 2026-09-27).** Codex may run the GPU work after the PM probes GPU and loopback access inside its sandbox. The same limits apply: one heavy model at a time, decision-53 bounds, and every process and GPU allocation stopped.
 81. **Role split (user, 2026-09-27; in force until the user changes it).** Codex is the main code writer. Claude is the PM (briefs, plans, verification, integration, commits) and runs QA only when needed. GPU runs follow decisions 75 and 80.
+82. **Codex runs GPU work (user, 2026-09-27).** It replaces the Opus GPU runs of decision 75, to save Claude quota.
+    - PM probe, run in the Codex `workspace-write` sandbox:
+      - `torch.cuda` works on the RTX 5070 Laptop GPU: a 1024x1024 matmul, then back to 0 MiB;
+      - loopback sockets work;
+      - child processes start;
+      - `nvidia-smi` works;
+      - TMP stays under the project `.tmp`.
+    - Codex therefore runs WP13 phase B and the WP12-B2f re-qualification, under the usual limits: one heavy model at a time, the decision-53 bounds, and every process and GPU allocation stopped.
+    - An Opus agent is used only when Codex hits a recorded blocker.
+    - The user also approved two PM decisions from 2026-09-27: `reference_max_aspect_error` 0.02 (WP12-B2f), and the WP13 rule that a `complete_but_omits_gold` ledger counts as not complete.
+83. **Escalation ladder (user, 2026-09-27).** It applies to each task.
+    - Codex GPT-6 Sol gets two attempts. A failed attempt means the acceptance criteria are not met, or there is a recorded blocker.
+    - Then Codex GPT-6 Astra gets one attempt.
+    - Then one Opus agent attempt.
+    - If that also fails, the task is marked `BLOCKED` with its cause. The PM moves on to independent work and waits for the user.
+    - Every attempt is recorded in the task file.
+84. **GitHub Actions quota exhausted (user, 2026-09-27).**
+    - CI does not run until the user reports that the quota has reset.
+    - Pushes continue after the local gates pass. Missing CI is never reported as passed or failed.
+    - Until the reset, every task report records "Windows and Linux CI CPU suite: not_run (Actions quota exhausted)". The Linux CPU suite has no other source here.
+    - After the reset, re-run CI on the latest `main` and record the outcome.
+85. **Codex replaces Claude agents (user, 2026-09-27; supersedes the Opus parts of decisions 75, 76, 81, 82 and 83).** The remaining Claude quota is reserved for the PM's own decisions on the user's behalf.
+    - The PM orchestrates Codex for all implementation, GPU runs and QA. No Claude subagents are launched.
+    - Independent QA of high-risk work (evidence hashes, GPU or process lifecycle, security) is a fresh Codex GPT-6 Sol thread at high or xhigh effort, read-only. Opus QA is no longer used.
+    - Escalation per task: Sol gets two attempts, then Astra gets one. After that the task is `BLOCKED`. The PM records the cause and continues with independent work.
+    - Astra is otherwise used only for the pipeline audits (N042, and again after WP8).
+86. **WP13 phase A PM decisions approved (user, 2026-09-27).** The user approved every PM decision given to the Astra escalation attempt:
+    - the held-out gold may be corrected once more, only for demonstrably wrong spans or bindings, with the SHA chain recorded;
+    - the `deterministic_path` cases `tags-portrait` and `json-nested-escaped` are kept but excluded from the candidate comparison;
+    - a binding the ledger cannot express is reported as unscorable, never counted as missing, and an oracle test is added;
+    - decision-57 selection uses `effective_complete`, while `strict_complete` (zero invented and zero duplicate items) is reported and breaks ties;
+    - a `gpu_live` run fails if `nvidia-smi` fails, or if memory does not return to baseline within tolerance;
+    - every runbook step is concrete and stops on a nonzero exit.
+87. **Astra gets up to two attempts (user, 2026-09-27; amends decisions 83 and 85).** The escalation per task is now Sol ×2, then Astra ×2, then `BLOCKED`, with the cause recorded. Each attempt is recorded in the task file.
+88. **Sol and Astra each get up to three attempts (user, 2026-09-27; amends decision 87).** The escalation per task is now Sol ×3, then Astra ×3, then `BLOCKED`, with the cause recorded. PM interpretation: the change applies from this point on. A task already escalated to Astra (WP12-B2f) stays on Astra and does not return to Sol.
 
+## 2026-09-27 R2 WP13 phase A done: diagnosis, frozen held-out set, scorer, Qwen-only runner, candidate patches
+
+- **State:** phase A `DONE`, accepted by the PM on 2026-09-27. Phase B (GPU) is next. [Task record](R2_WP13_PLANNER_TASK.md); [phase B runbook](R2_WP13_PHASE_B_RUNBOOK.md).
+- **Attempts (decisions 83, 85 and 87):**
+  - Codex GPT-6 Sol ×2, then GPT-6 Astra ×2. Each was followed by a read-only Sol QA pass (`.tmp/codex-reviews/wp13-phaseA-qa.txt`, `-qa2.txt`, `-qa3.txt`).
+  - Astra's second attempt closed the last findings. The PM verified it: 133 WP13, WP10 and planner tests pass, and the runbook enforces the frozen hashes before `git apply`.
+- **Diagnosis:** [N043](../docs/note/N043-wp13-planner-unit-diagnosis.md) confirms the V09 prompt/validator unit mismatch (N042 A06).
+  - vi-mug returned one 11-unit excerpt, and zh-mug one 5-unit excerpt.
+  - json-lake with thinking on is an omission, not a unit problem.
+- **Held-out set** (`tests/fixtures/planner_heldout_wp13.json`):
+  - 12 cases: 10 on the Qwen path, plus 2 `deterministic_path` controls excluded from the comparison (decision 86).
+  - SHA chain: `c21bd69f…`, then `dbbc0ba1…`, then `ec872749…` (CRLF working-copy bytes), then `2813e95fd95e2974b2e01b88220e32fd7f9ab5120e17a4fd03ecaa891cd05aef` (final). The first two corrections are annotation fixes made before any run. The last step is a PM CRLF-to-LF normalization that makes the frozen hash match the repository's LF storage; the tuning hash moved from `3e691713…` to `79267aa77ecaa10b37d693f6bcd8931f9d09482bda2bca4717e94302b36ff0ea`, and neither fixture's content changed.
+- **Candidates:** frozen before the held-out set existed (`.tmp/wp13/candidates.sha256`). The patches are C (Claude PM) and X (Codex), both unapplied; V09 stays active.
+- **Scorer and runner:**
+  - `scripts/wp13_planner_score.py` reports `effective_complete` and `strict_complete` (decision 86).
+  - `scripts/wp13_qwen_live.py` makes no Gemini calls and allows one repair. It fails on missing GPU evidence and has a global one-use held-out registry.
+  - The WP10 manifest now hashes the planner sources.
+- **Not run:** phase B; Linux CI (decision 84).
+- **Next:** Codex runs phase B per the runbook, then the WP12-B2f GPU re-run as a separate task.
 ## 2026-09-27 Decision 62 done: deterministic timing tests (Codex pilot)
 
 - **State:** `DONE`. [Task record](R2_D62_FLAKY_TESTS_TASK.md).
@@ -1725,3 +1787,28 @@ Each update must include status, date, changed files, actual evidence and blocke
 - CI also reported the non-fatal Torch CPU warning `Failed to initialize NumPy: No module named numpy`. `numpy==2.5.3` is now an exact `requirements-dev.txt` test dependency, installed from normal PyPI after the separately scoped Torch CPU index. `requirements.lock` remains the documented Sprint 2 foundation snapshot and is not modified by this later CI-only pin.
 - Local final evidence: 572 passed and 2 expected platform skips at 85.48% branch-aware coverage in 25.07 seconds; focused ASGI/process checks passed; Ruff check/format, Flake8, strict mypy, compileall and `pip check` passed. The release owner must commit, push and observe a new matrix before recording CI success.
 - CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` was pushed normally. Actions run `34691018333` passed every Windows and Ubuntu step; Node 24 ran without the prior deprecation warning and Torch emitted no missing-NumPy warning. Sprint 3 moved to `DONE`; the overall project returned to `PLANNING` for the next explicit user command.
+## 2026-09-27 R2 WP12-B2f CPU phase complete
+
+- **State:** `TESTING` for the combined WP12-B2f/WP13 GPU evidence phase; WP12-B2f CPU implementation and focused verification are complete. Required configuration impact, row-by-row audit and exact GPU handoff are in `R2_WP12_B2F_TASK.md`.
+- **Code:** required `reference_max_aspect_error` on Images Edit bindings and local editor blocks, shared aspect-bounded reference sizing and structured refusal provenance, pinned WeeLLM/Diffusers Git provenance in served v6/capacity-one v3, small-cap probe refusal, and stronger excluded-module AST test. The listener only checks incoming reference sizes and does not resize.
+- **CPU gates:** five core targeted files 246 passed; four route/adapter files 120 passed; route-field file 30 passed; private HTTP reference selection 7 passed; 58/58 profiles load. Eight of eight copied-source mutants killed, each with import-origin assertion. Read-only binding checks found zero digest mismatches. Ruff check, Ruff format (`343 files already formatted`), flake8, strict mypy (`145 source files`) and `git diff --check` passed after the final documentation edits. All 42 changed text files checked were LF-only.
+- **Stale evidence:** composition fails for four FLUX private HTTP reports (r1-private, dev, native-mask, C06), one Qwen private HTTP report (dev), four served micro-batch reports (SDXL dev, FLUX dev, Qwen dev, FLUX r1-private), and Qwen 2048 capacity-one served. Four previously current ignored local profiles reuse the stale dev HTTP reports. Qwen base 1536/2048, Qwen service and SDXL base still compose. The ignored 262,144 diagnostic copy and older `wp9-*`/`wp10-*` locals were already stale or placeholder-bound.
+- **Not run:** GPU, live service, cloud/network, Linux, full CPU suite, quality/performance review, installs or Git delivery. Existing evidence bytes, paths and digests were not rebound.
+
+## 2026-09-27 R2 WP12-B2f Attempt 2 CPU acceptance
+
+- **State:** WP12-B2f CPU repair complete; combined WP12-B2f/WP13 remains `TESTING` pending the ten GPU report re-runs. The QA findings, updated Configuration audit and five fresh HTTP output-directory instructions are in `R2_WP12_B2F_TASK.md` under Attempt 2.
+- **Repair:** the external Images Edit settings helper now supplies the required aspect setting; profile tests require stale served schemas to fail closed. Import-time AST calls resolve reviewed origins and exact equality-to-main; SAM smoke cases are constructed at invocation time. PEP 610 mixed VCS/directory and editable file-URL records refuse; aspect refusal code/record are bidirectional. A non-default local HTTP tolerance and the `256x257` larger-rounding case have acceptance tests.
+- **Evidence:** full Windows CPU suite, with a unique project-local pytest base: `4662 passed, 28 skipped, 1 warning in 391.75s (0:06:31)`. Focused 265 passed/3 skips and 141 passed. Six copied-source mutation scenarios under `.tmp/b2f-attempt2-mutants/` were killed: local tolerance, floor-only rounding, mixed provenance, missing refusal coupling, name-only AST allowance and incorrect main operator. Ruff check/format, flake8, mypy on changed files and scoped `git diff --check` passed.
+- **Limits:** the first full-suite attempt hit access-denied errors at the shared `.tmp/pytest` base; the isolated rerun passed. Whole-tree `git diff --check` could not inspect the pre-existing inaccessible `.secrets/README.md` deletion; scoped check passed. GPU, cloud, Linux, visual quality, runtime installed-identity requalification and Git delivery were not run. No evidence path or digest was rebound.
+
+## 2026-09-27 R2 WP12-B2f CPU done (Astra attempts 1-2)
+
+- **State:** CPU work done and QA-approved; the combined milestone stays `TESTING` until the GPU re-run.
+- **What changed:** the definitions-only hash-scope exemption is retired (PM decision pending user review). QA3 found a third bypass family: a local base's `__init_subclass__`.
+- **Evidence scopes:** each one now equals its full transitive project-import closure (FLUX HTTP 134 files, Qwen HTTP 134, served 136, capacity-one 137). The 16 formerly excluded modules are all in scope. Closure-equality tests and copied-manifest mutations enforce this; 8 of 8 mutations were rejected.
+- **Stale evidence:** **13** reports are stale, not 10. The extra three are Qwen base 1536x1024, Qwen base 2048 and Qwen service 1536x1024. They supersede the ten-report entry above; see `tasks/R2_WP12_B2F_TASK.md` Attempt 3/4.
+- **QA:** fresh read-only Sol QA4 says `READY for GPU re-run` (`.tmp/codex-reviews/b2f-qa4.txt`). Its one P3, three obsolete scope comments, was fixed by the PM before any GPU run.
+- **Tests:** the PM's full Windows CPU suite gives `4766 passed, 28 skipped, 1 warning in 400.36s`. The Linux CI suite is not_run because the Actions quota is exhausted (decision 84).
+- **Order:** WP13 phase B (GPU) runs first. The B2f GPU re-run follows it, because the planner sources are inside the editor scopes.
+- **Related:** WP13 phase A was committed locally as `736c179`. The PM re-froze the held-out and tuning fixture hashes after a CRLF-to-LF byte normalization; content is unchanged (see the WP13 task file).

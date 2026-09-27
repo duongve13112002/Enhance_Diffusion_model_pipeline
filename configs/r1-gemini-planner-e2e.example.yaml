@@ -235,6 +235,7 @@ editor:
     source_max_side: 1536
     source_max_pixels: 1572864
     source_size_multiple: 8
+    reference_max_aspect_error: 0.02
     inference_steps: 20
     guidance_scale: 8.0
     strength: 0.99

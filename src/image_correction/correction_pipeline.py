@@ -57,6 +57,9 @@ from image_correction.editor_contracts import (
 )
 from image_correction.evaluation_replay import ReviewedPlanReplay
 from image_correction.reference_downscale import (
+    REFERENCE_ASPECT_DISTORTED,
+    ReferenceAspectDistortedError,
+    ReferenceAspectRefusalRecord,
     ReferenceCap,
     ReferenceDownscaleError,
     SentReferenceRecord,
@@ -272,6 +275,7 @@ class CorrectionPipelineResult(PipelineModel):
     # R2 WP12-B2b decision 55: on a route with a reference cap, one record per reference
     # (original and sent size and digest), on every terminal result after the cap ran.
     sent_references: tuple[SentReferenceRecord, ...] = ()
+    reference_aspect_refusal: ReferenceAspectRefusalRecord | None = None
 
     @field_validator("reason_codes")
     @classmethod
@@ -329,6 +333,17 @@ class CorrectionPipelineResult(PipelineModel):
             ]
             if compiled_references != [item.sent_sha256 for item in self.sent_references]:
                 raise ValueError("sent references belong to another compiled request")
+        if (REFERENCE_ASPECT_DISTORTED in self.reason_codes) != (
+            self.reference_aspect_refusal is not None
+        ):
+            raise ValueError("reference aspect refusal does not match the reason code")
+        if self.reference_aspect_refusal is not None and (
+            self.status is not PipelineStatus.UNSUPPORTED
+            or self.terminal_stage is not PipelineStage.PREFLIGHT
+            or REFERENCE_ASPECT_DISTORTED not in self.reason_codes
+            or self.sent_references
+        ):
+            raise ValueError("reference aspect refusal does not match the preflight outcome")
         return self
 
 
@@ -732,6 +747,9 @@ class CorrectionPipeline:
                 (error.code,),
                 key,
                 disposition,
+                reference_aspect_refusal=(
+                    error.provenance if isinstance(error, ReferenceAspectDistortedError) else None
+                ),
             )
         except Exception as error:
             return _result(
@@ -1595,6 +1613,7 @@ def _result(
     visual: VerificationReport | None = None,
     decision: FinalResultDecision | None = None,
     composite: CompositeRecord | None = None,
+    reference_aspect_refusal: ReferenceAspectRefusalRecord | None = None,
 ) -> CorrectionPipelineResult:
     return CorrectionPipelineResult(
         job_id=work.job_id,
@@ -1610,6 +1629,7 @@ def _result(
         visual_report=visual,
         final_decision=decision,
         composite=composite,
+        reference_aspect_refusal=reference_aspect_refusal,
     )
 
 

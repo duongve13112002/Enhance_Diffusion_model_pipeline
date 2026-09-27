@@ -574,7 +574,10 @@ async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
         assert executor._source_geometry.max_reference_pixels == 100
         assert executor._source_geometry.max_pixels == 64
         assert executor._reference_cap == ReferenceCap(
-            max_pixels=16, size_multiple=1, max_decode_pixels=100
+            max_pixels=16,
+            size_multiple=1,
+            max_decode_pixels=100,
+            max_aspect_error=0.02,
         )
         authorization = registry.for_job_route("reference-job", ROUTE)
         authorization.support_request = _with_reference(

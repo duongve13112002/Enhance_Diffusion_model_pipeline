@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -26,7 +27,12 @@ from test_correction_pipeline import (
 
 from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.candidate_coordinator import _result_summary
-from image_correction.config import FLUX_REFERENCE_MAX_PIXELS
+from image_correction.config import (
+    FLUX_REFERENCE_MAX_PIXELS,
+    LocalEditorSettings,
+    OpenAIImagesEditorSettings,
+    load_runtime_settings,
+)
 from image_correction.contracts import ImageSize
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
@@ -59,8 +65,10 @@ from image_correction.evaluation_replay import (
     import_reviewed_plan_replay,
 )
 from image_correction.reference_downscale import (
+    REFERENCE_ASPECT_DISTORTED,
     REFERENCE_DOWNSCALE_UNSUPPORTED,
     REFERENCE_GEOMETRY_MISMATCH,
+    ReferenceAspectDistortedError,
     ReferenceCap,
     ReferenceDownscaleError,
     ReferenceGeometryMismatchError,
@@ -88,7 +96,12 @@ def _png(size: tuple[int, int], mode: str = "RGB", color: Any = (10, 120, 200)) 
 
 
 def _cap(max_pixels: int, multiple: int = 16) -> ReferenceCap:
-    return ReferenceCap(max_pixels=max_pixels, size_multiple=multiple, max_decode_pixels=1 << 24)
+    return ReferenceCap(
+        max_pixels=max_pixels,
+        size_multiple=multiple,
+        max_decode_pixels=1 << 24,
+        max_aspect_error=0.02,
+    )
 
 
 @pytest.mark.parametrize(
@@ -107,6 +120,8 @@ def _cap(max_pixels: int, multiple: int = 16) -> ReferenceCap:
         ((1_000, 1_000), 1_000_000, 16, (992, 992)),
         ((1_000, 1_000), 1_048_576, 64, (960, 960)),
         ((1_000, 1_000), 1_048_576, 8, (1_000, 1_000)),
+        # The larger adjacent multiple preserves aspect and still fits the cap.
+        ((256, 257), 65_536, 16, (256, 256)),
         # The C01/C13 fixture references (1254x1254) are over the 1 MP cap.
         ((1_254, 1_254), 1_048_576, 16, (1_024, 1_024)),
         ((1_254, 1_254), 262_144, 16, (512, 512)),
@@ -115,7 +130,7 @@ def _cap(max_pixels: int, multiple: int = 16) -> ReferenceCap:
 def test_planned_size_keeps_aspect_and_multiple_and_never_upscales(
     size: tuple[int, int], cap: int, multiple: int, sent: tuple[int, int]
 ) -> None:
-    planned = planned_reference_size(*size, cap, multiple)
+    planned = planned_reference_size(*size, cap, multiple, 0.02)
     assert planned == sent
     assert planned[0] * planned[1] <= cap
     assert planned[0] % multiple == 0 and planned[1] % multiple == 0
@@ -128,16 +143,85 @@ def test_planned_size_never_exceeds_the_cap_and_refuses_an_empty_side() -> None:
             if width * height <= 4_096:
                 continue
             try:
-                sent = planned_reference_size(width, height, 4_096, 16)
+                sent = planned_reference_size(width, height, 4_096, 16, 0.02)
             except ReferenceDownscaleError:
                 continue
             assert sent[0] * sent[1] <= 4_096 and min(sent) >= 16
     with pytest.raises(ReferenceDownscaleError, match="empty canvas") as caught:
-        planned_reference_size(64, 16, 256, 16)
+        planned_reference_size(64, 16, 256, 16, 0.02)
     assert caught.value.code == REFERENCE_DOWNSCALE_UNSUPPORTED
     for values in ((0, 16, 256, 16), (16, 16, True, 16), (16, 16.0, 256, 16)):
         with pytest.raises(ValueError, match="positive integers"):
-            planned_reference_size(*values)  # type: ignore[arg-type]
+            planned_reference_size(*values, 0.02)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("size", [(31, 1_000), (4_000, 120)])
+def test_thin_reference_is_refused_before_transport(size: tuple[int, int]) -> None:
+    with pytest.raises(ReferenceAspectDistortedError) as caught:
+        planned_reference_size(*size, 1_048_576, 16, 0.02)
+    assert caught.value.code == REFERENCE_ASPECT_DISTORTED
+
+
+def test_non_default_aspect_tolerance_is_honoured() -> None:
+    with pytest.raises(ReferenceAspectDistortedError):
+        planned_reference_size(1_024, 992, 1_048_576, 64, 0.02)
+    assert planned_reference_size(1_024, 992, 1_048_576, 64, 0.04) == (1_024, 960)
+
+
+def test_aspect_refusal_retains_reviewed_reference_provenance() -> None:
+    source = _png((31, 1_000))
+    result, received = _run(source, (31, 1_000), _cap(1_048_576))
+    assert received == []
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.reason_codes == (REFERENCE_ASPECT_DISTORTED,)
+    record = result.reference_aspect_refusal
+    assert record is not None
+    assert record.reference_id == REFERENCE_ID
+    assert record.original_sha256 == hashlib.sha256(source).hexdigest()
+    assert (record.original_width, record.original_height) == (31, 1_000)
+    assert (record.proposed_width, record.proposed_height) == (16, 992)
+    assert record.relative_error > record.tolerance == 0.02
+    assert _result_summary(result, composite_artifact_id=None)[
+        "reference_aspect_refusal"
+    ] == record.model_dump(mode="json")
+    with pytest.raises(ValueError, match="aspect refusal does not match"):
+        CorrectionPipelineResult.model_validate(
+            {**result.model_dump(mode="python"), "status": PipelineStatus.FAILED}
+        )
+    with pytest.raises(ValueError, match="aspect refusal does not match"):
+        CorrectionPipelineResult.model_validate(
+            {**result.model_dump(mode="python"), "reference_aspect_refusal": None}
+        )
+    with pytest.raises(ValueError, match="aspect refusal does not match"):
+        CorrectionPipelineResult.model_validate(
+            {**result.model_dump(mode="python"), "reason_codes": ("unrelated",)}
+        )
+
+
+def test_aspect_tolerance_is_required_and_validated() -> None:
+    root = Path(__file__).resolve().parents[2]
+    dev = load_runtime_settings("configs/dev.yaml", root)
+    binding = dev.settings.editor.openai_images_routes["flux2-klein-images-edit"]
+    listener = dev.settings.editor.local_services["flux2-klein"]
+    for model, original in (
+        (OpenAIImagesEditorSettings, binding),
+        (LocalEditorSettings, listener),
+    ):
+        payload = original.model_dump(mode="python")
+        payload.pop("reference_max_aspect_error")
+        with pytest.raises(
+            ValueError, match=r"declare every setting explicitly|reference_max_aspect_error"
+        ):
+            model.model_validate(payload)
+        for invalid in (0.0, 1.0, "0.02"):
+            with pytest.raises(ValueError, match="reference_max_aspect_error"):
+                model.model_validate({**payload, "reference_max_aspect_error": invalid})
+        assert (
+            model.model_validate(
+                {**payload, "reference_max_aspect_error": 0.04}
+            ).reference_max_aspect_error
+            == 0.04
+        )
 
 
 def test_downscale_is_a_deterministic_lossless_png_of_the_target_size() -> None:
@@ -196,9 +280,22 @@ def test_cap_and_record_validate_their_bounds() -> None:
     assert _cap(256).max_pixels == 256
     for max_pixels, multiple in ((255, 16), (FLUX_REFERENCE_MAX_PIXELS + 1, 16), (True, 16)):
         with pytest.raises(ValueError, match="reference cap"):
-            ReferenceCap(max_pixels=max_pixels, size_multiple=multiple, max_decode_pixels=1)
+            ReferenceCap(
+                max_pixels=max_pixels,
+                size_multiple=multiple,
+                max_decode_pixels=1,
+                max_aspect_error=0.02,
+            )
     with pytest.raises(ValueError, match="positive integers"):
-        ReferenceCap(max_pixels=256, size_multiple=16, max_decode_pixels=0)
+        ReferenceCap(max_pixels=256, size_multiple=16, max_decode_pixels=0, max_aspect_error=0.02)
+    for invalid in (0.0, 1.0, 1, float("nan")):
+        with pytest.raises(ValueError, match="aspect tolerance"):
+            ReferenceCap(
+                max_pixels=256,
+                size_multiple=16,
+                max_decode_pixels=256,
+                max_aspect_error=invalid,  # type: ignore[arg-type]
+            )
     record = {
         "reference_id": REFERENCE_ID,
         "original_image_id": "reference-image",

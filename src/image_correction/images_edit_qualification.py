@@ -650,6 +650,10 @@ def plan_images_edit_qualification(
         if local.source_size_multiple is None or local.source_size_multiple < 2:
             # The size-multiple refusal probe needs a multiple that some side can miss.
             raise ImagesEditQualificationError("capped listener has no usable size multiple")
+        if local.max_pixels_per_reference < 2 * local.source_size_multiple**2:
+            raise ImagesEditQualificationError(
+                "capped listener cannot fit the reference geometry-mismatch probe"
+            )
         side = reference_cap_probe_side(local.max_pixels_per_reference, local.source_size_multiple)
         if side * side > local.max_image_pixels or served_reference_limit(local) < len(
             GEOMETRY_PROBE_MULTIPLES
@@ -761,7 +765,9 @@ def _sent_reference(
         # Decision 63: correction refuses a reference above the raw ceiling at preflight.
         raise ImagesEditQualificationError("reference exceeds the binding's raw ceiling")
     try:
-        target = planned_reference_size(width, height, cap, binding.source_size_multiple)
+        target = planned_reference_size(
+            width, height, cap, binding.source_size_multiple, binding.reference_max_aspect_error
+        )
         if target == (width, height):
             return data, width, height
         sent = downscale_reference_png(data, target, max_decode_pixels=ceiling)

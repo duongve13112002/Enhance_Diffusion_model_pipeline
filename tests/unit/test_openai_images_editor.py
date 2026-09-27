@@ -220,6 +220,7 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "mask_encoding": selected_evidence.mask_encoding,
         "extension_fields": frozenset(),
         "source_size_multiple": selected_evidence.source_size_multiple,
+        "reference_max_aspect_error": 0.02,
         "production_qualification": (
             "live_endpoint" if selected_evidence.production_qualified else "none"
         ),

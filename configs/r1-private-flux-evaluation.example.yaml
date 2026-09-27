@@ -202,6 +202,7 @@ editor:
       # 512-token FLUX.2 Klein encoder with three references; V06 does not.
       prompt_projection: flux_reference_compact_v1
       source_size_multiple: 16
+      reference_max_aspect_error: 0.02
       production_qualification: live_endpoint
       output_format: png
       fixed_output_width: null
@@ -292,6 +293,7 @@ editor:
     source_max_side: 1536
     source_max_pixels: 1572864
     source_size_multiple: 8
+    reference_max_aspect_error: 0.02
     inference_steps: 20
     guidance_scale: 8.0
     strength: 0.99
@@ -412,6 +414,7 @@ editor:
       source_max_side: 1536
       source_max_pixels: 1572864
       source_size_multiple: 16
+      reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
       strength: 0.8

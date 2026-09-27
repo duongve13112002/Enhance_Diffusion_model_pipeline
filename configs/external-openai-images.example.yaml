@@ -59,6 +59,7 @@ editor:
     # Operator placeholder: set the provider's documented size rule and bind it in
     # evidence. 1 claims no rule.
     source_size_multiple: 1
+    reference_max_aspect_error: 0.02
     # A third-party route is evaluation-only by invariant and never production-qualified.
     production_qualification: none
     output_format: png

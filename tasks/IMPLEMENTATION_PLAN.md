@@ -1,5 +1,21 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-09-27 WP12-B2f Attempt 4 (Astra 2)
+
+**PM decision pending user review:** retire definitions-only exemptions after QA3's class-creation-hook P1; do not patch the AST safety policy again. This supersedes Attempt 3's allowlist plan.
+
+1. Capture ordered manifests and production-computed digests for the four current top scopes before edits. Verify each is already exactly the full project-import closure from its qualification entry root, including package initialization, conditional/function imports and subprocess entries.
+2. Change only `tests/unit/test_evidence_hash_scopes.py` and B2f documentation: remove exclusion types, tables, traversal branches, definition-safety helpers and allowlist tests. Retain the 16 withdrawn names solely as historical membership fixtures. Replace manifest-seeded subset checking with entry-root equality, reporting missing and extra files; retain duplicate/existence checks and bound-scope propagation.
+3. Prove the real equality regression rejects copied manifests with one removed entry and one spurious existing project module. Inspect tracked references before deleting obsolete ignored mutation artifacts; keep historical results explicitly superseded.
+4. Compare ordered file lists and all four digests against the captured baseline. Any difference blocks work and must be reported; do not edit runtime manifests or rebind evidence. The Attempt 3/QA3 inventory remains exactly 13 newly stale reports.
+5. Run focused tests, changed-file Ruff check/format and source-backed mypy, then the full CPU suite with a fresh project-local base directory. Update the note/index, task audit/handoff, lessons, status/context and implementation notes with actual results and limits. No new external API, dependency or operational setting is needed.
+
+**Configuration impact:** None: test-only closure enforcement and documentation; no runtime settings, profiles, schemas, resource/lifecycle choices or source manifests change. All retained roots/module names are test-only graph/membership fixtures. Main-checkout user changes and protected WP13 files are preserved. No secrets, installs, network, GPU, commit, push or stash.
+
+## 2026-09-27 WP12-B2f Attempt 3 (Astra 1)
+
+PM decision pending user review: replace the definitions-only blacklist with an explicit AST allowlist. Scope: `tests/unit/test_evidence_hash_scopes.py` and B2f handoff/status records. Resolve imported callable/decorator origins without trusting shadowed names; validate assignment expressions, definition-time defaults/annotations, class bodies and exact guarded exemptions. Reject all other forms. Add regressions for every reported bypass and positive controls. Check every exclusion and its import-time dependencies; if any fails the rules, move it into the applicable hash scopes and record affected evidence instead of widening the rules. Configuration impact: None for test-only enforcement; any required scope manifest change is protocol-bound and must be audited before editing runtime files. Preserve evidence bindings and protected WP13 files. Prove a removed rule admits a probe on copied source, run focused/static checks, then the full CPU suite with project-local TMP/TEMP. No installs, network, GPU or Git delivery.
+
 ## 2026-09-24 APPROVED: configurable editor backends, FLUX.2 Klein default
 
 Research: [N027](../docs/note/N027-configurable-editor-backends-flux-default.md). User decisions on 2026-09-24: plan approved; WeeLLM accepted as MIT; Qwen-Image-2.1 download and the Qwen Research License accepted for this research project (code stays production quality; revisit before commercial use); switching is config plus restart; SAM option A, a separate worker startup deadline. Detailed work packages, order, acceptance and handoff: [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md). Implementation not started; it starts on the user's explicit command.
@@ -1090,6 +1106,22 @@ When the actual GitHub destination/branch and credentials are confirmed, commit 
 
 ## Per-task plan format
 
+## R2 WP13 phase A Attempt 2 (QA correction)
+
+- **Purpose and acceptance:** Repair the independent QA's gold, scorer, manifest, candidate-fidelity and runnable phase B findings without applying a prompt revision or making a live provider call.
+- **Inspected interfaces:** `prompt_segments.segment_prompt`/`excerpt_units`, ledger `source`/`depends_on` and blocking issue codes, planner service Qwen-first repair path, `requirement_audit_runtime_from_settings`, WP10 manifest construction, current dev profile and WP9 case file.
+- **Files:** Revise held-out annotations once; add tuning annotations; rewrite scorer and move its tests into `tests/unit/`; bind planner sources in WP10; regenerate C/X patch files; add Qwen-only driver and CPU doubles; update runbook, note index, task report and project status.
+- **Configuration:** No new model or service schema. Derive every live profile freshly from `configs/dev.yaml`, require an explicit seed, validate managed llama.cpp/Qwen and Gemini-off, use configured timeout with the approved ceiling, keep evidence under the project root. See `R2_WP13_PLANNER_TASK.md` Attempt 2 impact/audit.
+- **Failure behavior:** Refuse altered held-out digest, repeated revision, reused label, stale profile, secret/outside paths, existing score output, Gemini route, more than one Qwen repair and unsupported model/runtime. Preserve partial run records and stop owned runtime on every exit.
+- **Tests and delivery:** Run scorer, runner, WP10 and planner/ledger/segment CPU tests, then Ruff check and format. Apply/test/reverse each candidate patch. No GPU, network, install, commit, push or stash in this worktree. Live Qwen, semantic quality and downstream requalification remain phase B gates.
+
 For each concrete task, record purpose, acceptance criteria, inspected files/callers, affected modules, verified APIs, configuration changes, failure behavior, CPU tests, GPU tests, documentation updates, risks/tradeoffs, estimates only when justified, and prerequisites. Update the plan when scope changes rather than silently implementing a different task.
 
 Check the latest user-rule coverage in [USER_RULES_TRACEABILITY.md](USER_RULES_TRACEABILITY.md) before delivery.
+# R2 WP12-B2f CPU follow-up (2026-09-27)
+
+Implement the reviewed reference aspect bound in the shared sizing helper and carry its required setting through the profile schema, resolved route contract, correction adapter, and both qualification harnesses. Keep the managed listener's existing multiple check: it never resizes. Extend served runtime identity with PEP 610 Git commit and editable status for the requirement-pinned WeeLLM and Diffusers distributions, then bump both served report kinds so older reports fail closed. Preflight the capped geometry probe at two size-multiple squares and strengthen the excluded-module AST check. Update examples and reference documentation, test the failure and non-default paths on CPU, run copied-source mutants, and compute the stale report list with the existing composition and binding scripts. No live qualification or evidence rebinding occurs in this phase.
+
+## R2 WP12-B2f Attempt 2 CPU acceptance (2026-09-27)
+
+Close the independent QA findings before the GPU handoff. Keep the required aspect setting explicit in all test fixtures, resolve definitions-only calls to reviewed imports and exact main guards, reject mixed/editable PEP 610 provenance, and enforce the aspect refusal code/record in both directions. Add a local HTTP non-default tolerance test and a larger-adjacent-rounding case, with copied-source mutants for each defect. Make the two profile tests assert that the intentionally old served schema fails closed. Run focused tests, static checks and the full CPU suite with a unique project-local pytest base; report the exact final line. The GPU agent then stages five distinct fresh HTTP output directories and re-qualifies the ten stale reports after WP13 is final. No CPU-phase evidence rebind or live inference is authorized.

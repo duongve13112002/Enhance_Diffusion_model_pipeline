@@ -1,8 +1,9 @@
 """Correction-side per-reference pixel cap (R2 WP12-B2b decision 55).
 
 A FLUX.2 Klein reference route may declare ``reference_max_pixels``. Before any
-transport, every larger reference is downscaled to fit it: the aspect ratio is kept,
-both sides are rounded down to the route's size multiple, and nothing is ever upscaled.
+transport, every larger reference is downscaled to fit it. Each side is rounded to the
+route's size multiple without upscaling or exceeding the cap; the resulting relative
+width/height ratio error must fit ``reference_max_aspect_error``.
 The resize uses Lanczos, the filter the pinned FLUX.2 Klein pipeline would use for its
 own 1 MP reference resize; that resize never runs for the managed adapter's list input
 (N032), where the pipeline instead center-crops every reference to the first reference's
@@ -64,6 +65,7 @@ from image_correction.editor_contracts import (
 REFERENCE_DOWNSCALE_UNSUPPORTED: Final = "reference_downscale_unsupported"
 REFERENCE_GEOMETRY_MISMATCH: Final = "reference_geometry_mismatch"
 REFERENCE_SIZE_NOT_MULTIPLE: Final = "reference_size_not_multiple"
+REFERENCE_ASPECT_DISTORTED: Final = "reference_aspect_distorted"
 # Suffix of a downscaled reference's image ID, as for a composite-route sent image.
 _SENT_IMAGE_SUFFIX: Final = ".sent"
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
@@ -83,6 +85,43 @@ class ReferenceGeometryMismatchError(ReferenceDownscaleError):
     code = REFERENCE_GEOMETRY_MISMATCH
 
 
+class ReferenceAspectDistortedError(ReferenceDownscaleError):
+    """No admissible rounding near the planned scale preserves aspect sufficiently."""
+
+    code = REFERENCE_ASPECT_DISTORTED
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        original: tuple[int, int],
+        proposed: tuple[int, int],
+        relative_error: float,
+        tolerance: float,
+    ) -> None:
+        super().__init__(message)
+        self.original = original
+        self.proposed = proposed
+        self.relative_error = relative_error
+        self.tolerance = tolerance
+        self.provenance: ReferenceAspectRefusalRecord | None = None
+
+
+class ReferenceAspectRefusalRecord(BaseModel):
+    """The reviewed reference and rejected rounded size, without storing private bytes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    reference_id: RegistryId
+    original_sha256: Sha256Digest
+    original_width: StrictInt = Field(ge=1)
+    original_height: StrictInt = Field(ge=1)
+    proposed_width: StrictInt = Field(ge=1)
+    proposed_height: StrictInt = Field(ge=1)
+    relative_error: float = Field(gt=0)
+    tolerance: float = Field(gt=0, lt=1)
+
+
 def require_uniform_reference_sizes(sizes: Sequence[tuple[int, int]]) -> None:
     """Refuse a reference set whose sizes are not all exactly the first one's."""
 
@@ -99,6 +138,7 @@ class ReferenceCap:
     max_pixels: int
     size_multiple: int
     max_decode_pixels: int
+    max_aspect_error: float
 
     def __post_init__(self) -> None:
         values = (self.max_pixels, self.size_multiple, self.max_decode_pixels)
@@ -106,6 +146,8 @@ class ReferenceCap:
             raise ValueError("reference cap values must be positive integers")
         if not self.size_multiple**2 <= self.max_pixels <= FLUX_REFERENCE_MAX_PIXELS:
             raise ValueError("reference cap is outside its supported range")
+        if type(self.max_aspect_error) is not float or not 0 < self.max_aspect_error < 1:
+            raise ValueError("reference aspect tolerance must be a float in (0, 1)")
 
 
 class SentReferenceRecord(BaseModel):
@@ -145,34 +187,53 @@ class SentReferenceRecord(BaseModel):
 
 
 def planned_reference_size(
-    width: int, height: int, max_pixels: int, size_multiple: int
+    width: int, height: int, max_pixels: int, size_multiple: int, max_aspect_error: float
 ) -> tuple[int, int]:
     """Return the sent size of a ``width`` x ``height`` reference under ``max_pixels``.
 
-    Both sides scale by ``min(1, sqrt(max_pixels / (width * height)))`` and round down
-    to ``size_multiple``, so a reference that fits keeps its size only when both sides are
-    already multiples (WP12-B2e). A side that would round below one multiple is refused.
+    Scale uniformly to the cap, then consider the adjacent size multiples around each
+    ideal side. Choose the admissible pair with the least relative width/height error,
+    favouring more pixels on a tie. A fitting reference never gains pixels on either
+    side. Refuse an empty side or an error above ``max_aspect_error``.
     """
 
     values = (width, height, max_pixels, size_multiple)
     if any(type(value) is not int or value < 1 for value in values):
         raise ValueError("reference geometry must be positive integers")
-    if width * height <= max_pixels:
-        # Never upscaled: a reference that fits only loses its sides' remainders.
-        sent_width = width // size_multiple * size_multiple
-        sent_height = height // size_multiple * size_multiple
-    else:
-        scale = math.sqrt(max_pixels / (width * height))
-        sent_width = int(width * scale) // size_multiple * size_multiple
-        sent_height = int(height * scale) // size_multiple * size_multiple
-    # Floating-point rounding must never let the product exceed the cap.
-    while sent_width * sent_height > max_pixels and min(sent_width, sent_height) > 0:
-        if sent_width >= sent_height:
-            sent_width -= size_multiple
-        else:
-            sent_height -= size_multiple
-    if min(sent_width, sent_height) < size_multiple:
+    if type(max_aspect_error) is not float or not 0 < max_aspect_error < 1:
+        raise ValueError("reference aspect tolerance must be a float in (0, 1)")
+    scale = min(1.0, math.sqrt(max_pixels / (width * height)))
+    ideal_width, ideal_height = width * scale, height * scale
+
+    def adjacent(ideal: float, original: int) -> set[int]:
+        floor = int(ideal) // size_multiple * size_multiple
+        return {
+            side for side in (floor, floor + size_multiple) if size_multiple <= side <= original
+        }
+
+    candidates = [
+        (candidate_width, candidate_height)
+        for candidate_width in adjacent(ideal_width, width)
+        for candidate_height in adjacent(ideal_height, height)
+        if candidate_width * candidate_height <= max_pixels
+    ]
+    if not candidates:
         raise ReferenceDownscaleError("reference would round to an empty canvas")
+
+    def aspect_error(size: tuple[int, int]) -> float:
+        return abs(size[0] * height / (size[1] * width) - 1.0)
+
+    sent_width, sent_height = min(
+        candidates, key=lambda size: (aspect_error(size), -(size[0] * size[1]))
+    )
+    if aspect_error((sent_width, sent_height)) > max_aspect_error:
+        raise ReferenceAspectDistortedError(
+            "reference rounding exceeds the configured aspect error tolerance",
+            original=(width, height),
+            proposed=(sent_width, sent_height),
+            relative_error=aspect_error((sent_width, sent_height)),
+            tolerance=max_aspect_error,
+        )
     return sent_width, sent_height
 
 
@@ -212,7 +273,7 @@ def cap_reference(
 
     original = reference.image.descriptor
     size = original.size
-    target = planned_reference_size(size.width, size.height, cap.max_pixels, cap.size_multiple)
+    target = _planned_bound_reference(reference, cap)
     sent = reference
     if target != (size.width, size.height):
         data = downscale_reference_png(
@@ -248,6 +309,29 @@ def cap_reference(
     return sent, record
 
 
+def _planned_bound_reference(
+    reference: EditorReferenceBinding, cap: ReferenceCap
+) -> tuple[int, int]:
+    descriptor = reference.image.descriptor
+    size = descriptor.size
+    try:
+        return planned_reference_size(
+            size.width, size.height, cap.max_pixels, cap.size_multiple, cap.max_aspect_error
+        )
+    except ReferenceAspectDistortedError as error:
+        error.provenance = ReferenceAspectRefusalRecord(
+            reference_id=reference.reference_id,
+            original_sha256=descriptor.sha256,
+            original_width=size.width,
+            original_height=size.height,
+            proposed_width=error.proposed[0],
+            proposed_height=error.proposed[1],
+            relative_error=error.relative_error,
+            tolerance=error.tolerance,
+        )
+        raise
+
+
 def cap_request_references(
     request: EditRequest, cap: ReferenceCap
 ) -> tuple[EditRequest, tuple[SentReferenceRecord, ...]]:
@@ -262,15 +346,7 @@ def cap_request_references(
     if not request.references:
         return request, ()
     require_uniform_reference_sizes(
-        [
-            planned_reference_size(
-                reference.image.descriptor.size.width,
-                reference.image.descriptor.size.height,
-                cap.max_pixels,
-                cap.size_multiple,
-            )
-            for reference in request.references
-        ]
+        [_planned_bound_reference(reference, cap) for reference in request.references]
     )
     pairs = [cap_reference(reference, cap) for reference in request.references]
     records = tuple(record for _, record in pairs)

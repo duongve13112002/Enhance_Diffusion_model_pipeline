@@ -14,11 +14,13 @@ configuration contract only.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from image_correction.config import (
+    ResolvedRuntimeSettings,
     RuntimeSettings,
     load_runtime_settings,
     resolve_runtime_settings,
@@ -27,6 +29,8 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
 )
+from image_correction.images_edit_served_evidence import REPORT_NAME, SERVED_REPORT_KINDS
+from image_correction.openai_images_editor import OpenAIImagesEditConfig
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -126,6 +130,28 @@ _LIVE_BOUND_ROUTES = {
 }
 
 
+def _compose_bound_route_or_verify_old_report(
+    project_root: Path, resolved: ResolvedRuntimeSettings, route_id: str
+) -> OpenAIImagesEditConfig | None:
+    """Old local GPU reports must fail closed until the planned re-qualification."""
+
+    binding = resolved.settings.editor.openai_images_routes[route_id]
+    assert binding.capability_evidence_path is not None
+    report_path = (project_root / binding.capability_evidence_path).with_name(REPORT_NAME)
+    if report_path.is_file():
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        identity = (report.get("schema_version"), report.get("test"), report.get("listener_mode"))
+        current = any(
+            identity == (kind.schema_version, kind.test, kind.listener_mode)
+            for kind in SERVED_REPORT_KINDS
+        )
+        if not current:
+            with pytest.raises(ExternalServiceConfigurationError, match="report kind or schema"):
+                openai_images_config_from_settings(resolved, route_id)
+            return None
+    return openai_images_config_from_settings(resolved, route_id)
+
+
 @pytest.mark.parametrize("profile_path", ["configs/dev.yaml", "configs/linux-h200.yaml"])
 def test_correction_reaches_managed_editors_only_through_images_edit(
     project_root: Path, profile_path: str
@@ -152,7 +178,7 @@ def test_correction_reaches_managed_editors_only_through_images_edit(
             assert binding.capability_evidence_sha256 != "0" * 64
             assert binding.capability_evidence_path is not None
             if (project_root / binding.capability_evidence_path).is_file():
-                openai_images_config_from_settings(resolved, route_id)
+                _compose_bound_route_or_verify_old_report(project_root, resolved, route_id)
             else:
                 with pytest.raises(ExternalServiceConfigurationError):
                     openai_images_config_from_settings(resolved, route_id)
@@ -197,7 +223,8 @@ def test_reference_example_images_edit_route_is_bound_and_fails_closed_without_e
     """R2 WP12-B2c: the three-reference served route is bound and stays evaluation-only.
 
     Its served evidence lives under the ignored runs/, so a fresh checkout without it must
-    still fail closed; with it the route composes. One changed digest digit fails closed.
+    still fail closed; an old report schema also fails until re-qualification. One changed
+    digest digit fails closed.
     Its transport timeout and bounds are still validated against the listener it targets.
     """
 
@@ -218,8 +245,9 @@ def test_reference_example_images_edit_route_is_bound_and_fails_closed_without_e
     assert binding.request_timeout_seconds >= local.end_to_end_deadline_seconds
     present = (project_root / binding.capability_evidence_path).is_file()
     if present:
-        config = openai_images_config_from_settings(resolved, route_id)
-        assert config.capability_evidence.max_reference_images == 3
+        config = _compose_bound_route_or_verify_old_report(project_root, resolved, route_id)
+        if config is not None:
+            assert config.capability_evidence.max_reference_images == 3
     else:
         with pytest.raises(ExternalServiceConfigurationError):
             openai_images_config_from_settings(resolved, route_id)

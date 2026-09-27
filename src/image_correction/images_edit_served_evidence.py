@@ -37,6 +37,7 @@ import hashlib
 import importlib.metadata
 import json
 import platform
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -59,11 +60,11 @@ MAX_REPORT_BYTES: Final = 4 * 1024 * 1024
 # WP12-B2d): the capped listener's live ``reference_too_large`` and
 # ``reference_geometry_mismatch`` refusals, and the import-closed file list. v5 (R2
 # WP12-B2e): the live ``reference_size_not_multiple`` refusal, every reference resized to
-# the size multiple, and the compared runtime identity.
-MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v5"
+# the size multiple, and the compared runtime identity. v6 binds Git install provenance.
+MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v6"
 MICRO_BATCH_REPORT_TEST: Final = "managed_images_edit_endpoint"
-# v2 (R2 WP12-B2e): the compared runtime identity.
-CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v2"
+# v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance.
+CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v3"
 CAPACITY_ONE_REPORT_TEST: Final = "managed_images_edit_capacity_one_endpoint"
 # Protocol-bound: the served report's evidence type and passing flag.
 _REPORT_EVIDENCE_TYPE: Final = "http_gpu_live"
@@ -104,14 +105,22 @@ SERVED_RUNTIME_DISTRIBUTIONS: Final = (
 # Safety-bound: the served runtime identity keys composition compares (the full platform
 # string is provenance only: its OS build changes with every patch).
 _RUNTIME_IDENTITY_KEYS: Final = ("python", "os", "machine")
+# Artifact-bound: these two distributions are installed from immutable Git revisions in
+# the selected project requirement profiles. Read the pins, never infer from versions.
+_GIT_PIN_FILES: Final = {
+    "weellm": "requirements-flux-private-eval.txt",
+    "diffusers": "requirements-editor.txt",
+}
+_REQUIREMENTS_ROOT: Final = Path(__file__).resolve().parents[2]
 # Protocol-bound: the configuration keys of a served ``gpu_lease`` snapshot; the other keys
 # are counters of the run (acquired, waiting, held, timeouts, conflicts).
 _GPU_LEASE_CONFIG_KEYS: Final = ("mode", "lease_timeout_seconds", "slot_gpu_ids")
 
 # The micro-batch driver's hash scope: the driver, the served endpoint and its listener,
 # the adapter and prompt projections it applies, and every project module they import or
-# start, closed over imports and ``-m`` entry points minus the reviewed exclusions of
-# ``tests/unit/test_evidence_hash_scopes.py`` (other CLI commands, services and routes).
+# start, closed over imports and ``-m`` entry points with no exclusions (this includes
+# other CLI commands, services and routes); ``tests/unit/test_evidence_hash_scopes.py``
+# checks that the list equals that closure.
 MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "images_edit_qualification.py",
     "images_edit_served_evidence.py",
@@ -228,6 +237,36 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    # B2f: withdrawn definitions-only exclusions and their import closure.
+    "correction_review_operator.py",
+    "embedding_live_smoke.py",
+    "embedding_server.py",
+    "gemini_correction_route.py",
+    "gemini_editor.py",
+    "gemini_smoke.py",
+    "knowledge_api.py",
+    "knowledge_contracts.py",
+    "knowledge_import.py",
+    "knowledge_index.py",
+    "knowledge_production.py",
+    "knowledge_runtime.py",
+    "knowledge_server.py",
+    "knowledge_store.py",
+    "llama_build.py",
+    "managed_embeddings.py",
+    "openai_embeddings.py",
+    "qwen21_acquisition.py",
+    "qwen_embedding_artifacts.py",
+    "qwen_embedding_backend.py",
+    "sam3_adapter.py",
+    "sam3_artifacts.py",
+    "sam3_process.py",
+    "sam3_service.py",
+    "sam3_smoke.py",
+    "sam3_worker.py",
+    "sam3_worker_protocol.py",
+    "service_contracts.py",
+    "vlm_gateway.py",
 )
 # The capacity-one driver of decision 56 binds its own file and the shared runner's
 # (whose import closure already names qwen21_capacity_one.py).
@@ -298,11 +337,51 @@ def served_runtime_identity() -> dict[str, Any]:
             versions[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             versions[name] = None
+    git_installs: dict[str, dict[str, str | bool]] = {}
+    for name, filename in _GIT_PIN_FILES.items():
+        try:
+            requirement = (_REQUIREMENTS_ROOT / filename).read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            raise ServedReportError(f"{name} pinned Git requirement is unavailable") from error
+        matches = re.findall(
+            rf"(?m)^{re.escape(name)}\s*@\s*git\+(https://\S+)@([0-9a-f]{{40}})\s*$",
+            requirement,
+        )
+        if len(matches) != 1:
+            raise ServedReportError(f"{name} has no unique pinned Git requirement")
+        url, pinned_commit = matches[0]
+        try:
+            direct_url = importlib.metadata.distribution(name).read_text("direct_url.json")
+            installed = json.loads(direct_url) if direct_url is not None else None
+        except (importlib.metadata.PackageNotFoundError, ValueError) as error:
+            raise ServedReportError(f"{name} has no valid installed Git provenance") from error
+        if not isinstance(installed, dict):
+            raise ServedReportError(f"{name} has no installed Git provenance")
+        vcs = installed.get("vcs_info")
+        directory = installed.get("dir_info")
+        if "vcs_info" in installed and "dir_info" in installed:
+            raise ServedReportError(f"{name} Git installation mixes VCS and directory provenance")
+        if "dir_info" in installed:
+            if isinstance(directory, dict) and directory.get("editable") is True:
+                raise ServedReportError(f"{name} editable Git installation is unsupported")
+            raise ServedReportError(f"{name} Git installation lacks VCS provenance")
+        commit = vcs.get("commit_id") if isinstance(vcs, dict) else None
+        if (
+            installed.get("url") != url
+            or not isinstance(vcs, dict)
+            or vcs.get("vcs") != "git"
+            or not isinstance(commit, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", commit)
+            or commit != pinned_commit
+        ):
+            raise ServedReportError(f"{name} Git installation differs from {filename}")
+        git_installs[name] = {"commit": commit, "editable": False}
     return {
         "python": platform.python_version(),
         "os": platform.system(),
         "machine": platform.machine(),
         "distributions": versions,
+        "git_installs": git_installs,
     }
 
 
@@ -411,9 +490,15 @@ def _require_current_runtime(report: Mapping[str, Any]) -> None:
         raise ServedReportError("it records no runtime identity")
     if set(distributions) != set(SERVED_RUNTIME_DISTRIBUTIONS):
         raise ServedReportError("its runtime distribution list is not the current one")
+    git_installs = recorded.get("git_installs")
+    if not isinstance(git_installs, Mapping) or set(git_installs) != set(_GIT_PIN_FILES):
+        raise ServedReportError("it records no complete Git install provenance")
     changed = [key for key in _RUNTIME_IDENTITY_KEYS if recorded.get(key) != current[key]]
     changed += sorted(
         name for name, version in current["distributions"].items() if distributions[name] != version
+    )
+    changed += sorted(
+        name for name, identity in current["git_installs"].items() if git_installs[name] != identity
     )
     if changed:
         raise ServedReportError("its runtime differs from the current one: " + ", ".join(changed))

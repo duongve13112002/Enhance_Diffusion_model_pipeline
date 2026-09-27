@@ -215,6 +215,7 @@ editor:
     # here) and only warns. 32 is the conservative choice until evidence confirms the
     # value (docs/note/N030 addendum). Sources are refused, never resized.
     source_size_multiple: 32
+    reference_max_aspect_error: 0.02
     # Evaluation-only example: the bound evidence must be a live endpoint qualification
     # (production_qualified: true) before this may be live_endpoint.
     production_qualification: none

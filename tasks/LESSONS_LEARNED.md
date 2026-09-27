@@ -1,8 +1,39 @@
 # Lessons Learned
 
+## Do not build import-time-safety exemptions from AST pattern checks; restructure imports instead
+
+- **Symptom:** QA3 found that an accepted local `A.__init_subclass__` executes when `class B(A)` is defined, the third bypass family after blacklist and allowlist gaps.
+- **Root cause:** Python definitions can invoke implicit hooks from local or imported classes. Passing a syntactic rule set is not proof that a module cannot affect the qualified process at import time.
+- **Prevention:** retire definitions-only exemptions; require manifests to equal the full entry-root import closure, with no missing or extra entries. Reduce scope only by restructuring imports so a module leaves that closure. Keep formerly excluded modules pinned by membership tests and prove both manifest deletion/addition fail. See [Attempt 4](R2_WP12_B2F_TASK.md) and the [retired-policy note](../docs/note/WP12-B2f-definitions-allowlist.md).
+
+## Definitions-only checks must enumerate allowed forms (superseded by retirement above)
+
+- **Symptom:** successive B2f reviews found local-call, non-call decorator and guard-sentinel rebinding bypasses after the preceding blacklist patch passed its regressions.
+- **Root cause:** checking for selected explicit calls misses other import-time execution and assumes special guard names cannot change.
+- **Prevention:** enumerate accepted statements and recursively accepted definition-time expressions; default-deny unknown AST forms, resolve imported origins, and reject rebound guard sentinels. Maintain positive controls and prove removed rules fail on copied source. If current code does not meet the policy, move it and its import closure into the evidence hash scope rather than adding exceptions. Recompute indirect evidence invalidation when a manifest-owning file belongs to several scopes.
+
+### Exact-substring gold validation and scorer unit tests need semantic anchors and full-fixture oracles
+
+- **Symptom:** WP13's second QA still found a Japanese child span inside the word for hat, and exact-gold replies failed every case because unsupported bindings counted as missing.
+- **Root cause:** Substring equality did not establish the intended word occurrence; isolated scorer examples did not exercise every frozen fixture and the ledger's structural dependency limits.
+- **Prevention:** Read every annotation in context, assert ambiguous/repeated lexical anchors, and test exact-gold completion for every fixture before freezing the scorer. Delete each mandatory item in turn as negative controls. Report unsupported bindings separately from coverage; check the expressible part of a partial binding. See `R2_WP13_PLANNER_TASK.md`, Attempt 3.
+
 Read this before starting a task. Append an entry when a mistake recurs or needs several attempts to fix (CLAUDE.md section 9). Each entry states the symptom, the root cause and the prevention rule, with a link to the evidence. Newest entries go first inside each group.
 
 ## Process and tooling
+
+### Shared pytest base directories collide in a parallel checkout session
+
+- **Symptom:** the first WP12-B2f targeted run reported dozens of `PermissionError` fixture failures while trying to remove `.tmp/pytest`; a second agent was using the same checkout.
+- **Root cause:** both pytest processes inherited the repository's fixed `--basetemp=.tmp/pytest` from `pyproject.toml`.
+- **Prevention:** give each parallel task a unique project-local `--basetemp=.tmp/<task>-pytest-<run>` and keep `TMP`/`TEMP` project-local before every Python command. Rerun the affected selection before classifying failures.
+- **Recurrence (WP12-B2f Attempt 2, 2026-09-27):** the mandated first full-suite command inherited the shared `.tmp/pytest` base and raised 187 Windows access-denied setup errors. The full rerun with `--basetemp=.tmp/codex-tmp/pytest-b2f-attempt2-full` passed. Check the effective pytest base before every broad run, even when the command otherwise matches an acceptance instruction.
+
+### Broad PowerShell text replacement repeated the in-place edit habit
+
+- **Symptom:** WP12-B2f inserted the new YAML field and revised two documentation phrases with PowerShell `[IO.File]::WriteAllText`, despite the existing rule against shell in-place edits. Profile loading and the final diff found no wrong content, but those edits lacked per-file match-count assertions.
+- **Root cause:** a convenient bulk replacement was chosen for many profiles and then reused for prose.
+- **Prevention:** use `apply_patch` for prose and a task-owned Write-tool script with asserted per-file match counts for bulk structured edits; inspect the diff and run profile loading before tests. Do not extend a one-off bulk replacement pattern to unrelated files.
 
 ### Appending a numbered decision by anchoring on the previous item inserts it out of order
 
@@ -169,7 +200,7 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 
   Every list also missed `__init__.py`. An edit to any of these modules would not have staled the evidence.
 - **Root cause:** each list was written by hand when its driver was added. Later imports, including function-level imports, were never added. Reviews checked each list against the files the reviewer expected, not against the imports.
-- **Prevention:** `tests/unit/test_evidence_hash_scopes.py` recomputes each top scope's import closure. It counts module-level and function-level imports and `-m` subprocess entry points; `if TYPE_CHECKING` imports are skipped. It fails when a list misses a module. A module may leave a scope only through `SCOPE_EXCLUSIONS`, with a reason. When you add an import to a hashed module, run that test before any live run, because the added file stales every report whose scope gains it.
+- **Prevention (updated by B2f Attempt 4):** `tests/unit/test_evidence_hash_scopes.py` requires exact closure from each qualification entry root. It follows module-level, function-level and conditional imports plus `-m` subprocess entry points, without exemptions. Missing and extra manifest entries fail. A module can leave the scope only by leaving its import closure through import restructuring. Run the test before live qualification whenever imports change, because every affected scope must be requalified.
 - **Recurrence (R2 WP12-B2d to B2e):** the first import-closed lists excluded 68 modules as "bound by their own evidence". Two independent reviews found that 62 of them were hashed by no scope, and 41 of them run in the qualified correction process (`result_gate`, `technical_verifier`, `correction_runtime` and others). The reason had been asserted, never checked.
   - An exclusion now needs a category, the exact hashed importers and import levels (pinned by a test), and a reason verified by an execution trace and by reading the call sites. An excluded module that runs at import time in a hashed process may only define names.
   - A change to hashed behaviour also makes docstrings and comments in hashed files stale. Search the hashed files for statements the change invalidates before the first live step; a later wording fix stales every report whose scope holds that file.
@@ -419,3 +450,27 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Before relying on any pinned-pipeline resize, clamp or cap, trace the call into the helper with the exact input type the adapter passes (list, tensor or image), and cite the lines.
   - Treat "the library already does X" as an assumption until a CPU test or a live measurement with that input type confirms it.
   - Check N032 before designing any geometry behaviour for FLUX.2 Klein.
+
+### CPU tests must stub installed editor packages and GPU inventory
+
+- **Symptom:** WP12-B2f CPU CI failed on Ubuntu and Windows: the served runtime identity test expected optional editor distributions, and a traced Qwen test queried NVIDIA inventory on GPU-free runners.
+- **Root cause:** test assertions and one managed-service construction read the host environment instead of using labelled test doubles. The local editor stack and `nvidia-smi` are not CI prerequisites.
+- **Prevention:** stub `importlib.metadata.version` and `distribution(...).read_text("direct_url.json")` for runtime identity contracts, covering installed and absent packages. Stub resource inventory at every GPU-facing path in CPU tests and keep a positive control for tracing. Assert only an environment-independent shape against real installed packages.
+
+### Every Codex background job needs a live waiter
+
+- **Symptom:** on 2026-09-27 the WP12-B2f QA re-check (a Codex background job) completed, but no next step started until the user noticed that no Codex was running.
+- **Root cause:** Codex jobs launched through `codex-companion.mjs task --background` do not notify the PM on their own the way Claude background agents do. The PM launched the job without starting a `status --wait` waiter.
+- **Prevention:**
+  - In the same response as every Codex launch, start a background `status <id> --wait` waiter and store the job id under `.tmp/codex-prompts/*.jobid`.
+  - When the waiter ends, check whether the job completed or only the waiter timed out. Re-arm the waiter if the job is still running.
+  - Before ending any turn, confirm that every running Codex job has a live waiter.
+
+### Freeze fixture hashes over repository bytes, not working-copy bytes
+
+- **Symptom:** WP13's frozen held-out and tuning SHA-256 values were computed over CRLF working-copy files on Windows. The repository's `.gitattributes` stores `*.json` with LF, so every fresh checkout would fail the frozen-hash check. The PM caught this at commit time, before any live run.
+- **Root cause:** the fixture was written by a Windows tool with CRLF line endings and hashed before Git ever normalized it.
+- **Prevention:**
+  - Write fixtures with LF.
+  - Before freezing a hash, confirm that `git add` would not change the bytes: no CRLF warning, and the working-copy hash equals `git hash-object`-normalized content.
+  - Hash the committed blob content.

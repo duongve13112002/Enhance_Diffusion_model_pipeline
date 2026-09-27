@@ -245,8 +245,8 @@ HTTP_IMPLEMENTATION_FILES = (
     "deterministic_composite.py",
     "correction_pipeline.py",
     # R2 WP12-B2d: the rest of the import closure (the package init and every project
-    # module these files import or start with -m, minus the reviewed exclusions of
-    # tests/unit/test_evidence_hash_scopes.py, which checks this list is closed).
+    # module these files import or start with -m, with no exclusions;
+    # tests/unit/test_evidence_hash_scopes.py checks this list equals that closure).
     "__init__.py",
     "contracts.py",
     "edit_compiler.py",
@@ -323,6 +323,36 @@ HTTP_IMPLEMENTATION_FILES = (
     "vlm_evidence.py",
     "vlm_prompts.py",
     "vlm_runtime.py",
+    # B2f: withdrawn definitions-only exclusions and their import closure.
+    "correction_review_operator.py",
+    "embedding_live_smoke.py",
+    "embedding_server.py",
+    "gemini_correction_route.py",
+    "gemini_editor.py",
+    "gemini_smoke.py",
+    "knowledge_api.py",
+    "knowledge_contracts.py",
+    "knowledge_import.py",
+    "knowledge_index.py",
+    "knowledge_production.py",
+    "knowledge_runtime.py",
+    "knowledge_server.py",
+    "knowledge_store.py",
+    "llama_build.py",
+    "managed_embeddings.py",
+    "openai_embeddings.py",
+    "qwen21_acquisition.py",
+    "qwen_embedding_artifacts.py",
+    "qwen_embedding_backend.py",
+    "sam3_adapter.py",
+    "sam3_artifacts.py",
+    "sam3_process.py",
+    "sam3_service.py",
+    "sam3_smoke.py",
+    "sam3_worker.py",
+    "sam3_worker_protocol.py",
+    "service_contracts.py",
+    "vlm_gateway.py",
 )
 # Requirement and instruction text bound of the editor contract (protocol-bound).
 MAX_TEXT_LENGTH = MAX_TEXT

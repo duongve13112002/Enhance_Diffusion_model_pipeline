@@ -1668,6 +1668,7 @@ class LocalEditorSettings(FrozenConfigModel):
         default=1_048_576, ge=64, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT
     )
     source_size_multiple: StrictInt | None = Field(default=16, ge=1, le=128)
+    reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     inference_steps: StrictInt | None = Field(default=4, ge=1, le=100)
     guidance_scale: StrictFloat | None = Field(default=8.0, ge=0, le=30)
     strength: StrictFloat | None = Field(default=0.99, gt=0, lt=1)
@@ -2348,6 +2349,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # Required key with no default (WP12-B2c, QA P3-3): a FLUX.2 Klein route that sends
     # references sets it, and every other route declares null.
     reference_max_pixels: StrictInt | None
+    # Required on each binding; used when a reference cap is active.
+    reference_max_aspect_error: StrictFloat = Field(gt=0, lt=1)
     # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
     # decodes before downscaling it to ``reference_max_pixels``; a larger one is refused
     # before any decode. Required key: set exactly where ``reference_max_pixels`` is.
@@ -2931,6 +2934,7 @@ class EditorSettings(FrozenConfigModel):
                 or images.mask_encoding != served.mask_encoding
                 or not set(images.extension_fields).issubset(served.extension_fields)
                 or images.source_size_multiple != local.source_size_multiple
+                or images.reference_max_aspect_error != local.reference_max_aspect_error
             ):
                 raise ValueError("Images Edit binding differs from its managed editor endpoint")
             if (listener_key is None) != (images.service_api_key_file is None):

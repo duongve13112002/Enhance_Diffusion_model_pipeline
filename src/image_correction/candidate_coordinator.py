@@ -1202,6 +1202,10 @@ def _result_summary(
         summary["sent_references"] = [
             record.model_dump(mode="json") for record in result.sent_references
         ]
+    if result.reference_aspect_refusal is not None:
+        summary["reference_aspect_refusal"] = result.reference_aspect_refusal.model_dump(
+            mode="json"
+        )
     return summary
 
 

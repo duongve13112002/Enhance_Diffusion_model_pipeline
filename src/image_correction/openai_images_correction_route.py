@@ -208,6 +208,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.max_input_pixels != images.max_input_pixels
             or config.prompt_projection != images.prompt_projection
             or config.reference_max_pixels != images.reference_max_pixels
+            or config.reference_max_aspect_error != images.reference_max_aspect_error
             or config.max_raw_reference_pixels != images.max_raw_reference_pixels
             or config.production_qualification != images.production_qualification
             or capabilities != openai_images_capabilities_from_config(config)
@@ -259,6 +260,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                 max_pixels=config.reference_max_pixels,
                 size_multiple=multiple,
                 max_decode_pixels=config.max_raw_reference_pixels,
+                max_aspect_error=config.reference_max_aspect_error,
             )
         )
         if not callable(credential_provider) or not callable(adapter_factory):

@@ -3,7 +3,7 @@
 ## 2026-09-27 START HERE (authoritative over every older section below)
 
 - **State:** `IMPLEMENTING` R2.
-- **Done:** WP12-B2, B2b and B2c (commits `4985ae7`, `357c045`, `e9ff47f`), and WP12-B2d with B2e (this commit). B2e covers the correction-path hash scopes, the fuller served re-check and the reference round-down to the size multiple. All bound evidence is current.
+- **Done/current:** WP12-B2, B2b and B2c (commits `4985ae7`, `357c045`, `e9ff47f`), and WP12-B2d with B2e. QA3 rejected B2f Attempt 3's allowlist for a class-creation-hook P1. **PM decision pending user review:** Attempt 4 (Astra 2, final decision-87 escalation) retires all definitions-only exemptions and requires full entry-root closure equality. P1 **FIXED**, CPU acceptance complete; `REVIEWING` pending independent QA. Only tests and B2f docs changed. Four ordered scope lists/digests remain identical (134/134/136/137 files), preserving the exact **13-report** stale inventory and GPU ordering. All 16 historical exclusions stay hashed; 8/8 copied-manifest mutations are rejected. Focused: **47 passed in 44.80s**. Full suite: **4766 passed, 28 skipped, 1 warning in 420.49s (0:07:00)**. Ruff/format/mypy and scoped diff checks pass. The task's Attempt 4 contains the audit and handoff. Obsolete ignored mutation cleanup was blocked by automatic approval review; artifacts remain labelled historical. No runtime/evidence/WP13 edits, install, network, GPU, commit, push or stash occurred. Independent QA and live qualification remain separate gates.
 - **Working mode (decisions 75, 81):**
   - Codex GPT-6 Sol writes code; a fresh Sol thread reviews read-only; the PM verifies and commits.
   - Opus QA only for high-risk work. GPU runs are done by an Opus agent, or by Codex under decision 80.
@@ -17,7 +17,7 @@
   5. WP8 (decisions 46, 49, 69, 71-73, 77, 79).
   6. Astra audit 2.
   7. The final report.
-- **Stale:** the VLM manifest `af347642…`, which WP13 re-runs.
+- **Stale:** the VLM manifest `af347642…` (WP13), plus the **13** WP12-B2f reports listed in `R2_WP12_B2F_TASK.md` Attempt 3. Requalify the two Qwen base geometries and Qwen service before Qwen HTTP/served evidence. SDXL and FLUX base/service are not newly invalidated by Attempt 3. Old evidence bytes and profile bindings remain unchanged.
 
 ## 2026-09-25 START HERE: R2 implementation in progress (authoritative over the plan snapshot below)
 
@@ -485,3 +485,9 @@ Close the resumed R1 production-reachability remediation. Then implement the sep
 - **What was already done:** Component adapters, knowledge contracts/store/index/bundles, correction gates and negative C06 evidence exist. The reachability audit identified missing production composition, durable jobs/candidate coordination, service commands, concrete knowledge injection and ignored/duplicated configuration.
 - **What the next agent must do:** Close R1's Python/coverage/configuration and frontend E2E gates; PM reviews and delivers that baseline, then issues Qwen/pixel-exact configuration-impact briefs before runtime edits or acquisition.
 - **What must not be repeated:** Do not inspect secrets, start/download Qwen-Image-2.1 early, claim 15 references, spend cloud calls before gates are ready, rerun completed stages after review rejection, claim mocks as live evidence, activate unreviewed corpus records, or mark either sprint complete from component-only success.
+# R2 WP13 phase A Attempt 2 snapshot (2026-09-27)
+
+- **Objective/state:** Fix independent QA findings before the GPU prompt comparison; state `REVIEWING` locally after 114 focused CPU tests and Ruff/diff checks. V09 stays active; C/X remain ignored, unapplied patch artifacts.
+- **Completed:** All 12 held-out cases were annotated once with exact spans, segment indexes and semantic bindings; frozen SHA `dbbc0ba1364a33adedc5e3fcb55c1a7e0ff187e09f2187677181dcebc6fa435b`. Five WP9 tuning cases have separate trusted gold. Scorer checks spans/bindings and honest unscorable outcomes. Qwen-only managed runner, fresh-profile gate, WP10 source binding and executable runbook are implemented. C/X each passed 81 CPU planner tests and were reversed.
+- **Open risk:** Some semantic bindings cannot be represented by ledger `depends_on` (which derives only same-segment contained entities); the scorer reports these as unscorable and does not award gold coverage. Live Qwen quality, GPU lifecycle and downstream WP10/WP12 evidence remain `not_run`.
+- **Next-agent essentials:** Read `tasks/R2_WP13_PLANNER_TASK.md` Attempt 2 and the runbook; transfer ignored patches, verify their SHA values and the frozen fixture digest, then follow tuning -> one selected held-out winner/V09 -> WP10 -> WP12-B2f. Never revise the held-out fixture or run Gemini.

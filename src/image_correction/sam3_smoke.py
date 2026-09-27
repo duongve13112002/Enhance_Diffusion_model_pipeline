@@ -121,55 +121,58 @@ class _ResourceMonitor:
                 return
 
 
-_LEFT_SAUCEPAN_BOX = NormalizedBox(x0=0.02, y0=0.47, x1=0.44, y1=0.78)
-_OVEN_HANDLE_NEGATIVE_BOX = NormalizedBox(x0=0.28, y0=0.05, x1=0.73, y1=0.14)
-SAM3_SMOKE_CASES: tuple[Sam3SmokeCase, ...] = (
-    Sam3SmokeCase(
-        "red_ceramic_mug_text",
-        "mugs-edge-multi.png",
-        SamQuery(query_id="red-mug-text", text="red ceramic mug"),
-        "detected",
-    ),
-    Sam3SmokeCase(
-        "left_saucepan_positive_box",
-        "pots-boxes.png",
-        SamQuery(
-            query_id="left-saucepan-positive-box",
-            boxes=(_LEFT_SAUCEPAN_BOX,),
-            box_labels=(1,),
+def sam3_smoke_cases() -> tuple[Sam3SmokeCase, ...]:
+    """Build the bounded smoke matrix only when the live command requests it."""
+
+    left_saucepan_box = NormalizedBox(x0=0.02, y0=0.47, x1=0.44, y1=0.78)
+    oven_handle_negative_box = NormalizedBox(x0=0.28, y0=0.05, x1=0.73, y1=0.14)
+    return (
+        Sam3SmokeCase(
+            "red_ceramic_mug_text",
+            "mugs-edge-multi.png",
+            SamQuery(query_id="red-mug-text", text="red ceramic mug"),
+            "detected",
         ),
-        "detected",
-    ),
-    Sam3SmokeCase(
-        "cooking_pot_negative_oven_handle",
-        "pots-boxes.png",
-        SamQuery(
-            query_id="cooking-pot-negative-oven-handle",
-            text="cooking pot",
-            boxes=(_OVEN_HANDLE_NEGATIVE_BOX,),
-            box_labels=(0,),
+        Sam3SmokeCase(
+            "left_saucepan_positive_box",
+            "pots-boxes.png",
+            SamQuery(
+                query_id="left-saucepan-positive-box",
+                boxes=(left_saucepan_box,),
+                box_labels=(1,),
+            ),
+            "detected",
         ),
-        "detected",
-    ),
-    Sam3SmokeCase(
-        "red_ceramic_mug_multi_instance",
-        "mugs-edge-multi.png",
-        SamQuery(query_id="red-mug-multi", text="red ceramic mug", selection="all"),
-        "multiple_detected",
-    ),
-    Sam3SmokeCase(
-        "car_absent_meadow",
-        "meadow-negative.png",
-        SamQuery(query_id="car-absent", text="car"),
-        "not_detected",
-    ),
-    Sam3SmokeCase(
-        "orange_cat_occlusion",
-        "cat-occlusion.png",
-        SamQuery(query_id="orange-cat-occlusion", text="orange cat"),
-        "detected",
-    ),
-)
+        Sam3SmokeCase(
+            "cooking_pot_negative_oven_handle",
+            "pots-boxes.png",
+            SamQuery(
+                query_id="cooking-pot-negative-oven-handle",
+                text="cooking pot",
+                boxes=(oven_handle_negative_box,),
+                box_labels=(0,),
+            ),
+            "detected",
+        ),
+        Sam3SmokeCase(
+            "red_ceramic_mug_multi_instance",
+            "mugs-edge-multi.png",
+            SamQuery(query_id="red-mug-multi", text="red ceramic mug", selection="all"),
+            "multiple_detected",
+        ),
+        Sam3SmokeCase(
+            "car_absent_meadow",
+            "meadow-negative.png",
+            SamQuery(query_id="car-absent", text="car"),
+            "not_detected",
+        ),
+        Sam3SmokeCase(
+            "orange_cat_occlusion",
+            "cat-occlusion.png",
+            SamQuery(query_id="orange-cat-occlusion", text="orange cat"),
+            "detected",
+        ),
+    )
 
 
 def run_sam3_live_smoke(
@@ -214,7 +217,7 @@ def run_sam3_live_smoke(
             segmentation.end_to_end_deadline_seconds,
             segmentation.max_image_pixels,
         )
-        for case in SAM3_SMOKE_CASES
+        for case in sam3_smoke_cases()
     )
     service = service_factory(resolved)
     owned_process_ids = getattr(service, "_owned_process_ids", lambda: ())

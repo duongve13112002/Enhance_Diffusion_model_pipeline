@@ -122,6 +122,7 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         # WP12-B2c QA P3-3 and decision 63: no cap and no raw ceiling without references.
         "reference_max_pixels": None,
         "max_raw_reference_pixels": None,
+        "reference_max_aspect_error": 0.02,
     }
     values.update(overrides)
     # Decision 64 and WP12-B2d: a FLUX.2 Klein binding names its approved tokenizer unless

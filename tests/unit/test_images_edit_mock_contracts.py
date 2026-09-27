@@ -183,6 +183,7 @@ def route_config(
             "extension_fields": extension_fields,
             "source_size_multiple": source_size_multiple,
             "production_qualification": "none",
+            "reference_max_aspect_error": 0.02,
             "output_format": "png",
             "fixed_output_size": None,
             "max_reference_images": references,

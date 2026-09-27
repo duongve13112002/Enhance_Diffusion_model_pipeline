@@ -154,7 +154,7 @@ def _fixtures(resolved: object) -> Path:
     root = resolved.project_paths.root  # type: ignore[attr-defined]
     fixture_root = root / "runs" / "sam3-fixtures"
     fixture_root.mkdir(parents=True, exist_ok=True)
-    for index, case in enumerate(smoke_module.SAM3_SMOKE_CASES):
+    for index, case in enumerate(smoke_module.sam3_smoke_cases()):
         (fixture_root / case.filename).write_bytes(_png(f"#{index:06x}"))
     return fixture_root
 
@@ -162,7 +162,7 @@ def _fixtures(resolved: object) -> Path:
 def test_smoke_matrix_uses_approved_generated_fixture_cases() -> None:
     matrix = [
         (case.name, case.filename, case.query.text, case.query.box_labels, case.query.selection)
-        for case in smoke_module.SAM3_SMOKE_CASES
+        for case in smoke_module.sam3_smoke_cases()
     ]
 
     assert matrix == [
@@ -185,8 +185,8 @@ def test_smoke_matrix_uses_approved_generated_fixture_cases() -> None:
         ("car_absent_meadow", "meadow-negative.png", "car", (), "all"),
         ("orange_cat_occlusion", "cat-occlusion.png", "orange cat", (), "all"),
     ]
-    positive = smoke_module.SAM3_SMOKE_CASES[1].query.boxes[0]
-    negative = smoke_module.SAM3_SMOKE_CASES[2].query.boxes[0]
+    positive = smoke_module.sam3_smoke_cases()[1].query.boxes[0]
+    negative = smoke_module.sam3_smoke_cases()[2].query.boxes[0]
     assert (positive.x0, positive.y0, positive.x1, positive.y1) == (0.02, 0.47, 0.44, 0.78)
     assert (negative.x0, negative.y0, negative.x1, negative.y1) == (0.28, 0.05, 0.73, 0.14)
 
@@ -278,7 +278,7 @@ def test_live_smoke_fixture_loader_enforces_pixel_cap(project_tmp: Path) -> None
     with pytest.raises(Sam3LiveSmokeError, match="readable image"):
         smoke_module._load_case(
             fixture_root,
-            smoke_module.SAM3_SMOKE_CASES[0],
+            smoke_module.sam3_smoke_cases()[0],
             2.0,
             47,
         )

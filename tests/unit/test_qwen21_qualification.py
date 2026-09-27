@@ -530,6 +530,7 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two(
     proves the trace sees calls into these files.
     """
 
+    from image_correction import editor_service as editor_service_module
     from image_correction import (
         external_openai_services,
         flux_prompt_tokens,
@@ -546,6 +547,8 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two(
         reference_downscale,
     )
     doubles = _install_managed_qwen_doubles(project_root, monkeypatch)
+    # Test double: the child composition must not query a physical NVIDIA inventory.
+    monkeypatch.setattr(editor_service_module, "discover_resource_inventory", _probe)
     monkeypatch.setattr(
         server_module, "managed_runtime_environment", lambda *_args: contextlib.nullcontext()
     )
@@ -583,7 +586,7 @@ def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two(
             assert _load_route_capabilities(served, "qwen-image") == served_binding.capabilities
             observed = list(started)
             # Positive control: a call into a watched file is recorded.
-            reference_downscale.planned_reference_size(2, 2, 4, 1)
+            reference_downscale.planned_reference_size(2, 2, 4, 1, 0.02)
     finally:
         shutil.rmtree(doubles.fixture_models, ignore_errors=True)
     assert len(apps) == 1 and len(doubles.verified_bundles) == 1

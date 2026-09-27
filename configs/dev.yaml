@@ -204,6 +204,7 @@ editor:
       extension_fields: [seed]
       prompt_projection: sdxl_clip_v1
       source_size_multiple: 8
+      reference_max_aspect_error: 0.02
       production_qualification: live_endpoint
       output_format: png
       fixed_output_width: null
@@ -244,6 +245,7 @@ editor:
       extension_fields: [seed]
       prompt_projection: edit_instruction_v06
       source_size_multiple: 16
+      reference_max_aspect_error: 0.02
       production_qualification: live_endpoint
       output_format: png
       fixed_output_width: null
@@ -284,6 +286,7 @@ editor:
       extension_fields: [seed]
       prompt_projection: edit_instruction_v06
       source_size_multiple: 32
+      reference_max_aspect_error: 0.02
       production_qualification: live_endpoint
       output_format: png
       fixed_output_width: null
@@ -328,6 +331,7 @@ editor:
       extension_fields: [seed]
       prompt_projection: edit_instruction_v06
       source_size_multiple: 32
+      reference_max_aspect_error: 0.02
       production_qualification: live_endpoint
       output_format: png
       fixed_output_width: null
@@ -406,6 +410,7 @@ editor:
     source_max_side: 1536
     source_max_pixels: 1572864
     source_size_multiple: 8
+    reference_max_aspect_error: 0.02
     inference_steps: 20
     guidance_scale: 8.0
     strength: 0.99
@@ -526,6 +531,7 @@ editor:
       source_max_side: 1536
       source_max_pixels: 1572864
       source_size_multiple: 16
+      reference_max_aspect_error: 0.02
       inference_steps: 4
       guidance_scale: 8.0
       strength: 0.8
@@ -660,6 +666,7 @@ editor:
       source_max_side: 1536
       source_max_pixels: 1572864
       source_size_multiple: 32
+      reference_max_aspect_error: 0.02
       inference_steps: 20
       guidance_scale: null
       strength: null
@@ -796,6 +803,7 @@ editor:
       source_max_side: 2048
       source_max_pixels: 4194304
       source_size_multiple: 32
+      reference_max_aspect_error: 0.02
       inference_steps: 20
       guidance_scale: null
       strength: null

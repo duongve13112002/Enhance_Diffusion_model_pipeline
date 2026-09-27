@@ -1,25 +1,9 @@
-"""Evidence hash scopes cover every module on the qualified path (P3-d, WP12-B2d, WP12-B2e).
+"""Evidence manifests equal the full project-import closure of each entry root.
 
-R2 WP12-B2d: the four top scopes (FLUX HTTP, Qwen HTTP, served micro-batch and served
-capacity one) must be closed over project imports, derived here from the AST.
-
-R2 WP12-B2e (Opus QA P2-1; PM decision: Codex high, option A): a top scope hashes every
-module whose code can run in a process of the qualified path. That is the qualification
-driver, the listener it starts, and the correction service that composes and runs the
-qualified route, from intake and planning through the sent request to the candidate's
-verification and gate. The traversal follows module-level and function-level imports
-(``if TYPE_CHECKING`` imports never run) and ``-m image_correction[.<module>]`` subprocess
-entry points (P3-5). It stops only at ``SCOPE_EXCLUSIONS``: modules that a hashed module
-imports but whose code runs only for another CLI command, another service or another route
-type. Each entry names its category, the exact hashed modules that import it and how, and
-why it cannot change a qualified outcome. A test pins those importers, so a new import edge
-fails here before any live run. An unhashed module that runs at import time in a hashed
-process may only define names at its top level.
-
-How the reasons were verified (``tasks/R2_WP12_B2E_TASK.md``): the AST import graph, a
-``sys.monitoring`` trace of the qualification, route, coordinator and production-composition
-CPU tests (no function of an excluded module ran), and a reading of every call site named
-in the table.
+WP12-B2f Attempt 4 retires definitions-only exemptions. Traverse imports at every
+level, including conditional imports and literal dynamic imports, plus project
+subprocess entry points. Narrow scopes by restructuring imports, never by exempting
+modules based on an AST assessment of their import-time behavior.
 """
 
 from __future__ import annotations
@@ -31,7 +15,6 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Literal, NamedTuple
 
 import pytest
 
@@ -73,129 +56,27 @@ QWEN_HTTP_REQUIRED = HTTP_REQUIRED | {
 # The editor service listener serves /v1/images/edits beside /v1/edit.
 SERVICE_REQUIRED = {"editor_service.py", "images_edit_endpoint.py"}
 
-ExclusionCategory = Literal["cli_only", "other_service", "other_route"]
-
-
-class Exclusion(NamedTuple):
-    """One reviewed scope exclusion.
-
-    ``importers`` are the hashed modules that import it, each as ``<module>:<level>``
-    with level ``module`` (import at module level), ``function`` (import inside a
-    function) or ``entry`` (``-m`` subprocess entry point).
-    """
-
-    category: ExclusionCategory
-    importers: frozenset[str]
-    reason: str
-
-
-def _exclusion(category: ExclusionCategory, importers: set[str], reason: str) -> Exclusion:
-    return Exclusion(category, frozenset(importers), reason)
-
-
-# R2 WP12-B2e: the only modules the top scopes may leave unhashed although a hashed module
-# imports them. Test-only classification: these are review records, not runtime values.
-SCOPE_EXCLUSIONS: dict[str, Exclusion] = {
-    "correction_review_operator": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _correction_review_register (correction-review-register) calls it, in its own "
-        "CLI process. Route execution re-validates the plan it registers through the hashed "
-        "reviewed_authorizations.",
-    ),
-    "embedding_live_smoke": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _embedding_live_smoke (embedding-live-smoke) calls it; it qualifies the "
-        "embedding service, not an editor route.",
-    ),
-    "embedding_server": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _embedding_serve (embedding-serve) calls it; the embedding service runs in its "
-        "own process.",
-    ),
-    "knowledge_runtime": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only the embedding and knowledge commands (_embedding_bootstrap, "
-        "_embedding_live_smoke, _embedding_serve, _knowledge_serve) use it.",
-    ),
-    "knowledge_server": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _knowledge_serve (knowledge-serve) calls it; the curator service runs in its "
-        "own process.",
-    ),
-    "llama_build": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _qwen_bootstrap (qwen-bootstrap) calls it, to build llama.cpp before any "
-        "service starts; the built binary is verified by the hashed artifact code.",
-    ),
-    "qwen21_acquisition": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _qwen21_bootstrap (qwen21-bootstrap) calls it, and only it starts its own -m "
-        "child. The hashed Qwen-Image editor verifies the acquired artifacts before use.",
-    ),
-    "qwen_embedding_artifacts": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _embedding_bootstrap (embedding-bootstrap) calls it.",
-    ),
-    "sam3_smoke": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only _sam3_live_smoke (sam3-live-smoke) calls it; it qualifies the SAM service.",
-    ),
-    "service_contracts": _exclusion(
-        "cli_only",
-        {"cli:module"},
-        "Only the service-info command of cli.main calls it, to describe an unconfigured service.",
-    ),
-    "vlm_gateway": _exclusion(
-        "cli_only",
-        {"cli:function"},
-        "Imported only inside _vlm_serve (vlm-serve); the VLM gateway runs in its own "
-        "process, and correction reaches a VLM through the hashed qwen_client.",
-    ),
-    "sam3_service": _exclusion(
-        "other_service",
-        {"managed_service_server:module"},
-        "Only serve_sam3_service (segmentation-serve) builds or calls it; editor-serve names "
-        "its class only in postponed annotations. Correction reaches SAM through the hashed "
-        "sam3_client over the SAM network protocol.",
-    ),
-    "knowledge_api": _exclusion(
-        "other_service",
-        {"service_boundary:function"},
-        "Imported only inside GatewayKeyActorAuthorizer.__init__, the knowledge authorizer "
-        "that only knowledge_server constructs; correction uses "
-        "gateway_key_request_authorizer.",
-    ),
-    "openai_embeddings": _exclusion(
-        "other_service",
-        {"external_openai_services:module"},
-        "Used only by the embedding factories (embedding_config_from_settings, "
-        "embedding_client_from_settings, async_embedding_client_from_settings) of the "
-        "knowledge embedding binding; no project module calls them, and the Images Edit "
-        "factories never do.",
-    ),
-    "gemini_correction_route": _exclusion(
-        "other_route",
-        {"correction_production:module"},
-        "correction_production_from_settings builds GeminiCorrectionRouteExecutor only for "
-        "a route whose protocol is not openai_images_edit; it never builds, sends or judges "
-        "another route's request or candidate.",
-    ),
-    "gemini_editor": _exclusion(
-        "other_route",
-        {"correction_production:module"},
-        "_load_route_capabilities calls gemini_editor_capabilities_from_settings only in "
-        "its gemini_interactions branch.",
-    ),
-}
+# Historical record only: these 16 withdrawn exemptions must stay hashed.
+WITHDRAWN_B2F_EXCLUSIONS = frozenset(
+    {
+        "correction_review_operator",
+        "embedding_live_smoke",
+        "embedding_server",
+        "knowledge_runtime",
+        "knowledge_server",
+        "llama_build",
+        "qwen21_acquisition",
+        "qwen_embedding_artifacts",
+        "sam3_smoke",
+        "service_contracts",
+        "vlm_gateway",
+        "sam3_service",
+        "knowledge_api",
+        "openai_embeddings",
+        "gemini_correction_route",
+        "gemini_editor",
+    }
+)
 
 # R2 WP12-B2e (option A): the modules each top scope gained when the WP12-B2d exclusions
 # of correction-path, planning, verification and VLM modules were withdrawn.
@@ -251,6 +132,14 @@ TOP_SCOPES: dict[str, tuple[str, ...]] = {
     "served": images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES,
     "capacity-one": images_edit_served_evidence.CAPACITY_ONE_IMPLEMENTATION_FILES,
 }
+# Roots are independent of the manifests under test; seeding from a manifest would
+# miss unreachable extra entries. Package initialization is always part of the closure.
+TOP_SCOPE_ROOTS = {
+    "flux-http": "flux2_private_http",
+    "qwen-http": "qwen21_qualification",
+    "served": "images_edit_qualification",
+    "capacity-one": "images_edit_capacity_one_qualification",
+}
 # Base and service scopes, and the top scopes whose reports bind (and so re-validate) them.
 # The FLUX and SDXL base digests are computed by flux2_smoke._implementation_sha256 and
 # editor_smoke._implementation_sha256 over these two files each.
@@ -271,23 +160,6 @@ BOUND_SCOPES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
 # The package and its entry point: ``-m image_correction`` runs __main__.py.
 _PACKAGE = "image_correction"
 _PACKAGE_ENTRY = "__main__"
-
-
-def _is_type_checking(test: ast.expr) -> bool:
-    return (isinstance(test, ast.Name) and test.id == "TYPE_CHECKING") or (
-        isinstance(test, ast.Attribute) and test.attr == "TYPE_CHECKING"
-    )
-
-
-def _is_main_guard(test: ast.expr) -> bool:
-    return (
-        isinstance(test, ast.Compare)
-        and isinstance(test.left, ast.Name)
-        and test.left.id == "__name__"
-        and len(test.comparators) == 1
-        and isinstance(test.comparators[0], ast.Constant)
-        and test.comparators[0].value == "__main__"
-    )
 
 
 def _import_targets(node: ast.AST) -> set[str]:
@@ -349,7 +221,7 @@ def _entry_targets(node: ast.AST) -> set[str]:
 def _import_edges(stem: str) -> dict[str, set[str]]:
     """Every project module ``stem`` reaches, with the levels at which it does.
 
-    Imports under ``if TYPE_CHECKING`` never execute and are not followed.
+    Include conditional imports without evaluating guards or trusting sentinel names.
     """
 
     edges: dict[str, set[str]] = {}
@@ -359,15 +231,11 @@ def _import_edges(stem: str) -> dict[str, set[str]]:
             edges.setdefault(target, set()).add(level)
 
     def visit(node: ast.AST, in_function: bool) -> None:
-        if isinstance(node, ast.If) and _is_type_checking(node.test):
-            for child in node.orelse:
-                visit(child, in_function)
-            return
         add(_import_targets(node), "function" if in_function else "module")
         add(_entry_targets(node), "entry")
         inner = in_function or isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for child in ast.iter_child_nodes(node):
-            visit(child, inner)
+        for descendant in ast.iter_child_nodes(node):
+            visit(descendant, inner)
 
     visit(ast.parse((SOURCE / f"{stem}.py").read_text(encoding="utf-8")), False)
     return edges
@@ -388,14 +256,10 @@ def _closure(seed: set[str]) -> set[str]:
     stack = list(seed)
     while stack:
         for target in _project_imports(stack.pop()):
-            if target not in SCOPE_EXCLUSIONS and target not in seen:
+            if target not in seen:
                 seen.add(target)
                 stack.append(target)
     return seen
-
-
-def _hashed_union() -> set[str]:
-    return set().union(*(_stems(files) for files in TOP_SCOPES.values()))
 
 
 @pytest.mark.parametrize(
@@ -418,129 +282,57 @@ def test_evidence_hash_scope_names_every_required_module(
         assert (SOURCE / name).is_file(), name
 
 
-def test_scope_exclusions_name_existing_modules_outside_every_top_scope() -> None:
-    assert set(SCOPE_EXCLUSIONS) <= MODULES, sorted(set(SCOPE_EXCLUSIONS) - MODULES)
-    for name, files in TOP_SCOPES.items():
-        assert not _stems(files) & set(SCOPE_EXCLUSIONS), name
-    for module, exclusion in SCOPE_EXCLUSIONS.items():
-        assert exclusion.category in {"cli_only", "other_service", "other_route"}, module
-        assert exclusion.importers and exclusion.reason.strip(), module
-
-
-def test_every_exclusion_is_imported_exactly_where_its_reason_says() -> None:
-    """A new import edge to an excluded module, or a stale entry, fails here (WP12-B2e).
-
-    The recorded importers are the only hashed modules that reach each exclusion, and the
-    only levels at which they do; an exclusion that no hashed module reaches is removed.
-    """
-
-    hashed = _hashed_union()
-    observed: dict[str, set[str]] = {}
-    for stem in hashed:
-        for target, levels in _import_edges(stem).items():
-            if target in SCOPE_EXCLUSIONS:
-                observed.setdefault(target, set()).update(f"{stem}:{level}" for level in levels)
-    assert {name: set(item.importers) for name, item in SCOPE_EXCLUSIONS.items()} == observed
-
-
 def test_top_scopes_hash_every_module_the_wp12_b2d_exclusions_withheld() -> None:
     """R2 WP12-B2e option A: the correction-path modules are hashed by all four scopes."""
 
-    assert not NEWLY_SCOPED & set(SCOPE_EXCLUSIONS)
     for name, files in TOP_SCOPES.items():
         assert not NEWLY_SCOPED - _stems(files), (name, sorted(NEWLY_SCOPED - _stems(files)))
 
 
-def _import_time_unhashed_modules() -> set[str]:
-    """Unhashed modules whose top level runs when a hashed module is imported."""
-
-    hashed = _hashed_union()
-    frontier = [
-        target
-        for stem in hashed
-        for target, levels in _import_edges(stem).items()
-        if target not in hashed and "module" in levels
-    ]
-    seen = set(frontier)
-    while frontier:
-        for target, levels in _import_edges(frontier.pop()).items():
-            if target not in hashed and "module" in levels and target not in seen:
-                seen.add(target)
-                frontier.append(target)
-    return seen
-
-
-def _defines_names_only(stem: str) -> list[str]:
-    """Return every top-level statement of module ``stem`` that does more than define names."""
-
-    return _offending_top_level(
-        ast.parse((SOURCE / f"{stem}.py").read_text(encoding="utf-8")), stem
-    )
-
-
-def _offending_top_level(tree: ast.Module, stem: str) -> list[str]:
-    definitions = (ast.Import, ast.ImportFrom, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    offending: list[str] = []
-    for index, node in enumerate(tree.body):
-        if isinstance(node, (*definitions, ast.TypeAlias)):
-            continue
-        if index == 0 and isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            continue
-        if isinstance(node, ast.If) and (_is_type_checking(node.test) or _is_main_guard(node.test)):
-            continue
-        if isinstance(node, (ast.Assign, ast.AnnAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if all(isinstance(target, ast.Name) for target in targets):
-                continue
-        offending.append(f"{stem}:{node.lineno}")
-    return offending
-
-
-def test_unhashed_modules_that_run_at_import_only_define_names() -> None:
-    """An excluded module imported at module level cannot change a hashed process on import.
-
-    Its top level, and that of every unhashed module it imports at module level, holds
-    only a docstring, imports, definitions, assignments to plain names and ``TYPE_CHECKING``
-    or ``__main__`` guards. Assigned values are reviewed definitions (compiled patterns,
-    frozen constants and pydantic field specifications).
-    """
-
-    modules = _import_time_unhashed_modules()
-    module_level = {
-        name
-        for name, item in SCOPE_EXCLUSIONS.items()
-        if any(importer.endswith(":module") for importer in item.importers)
-    }
-    assert module_level <= modules, sorted(module_level - modules)
-    offending = [line for stem in sorted(modules) for line in _defines_names_only(stem)]
-    assert not offending, offending
-
-
-def test_the_definitions_only_check_refuses_a_side_effect() -> None:
-    probe = ast.parse(
-        '"""Probe."""\n'
-        "import os\n"
-        'PATTERN = compile("x")\n'
-        'os.environ["X"] = "1"\n'
-        'print("loaded")\n'
-        "for item in ():\n"
-        "    pass\n"
-        'if __name__ == "__main__":\n'
-        "    main()\n"
-    )
-    assert _offending_top_level(probe, "probe") == ["probe:4", "probe:5", "probe:6"]
+@pytest.mark.parametrize("stem", sorted(WITHDRAWN_B2F_EXCLUSIONS))
+def test_withdrawn_exclusion_stays_hashed(stem: str) -> None:
+    for name, files in TOP_SCOPES.items():
+        assert f"{stem}.py" in files, (name, stem)
 
 
 @pytest.mark.parametrize("name", sorted(TOP_SCOPES))
-def test_top_scope_is_closed_over_project_imports(name: str) -> None:
+def test_top_scope_equals_full_project_import_closure(name: str) -> None:
+    """No exclusion or unreachable addition is permitted in an evidence manifest."""
+
+    assert TOP_SCOPES.keys() == TOP_SCOPE_ROOTS.keys()
     files = TOP_SCOPES[name]
     assert len(files) == len(set(files)), name
     assert all((SOURCE / item).is_file() for item in files), name
-    declared = _stems(files)
-    # Every import of a package module executes the package's __init__.py first.
-    assert "__init__" in declared
-    missing = _closure(declared) - declared
-    assert not missing, sorted(missing)
+    expected = {f"{stem}.py" for stem in _closure({TOP_SCOPE_ROOTS[name], "__init__"})}
+    declared = set(files)
+    assert declared == expected, (
+        name,
+        {"missing": sorted(expected - declared), "extra": sorted(declared - expected)},
+    )
+
+
+@pytest.mark.parametrize("name", sorted(TOP_SCOPES))
+@pytest.mark.parametrize("mutation", ["drop", "add"])
+def test_closure_equality_rejects_mutated_manifest(
+    name: str, mutation: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Invoke the actual regression on a copied manifest, never mutate source files."""
+
+    test_top_scope_equals_full_project_import_closure(name)
+    copied = list(TOP_SCOPES[name])
+    if mutation == "drop":
+        changed = "gemini_editor.py"
+        copied.remove(changed)
+        diagnostic = "missing"
+    else:
+        # Use an existing module outside this closure so existence checks still pass.
+        changed = f"{sorted(MODULES - _stems(tuple(copied)))[0]}.py"
+        copied.append(changed)
+        diagnostic = "extra"
+    monkeypatch.setitem(TOP_SCOPES, name, tuple(copied))
+    with pytest.raises(AssertionError) as failure:
+        test_top_scope_equals_full_project_import_closure(name)
+    assert f"{diagnostic!r}: {[changed]!r}" in str(failure.value)
 
 
 def test_subprocess_entry_points_are_followed() -> None:
@@ -585,7 +377,7 @@ def test_base_and_service_scope_imports_are_hashed_by_every_binding_scope(name: 
         direct |= _project_imports(stem)
     uncovered = {
         item
-        for item in direct - members - set(SCOPE_EXCLUSIONS)
+        for item in direct - members
         if not all(item in _stems(TOP_SCOPES[binder]) for binder in binders)
     }
     assert not uncovered, sorted(uncovered)
