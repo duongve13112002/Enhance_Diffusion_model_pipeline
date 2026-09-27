@@ -1,5 +1,302 @@
 # R2 WP13: Multilingual Requirement-Planner Prompt
 
+### Phase C1 (Sol attempt 1)
+
+#### Task brief, Configuration impact, and plan
+
+- **Task name / responsible role / model / effort:** WP13 Phase C1; AI Engineer and self-reviewer; GPT-6 Sol, attempt 1. Focused prompt-contract design and one bounded tuning comparison.
+- **Objective:** Diagnose all five tuning cases in V09, C, and X, then freeze and evaluate a V10D atomic-decomposition prompt against V09 on tuning only.
+- **Current status / prior work:** Phase B completed V09/C/X tuning at 0/5 effective each and stopped before held-out. Their scored outputs and manifests are preserved under `runs/wp13-planner-a2/`.
+- **Scope / expected output:** A project-local ignored D patch, its task and addendum SHA-256, one frozen-hash CPU test, CPU planner/ledger results, a single `v10d-tune` run/score, and a tuning selection JSON.
+- **Acceptance and constraints:** Preserve V09 exact source excerpts, source spans, configured excerpt-unit limit, multilingual text, existing ledger validation and scorer. Use the pinned local Qwen runtime, seed 73, 64 MiB cleanup tolerance, one heavy model, `.venv`, project-local TMP/TEMP, and patch reversal in `finally`. No install, network, cloud, commit, push, stash, or `.secrets/` read. Do not edit status, project context, or implementation notes.
+- **Plan:** (1) Verify per-case scored omissions against run excerpts, ledger derivation, and scorer tests. (2) Map the D prompt contract to the existing wire and decide how to report unrepresentable bindings. (3) Create a planner-only patch with neutral English and non-English examples, freeze its hash, write the addendum and frozen-hash test. (4) Apply D for focused CPU tests and reverse it. (5) Apply D for one fresh tuning profile/run/score, reverse it, compare with V09, and write selection. (6) Audit literal/configuration impact and hand off.
+- **Held-out isolation:** This attempt does not open, read, search, or hash-inspect `tests/fixtures/planner_heldout_wp13.json`, `runs/wp13/`, or held-out prompt text in the task file or runbook. Only the runbook hash gate may hash the held-out fixture; no held-out execution occurs.
+
+**Configuration impact:** The runtime change is prompt wording and `PLANNER_PROMPT_REVISION` only. `requirement_planner.max_atomic_excerpt_units` is already validated by the runtime schema and sourced from `configs/dev.yaml`; D must render that value, not add a default. Model/provider/artifact/path/device/resource/concurrency/quality/timeout/lifecycle settings remain sourced from the fresh `configs/dev.yaml`-derived `configs/evaluation/wp13-v10d-tune.local.yaml` profile. The runbook supplies non-default `vision.sampling_seed=73`, `--gpu-memory-tolerance-mib 64`, and `--output-root runs/wp13-planner-a2`. D adds no user-controlled operational value. The prompt revision is protocol-bound.
+
+#### Diagnosis from tuning only
+
+The five cases in each arm have source-bound run rows, and the scorer reports `comparison_valid=true`. Its exact-gold oracle and individual mandatory-item omission tests are in `tests/unit/test_wp13_planner_score.py`. Ledger `complete` means source coverage and mechanical excerpt validation; it does not assert that entity heads, attributes, relations, and bindings match gold.
+
+| Case | V09 | C | X | Diagnosis |
+|---|---|---|---|---|
+| `vi-mug` | 1/6 gold, ledger complete | 1/6, complete | 0/6, `segment_not_atomic` | V09/C use compound entity `Một chiếc cốc sứ`; C alone has the exact relation. X collapses the clause into one oversized entity. Head entity and material/table attributes are absent as separate items. |
+| `json-lake` | 1/6, complete | 0/6, `segment_uncovered` | 1/6, complete | V09/X use compound `white house` as an entity and omit the individual house, white, mountain, lake, and relation items. C also omits the weather segment. |
+| `zh-mug` | 0/6, `segment_not_atomic` | 0/6, complete | 0/6, `segment_not_atomic` | V09/X return the whole clause as one entity. C splits it into two still-compound entities, without exact head/attribute/relation items. |
+| `xml-umbrella` | 1/5, complete | 1/5, complete | 1/5, complete | All use `woman in a raincoat` as one entity and omit the two entity heads and relation; the later color is typed as an entity or retained inside a compound entity. |
+| `tags-mug` | 1/8, complete | 1/8, complete | 1/8, complete | All use compound entity phrases such as `white ceramic mug` and `wooden table`; the separate property/head items are missing. The soft-light global item is the only exact match. |
+
+**Verdict:** The visible failures are model decomposition and omissions, not a scorer or runner defect. Mechanical `segment_not_atomic` additionally blocks three arm/case pairs; it is consistent with the oversized excerpt rule.
+
+**Pipeline-audit finding (PM direction, pending user review):** Qwen cannot send an explicit `depends_on`: the planner wire accepts only `segment`, `kind`, and `excerpt`. The ledger infers a binding only when the attribute's excerpt contains the entity's span in the same segment. Consequently an atomic attribute at its exact standalone span carries no verified binding. The existing scorer reports such a binding `unscorable` while allowing `effective_complete` under decision 86. D will optimize exact atomic spans and leave wire, ledger, and scorer unchanged; this does not resolve the pipeline's binding limitation.
+
+The concise source-contract and GPU tuning record is [N044](../docs/note/N044-wp13-phase-c-atomic-decomposition.md).
+
+#### Candidate D design and freeze
+
+D changes the V09 prompt to explicitly ask for an entity's shortest head noun, then each attribute and count at its own exact excerpt, then relations with participants and global conditions. A neutral English count/attribute/entity/relation example and a Chinese entity/attribute/relation example demonstrate the decomposition without any tuning-case string. The prompt still requires exact contiguous source quotations, original Vietnamese/Chinese glyphs, source segments and application-derived spans, and renders the validated `max_atomic_excerpt_units`. Mechanical feedback now says excerpt units rather than words. The wire schema cannot carry an attribute binding, so D does not claim to solve binding; no ledger, scorer, or runner code changed. The patch also updates the existing prompt assertions, which otherwise expect the V09 revision and wording.
+
+- **Frozen patch:** `.tmp/wp13/candidate-D.patch`, SHA-256 `455d041fec65a7c4a99eee22b1bfc3bdce78ae7ccaf0399d0f9a7a25dca72896`; ignored and project-local. `git apply --check` passed after reversal. `tasks/R2_WP13_PHASE_C_ADDENDUM.md` binds the same hash and reuses the Phase B helpers and tuning gate. `tests/unit/test_wp13_phase_c_runbook.py` tests the addendum's seven frozen hash entries with synthetic files and reads no held-out content.
+- **Held-out isolation observed:** No held-out prompt text, fixture content, or `runs/wp13/` content was inspected. The only held-out fixture access was the addendum's `Assert-FrozenHashes` SHA-256 check, as permitted. No held-out runner invocation or WP10 manifest occurred.
+
+#### Commands, exits, and CPU/GPU evidence
+
+Every Python command used `.venv\Scripts\python.exe`, `PYTHONPATH=src`, and project-local `TMP`/`TEMP=.tmp\codex-tmp`. The interpreter printed `.venv\Scripts\python.exe` and `.venv` as its executable and prefix. CPU tests used a unique project-local pytest base and `-p no:cacheprovider` on the passing run. No install or network acquisition was performed. Patch application and reversal were paired in `finally` for both CPU and GPU phases.
+
+| Command or gate | Exit code and result |
+|---|---|
+| `git diff --binary --output=.tmp/wp13/candidate-D.patch -- src/image_correction/requirement_planner.py tests/unit/test_requirement_planner.py` | 0; patch contains only prompt and prompt-test changes |
+| `git apply --check --reverse`, `git apply --reverse`, `git apply --check` | 0 each; baseline restored and D applies cleanly |
+| First D-applied focused pytest, then `git apply -R` and planner/test clean diff | pytest 1: 88 passed, one failed because the addendum/test copied one character of D's hash incorrectly; reverse 0; clean diff 0. The patch bytes were unchanged. |
+| Corrected addendum/test hash; second D-applied focused pytest on planner, ledger, segments and Phase C runbook | 0; **89 passed** in 5.35 s; reverse 0; clean diff 0 |
+| Addendum preparation `Assert-FrozenHashes`, `git apply --check`, `Show-Gpu` | 0; all seven frozen hashes matched; RTX 5070 Laptop GPU 0/8151 MiB before live run |
+| D-applied `scripts/wp13_qwen_live.py profile --base configs/dev.yaml --label v10d-tune --seed 73 --output-root runs/wp13-planner-a2` | 0; fresh ignored profile created |
+| D-applied `scripts/wp13_qwen_live.py run --config configs/evaluation/wp13-v10d-tune.local.yaml --cases tests/fixtures/planner_tuning_wp13.json --label v10d-tune --output-root runs/wp13-planner-a2 --gpu-memory-tolerance-mib 64 --confirm-live` | 0; tuning manifest `passed` |
+| D-applied `scripts/wp13_planner_score.py --gold tests/fixtures/planner_tuning_wp13.json --run runs/wp13-planner-a2/v10d-tune/planner-run-wp13-v1.json --output runs/wp13-planner-a2/v10d-tune/score.json`; reverse and clean diff | 0 each; source and prompt test returned to V09 |
+| Phase B eligibility gate applied to V09 and D; write `runs/wp13-planner-a2/tuning-selection-phaseC.json` | 0; `selected: null`, multilingual gate failed |
+| D-applied Ruff check and format check on prompt, prompt test, and new runbook test; reverse and clean diff | 0 each; all checks passed, three files already formatted, V09 planner/test restored |
+
+The D manifest records seed 73, `comparison_valid=true`, `gpu_cleanup=passed`, and 0 MiB on GPU 0 both before and after the run (64 MiB tolerance). A separate post-run `nvidia-smi` GPU query returned 0 MiB and the compute-app query returned no process. The V09 comparator manifest is also `passed`, `comparison_valid=true`, seed 73, and 0 MiB before/after. Neither CPU mock tests nor a passing manifest establish semantic planning quality.
+
+#### D against V09 tuning
+
+| Case | V09 gold matched / total, effective, ledger | D gold matched / total, effective, ledger | D finding |
+|---|---|---|---|
+| `vi-mug` | 1/6, false, complete | 0/6, false, needs_review | One full-sentence entity; `segment_not_atomic`. |
+| `json-lake` | 1/6, false, complete | 1/6, false, complete | Compound `white house` remains; weather global alone matches. |
+| `zh-mug` | 0/6, false, needs_review | 0/6, false, needs_review | One full-clause entity; `segment_not_atomic`. |
+| `xml-umbrella` | 1/5, false, complete | 1/5, false, complete | Compound subject and color items remain. |
+| `tags-mug` | 1/8, false, complete | 1/8, false, complete | Compound noun phrases remain; light global alone matches. |
+
+Both are **0/5 effective, 0/5 strict**, with zero duplicates. V09 has 10 invented items; D has 8. D has no per-case effective-completion regression because V09 had none, but both required multilingual cases fail `effective_complete`. Both scores are `comparison_valid`; both manifests passed. The Phase B tuning gate therefore rejects D. The selection file retains V09 with `selected: null` and stops before held-out. This one 2B run is evidence that D did not produce the requested atomic decomposition, despite its explicit prompt.
+
+#### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Atomic excerpt limit rendered in D prompt and feedback | `requirement_planner.max_atomic_excerpt_units` in runtime schema | Integer range [1,64]; ledger `excerpt_units` applies it | `configs/dev.yaml`: 4; fresh D profile inherits 4 | `test_non_default_atomic_unit_limit_changes_the_blocking_decision` runs 4 versus 2 in the passing CPU selection; D prompt test renders 4 | configurable |
+| Prompt revision and neutral examples | `PLANNER_PROMPT_REVISION` and `_PLANNER_SYSTEM_TEXT` in candidate patch | Prompt assertion, patch hash, manifest revision `REQUIREMENT_LEDGER_V10D` | D patch and Phase C addendum | Revision assertion passes under D; wrong patch hash fails Phase C CPU gate | protocol-bound |
+| Tuning seed | `vision.sampling_seed` in fresh generated profile | Profile loader and runner fresh-derivation check | `configs/evaluation/wp13-v10d-tune.local.yaml`: 73 | Non-default 73 recorded in D manifest, matching V09 | configurable |
+| GPU cleanup tolerance | `--gpu-memory-tolerance-mib` CLI input | Runner requires nonnegative integer and checks per-GPU return | Phase C addendum: 64 MiB | Live D manifest `gpu_cleanup=passed`, measured delta 0 MiB | configurable |
+| Output root and run label | `--output-root`, `--label` CLI inputs | Runner checks project-root containment and unique create-only label | `runs/wp13-planner-a2/v10d-tune` | Fresh non-default root/label accepted; output collision fails by runner contract | configurable |
+
+No model, provider, endpoint, device, worker, precision, RAM/VRAM budget, image geometry, inference step, guidance, retry, timeout, cache/temp, output-policy, or lifecycle value was newly embedded in D. Those remain validated from the dev-derived profile and runner CLI. Retained numeric segment labels `7` and `8` in the prompt are illustrative schema examples, not deployment values; the rendered output uses actual input segments only. The prompt's `max_units` placeholder is sourced from validated configuration. No new runtime literal is unclassified.
+
+#### Handoff
+
+- **Current status:** Phase C1 is complete at the tuning stop. D failed the frozen multilingual eligibility gate; V09 remains selected by default. No held-out or WP10 work was run.
+- **What was already done:** Diagnosed all 15 tuning arm/case records; froze D at the hash above; added the addendum and hash test; passed 89 focused CPU tests plus Ruff; performed one D tuning run and score with clean GPU and patch reversal; wrote `tuning-selection-phaseC.json` with `selected: null`.
+- **What the next agent must do:** PM reviews the failed D evidence and the unexpressible atomic-attribute binding finding, decides a separate authorized design direction before any further live evaluation, and keeps held-out and WP10 decisions separate.
+- **What must not be repeated:** Do not rerun the consumed D label, infer binding accuracy from `unscorable`, loosen the scorer/ledger, inspect held-out prompts, run held-out or WP10 under this task, or claim that complete ledgers prove correct atomic requirements.
+
+
+### Phase B (Sol attempt 3)
+
+#### Task brief and Configuration impact
+
+- **Task name / role / model:** WP13 Phase B attempt 3; AI Engineer and self-reviewer; GPT-6 Sol, decision 88 final Sol attempt.
+- **Objective and scope:** Execute the frozen Phase B runbook in the main checkout with `$root = 'runs/wp13-planner-a2'`, stopping at the first failed gate. This attempt makes no runtime or configuration source change. Candidate planner files may change only through the runbook's patch apply/reverse commands.
+- **Inputs, output and acceptance:** Use the frozen tuning/held-out fixtures and C/X patches, seed 73, local pinned Qwen runtime, and 64 MiB cleanup tolerance. Produce tuning comparison, select only under the frozen gates, consume each held-out revision at most once if eligible, then produce the final WP10 manifest if the runbook reaches it. Preserve all generated evidence and report `not_run` for skipped stages.
+- **Constraints and risks:** `.venv` and project-local TMP/TEMP for every Python command; no installs, network acquisition, Gemini/cloud, WP12-B2f, source edits outside patch apply/reverse, commit, push, stash, or `.secrets/` reads. Never edit the held-out registry or retry a consumed arm. Never stop a process not started by this attempt.
+- **Configuration impact:** None for runtime code or profiles: this is an evaluation using the existing `configs/dev.yaml` schema and generated per-arm `configs/evaluation/wp13-*.local.yaml` profiles. The runbook supplies non-default `vision.sampling_seed=73`, `--gpu-memory-tolerance-mib 64`, and `--output-root runs/wp13-planner-a2`; no model/provider/device/resource/concurrency/quality/timeout/lifecycle default is changed.
+
+The PM preserved attempt 1's original generated profile, unchanged, at `runs/wp13-planner/v09-tune/attempt1-wp13-v09-tune.local.yaml` (SHA-256 `21dde5e47df18c293f5e4c3fbef65743bdda03d4653f92316b13d83406485bb6`). The create-only `configs/evaluation/wp13-v09-tune.local.yaml` slot was free at this attempt's start. The pre-existing Part A code/test/plan/status changes and unrelated missing `.secrets/README.md` were left untouched.
+
+#### Commands, exit codes and stop point
+
+The runbook preparation block used its exact paths, helper functions and hash values, changing only `$root` to `runs/wp13-planner-a2`. Every Python command used `.venv\Scripts\python.exe` with `TMP` and `TEMP` set to `.tmp\codex-tmp` and `PYTHONPATH=src`. The output root existed but was empty before preparation. No model artifact was downloaded: the two configured Qwen files matched their pinned SHA-256 values, all 35 pinned local llama.cpp runtime members matched size and SHA-256, the GPU lease directory and executable existed, and the selected GPU had 0/8151 MiB used with no compute process.
+
+| Command or gate, in execution order | Exit code / result |
+|---|---|
+| `New-Item -ItemType Directory -Force .tmp\codex-tmp, $root \| Out-Null`; `Assert-FrozenHashes` | 0 each; held-out, tuning, C and X matched the four frozen hashes |
+| `Invoke-Git apply --check $patchC`; `Invoke-Git apply --check $patchX` | 0 each |
+| Runbook `Invoke-ProjectPython -m pytest -q` on its seven CPU test files | 0; 186 passed, one pytest cache-write warning |
+| `Show-Gpu`; V09 revision and initial planner diff check | 0; RTX 5070 Laptop GPU 0/8151 MiB; `REQUIREMENT_LEDGER_V09`; empty planner diff |
+| V09 `profile`, `run`, `score` commands from runbook step 1 | 0 each; generated `configs/evaluation/wp13-v09-tune.local.yaml`; run manifest `passed` |
+| `Invoke-Git apply $patchC`; planner diff inspection; C `profile`, `run`, `score`; `Invoke-Git apply -R $patchC`; clean-diff check | 0 each; applied diff touched only `requirement_planner.py` (21 insertions, 8 deletions); reverse restored empty planner diff; manifest `passed` |
+| `Invoke-Git apply $patchX`; planner diff inspection; X `profile`, `run`, `score`; `Invoke-Git apply -R $patchX`; clean-diff check | 0 each; applied diff touched only `requirement_planner.py` (68 insertions, 33 deletions); reverse restored empty planner diff; manifest `passed` |
+| Runbook tuning-selection block through its eligibility gate | **1**; `No candidate qualifies: retain V09; do not invoke held-out` |
+
+Per-arm `nvidia-smi` snapshots before and after each `run` returned exit 0. The read-only final `nvidia-smi` GPU and compute-app queries returned 0; GPU used memory was 0 MiB and the compute-app list was empty. The final `git diff --exit-code` on `requirement_planner.py`, `prompt_segments.py` and `requirement_ledger.py` returned 0. The selection failure is the runbook's required stop: no later held-out, adoption-patch or WP10 command was executed.
+
+#### Tuning scores and one-use disposition
+
+The score schema records `effective_complete_rate` but no `strict_complete_rate`; the strict rates below are the recorded strict counts divided by five. All three comparisons have `comparison_valid=True`, all three run manifests passed, and each manifest records seed 73 and GPU cleanup delta 0 MiB at the required 64 MiB tolerance. `vi-mug` and `zh-mug` outcomes give ledger status, missing mandatory gold count, and repair use; neither is effective complete in any arm.
+
+| Arm | GPU before / after | Effective count/rate | Strict count/rate | Invented / duplicate | Repair use | `comparison_valid` | `vi-mug` / `zh-mug` |
+|---|---|---|---|---|---|---|---|
+| V09 tuning | 0 / 0 MiB | 0/5, 0% | 0/5, 0% | 10 / 0 | 2/5: vi-mug, zh-mug | true | complete, 5 missing, repair; needs_review, 6 missing, repair |
+| C tuning | 0 / 0 MiB | 0/5, 0% | 0/5, 0% | 9 / 0 | 2/5: vi-mug, json-lake | true | complete, 5 missing, repair; complete, 6 missing, no repair |
+| X tuning | 0 / 0 MiB | 0/5, 0% | 0/5, 0% | 8 / 0 | 3/5: vi-mug, zh-mug, tags-mug | true | needs_review, 6 missing, repair; needs_review, 6 missing, repair |
+| Winner held-out | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| V09 held-out | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+
+For V09 and C, `vi-mug` reported ledger `complete` but omitted mandatory gold; the scorer correctly marked effective false. C's `zh-mug` likewise reported `complete` while all six mandatory items were missing. X's two mug cases returned `needs_review` with `segment_not_atomic` and `trusted_ledger_incomplete`. These are scorer and retained model results, not proof of semantic attachment or general model quality.
+
+**Selection JSON:** `not_run`; no `runs/wp13-planner-a2/tuning-selection.json` exists because the frozen eligibility gate threw before writing it. Both candidates failed the predeclared requirement that `vi-mug` and `zh-mug` be effective complete; their lower invented counts cannot override it. **Adoption decision:** retain active V09; neither C nor X was adopted. Held-out results are `not_run`, the fixed `runs/wp13/heldout-registry.json` remains absent, and no held-out revision was consumed. **Overfitting flag:** `not_run` / unassessable, because there is no held-out versus tuning comparison. **WP10 manifest path and SHA-256:** `not_run` / unavailable; the runbook stopped before its WP10 stage. The final planner diff is empty, with no candidate patch applied.
+
+#### Configuration audit
+
+| Operational value or behavior | Configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Effective Qwen sampling seed | `vision.sampling_seed` in `configs/dev.yaml` and generated `configs/evaluation/wp13-*.local.yaml`; mapped to request and manifest `seed` | Existing validated request mapping; each passed manifest records 73 | Fresh V09, C and X profiles | Runbook `profile --seed 73`; prior Part A real-type CPU contract and mutation test | configurable |
+| Evaluation output root and create-only profile labels | `--output-root runs/wp13-planner-a2`; `profile --label` | Existing project containment and no-overwrite guards | Three fresh profiles and per-arm output directories | Empty-root guard and successful fresh profiles; attempt 2 collision is retained failure evidence | configurable for root/labels; safety-bound for no-overwrite |
+| GPU cleanup tolerance | `--gpu-memory-tolerance-mib 64` | Existing nonnegative validation and per-GPU baseline comparison | Three passed run manifests | 64 MiB explicit; each live cleanup delta 0 MiB; existing CPU tests cover other values | configurable |
+| Model/runtime identity and local artifacts | `vision` identity, hashes, paths and runtime manifest in `configs/dev.yaml` and derived profiles | Pinned model/projector hashes; 35 runtime member sizes and hashes; GPU inventory | All three generated profiles | Read-only preflight hash and file checks passed; runner manifests record the pinned hashes/revision | artifact-bound identity; configurable paths/device |
+| Frozen fixtures and C/X patches | Runbook `Assert-FrozenHashes`; runner held-out hash gate | Full SHA-256 equality before arm work | Runbook's four frozen artifacts | Preparation hash gate passed; existing CPU mismatch tests passed | artifact-bound |
+| Held-out one-use guard | `runs/wp13/heldout-registry.json` | Existing atomic revision reservation and fail-closed retry guard | Runbook fixed path | Held-out `not_run`; seven-file CPU gate passed, but no live reservation was made | safety-bound |
+
+No runtime literal or operational default was introduced in this attempt. The candidate patch literals were applied only temporarily for the measured arms and reversed; no new configuration value requires an implementation override test.
+
+#### Handoff
+
+- **Current status:** Phase B stopped at the tuning-selection gate, as required. V09 remains active; held-out and WP10 are `not_run`; planner diff is clean and GPU has returned to 0 MiB.
+- **What was already done:** Passed the 186-test CPU gate and frozen hashes, verified local pinned Qwen/runtime files, completed and scored V09/C/X tuning once each with passed manifests and 0 MiB cleanup deltas, reversed both candidate patches, and recorded the exact selection failure.
+- **What the next agent must do:** PM reviews this failed tuning gate and decides any separate future work. Do not derive a held-out or WP10 result from these tuning scores; a new approach requires its own scope and authorization.
+- **What must not be repeated:** Do not retry or open a held-out arm under this stopped runbook, delete/overwrite generated profiles or evidence, change the frozen fixtures/patches, run WP12-B2f, or claim C/X adoption from lower invented counts alone.
+
+### Phase B (Sol attempt 2)
+
+#### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name:** WP13 Phase B attempt 2, CPU runner repair and bounded live comparison.
+- **Responsible role:** AI Engineer and self-reviewer.
+- **Task difficulty and assigned model:** Hard; GPT-6 Sol, decision 88 attempt 2 of 3.
+- **Reasoning effort and reason:** High; real-type contract and one-use held-out evidence.
+- **Preloaded skills:** None.
+- **Objective:** Repair the manifest seed access, prove the real config/request contract on CPU, then execute the frozen Phase B runbook with a fresh output root.
+- **Current status:** BLOCKED at Phase B step 1 by an existing create-only V09 profile; live comparison `not_run`.
+- **What was already done:** Attempt 1 passed preparation but stopped at the manifest `sampling_seed` AttributeError before model work. V09 remains active by default; no adoption verdict exists.
+- **Scope and affected files:** `scripts/wp13_qwen_live.py`, its CPU test, this task record, and the required implementation plan. Candidate planner files may change only through runbook patch apply/reverse.
+- **Expected output:** Correct effective seed in the manifest, mutation-proven real-type regression, passing CPU/static gates, and runbook evidence or the exact first stop.
+- **Acceptance criteria:** Real generated profile maps seed 73 to the request and manifest; old access fails the contract test; all required CPU/static gates pass before any GPU work; one-use and stop rules hold.
+- **Constraints and security cautions:** `.venv`, project-local TMP/TEMP, no install/network/cloud/secrets, no held-out retry, no commit/push/stash, preserve attempt 1 evidence and existing profile, no WP12-B2f or PM-owned status/context/notes edits.
+- **What must not be repeated:** Do not infer an adoption decision from absent comparisons, modify frozen fixtures/patches, or delete an existing profile to bypass the create-only guard.
+
+#### Configuration impact
+
+The changed operational value is the effective planner request seed. Its source is `vision.sampling_seed` in `configs/dev.yaml` and each generated `configs/evaluation/wp13-*.local.yaml`; `VisionSettings.request_parameters("planner")` validates/maps it to `VlmRequestParameters.seed`. The manifest must record that same effective value. No schema, model/provider, device, resource, concurrency, quality, timeout, lifecycle or other profile default changes. The runbook's explicit seed 73 and GPU tolerance 64 MiB remain existing configurable choices.
+
+#### Part A: CPU fix and type audit
+
+The root cause was a profile-field name used on a different type: `VisionSettings.sampling_seed` is mapped by `request_parameters("planner")` to the frozen, slotted `VlmRequestParameters.seed`; the old manifest accessed `.sampling_seed` on that request object. The old runner test double exposed the nonexistent name and hid the production mismatch. Changed `scripts/wp13_qwen_live.py` to record `.seed`, updated the old double, and added `test_real_profile_request_seed_and_manifest_contract` in `tests/unit/test_wp13_qwen_live.py`. That test derives a profile from the actual `configs/dev.yaml`, loads real `ResolvedRuntimeSettings`/`VisionSettings`/`VlmRequestParameters`, asserts profile seed 73 reaches the runtime-adapter wire `seed`, executes the real runner field and manifest path, and asserts manifest seed 73. The GPU probe and model-runtime boundary are CPU test doubles; no model or GPU process is started. The test-owned simulated model call fails after manifest creation.
+
+Attribute audit: runner reads `ResolvedRuntimeSettings.settings`; `RuntimeSettings.require_vision`, `requirement_planner`, and `vlm_diagnostic`; `VisionSettings.deployment_mode`, `runtime`, `model_alias`, `gguf_sha256`, `mmproj_sha256`, `runtime_release`, `runtime_revision`, and `request_parameters`; `VlmRequestParameters.thinking` and `seed`; `RequirementPlannerSettings.gemini_fallback`, `request_timeout_seconds`, and `max_atomic_excerpt_units`; and `GeminiPlannerFallbackSettings.enabled` / `VlmDiagnosticSettings.enabled`. All are present in the real loaded profile. `_record` reads the real `RequirementLedger` requirement/source/status/diagnostic/attempt fields and `PromptSegment` fields, already exercised by the real structured-prepass fixture test; `RequirementPlanningResult` declares `fallback_used` and `ledger`. No second project-type field mismatch was found.
+
+The copied-source mutant at `.tmp/wp13-a2-mutant.py` changed only `.seed` back to `.sampling_seed`; running the new test against it exited 1 with the exact `AttributeError` at mutant line 413. The corrected-source focused test exited 0 (`1 passed`). No production profile, fixture, patch, schema or inference setting changed.
+
+| CPU/static command | Exit code / result |
+|---|---|
+| `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp=.tmp/wp13-a2-contract2 tests/unit/test_wp13_qwen_live.py::test_real_profile_request_seed_and_manifest_contract` | 0; 1 passed |
+| `.venv\Scripts\python.exe .tmp/wp13-a2-mutant-check.py` | 1 as required; new contract test fails on old-field mutant with `AttributeError` |
+| Initial runbook CPU list with `-p no:cacheprovider --basetemp=.tmp/wp13-a2-cpu-gate` | 1; six old double variants lacked `.seed`; corrected the test double before the final gates |
+| `.venv\Scripts\python.exe -m ruff check scripts/wp13_qwen_live.py tests/unit/test_wp13_qwen_live.py` | 0; all checks passed |
+| `.venv\Scripts\python.exe -m ruff format --check scripts/wp13_qwen_live.py tests/unit/test_wp13_qwen_live.py` | 0; both files formatted |
+| `mypy --explicit-package-bases --follow-imports=silent` on the runner, with existing `arg-type` and `no-any-return` categories disabled | 0; `attr-defined` stays enabled and the corrected seed access is checked |
+| `mypy --explicit-package-bases --follow-imports=silent` on its test, with existing `attr-defined` and `arg-type` categories disabled | 0; no issues found |
+| Final runbook CPU list with `-p no:cacheprovider --basetemp=.tmp/wp13-a2-cpu-gate-final` | 0; 186 passed in 5.69 s |
+| `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider --basetemp=.tmp/wp13-a2-full-20260927` | 0; **4767 passed, 28 skipped, 1 warning in 410.23 s** |
+
+Every Python command above used `.venv` with project-local `TMP`/`TEMP` and `PYTHONPATH=src`. The first unrestricted mypy invocation did not pass because of pre-existing import/module-layout and typing errors outside this one-field fix; the documented scoped invocations above exited 0. The final Ruff and scoped mypy commands were rerun after the test-double correction. The full-suite warning is Starlette's AnyIO deprecation; skips include unavailable Windows symlink privileges, Linux-only tests, and profiles without editor sections.
+
+#### Part B: execution and first stop
+
+The runbook preparation block used its helper definitions, frozen paths and hashes, with the authorized single change `$root = 'runs/wp13-planner-a2'`. All Python invocations used the helper's project-local `TMP`/`TEMP` and `.venv`. No GPU model process or held-out arm was started.
+
+| Command | Exit code / result |
+|---|---|
+| `New-Item -ItemType Directory -Force .tmp\codex-tmp, $root \| Out-Null` | 0; new output root is empty |
+| `Assert-FrozenHashes` | 0; held-out, tuning, C and X match the four runbook SHA-256 values |
+| `Invoke-Git apply --check $patchC` | 0 |
+| `Invoke-Git apply --check $patchX` | 0 |
+| `Invoke-ProjectPython -m pytest -q` with the runbook's seven CPU test files | 0; 186 passed, one pytest cache-write warning |
+| `Show-Gpu` | 0; GPU 0, NVIDIA GeForce RTX 5070 Laptop GPU, 0/8151 MiB |
+| `Invoke-ProjectPython scripts/wp13_qwen_live.py profile --base configs/dev.yaml --label v09-tune --seed 73 --output-root $root` | 2; `error: profile label already exists` for the ignored `configs/evaluation/wp13-v09-tune.local.yaml` from attempt 1 |
+
+The existing profile was left intact. By the user-given create-only rule and stop-at-first-failure rule, no V09 `run`, scorer, C/X patch application or run, selection, held-out invocation, adoption patch, or WP10 command followed. Read-only post-stop `nvidia-smi` reported GPU 0 at 0/8151 MiB (exit 0) and an empty compute-app list (exit 0). `git diff --exit-code` on the three planner files returned 0; no candidate patch is applied. The held-out registry remains absent; no arm was consumed.
+
+#### Arm scores, selection, adoption and overfitting
+
+| Arm | Before arm GPU used | After arm GPU used | Effective count/rate | Strict count/rate | Invented / duplicate | Repair use | `comparison_valid` | vi-mug / zh-mug |
+|---|---|---|---|---|---|---|---|---|
+| V09 tuning | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| C tuning | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| X tuning | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| Winner held-out | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| V09 held-out | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+
+Preparation GPU memory was 0 MiB before the failed profile command and 0 MiB after it; these are not arm snapshots. Tuning-selection JSON: `not_run` (no file under the new root). Held-out results: `not_run`; the fixed `runs/wp13/heldout-registry.json` is absent. **Adoption verdict: `not_run`.** V09 remains active by default because Phase B stopped at step 1 before any comparison. The held-out versus tuning gap and any overfitting flag are `not_run`. WP10 manifest path and SHA-256: `not_run` / unavailable. Planner diff state: clean, with no candidate patch applied.
+
+#### Configuration audit
+
+| Operational value or behavior | Configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Effective planner request and manifest seed | `vision.sampling_seed` -> `VisionSettings.request_parameters("planner").seed` -> `VlmRequestParameters.seed` | Existing strict seed range and stage mapping; manifest now reads effective request value | Fresh derivation of `configs/dev.yaml`, seed 73; live profile creation blocked by existing label | Real loaded-config contract checks wire `seed=73` and manifest `seed=73`; copied-source old-access mutant fails | configurable |
+| Evaluation root | Runbook `$root = 'runs/wp13-planner-a2'` / `--output-root` | Runner path containment under `runs` | Authorized new root | Preparation creates the root; profile label collision returns exit 2 without overwrite | configurable |
+| GPU cleanup tolerance | `--gpu-memory-tolerance-mib 64` | Existing nonnegative integer validation | Runbook 64 MiB | Prior CPU cleanup tests cover non-default 7 and 8 MiB; live enforcement `not_run` in this attempt | configurable |
+| Frozen fixture and candidate hashes | Runbook `Assert-FrozenHashes`; runner `HELDOUT_SHA256` | Full SHA-256 equality | Frozen held-out, tuning, C and X | Preparation hash gate exit 0; runbook CPU tests cover mismatch refusal | artifact-bound |
+| Create-only evaluation profile | `command_profile` target `configs/evaluation/wp13-{label}.local.yaml` | Existing file refuses overwrite | Existing `wp13-v09-tune.local.yaml` | Actual exit 2 on the attempt-1 profile | safety-bound |
+
+The changed runtime literal is only the field name `seed`, classified as the request protocol field mapped from configurable `sampling_seed`. No new operational default or retained unclassified runtime literal was added.
+
+#### Handoff
+
+- **Current status:** BLOCKED at Phase B step 1; the CPU fix, Ruff, format, scoped mypy and both CPU suites passed, while unrestricted mypy still reports pre-existing typing errors. The create-only V09 profile collision prevented every tuning and held-out arm. Adoption verdict `not_run`; V09 remains active by default.
+- **What was already done:** Corrected manifest effective-seed access, added real-type contract and copied-source mutation proof, passed 186-test runbook gate and 4767-pass full suite, verified all four frozen hashes and both patch checks, observed GPU 0 MiB before/after preparation, and confirmed an empty planner diff and absent held-out registry.
+- **What the next agent must do:** Obtain a runbook-compliant resolution for the existing `configs/evaluation/wp13-v09-tune.local.yaml` label collision, then start a separately authorized attempt without deleting or overwriting this attempt's evidence. Recheck gates and one-use state before any live arm.
+- **What must not be repeated:** Do not treat these CPU results as planner quality, claim an adoption verdict, retry a consumed held-out revision, alter frozen fixtures/patches, delete attempt-1 evidence, run WP12-B2f, or change source during a live Phase B arm.
+
+### Phase B (Sol attempt 1)
+
+#### Execution and stop point
+
+Ran in the main checkout on 2026-09-27, using `.venv`, project-local `TMP`/`TEMP`, seed 73, and the runbook's 64 MiB GPU cleanup tolerance. No network, installation, Gemini, cloud call, commit, push, stash, source edit, or held-out invocation occurred. Preparation passed; the first V09 tuning `run` command failed before any model call. Per the runbook's stop-at-first-failure rule, no scoring, candidate arm, selection, held-out arm, adoption patch, or WP10 command was run.
+
+The runbook preparation block was executed with its exact helper definitions (`Invoke-ProjectPython`, `Invoke-Git`, `Show-Gpu`, `Assert-FrozenHashes`) and variables. These were the operational calls and exit codes, in order:
+
+| Command | Exit code / result |
+|---|---|
+| `New-Item -ItemType Directory -Force .tmp\codex-tmp, $root \| Out-Null` | 0 |
+| `Assert-FrozenHashes` | 0; held-out, tuning, C and X matched all four runbook SHA-256 values |
+| `Invoke-Git apply --check $patchC` | 0 |
+| `Invoke-Git apply --check $patchX` | 0 |
+| `Invoke-ProjectPython -m pytest -q tests/unit/test_requirement_planner.py tests/unit/test_requirement_ledger.py tests/unit/test_prompt_segments.py tests/unit/test_wp13_planner_score.py tests/unit/test_wp13_qwen_live.py tests/unit/test_wp13_runbook.py tests/unit/test_wp10_requalification_script.py` | 0; 185 passed, one pytest cache-write warning |
+| `Show-Gpu` (`nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv`) | 0; GPU 0, NVIDIA GeForce RTX 5070 Laptop GPU, 0/8151 MiB |
+| `Invoke-ProjectPython scripts/wp13_qwen_live.py profile --base configs/dev.yaml --label v09-tune --seed 73 --output-root $root` | 0; generated `configs/evaluation/wp13-v09-tune.local.yaml` |
+| `nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv` | 0; immediately before V09, 0/8151 MiB |
+| `nvidia-smi --query-compute-apps=pid,process_name,used_gpu_memory --format=csv` | 0; no compute process immediately before V09 |
+| `Invoke-ProjectPython scripts/wp13_qwen_live.py run --config configs/evaluation/wp13-v09-tune.local.yaml --cases $tuning --label v09-tune --output-root $root --gpu-memory-tolerance-mib 64 --confirm-live` | 1; `AttributeError: 'VlmRequestParameters' object has no attribute 'sampling_seed'` at `scripts/wp13_qwen_live.py:413` |
+
+For each Python invocation, the executed helper prefix was `$env:TMP = (Resolve-Path .tmp\codex-tmp).Path; $env:TEMP = $env:TMP; $env:PYTHONPATH = (Resolve-Path src).Path`, followed by `.venv\Scripts\python.exe`; nonzero exit codes threw immediately. The V09 run's `64` tolerance was accepted before the failing manifest field access. `VlmRequestParameters` declares `seed`, while the runner accesses `sampling_seed`. The runner took its preflight `_gpu_snapshot()` and created an empty `runs/wp13-planner/v09-tune/` directory; it created no run manifest or score. The failure occurred before runtime construction and before the runner's post-cleanup GPU snapshot. Read-only post-stop checks found 0/8151 MiB and no compute process (`nvidia-smi` commands above, both exit 0); `Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue` found zero owned servers. A `Get-CimInstance Win32_Process -Filter "name = 'llama-server.exe'"` diagnostic returned access denied (exit 1); no process was stopped. Both configured Qwen files matched their pinned SHA-256 values, all 35 local pinned llama.cpp runtime members matched size and hash, and the GPU lease directory was present. No artifact acquisition was needed.
+
+#### Arm scores, selection, and adoption
+
+| Arm | Preflight GPU used | Post-cleanup GPU used | Effective count/rate | Strict count/rate | Invented / duplicate | Repair use | `comparison_valid` | vi-mug / zh-mug |
+|---|---:|---:|---|---|---|---|---|---|
+| V09 tuning | 0 MiB | 0 MiB | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| C tuning | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| X tuning | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| Winner held-out | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+| V09 held-out | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` | `not_run` / `not_run` |
+
+Tuning-selection JSON: `not_run`; `runs/wp13-planner/tuning-selection.json` does not exist. Held-out results: `not_run`; `runs/wp13/heldout-registry.json` does not exist and no arm was consumed. Phase B blocked at step 1; V09 remains active by default, and the adoption verdict is `not_run` because no comparison ran. The held-out versus tuning gap cannot be assessed; possible overfitting remains unmeasured. WP10 manifest path and SHA-256: `not_run` / unavailable, because the final-revision requalification step follows the blocked comparison. The final `git diff --exit-code -- src/image_correction/requirement_planner.py src/image_correction/prompt_segments.py src/image_correction/requirement_ledger.py` returned 0 (empty diff); neither candidate patch was applied, so no reversal was needed.
+
+#### Configuration audit
+
+| Value or behavior | Configuration path | Validation and profile | Non-default override or failure evidence | Literal classification |
+|---|---|---|---|---|
+| Sampling seed 73 | `vision.sampling_seed` in generated `configs/evaluation/wp13-v09-tune.local.yaml` | `profile --seed 73` passed validation; fresh `configs/dev.yaml` derivation | The generated V09 profile contains 73; the run exposed the runner's incorrect access to the effective `seed` field before model work | configurable |
+| GPU cleanup tolerance 64 MiB | `--gpu-memory-tolerance-mib 64` | Runner accepted the explicit nonnegative value before failure; no completed arm exists to test cleanup enforcement | Exact non-default CLI value was supplied; cleanup comparison was `not_run` | configurable |
+| Fresh profiles | `configs/evaluation/wp13-v09-tune.local.yaml` | V09 generated and loaded; C, X, held-out and WP10 profiles `not_run` | Profile creation exit 0; subsequent run failed on unrelated manifest field access | configurable |
+| Other operational defaults | Current `configs/dev.yaml` | No source or config defaults changed | Three planner files have empty diff; no candidate patch applied | configurable |
+
+#### Handoff
+
+- **Current status:** BLOCKED at the first V09 tuning run; V09 remains the active planner. Held-out is unconsumed.
+- **What was already done:** Frozen-hash and patch checks, 185-test CPU gate, GPU/artifact preflight, fresh V09 profile and one failed V09 run. GPU returned to 0 MiB; no llama.cpp server was started.
+- **What the next agent must do:** Resolve the runner's `sampling_seed` versus `seed` manifest-field defect under a separately authorized source change, verify it with focused CPU tests, then begin a new explicitly authorized phase B attempt under the frozen runbook. Preserve this failed attempt's evidence and profile/output directory.
+- **What must not be repeated:** Do not claim this attempt measured planner quality, consume or retry held-out outside its one-use rule, substitute a model/runtime, edit the frozen fixtures or patches, or run WP12-B2f as part of WP13.
+
 ### Attempt 4 (Astra 2)
 
 #### Task brief (AGENT_TASK_TEMPLATE)

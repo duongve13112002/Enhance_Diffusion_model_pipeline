@@ -1,5 +1,13 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-09-27 WP13 Phase C1 candidate D (Sol attempt 1)
+
+Diagnose the five tuning cases across V09/C/X from the saved source-bound run and score files before editing runtime code. If the scorer or runner is defective, stop and report evidence. Otherwise change only the planner prompt and revision to request exact, individually typed entity heads, attributes, counts, relations, and scene-wide items. Preserve the existing segment/excerpt wire schema, source-span derivation, `max_atomic_excerpt_units`, and exact multilingual excerpts. Current wire and ledger can derive `depends_on` only through same-segment span containment, so standalone attributes have an explicit binding limitation; record its disposition before editing.
+
+Freeze the planner-only diff at `.tmp/wp13/candidate-D.patch`, SHA-256 bind it in the task and a Phase C addendum, and use the existing Phase B helpers and tuning gate with D as the sole candidate. Add a frozen-hash CPU test without patch application. Apply D for focused planner/ledger CPU tests and for one `v10d-tune` local Qwen run, reversing it in `finally` each time. Use a fresh `configs/dev.yaml`-derived profile, seed 73, 64 MiB GPU cleanup tolerance, and the existing V09 tuning score as comparator. Save a selection JSON even if D fails. Stop before held-out or WP10. Keep project-local TMP/TEMP before every Python command, use `.venv`, and make no install, network, Gemini/cloud, Git publication, or `.secrets/` read.
+
+**Configuration impact:** Prompt wording and protocol revision only; no new operational setting. Existing validated `requirement_planner.max_atomic_excerpt_units` remains rendered from `configs/dev.yaml`. The fresh evaluation profile carries model/provider/path/device/resource/concurrency/quality/timeout/lifecycle values and the seed override; runbook CLI supplies output root and GPU tolerance. The runtime patch has no new fallback or default.
+
 ## 2026-09-27 WP12-B2f Attempt 4 (Astra 2)
 
 **PM decision pending user review:** retire definitions-only exemptions after QA3's class-creation-hook P1; do not patch the AST safety policy again. This supersedes Attempt 3's allowlist plan.
@@ -1105,6 +1113,12 @@ Run the CPU-bounded suite in the virtualenv and provide user-run GPU smoke scrip
 When the actual GitHub destination/branch and credentials are confirmed, commit reviewed changes with English messages without a Co-Authored-By trailer, then push normally. Do not publish to an unspecified repository or force-push. Record branch/commit/push evidence or the exact blocker. See [delivery checklist](DELIVERY_CHECKLIST.md).
 
 ## Per-task plan format
+
+## R2 WP13 Phase B Sol attempt 2: CPU repair before live comparison
+
+The authorized input is the Phase B runbook and attempt 1's manifest-field failure. First inspect `VlmRequestParameters`, `VisionSettings.request_parameters`, loaded config and all runner attribute reads. Correct only the manifest's effective seed access and add a CPU contract test that derives a fresh profile from `configs/dev.yaml`, loads the real settings, exercises `command_run` through manifest creation with a faked model boundary and GPU probe, and asserts both request and manifest seeds. Mutation-check the old access in copied source under `.tmp/`. Run scoped Ruff check/format and mypy, the runbook CPU list, then the full suite with a fresh project-local pytest base. Any failed gate prevents GPU work. After all pass, execute the runbook with `runs/wp13-planner-a2`, preserving attempt 1 artifacts and existing create-only profile; stop on its first failure. Record commands, exit codes, resource evidence, scores, selection, held-out/adoption/WP10 outcomes, diff state and configuration audit in the new task section. No PM-owned STATUS/PROJECT_CONTEXT/implementation-notes edit, secrets, installation, network, cloud, commit, push, stash or WP12-B2f.
+
+**Configuration impact:** Only manifest reporting of the existing effective planner seed changes: `vision.sampling_seed` in `configs/dev.yaml` and generated evaluation profile maps through `VisionSettings.request_parameters("planner")` to `VlmRequestParameters.seed`. The test checks a non-default seed 73 and the failure mutant. No new setting/default or backend lifecycle is introduced.
 
 ## R2 WP13 phase A Attempt 2 (QA correction)
 

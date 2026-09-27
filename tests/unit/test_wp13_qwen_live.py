@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 import yaml
 
+from image_correction.vlm_runtime import VlmRequestParameters, runtime_adapter
 from scripts import wp13_qwen_live as runner
 
 
@@ -38,6 +39,73 @@ def test_profile_is_fresh_seeded_and_qwen_only() -> None:
     fresh["vlm_diagnostic"]["enabled"] = True
     with pytest.raises(runner.RunnerError, match="Gemini"):
         runner._no_gemini(fresh)
+
+
+def test_real_profile_request_seed_and_manifest_contract(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project_root = runner.ROOT
+    base = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
+    monkeypatch.setattr(runner, "ROOT", project_tmp)
+    base_path = project_tmp / "configs/dev.yaml"
+    base_path.parent.mkdir(parents=True)
+    base_path.write_text(yaml.safe_dump(base), encoding="utf-8")
+    output_root = project_tmp / "runs/wp13-cpu-contract"
+    config = project_tmp / "configs/evaluation/wp13-cpu-contract.local.yaml"
+    config.parent.mkdir(parents=True)
+    profile = runner.profile_payload(base, seed=73, label="cpu-contract", output_root=output_root)
+    config.write_text(yaml.safe_dump(profile), encoding="utf-8")
+    resolved = runner.load_runtime_settings(config.relative_to(project_tmp), project_tmp)
+    vision = resolved.settings.require_vision()
+    parameters = vision.request_parameters("planner")
+    assert type(parameters) is VlmRequestParameters
+    assert profile["vision"]["sampling_seed"] == parameters.seed == 73
+    assert runtime_adapter(vision.runtime).request_fields(parameters).wire_payload()["seed"] == 73
+
+    cases = project_tmp / "tests/fixtures/planner_cpu_contract.json"
+    cases.parent.mkdir(parents=True)
+    cases.write_text(
+        json.dumps(
+            {
+                "schema": "planner-gold-wp13-v2",
+                "cases": [{"id": "cpu", "prompt": "A mug.", "format": "natural_language"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    planner_source = project_tmp / "src/image_correction/requirement_planner.py"
+    planner_source.parent.mkdir(parents=True)
+    planner_source.write_bytes(
+        (project_root / "src/image_correction/requirement_planner.py").read_bytes()
+    )
+    snapshot = {"status": "ok", "rows": ["0, CPU test double, 0 MiB, 8192 MiB"]}
+    monkeypatch.setattr(runner, "_gpu_snapshot", lambda: snapshot)
+    monkeypatch.setattr(
+        runner,
+        "requirement_audit_runtime_from_settings",
+        lambda _resolved: SimpleNamespace(close=lambda: None),
+    )
+
+    async def stop_before_model(_runtime: Any, _invocation: Any, _timeout: float) -> Any:
+        raise RuntimeError("CPU model boundary")
+
+    monkeypatch.setattr(runner, "_plan", stop_before_model)
+    with pytest.raises(RuntimeError, match="CPU model boundary"):
+        runner.command_run(
+            argparse.Namespace(
+                confirm_live=True,
+                gpu_memory_tolerance_mib=64,
+                config=config.relative_to(project_tmp).as_posix(),
+                cases=cases.relative_to(project_tmp).as_posix(),
+                label="cpu-contract",
+                output_root=output_root.relative_to(project_tmp).as_posix(),
+            )
+        )
+    manifest = json.loads(
+        (output_root / "cpu-contract/run-manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest["seed"] == parameters.seed == 73
+    assert manifest["status"] == "failed" and manifest["failure_code"] == "RuntimeError"
 
 
 def test_profile_refuses_stale_or_modified_dev_derivation(
@@ -181,7 +249,7 @@ def test_run_writes_scorer_record_and_closes_owned_runtime(
         mmproj_sha256="b" * 64,
         runtime_release="test",
         runtime_revision="test",
-        request_parameters=lambda _stage: SimpleNamespace(thinking=False, sampling_seed=73),
+        request_parameters=lambda _stage: SimpleNamespace(thinking=False, seed=73),
     )
     planner = SimpleNamespace(
         gemini_fallback=SimpleNamespace(enabled=False),

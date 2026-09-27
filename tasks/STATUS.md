@@ -360,6 +360,13 @@ These are user-confirmed requirements, answered in chat.
     - every runbook step is concrete and stops on a nonzero exit.
 87. **Astra gets up to two attempts (user, 2026-09-27; amends decisions 83 and 85).** The escalation per task is now Sol ×2, then Astra ×2, then `BLOCKED`, with the cause recorded. Each attempt is recorded in the task file.
 88. **Sol and Astra each get up to three attempts (user, 2026-09-27; amends decision 87).** The escalation per task is now Sol ×3, then Astra ×3, then `BLOCKED`, with the cause recorded. PM interpretation: the change applies from this point on. A task already escalated to Astra (WP12-B2f) stays on Astra and does not return to Sol.
+89. **Wide evidence hash scopes approved (user, 2026-09-27).** The WP12-B2f retirement of the definitions-only exemption is approved. Each scope stays at its full import closure, including the 16 formerly excluded modules (+29 files per scope). Any later narrowing needs an import-restructure WP, not an exemption.
+90. **WP8 may start after its reviewed plan (user, 2026-09-27).** Codex writes the WP8 plan, and a fresh read-only Sol thread reviews it. When the review passes, the PM starts WP8 without waiting for user approval. The plan is labelled "PM decision pending user review".
+91. **Gemini budget raised for this plan only (user, 2026-09-27).** The user allows at most 50 Gemini calls for R2.
+    - PM interpretation (conservative, pending user review): 50 is the plan's total ledger ceiling, including the 25 calls already used. That leaves 25 new calls, and a larger reading needs the user's confirmation.
+    - The existing crash-safe provider ledger still enforces the ceiling: no automatic retry, and `allow_cloud` stays false outside explicitly budgeted Gemini steps.
+    - The approval covers only the current plan.
+92. **Push without CI (user, 2026-09-27).** When the Windows CPU suite, QA and GPU evidence gates pass, the PM pushes to origin/main. The report records the Windows and Linux CI suites as not_run (Actions quota exhausted, decision 84), and CI is re-run after the user reports the reset.
 
 ## 2026-09-27 R2 WP13 phase A done: diagnosis, frozen held-out set, scorer, Qwen-only runner, candidate patches
 
@@ -1812,3 +1819,12 @@ Each update must include status, date, changed files, actual evidence and blocke
 - **Tests:** the PM's full Windows CPU suite gives `4766 passed, 28 skipped, 1 warning in 400.36s`. The Linux CI suite is not_run because the Actions quota is exhausted (decision 84).
 - **Order:** WP13 phase B (GPU) runs first. The B2f GPU re-run follows it, because the planner sources are inside the editor scopes.
 - **Related:** WP13 phase A was committed locally as `736c179`. The PM re-froze the held-out and tuning fixture hashes after a CRLF-to-LF byte normalization; content is unchanged (see the WP13 task file).
+
+## 2026-09-27 R2 WP13 phases B and C: no candidate qualifies; V09 stays
+
+- **Runner fix (Sol attempt 2):** the manifest read `VlmRequestParameters.sampling_seed`, which does not exist; it now reads `seed`. The fix has a real-config contract test that is mutation-proven. Full suite: 4767 passed, 28 skipped.
+- **Tuning, Qwen3.5-2B live GPU, seed 73** (`runs/wp13-planner-a2`): V09, C, X and D (`REQUIREMENT_LEDGER_V10D`, patch `455d041f…`) each scored **0/5 effective and 0/5 strict**. Every manifest passed and every comparison was valid. GPU memory returned to 0 MiB after each arm.
+- **Diagnosis** (PM, then independently by Sol on all 15 phase B records): the failure is granularity and omission, not a scorer defect. Qwen emits compound excerpts, while gold needs atomic items with exact kinds and spans. The ledger can report `complete` without atomic gold coverage. See N044.
+- **Contract limitation:** the wire cannot carry `depends_on`, so an atomic attribute has no verified entity binding. PM decision pending user review: the contract was kept unchanged for WP13, and the limitation is recorded for Astra audit 2 and WP8.
+- **Held-out:** not consumed; `runs/wp13/heldout-registry.json` does not exist. It stays reserved for a future planner candidate.
+- **PM decision pending user review:** stop prompt iteration and keep V09. Four prompt arms failed identically, which points to a planner model or contract capability limit, not prompt wording. Options for the user (final report): extend the wire and ledger with explicit bindings, try a larger planner model, or relax gold to accept compound items. Next step: generate the new WP10 manifest with V09, then run the B2f GPU re-run.

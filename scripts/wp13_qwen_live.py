@@ -410,7 +410,7 @@ def command_run(args: argparse.Namespace) -> int:
         "runtime": vision.runtime,
         "runtime_release": vision.runtime_release,
         "runtime_revision": vision.runtime_revision,
-        "seed": vision.request_parameters("planner").sampling_seed,
+        "seed": vision.request_parameters("planner").seed,
         "timeout_seconds": timeout,
         "gpu_before": before,
         "gpu_memory_tolerance_mib": tolerance,
