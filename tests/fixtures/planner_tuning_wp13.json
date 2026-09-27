@@ -1,0 +1,394 @@
+{
+  "schema": "planner-gold-wp13-v2",
+  "cases": [
+    {
+      "id": "vi-mug",
+      "format": "natural_language",
+      "prompt": "Một chiếc cốc sứ màu xanh dương đặt trên bàn gỗ.",
+      "source": "./runs/e2e-white-mug-20260923/source.png",
+      "gold": [
+        {
+          "id": "cup",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "cốc",
+          "start": 10,
+          "end": 13
+        },
+        {
+          "id": "ceramic",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "sứ",
+          "start": 14,
+          "end": 16,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "cup"
+            ]
+          }
+        },
+        {
+          "id": "blue",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "màu xanh dương",
+          "start": 17,
+          "end": 31,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "cup"
+            ]
+          }
+        },
+        {
+          "id": "table",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "bàn",
+          "start": 41,
+          "end": 44
+        },
+        {
+          "id": "wood",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "gỗ",
+          "start": 45,
+          "end": 47,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "table"
+            ]
+          }
+        },
+        {
+          "id": "on",
+          "kind": "relation",
+          "segment_index": 0,
+          "excerpt": "đặt trên bàn gỗ",
+          "start": 32,
+          "end": 47,
+          "binding": {
+            "role": "participants",
+            "targets": [
+              "cup",
+              "table"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "json-lake",
+      "format": "json",
+      "prompt": "{\"scene\":\"white house by a mountain lake\",\"weather\":\"snowy winter day\"}",
+      "source": "./outputs/sprint4/fixtures/c02-c03-c06-lakeside-source.png",
+      "gold": [
+        {
+          "id": "house",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "house",
+          "start": 16,
+          "end": 21
+        },
+        {
+          "id": "white",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "white",
+          "start": 10,
+          "end": 15,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "house"
+            ]
+          }
+        },
+        {
+          "id": "mountain",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "mountain",
+          "start": 27,
+          "end": 35
+        },
+        {
+          "id": "lake",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "lake",
+          "start": 36,
+          "end": 40
+        },
+        {
+          "id": "by",
+          "kind": "relation",
+          "segment_index": 0,
+          "excerpt": "by a mountain lake",
+          "start": 22,
+          "end": 40,
+          "binding": {
+            "role": "participants",
+            "targets": [
+              "house",
+              "mountain",
+              "lake"
+            ]
+          }
+        },
+        {
+          "id": "weather",
+          "kind": "global",
+          "segment_index": 1,
+          "excerpt": "snowy winter day",
+          "start": 53,
+          "end": 69
+        }
+      ]
+    },
+    {
+      "id": "zh-mug",
+      "format": "natural_language",
+      "prompt": "一个蓝色的陶瓷杯子放在木桌上。",
+      "source": "./runs/e2e-white-mug-20260923/source.png",
+      "gold": [
+        {
+          "id": "cup",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "杯子",
+          "start": 7,
+          "end": 9
+        },
+        {
+          "id": "blue",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "蓝色",
+          "start": 2,
+          "end": 4,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "cup"
+            ]
+          }
+        },
+        {
+          "id": "ceramic",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "陶瓷",
+          "start": 5,
+          "end": 7,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "cup"
+            ]
+          }
+        },
+        {
+          "id": "table",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "桌",
+          "start": 12,
+          "end": 13
+        },
+        {
+          "id": "wood",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "木",
+          "start": 11,
+          "end": 12,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "table"
+            ]
+          }
+        },
+        {
+          "id": "on",
+          "kind": "relation",
+          "segment_index": 0,
+          "excerpt": "放在木桌上",
+          "start": 9,
+          "end": 14,
+          "binding": {
+            "role": "participants",
+            "targets": [
+              "cup",
+              "table"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "xml-umbrella",
+      "format": "xml",
+      "prompt": "<request><subject>woman in a raincoat</subject><object>umbrella</object><color>red umbrella</color></request>",
+      "source": "./outputs/sprint4/fixtures/c07-umbrella-no-contact-source.png",
+      "gold": [
+        {
+          "id": "woman",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "woman",
+          "start": 18,
+          "end": 23
+        },
+        {
+          "id": "raincoat",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "raincoat",
+          "start": 29,
+          "end": 37
+        },
+        {
+          "id": "wear",
+          "kind": "relation",
+          "segment_index": 0,
+          "excerpt": "woman in a raincoat",
+          "start": 18,
+          "end": 37,
+          "binding": {
+            "role": "participants",
+            "targets": [
+              "woman",
+              "raincoat"
+            ]
+          }
+        },
+        {
+          "id": "umbrella",
+          "kind": "entity",
+          "segment_index": 1,
+          "excerpt": "umbrella",
+          "start": 55,
+          "end": 63
+        },
+        {
+          "id": "red",
+          "kind": "attribute",
+          "segment_index": 2,
+          "excerpt": "red",
+          "start": 79,
+          "end": 82,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "umbrella"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "tags-mug",
+      "format": "natural_language",
+      "prompt": "white ceramic mug, red handle, wooden table, soft window light",
+      "source": "./runs/e2e-white-mug-20260923/source.png",
+      "gold": [
+        {
+          "id": "mug",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "mug",
+          "start": 14,
+          "end": 17
+        },
+        {
+          "id": "white",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "white",
+          "start": 0,
+          "end": 5,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "mug"
+            ]
+          }
+        },
+        {
+          "id": "ceramic",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "ceramic",
+          "start": 6,
+          "end": 13,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "mug"
+            ]
+          }
+        },
+        {
+          "id": "handle",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "handle",
+          "start": 23,
+          "end": 29
+        },
+        {
+          "id": "red",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "red",
+          "start": 19,
+          "end": 22,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "id": "table",
+          "kind": "entity",
+          "segment_index": 0,
+          "excerpt": "table",
+          "start": 38,
+          "end": 43
+        },
+        {
+          "id": "wooden",
+          "kind": "attribute",
+          "segment_index": 0,
+          "excerpt": "wooden",
+          "start": 31,
+          "end": 37,
+          "binding": {
+            "role": "entity",
+            "targets": [
+              "table"
+            ]
+          }
+        },
+        {
+          "id": "light",
+          "kind": "global",
+          "segment_index": 0,
+          "excerpt": "soft window light",
+          "start": 45,
+          "end": 62
+        }
+      ]
+    }
+  ]
+}

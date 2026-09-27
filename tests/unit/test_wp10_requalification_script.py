@@ -207,3 +207,38 @@ def test_call_records_bind_each_record_and_reasoning_file(
     assert len(item["record_sha256"]) == 64
     assert item["reasoning_text_sha256"] is not None
     assert json.loads(record.read_text(encoding="utf-8"))["reasoning"]["text_persisted"] is True
+
+
+def test_manifest_digest_changes_with_planner_text(
+    driver: ModuleType, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+
+    required = {
+        "src/image_correction/requirement_planner.py",
+        "src/image_correction/prompt_segments.py",
+        "src/image_correction/requirement_ledger.py",
+    }
+    assert required <= set(driver.IMPLEMENTATION_SOURCES)
+    monkeypatch.setattr(driver, "ROOT", project_tmp)
+    monkeypatch.setattr(driver, "IMPLEMENTATION_SOURCES", tuple(sorted(required)))
+    for name in required:
+        path = project_tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("initial", encoding="utf-8")
+    output = project_tmp / "runs" / "manifest-test"
+    output.mkdir(parents=True)
+    args = argparse.Namespace(
+        output_root=str(output), profile=[], exclude=[], evidence_class="cpu_test"
+    )
+    assert driver.command_manifest(args) == 0
+    first = json.loads((output / driver.MANIFEST_NAME).read_text(encoding="utf-8"))
+    (project_tmp / "src/image_correction/requirement_planner.py").write_text(
+        "changed prompt", encoding="utf-8"
+    )
+    assert driver.command_manifest(args) == 0
+    second = json.loads((output / driver.MANIFEST_NAME).read_text(encoding="utf-8"))
+    assert (
+        first["implementation_sha256"]["src/image_correction/requirement_planner.py"]
+        != second["implementation_sha256"]["src/image_correction/requirement_planner.py"]
+    )
