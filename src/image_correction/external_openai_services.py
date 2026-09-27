@@ -11,17 +11,24 @@ from typing import Any
 from pydantic import ValidationError
 
 from image_correction.config import (
+    FLUX_IMAGES_MODEL_VARIANTS,
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
     EditorSettings,
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
+    managed_flux_listener_serves,
 )
 from image_correction.contracts import ImageSize
 from image_correction.flux_prompt_tokens import (
     FluxPromptTokenCounter,
     FluxPromptTokenizerError,
+    FluxPromptTokenizerUnapprovedError,
     load_flux_prompt_token_counter,
+)
+from image_correction.images_edit_served_evidence import (
+    ServedReportError,
+    validate_served_report,
 )
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
@@ -198,7 +205,8 @@ def openai_images_config_from_settings(
         evidence_path,
         expected_sha256=settings.capability_evidence_sha256,
     )
-    listener = managed_listener_for(resolved.settings.editor, settings.base_url)
+    editor = resolved.settings.editor
+    listener = managed_listener_for(editor, settings.base_url)
     if listener is not None and evidence.managed_listener_budget != managed_listener_budget(
         listener
     ):
@@ -207,6 +215,23 @@ def openai_images_config_from_settings(
         raise ExternalServiceConfigurationError(
             "OpenAI Images Edit capability evidence was recorded with other listener budgets"
         )
+    if listener is not None:
+        # R2 WP12-B2d: a managed endpoint's evidence is only as current as the served
+        # report it binds; that report must describe the current code and settings.
+        try:
+            validate_served_report(
+                project_paths=resolved.project_paths,
+                evidence_path=evidence_path,
+                evidence=evidence,
+                editor=editor,
+                service_id=service_id,
+                binding=settings,
+                listener=listener,
+            )
+        except ServedReportError as error:
+            raise ExternalServiceConfigurationError(
+                f"OpenAI Images Edit served qualification report is stale or invalid: {error}"
+            ) from None
     fixed_size = None
     if settings.fixed_output_width is not None:
         assert settings.fixed_output_height is not None
@@ -248,6 +273,7 @@ def openai_images_config_from_settings(
         backend_extension_policy=settings.backend_extension_policy,
         capability_evidence=evidence,
         tls_ca_bundle=_ca_bundle(resolved, settings.tls_ca_bundle_file),
+        served_by_managed_flux_listener=managed_flux_listener_serves(settings, listener),
     )
 
 
@@ -273,14 +299,30 @@ def openai_images_prompt_token_counter(
 ) -> FluxPromptTokenCounter | None:
     """Load the verified FLUX prompt token counter a binding requires (decision 64).
 
-    A binding without ``prompt_tokenizer_path`` returns None; one with it gets the counter
-    of the approved tokenizer artifact, or a setup error when that artifact is absent or
-    changed. Nothing is estimated and the check is never skipped.
+    R2 WP12-B2d (QA P3-2): the guard follows the model identity. Every FLUX.2 Klein
+    binding gets the counter of the approved tokenizer artifact unless it provably targets
+    this profile's managed FLUX.2 Klein listener, which counts and refuses by itself; its
+    ``runtime_id`` label alone exempts nothing. A missing or changed artifact, or a variant
+    with no approved tokenizer manifest, is a setup error. Nothing is estimated and the
+    check is never skipped.
     """
 
     settings, _ = _openai_images_binding(resolved, service_id)
-    if settings.prompt_tokenizer_path is None:
+    if settings.model_variant not in FLUX_IMAGES_MODEL_VARIANTS:
         return None
+    listener = managed_listener_for(resolved.settings.editor, settings.base_url)
+    if managed_flux_listener_serves(settings, listener):
+        if settings.prompt_tokenizer_path is not None:
+            raise ExternalServiceConfigurationError(
+                "a binding to the managed FLUX.2 Klein listener counts no client-side tokens"
+            )
+        return None
+    if settings.prompt_tokenizer_path is None:
+        # Configuration refuses this; the check is repeated so no relabelled binding
+        # reaches a FLUX.2 Klein runtime unguarded.
+        raise ExternalServiceConfigurationError(
+            "a FLUX.2 Klein binding outside the managed listener requires prompt_tokenizer_path"
+        )
     key = (
         f"openai_images_route:{service_id}:prompt_tokenizer"
         if service_id is not None and service_id in resolved.settings.editor.openai_images_routes
@@ -295,6 +337,12 @@ def openai_images_prompt_token_counter(
             model_variant=settings.model_variant,
             tokenizer_path=tokenizer_path,
         )
+    except FluxPromptTokenizerUnapprovedError as error:
+        # QA P3-3: no file the operator installs can fix this, so none is suggested.
+        raise ExternalServiceConfigurationError(
+            f"the FLUX.2 Klein prompt tokenizer cannot be set up: no approved tokenizer "
+            f"manifest exists for model variant {settings.model_variant}"
+        ) from error
     except FluxPromptTokenizerError as error:
         raise ExternalServiceConfigurationError(
             "the FLUX.2 Klein prompt tokenizer is not set up: install the approved "

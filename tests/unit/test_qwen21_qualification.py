@@ -14,8 +14,10 @@ import hashlib
 import io
 import json
 import shutil
+import sys
 import threading
 import time
+import types
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import replace
@@ -396,39 +398,13 @@ def test_base_service_and_route_binding_contract(
     assert q.validate_qwen21_http_report(served, served_binding).route_id == "qwen-image"
     assert _load_route_capabilities(served, "qwen-image") == capabilities
 
-    import image_correction.editor_service as editor_service_module
-
-    # Test double: never hash the real 15 GB component bundle in the CPU suite.
-    verified_bundles: list[object] = []
-    monkeypatch.setattr(
-        editor_service_module,
-        "qwen21_bundle_from_settings",
-        lambda _paths, local: verified_bundles.append(local) or SimpleNamespace(),
+    doubles = _install_managed_qwen_doubles(project_root, monkeypatch)
+    verified_bundles, backend_budgets, admission_loads = (
+        doubles.verified_bundles,
+        doubles.backend_budgets,
+        doubles.admission_loads,
     )
-    backend_budgets: list[dict[str, Any]] = []
-    fixture_models = project_root / "models" / "editors" / f"test-q21-{uuid.uuid4().hex[:12]}"
-
-    def backend_config(_root: Path, _bundle: object, local: Any, **budgets: Any) -> Any:
-        backend_budgets.append(budgets)
-        # The process config requires the backend under the same project root and
-        # with the route's own output bound.
-        return qwen_config(
-            project_root, name=fixture_models.name, max_output_bytes=local.max_output_bytes
-        )
-
-    monkeypatch.setattr(
-        editor_service_module, "qwen21_backend_config_from_settings", backend_config
-    )
-    import image_correction.qwen21_editor as qwen_editor_module
-
-    # Test double of the pinned tokenizer: service construction loads admission state.
-    admission_loads: list[object] = []
-
-    def admission_tokenizer(config: Any) -> tuple[Any, int]:
-        admission_loads.append(config)
-        return _tokenizer_loader(config)
-
-    monkeypatch.setattr(qwen_editor_module, "_load_pinned_tokenizer", admission_tokenizer)
+    fixture_models = doubles.fixture_models
     managed_service = None
     try:
         managed_service = q.qwen21_service_from_settings(
@@ -460,6 +436,159 @@ def test_base_service_and_route_binding_contract(
     candidate.write_bytes(candidate.read_bytes() + b"x")
     with pytest.raises(q.Qwen21QualificationError, match="changed"):
         q.validate_qwen21_qualification_report(qwen_resolved, base_path)
+
+
+def _install_managed_qwen_doubles(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> SimpleNamespace:
+    """Install the labelled doubles a managed Qwen listener needs to build on the CPU.
+
+    The real 15 GB component bundle is never hashed, the backend config is a tiny fixture
+    under ``models/editors`` and the pinned admission tokenizer is the tiny test tokenizer.
+    The caller removes ``fixture_models``.
+    """
+
+    import image_correction.editor_service as editor_service_module
+    import image_correction.qwen21_editor as qwen_editor_module
+
+    doubles = SimpleNamespace(
+        verified_bundles=[],
+        backend_budgets=[],
+        admission_loads=[],
+        fixture_models=project_root / "models" / "editors" / f"test-q21-{uuid.uuid4().hex[:12]}",
+    )
+    monkeypatch.setattr(
+        editor_service_module,
+        "qwen21_bundle_from_settings",
+        lambda _paths, local: doubles.verified_bundles.append(local) or SimpleNamespace(),
+    )
+
+    def backend_config(_root: Path, _bundle: object, local: Any, **budgets: Any) -> Any:
+        doubles.backend_budgets.append(budgets)
+        # The process config requires the backend under the same project root and
+        # with the route's own output bound.
+        return qwen_config(
+            project_root, name=doubles.fixture_models.name, max_output_bytes=local.max_output_bytes
+        )
+
+    monkeypatch.setattr(
+        editor_service_module, "qwen21_backend_config_from_settings", backend_config
+    )
+
+    # Test double of the pinned tokenizer: service construction loads admission state.
+    def admission_tokenizer(config: Any) -> tuple[Any, int]:
+        doubles.admission_loads.append(config)
+        return _tokenizer_loader(config)
+
+    monkeypatch.setattr(qwen_editor_module, "_load_pinned_tokenizer", admission_tokenizer)
+    return doubles
+
+
+@contextlib.contextmanager
+def _functions_started_in(modules: Sequence[Any]) -> Iterator[list[str]]:
+    """Record every Python function that starts in ``modules``, on any thread (PEP 669)."""
+
+    monitoring = sys.monitoring
+    tool = next((tool for tool in range(6) if monitoring.get_tool(tool) is None), None)
+    assert tool is not None, "no free sys.monitoring tool ID"
+    files = {module.__file__ for module in modules}
+    started: list[str] = []
+    lock = threading.Lock()
+
+    def on_start(code: types.CodeType, _offset: int) -> None:
+        if code.co_filename in files:
+            with lock:
+                started.append(f"{Path(code.co_filename).name}:{code.co_qualname}")
+
+    monitoring.use_tool_id(tool, "wp12b2d-severity")
+    try:
+        monitoring.register_callback(tool, monitoring.events.PY_START, on_start)
+        monitoring.set_events(tool, monitoring.events.PY_START)
+        yield started
+    finally:
+        monitoring.set_events(tool, monitoring.events.NO_EVENTS)
+        monitoring.register_callback(tool, monitoring.events.PY_START, None)
+        monitoring.free_tool_id(tool)
+
+
+def test_severity_of_the_four_previously_unhashed_qwen_http_modules_part_two(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    qwen_resolved: Any,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WP12-B2d severity, part 2: no function of the four modules runs on the Qwen path.
+
+    Traced on every thread: the base and service qualifications, the managed listener the
+    HTTP serve child builds (``serve_editor_service`` with ``http_qualification_child``),
+    the HTTP driver and its validator, and the production route composition that consumes
+    the HTTP report. Part 1 (``test_evidence_hash_scopes.py``) shows which of those entries
+    cannot import without each module. Together: an edit to one of them could only break an
+    import loudly, not change what the exercised Qwen path computes. A positive control
+    proves the trace sees calls into these files.
+    """
+
+    from image_correction import (
+        external_openai_services,
+        flux_prompt_tokens,
+        flux_reference_prompt,
+        reference_downscale,
+    )
+    from image_correction import managed_service_server as server_module
+    from image_correction.correction_production import _load_route_capabilities
+
+    watched = (
+        external_openai_services,
+        flux_prompt_tokens,
+        flux_reference_prompt,
+        reference_downscale,
+    )
+    doubles = _install_managed_qwen_doubles(project_root, monkeypatch)
+    monkeypatch.setattr(
+        server_module, "managed_runtime_environment", lambda *_args: contextlib.nullcontext()
+    )
+    apps: list[object] = []
+    try:
+        with _functions_started_in(watched) as started:
+            payload, bound, _base, _service = _bound_qwen_route(
+                project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="http"
+            )
+            # The serve child's own composition, without a network listener.
+            server_module.serve_editor_service(
+                bound,
+                service_id="qwen-image-editor",
+                run_server=lambda app, **_options: apps.append(app),
+                http_qualification_child=True,
+            )
+            binding = q.load_qwen21_route_binding(bound, "qwen-image")
+            _fake_http_boundary(monkeypatch, project_tmp, bound, binding, _FakeServedProcess())
+            q.run_qwen21_http_qualification(
+                bound,
+                config_path=Path("configs/dev.yaml"),
+                route_id="qwen-image",
+                prompt="Paint the mug cobalt blue.",
+                reference_prompt=None,
+                seed_a=1,
+                seed_b=2,
+            )
+            http_path = project_root / run_dir / "http" / q.HTTP_REPORT
+            route = payload["editor"]["services"]["qwen-image"]
+            route["http_evidence_path"] = f"./{run_dir}/http/{q.HTTP_REPORT}"
+            route["http_evidence_sha256"] = _sha(http_path)
+            served = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+            served_binding = q.load_qwen21_route_binding(served, "qwen-image")
+            q.validate_qwen21_http_report(served, served_binding)
+            assert _load_route_capabilities(served, "qwen-image") == served_binding.capabilities
+            observed = list(started)
+            # Positive control: a call into a watched file is recorded.
+            reference_downscale.planned_reference_size(2, 2, 4, 1)
+    finally:
+        shutil.rmtree(doubles.fixture_models, ignore_errors=True)
+    assert len(apps) == 1 and len(doubles.verified_bundles) == 1
+    assert observed == []
+    assert started[0] == "reference_downscale.py:planned_reference_size"
 
 
 def _write_http_report(

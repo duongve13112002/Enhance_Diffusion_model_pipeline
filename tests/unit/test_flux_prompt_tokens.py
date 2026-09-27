@@ -10,7 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -53,10 +56,11 @@ def _approve(
     *,
     variant: str = "flux2-klein-4b",
     repository: str = REPOSITORY,
+    destination: str = "models/test-tokenizer",
 ) -> ProjectPaths:
     """Write synthetic tokenizer files and approve a test-owned manifest of them."""
 
-    directory = root / "models" / "test-tokenizer" / "tokenizer"
+    directory = root.joinpath(*destination.split("/"), "tokenizer")
     directory.mkdir(parents=True)
     for name, data in files.items():
         (directory / name).write_bytes(data)
@@ -65,7 +69,7 @@ def _approve(
         "source": "hugging_face",
         "repository": REPOSITORY,
         "revision": REVISION,
-        "destination": "models/test-tokenizer",
+        "destination": destination,
         "platform": None,
         "files": [
             {
@@ -273,6 +277,249 @@ def test_the_counter_refuses_what_it_cannot_count() -> None:
             broken.count("a b")
 
 
+# R2 WP12-B2d: a tiny synthetic tokenizer for the torch-free default counter. The template
+# exercises every rendering setting the pinned transformers uses: trim_blocks (no newline
+# after a block tag), lstrip_blocks (the indented ``if``), the loop-control extension
+# (``break``), the non-escaping ``tojson``, ``raise_exception`` and a named special token.
+TINY_TEMPLATE = (
+    "{{ bos_token }}\n"
+    "{% for message in messages %}\n"
+    "{% if loop.index > 1 %}{% break %}{% endif %}\n"
+    "{% if message.content == 'boom' %}{{ raise_exception('refused') }}{% endif %}\n"
+    "  USER {{ message.content }} {{ message.content | tojson }}\n"
+    "{% endfor %}\n"
+    "   {% if add_generation_prompt %} ASSISTANT{% endif %}\n"
+    "{% if not enable_thinking %} NOTHINK{% endif %}"
+)
+TINY_RENDERED = 'BOS\n  USER paint <b>& "paint <b>&"\n ASSISTANT NOTHINK'
+TINY_CONFIG = {"bos_token": "BOS", "eos_token": None, "model_max_length": 8}
+
+
+def _tiny_files(**replacements: bytes | None) -> dict[str, bytes]:
+    """The three files the default counter reads; ``None`` drops one."""
+
+    from tokenizers import Tokenizer, models, pre_tokenizers, processors
+
+    vocabulary = {"[UNK]": 0, "[CLS]": 1, "BOS": 2, "USER": 3, "ASSISTANT": 4, "NOTHINK": 5}
+    tiny = Tokenizer(models.WordLevel(vocabulary, unk_token="[UNK]"))
+    tiny.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
+    # A post-processor token: the count includes it only with add_special_tokens=True,
+    # which is the pinned ``Qwen2TokenizerFast.__call__`` default.
+    tiny.post_processor = processors.TemplateProcessing(
+        single="[CLS] $A", special_tokens=[("[CLS]", 1)]
+    )
+    files = {
+        "tokenizer.json": tiny.to_str().encode("utf-8"),
+        "chat_template.jinja": TINY_TEMPLATE.encode("utf-8"),
+        "tokenizer_config.json": json.dumps(TINY_CONFIG).encode("utf-8"),
+    }
+    for name, data in replacements.items():
+        file_name = {"tokenizer": "tokenizer.json", "template": "chat_template.jinja"}.get(
+            name, "tokenizer_config.json"
+        )
+        if data is None:
+            del files[file_name]
+        else:
+            files[file_name] = data
+    return files
+
+
+def _render(tokenizer: Any, prompt: str) -> str:
+    return str(
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": prompt}, {"role": "user", "content": "second"}],
+            tokenize=False,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+    )
+
+
+def test_the_default_counter_renders_and_encodes_the_verified_bytes(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _approve(monkeypatch, project_tmp, _tiny_files())
+    verifications: list[Path] = []
+    original = tokens_module._verify_tokenizer_files
+
+    def counted(root: Path, directory: Path, expected: Any) -> dict[str, bytes]:
+        verifications.append(directory)
+        return original(root, directory, expected)
+
+    monkeypatch.setattr(tokens_module, "_verify_tokenizer_files", counted)
+    counter = _load(paths, tokenizer_loader=None)
+    # The default counter is built from the verified bytes: one verification, no re-read.
+    assert len(verifications) == 1
+    assert _render(counter._tokenizer, "paint <b>&") == TINY_RENDERED
+    # [CLS] BOS USER paint <b>& "paint <b>&" ASSISTANT NOTHINK
+    assert counter.count("paint <b>&") == 9
+    assert counter.count("x") == 7
+    with pytest.raises(FluxPromptTokenizerError, match="could not be counted"):
+        counter.count("boom")
+    # The test seam verifies again after its own load.
+    _load(paths)
+    assert len(verifications) == 3
+
+
+@pytest.mark.parametrize(
+    ("replacements", "message"),
+    [
+        ({"config": None}, "lacks a required file"),
+        ({"template": None}, "lacks a required file"),
+        ({"template": b"{% if %}"}, "cannot load"),
+        ({"template": b"\xff"}, "cannot load"),
+        ({"tokenizer": b"{not json"}, "cannot load"),
+        ({"config": b"{"}, "cannot load"),
+        ({"config": b"[]"}, "cannot load"),
+        ({"config": json.dumps({"bos_token": {"content": "BOS"}}).encode()}, "cannot load"),
+        ({"config": json.dumps({"bos_token": ""}).encode()}, "cannot load"),
+        # WP12-B2e QA P3-3: the mirrored environment has no AssistantTracker extension.
+        ({"template": b"{% generation %}x{% endgeneration %}"}, "cannot load"),
+    ],
+    ids=[
+        "no-config",
+        "no-template",
+        "template-syntax",
+        "template-encoding",
+        "tokenizer-json",
+        "config-json",
+        "config-array",
+        "special-object",
+        "special-empty",
+        "generation-tag",
+    ],
+)
+def test_the_default_counter_refuses_an_unusable_approved_file_set(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replacements: dict[str, bytes | None],
+    message: str,
+) -> None:
+    paths = _approve(monkeypatch, project_tmp, _tiny_files(**replacements))
+    _refused(paths, message, tokenizer_loader=None)
+
+
+def test_the_pinned_chat_tokenizer_refuses_other_call_shapes() -> None:
+    tokenizer = tokens_module._load_pinned_chat_tokenizer(_tiny_files())
+    with pytest.raises(ValueError, match="renders text only"):
+        tokenizer.apply_chat_template(
+            [{"role": "user", "content": "x"}],
+            tokenize=True,
+            add_generation_prompt=True,
+            enable_thinking=False,
+        )
+    with pytest.raises(ValueError, match="never truncates"):
+        tokenizer(TINY_RENDERED, truncation=True)
+    # Defensive: a template that yields anything but text is refused, never counted.
+    tokenizer._template = SimpleNamespace(render=lambda **_values: ["not", "text"])
+    with pytest.raises(TypeError, match="did not return text"):
+        _render(tokenizer, "x")
+
+
+def test_an_undefined_strftime_now_call_is_uncountable_never_counted(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """WP12-B2e QA P3-3: the mirrored environment has no ``strftime_now`` global."""
+
+    template = b"{{ strftime_now('%Y') }} {{ messages[0].content }}"
+    paths = _approve(monkeypatch, project_tmp, _tiny_files(template=template))
+    counter = _load(paths, tokenizer_loader=None)
+    with pytest.raises(FluxPromptTokenizerError, match="could not be counted") as caught:
+        counter.count("paint")
+    assert caught.value.code == PROMPT_TOKENIZER_SETUP_CODE
+
+
+def test_the_approved_template_needs_nothing_the_mirror_leaves_out(project_root: Path) -> None:
+    """WP12-B2e QA P3-3: the approved 4B template compiles without AssistantTracker.
+
+    It calls no ``strftime_now`` and uses only built-in Jinja globals, filters the
+    mirror defines and the variables the counter passes. Live artifact, CPU only:
+    skipped when the approved tokenizer is not installed.
+    """
+
+    template_path = project_root / REAL_TOKENIZER / "chat_template.jinja"
+    if not template_path.is_file():
+        pytest.skip("the approved FLUX.2 Klein 4B tokenizer is not installed locally")
+    import jinja2.ext
+    import jinja2.meta
+    from jinja2 import nodes
+    from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+    environment = ImmutableSandboxedEnvironment(
+        trim_blocks=True, lstrip_blocks=True, extensions=[jinja2.ext.loopcontrols]
+    )
+    # Parsing succeeds only when the template has no ``{% generation %}`` tag.
+    tree = environment.parse(template_path.read_text(encoding="utf-8"))
+    called = {
+        node.node.name for node in tree.find_all(nodes.Call) if isinstance(node.node, nodes.Name)
+    }
+    assert called <= {"namespace", "raise_exception"}
+    assert {node.name for node in tree.find_all(nodes.Filter)} <= {"length", "tojson"}
+    passed = {
+        "messages",
+        "tools",
+        "documents",
+        "add_generation_prompt",
+        "enable_thinking",
+        *tokens_module._SPECIAL_TOKEN_NAMES,
+    }
+    # ``content`` and ``reasoning_content`` are set inside the template's own branches.
+    undeclared = jinja2.meta.find_undeclared_variables(tree)
+    assert "strftime_now" not in undeclared
+    assert undeclared - {"content", "reasoning_content"} <= passed
+
+
+def test_the_guard_never_imports_torch_or_transformers(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QA P2-1, WP12-B2e QA P3-4: correction's own factory loads and counts without torch.
+
+    The probe goes through ``openai_images_prompt_token_counter``, the function
+    correction calls, with the external 4B profile re-homed to a test-owned root that
+    holds the tiny tokenizer at the profile's ``prompt_tokenizer_path``.
+    """
+
+    _approve(
+        monkeypatch,
+        project_tmp,
+        _tiny_files(),
+        destination="models/editors/flux2-klein-native-mask/components",
+    )
+    approved = list(tokens_module._APPROVED_TOKENIZER_MANIFESTS["flux2-klein-4b"])
+    probe = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from image_correction import config, external_openai_services, flux_prompt_tokens\n"
+        "source, root = Path(sys.argv[1]), Path(sys.argv[2])\n"
+        "flux_prompt_tokens._APPROVED_TOKENIZER_MANIFESTS = {\n"
+        "    'flux2-klein-4b': tuple(json.loads(sys.argv[3]))\n"
+        "}\n"
+        "four_b = config.load_runtime_settings(\n"
+        "    'configs/external-vllm-omni-flux2-klein.example.yaml', source\n"
+        ")\n"
+        "resolved = config.resolve_runtime_settings(four_b.settings, root)\n"
+        "counter = external_openai_services.openai_images_prompt_token_counter(resolved)\n"
+        "loaded = ('torch' in sys.modules, 'transformers' in sys.modules)\n"
+        "print(type(counter._tokenizer).__name__, counter.count('paint <b>&'), *loaded)\n"
+    )
+    completed = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            probe,
+            str(project_root),
+            str(project_tmp),
+            json.dumps(approved),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr[-2000:]
+    assert completed.stdout.split() == ["_PinnedChatTokenizer", "9", "False", "False"]
+
+
 def test_an_editor_serve_binding_needs_no_counter(project_root: Path) -> None:
     resolved = load_runtime_settings(
         "configs/r1-private-flux-evaluation.example.yaml", project_root
@@ -286,8 +533,13 @@ def test_an_external_flux_binding_without_its_tokenizer_is_a_setup_error(
     resolved = load_runtime_settings(
         "configs/external-vllm-omni-flux2-klein-9b.example.yaml", project_root
     )
-    # No 9B tokenizer artifact is approved, so the 9B route never composes.
-    with pytest.raises(ExternalServiceConfigurationError, match="prompt tokenizer is not set up"):
+    # No 9B tokenizer artifact is approved, so the 9B route never composes, and the error
+    # says so instead of asking for an install that cannot help (WP12-B2d).
+    with pytest.raises(
+        ExternalServiceConfigurationError,
+        match="cannot be set up: no approved tokenizer manifest exists for model variant "
+        "flux2-klein-9b",
+    ):
         openai_images_prompt_token_counter(resolved)
     four_b = load_runtime_settings(
         "configs/external-vllm-omni-flux2-klein.example.yaml", project_root
@@ -380,3 +632,14 @@ def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: 
         assert kept_by_encoder_call(prompt) == min(count, FLUX2_PROMPT_TOKEN_LIMIT)
         assert counter.fits(prompt) is (count <= FLUX2_PROMPT_TOKEN_LIMIT)
     assert counter.fits(at_limit) and not counter.fits(over_limit)
+    # R2 WP12-B2d: the torch-free counter renders the same text and encodes the same IDs
+    # as the pinned Qwen2TokenizerFast, not merely the same count.
+    torch_free = counter._tokenizer
+    for prompt in prompts:
+        conversation = [{"role": "user", "content": prompt}]
+        options = {"tokenize": False, "add_generation_prompt": True, "enable_thinking": False}
+        text = torch_free.apply_chat_template(conversation, **options)
+        assert text == encoder_tokenizer.apply_chat_template(conversation, **options)
+        assert torch_free(text, truncation=False)["input_ids"] == list(
+            encoder_tokenizer(text, truncation=False)["input_ids"]
+        )

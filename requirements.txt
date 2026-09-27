@@ -2,9 +2,16 @@ defusedxml==0.7.1
 fastapi==0.141.1
 huggingface-hub==1.32.0
 httpx==0.28.1
+# R2 WP12-B2d (QA P2-1): correction counts external FLUX.2 Klein prompt tokens with the
+# pinned tokenizer.json and chat template (flux_prompt_tokens.py) through tokenizers and
+# Jinja2, never torch or transformers. The versions are the tested .venv versions;
+# requirements-editor.txt pins the same tokenizers version for the editor image.
+Jinja2==3.1.6
+MarkupSafe==3.0.3
 openai==3.13.0
 Pillow==12.3.0
 pydantic==2.13.5
 python-multipart==0.0.32
 PyYAML==6.0.3
+tokenizers==0.23.2
 uvicorn==0.52.4

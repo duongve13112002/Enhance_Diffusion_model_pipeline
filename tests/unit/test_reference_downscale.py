@@ -60,13 +60,16 @@ from image_correction.evaluation_replay import (
 )
 from image_correction.reference_downscale import (
     REFERENCE_DOWNSCALE_UNSUPPORTED,
+    REFERENCE_GEOMETRY_MISMATCH,
     ReferenceCap,
     ReferenceDownscaleError,
+    ReferenceGeometryMismatchError,
     SentReferenceRecord,
     cap_reference,
     cap_request_references,
     downscale_reference_png,
     planned_reference_size,
+    require_uniform_reference_sizes,
     sent_image_id,
 )
 from image_correction.references import ReferenceRole
@@ -97,10 +100,16 @@ def _cap(max_pixels: int, multiple: int = 16) -> ReferenceCap:
         ((1_536, 1_024), 1_048_576, 16, (1_248, 832)),
         ((1_536, 1_024), 262_144, 16, (624, 416)),
         ((2_048, 1_024), 1_048_576, 16, (1_440, 720)),
-        ((1_000, 1_000), 1_048_576, 16, (1_000, 1_000)),
-        # Independent QA: a reference exactly at the cap is sent unchanged, even when
-        # its sides are not multiples (it is never re-rounded).
-        ((1_000, 1_000), 1_000_000, 16, (1_000, 1_000)),
+        # WP12-B2e (Codex medium): a reference that fits but whose sides are not
+        # multiples is rounded down to the multiple, even exactly at the cap; the pinned
+        # pipeline would otherwise crop its edges.
+        ((1_000, 1_000), 1_048_576, 16, (992, 992)),
+        ((1_000, 1_000), 1_000_000, 16, (992, 992)),
+        ((1_000, 1_000), 1_048_576, 64, (960, 960)),
+        ((1_000, 1_000), 1_048_576, 8, (1_000, 1_000)),
+        # The C01/C13 fixture references (1254x1254) are over the 1 MP cap.
+        ((1_254, 1_254), 1_048_576, 16, (1_024, 1_024)),
+        ((1_254, 1_254), 262_144, 16, (512, 512)),
     ],
 )
 def test_planned_size_keeps_aspect_and_multiple_and_never_upscales(
@@ -108,10 +117,9 @@ def test_planned_size_keeps_aspect_and_multiple_and_never_upscales(
 ) -> None:
     planned = planned_reference_size(*size, cap, multiple)
     assert planned == sent
-    assert planned[0] * planned[1] <= max(cap, size[0] * size[1] if planned == size else 0)
-    if planned != size:
-        assert planned[0] % multiple == 0 and planned[1] % multiple == 0
-        assert planned[0] <= size[0] and planned[1] <= size[1]
+    assert planned[0] * planned[1] <= cap
+    assert planned[0] % multiple == 0 and planned[1] % multiple == 0
+    assert planned[0] <= size[0] and planned[1] <= size[1]
 
 
 def test_planned_size_never_exceeds_the_cap_and_refuses_an_empty_side() -> None:
@@ -415,6 +423,43 @@ def test_a_non_default_cap_changes_what_is_sent() -> None:
     assert "sent_references" not in _result_summary(uncapped, composite_artifact_id=None)
 
 
+@pytest.mark.parametrize(
+    ("size", "sent"),
+    [
+        # Under the cap, but not a multiple of 16: rounded down, never cropped later.
+        ((1_000, 1_000), (992, 992)),
+        # Over the cap and not a multiple (the C01/C13 fixture reference size).
+        ((1_254, 1_254), (1_024, 1_024)),
+    ],
+)
+def test_the_pipeline_sends_every_reference_at_the_size_multiple(
+    size: tuple[int, int], sent: tuple[int, int]
+) -> None:
+    """WP12-B2e (Codex medium): the decision-55 transform brings each side to the multiple."""
+
+    original = _png(size)
+    result, received = _run(original, size, _cap(FLUX_REFERENCE_MAX_PIXELS))
+    assert result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+    (sent_request,) = received
+    (reference,) = sent_request.references
+    descriptor = reference.image.descriptor
+    assert (descriptor.size.width, descriptor.size.height) == sent
+    with Image.open(io.BytesIO(reference.image.data)) as decoded:
+        assert decoded.size == sent
+    (record,) = result.sent_references
+    assert record.downscaled and record.max_pixels == FLUX_REFERENCE_MAX_PIXELS
+    assert (record.original_width, record.original_height) == size
+    assert record.original_sha256 == hashlib.sha256(original).hexdigest()
+    assert (record.sent_width, record.sent_height) == sent
+    sent_sha256 = hashlib.sha256(reference.image.data).hexdigest()
+    assert record.sent_sha256 == descriptor.sha256 == sent_sha256
+    # The transform is the Lanczos resize of the whole image, not a crop.
+    with Image.open(io.BytesIO(original)) as source:
+        expected = source.convert("RGB").resize(sent, Image.Resampling.LANCZOS)
+    with Image.open(io.BytesIO(reference.image.data)) as decoded:
+        assert decoded.convert("RGB").tobytes() == expected.tobytes()
+
+
 def test_a_reference_that_cannot_be_capped_stops_before_the_editor() -> None:
     result, received = _run(_png((64, 16)), (64, 16), _cap(256))
     assert received == []
@@ -422,6 +467,119 @@ def test_a_reference_that_cannot_be_capped_stops_before_the_editor() -> None:
     assert result.terminal_stage is PipelineStage.PREFLIGHT
     assert result.reason_codes == (REFERENCE_DOWNSCALE_UNSUPPORTED,)
     assert result.sent_references == ()
+
+
+def _two_reference_request(sizes: tuple[tuple[int, int], tuple[int, int]]) -> EditRequest:
+    """A two-reference request (MULTIPLE capability) at the given original sizes."""
+
+    request = _reference_request(_reference_replay(), _png(sizes[0]), sizes[0])
+    first = request.references[0]
+    data = _png(sizes[1], color=(200, 10, 10))
+    second = first.model_copy(
+        update={
+            "reference_id": "reference-2",
+            "image": ImagePayload(
+                descriptor=ImageDescriptor(
+                    image_id="reference-image-2",
+                    role=ImageRole.REFERENCE,
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    media_type=ImageMediaType.PNG,
+                    size=ImageSize(width=sizes[1][0], height=sizes[1][1]),
+                    byte_count=len(data),
+                ),
+                data=data,
+            ),
+        }
+    )
+    payload = request.model_dump(mode="python")
+    payload["references"] = (first, second)
+    payload["edits"][0]["reference_ids"] = (REFERENCE_ID, "reference-2")
+    payload["capabilities"] = {
+        **_reference_capabilities().model_dump(mode="python"),
+        "reference_support": ReferenceSupport.MULTIPLE,
+        "max_reference_images": 2,
+    }
+    return EditRequest.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("sizes", "cap", "sent"),
+    [
+        # Same original size, or different originals that plan to one sent size.
+        (((32, 32), (32, 32)), 256, (16, 16)),
+        (((32, 32), (16, 16)), 256, (16, 16)),
+        (((64, 32), (32, 16)), 512, (32, 16)),
+        # WP12-B2e: originals that differ only below the multiple share one sent size.
+        (((1_000, 1_000), (992, 992)), FLUX_REFERENCE_MAX_PIXELS, (992, 992)),
+        (((1_000, 1_000), (1_007, 1_000)), FLUX_REFERENCE_MAX_PIXELS, (992, 992)),
+    ],
+)
+def test_references_that_share_one_sent_size_are_sent(
+    sizes: tuple[tuple[int, int], tuple[int, int]], cap: int, sent: tuple[int, int]
+) -> None:
+    capped, records = cap_request_references(_two_reference_request(sizes), _cap(cap))
+    assert [(item.sent_width, item.sent_height) for item in records] == [sent, sent]
+    assert all(
+        (item.image.descriptor.size.width, item.image.descriptor.size.height) == sent
+        for item in capped.references
+    )
+
+
+@pytest.mark.parametrize(
+    ("sizes", "cap"),
+    [
+        # Two aspect ratios under the default FLUX cap and under a non-default one.
+        (((32, 32), (32, 16)), FLUX_REFERENCE_MAX_PIXELS),
+        (((64, 64), (64, 32)), 1_024),
+        # One aspect ratio, but the sent sizes still differ (one fits, one is capped).
+        (((64, 64), (16, 16)), 1_024),
+        # WP12-B2e: the check still applies after the multiple transform (992 vs 1008).
+        (((1_000, 1_000), (1_000, 1_008)), FLUX_REFERENCE_MAX_PIXELS),
+    ],
+)
+def test_references_of_different_sent_sizes_are_refused_before_any_decode(
+    sizes: tuple[tuple[int, int], tuple[int, int]],
+    cap: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """WP12-B2d (PM decision, fail closed): no common-canvas transform, no decode."""
+
+    import image_correction.reference_downscale as downscale_module
+
+    def never(*_args: Any, **_kwargs: Any) -> bytes:
+        raise AssertionError("a mismatched reference set must be refused before any decode")
+
+    monkeypatch.setattr(downscale_module, "downscale_reference_png", never)
+    with pytest.raises(ReferenceGeometryMismatchError) as caught:
+        cap_request_references(_two_reference_request(sizes), _cap(cap))
+    assert caught.value.code == REFERENCE_GEOMETRY_MISMATCH == "reference_geometry_mismatch"
+    assert isinstance(caught.value, ReferenceDownscaleError)
+    require_uniform_reference_sizes([(8, 8)])
+    require_uniform_reference_sizes([(8, 8), (8, 8), (8, 8)])
+    with pytest.raises(ReferenceGeometryMismatchError):
+        require_uniform_reference_sizes([(8, 8), (8, 8), (8, 16)])
+
+
+def test_the_pipeline_stops_a_mismatched_reference_set_at_preflight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The geometry refusal reaches correction as UNSUPPORTED at PREFLIGHT, like a cap error.
+
+    The pipeline's reviewed plan names one reference, so the refusal is raised by a labelled
+    test double of the request cap; the real refusal is tested above.
+    """
+
+    import image_correction.correction_pipeline as pipeline_module
+
+    def mismatched(_request: EditRequest, _cap: ReferenceCap) -> Any:
+        raise ReferenceGeometryMismatchError("test double: mismatched reference sizes")
+
+    monkeypatch.setattr(pipeline_module, "cap_request_references", mismatched)
+    result, received = _run(_png((32, 32)), (32, 32), _cap(256))
+    assert received == []
+    assert result.status is PipelineStatus.UNSUPPORTED
+    assert result.terminal_stage is PipelineStage.PREFLIGHT
+    assert result.reason_codes == (REFERENCE_GEOMETRY_MISMATCH,)
 
 
 def test_pipeline_and_request_cap_refuse_an_invalid_cap() -> None:

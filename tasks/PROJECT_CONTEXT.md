@@ -1,5 +1,24 @@
 # Project Context Snapshot
 
+## 2026-09-27 START HERE (authoritative over every older section below)
+
+- **State:** `IMPLEMENTING` R2.
+- **Done:** WP12-B2, B2b and B2c (commits `4985ae7`, `357c045`, `e9ff47f`), and WP12-B2d with B2e (this commit). B2e covers the correction-path hash scopes, the fuller served re-check and the reference round-down to the size multiple. All bound evidence is current.
+- **Working mode (decisions 75, 81):**
+  - Codex GPT-6 Sol writes code; a fresh Sol thread reviews read-only; the PM verifies and commits.
+  - Opus QA only for high-risk work. GPU runs are done by an Opus agent, or by Codex under decision 80.
+  - GPT-6 Astra is used rarely, for pipeline-level audits (N042 now, and again after WP8).
+  - Codex writes in `.tmp/worktrees/` while another writer uses the main checkout.
+- **Next, in order:**
+  1. Finish decision 62: the Codex patch in `.tmp/worktrees/d62-flaky` still has its editor and SAM child tests to run from the main checkout.
+  2. WP13 (planner prompt, decisions 52, 57 and 67; N042 A06), together with WP12-B2f (the B2e review follow-ups) and the editor evidence re-run.
+  3. The decision-76/78 WP: A01, A03, A08, and the A12 cleanup of this file.
+  4. WP12-B3.
+  5. WP8 (decisions 46, 49, 69, 71-73, 77, 79).
+  6. Astra audit 2.
+  7. The final report.
+- **Stale:** the VLM manifest `af347642…`, which WP13 re-runs.
+
 ## 2026-09-25 START HERE: R2 implementation in progress (authoritative over the plan snapshot below)
 
 - **State:** `IMPLEMENTING`. The user started all of R2 on 2026-09-25 and does not monitor progress.

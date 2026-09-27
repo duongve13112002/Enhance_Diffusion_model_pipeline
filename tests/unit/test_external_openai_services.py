@@ -124,40 +124,33 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         "max_raw_reference_pixels": None,
     }
     values.update(overrides)
-    # Decision 64: exactly an external FLUX.2 Klein binding names its approved tokenizer.
-    external_flux = (
-        str(values["model_variant"]).startswith("flux2-klein-")
-        and values["runtime_id"] != "editor-serve"
-    )
-    values.setdefault("prompt_tokenizer_path", FLUX_TOKENIZER if external_flux else None)
+    # Decision 64 and WP12-B2d: a FLUX.2 Klein binding names its approved tokenizer unless
+    # the profile runs the managed FLUX listener it targets, which only the profile knows.
+    flux = str(values["model_variant"]).startswith("flux2-klein-")
+    values.setdefault("prompt_tokenizer_path", FLUX_TOKENIZER if flux else None)
     return OpenAIImagesEditorSettings.model_validate(values)
 
 
 FLUX_TOKENIZER = "./models/editors/flux2-klein-native-mask/components/tokenizer"
 
 
-def test_prompt_tokenizer_path_is_required_exactly_for_an_external_flux_binding() -> None:
-    """Decision 64: required, and only valid, on a FLUX.2 Klein route off editor-serve."""
+def test_prompt_tokenizer_path_is_a_required_key_valid_only_on_flux() -> None:
+    """Decision 64: a required key, and a path only on a FLUX.2 Klein binding.
+
+    Whether a FLUX.2 Klein binding needs one follows the listener it targets, which only
+    the profile knows (R2 WP12-B2d; ``test_wp12_b2d_settings.py``), so a standalone binding
+    accepts both; ``runtime_id`` decides nothing.
+    """
 
     assert image_settings().prompt_tokenizer_path == FLUX_TOKENIZER
-    managed = image_settings(
-        runtime_id="editor-serve",
-        base_url="http://127.0.0.1:8101/v1",
-        allow_remote_endpoint=False,
-        service_api_key_file=None,
-    )
-    assert managed.prompt_tokenizer_path is None
-    for updates in (
-        {"prompt_tokenizer_path": None},
-        {"runtime_id": "editor-serve", "prompt_tokenizer_path": FLUX_TOKENIZER},
-        {
-            "data_boundary": "third_party",
-            "model_variant": "operator-declared",
-            "prompt_tokenizer_path": FLUX_TOKENIZER,
-        },
-    ):
-        with pytest.raises(ValidationError, match="prompt_tokenizer_path is required by"):
-            image_settings(**updates)
+    for runtime_id in ("editor-serve", "reviewed-runtime"):
+        assert image_settings(runtime_id=runtime_id, prompt_tokenizer_path=None)
+    with pytest.raises(ValidationError, match=r"valid only for a FLUX\.2 Klein route"):
+        image_settings(
+            data_boundary="third_party",
+            model_variant="operator-declared",
+            prompt_tokenizer_path=FLUX_TOKENIZER,
+        )
     values = image_settings().model_dump(mode="python")
     del values["prompt_tokenizer_path"]
     with pytest.raises(ValidationError, match="every setting explicitly"):
@@ -541,9 +534,22 @@ def test_evidence_without_the_budget_key_fails_closed(project_tmp: Path) -> None
 
 
 def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
-    project_root: Path, project_tmp: Path
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The A2 gap: a route to a managed listener checks the budgets it was qualified with."""
+    """The A2 gap: a route to a managed listener checks the budgets it was qualified with.
+
+    The served report re-check that follows (WP12-B2d) has its own tests in
+    ``test_images_edit_served_evidence.py``; here it is a recording test double.
+    """
+
+    import image_correction.external_openai_services as services_module
+
+    served_checks: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        services_module,
+        "validate_served_report",
+        lambda **arguments: served_checks.append(arguments) or {},
+    )
 
     dev = load_runtime_settings("configs/dev.yaml", project_root)
     editor = dev.settings.editor
@@ -583,6 +589,7 @@ def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
         )
         routes = {**editor.openai_images_routes, route: bound}
         return SimpleNamespace(
+            project_paths=SimpleNamespace(root=project_root),
             settings=SimpleNamespace(
                 editor=editor.model_copy(update={"openai_images_routes": routes})
             ),
@@ -592,6 +599,10 @@ def test_managed_route_refuses_evidence_recorded_with_other_listener_budgets(
     recorded = budget.model_dump(mode="json")
     mapped = openai_images_config_from_settings(resolved_for(recorded), route)
     assert mapped.capability_evidence.managed_listener_budget == budget
+    assert mapped.served_by_managed_flux_listener is True
+    assert [(check["service_id"], check["listener"]) for check in served_checks] == [
+        (route, listener)
+    ]
     for change in (
         {"weellm_vram_budget_gb": 5.0},
         {"weellm_vram_reserve_gb": 1.5},

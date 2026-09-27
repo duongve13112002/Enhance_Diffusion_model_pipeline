@@ -2353,9 +2353,70 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
     )
     with pytest.raises(ValueError, match="geometry changed"):
         module._validate_reference_case(resolved, binding, small, capped_dir, wrong_size)
+    # R2 WP12-B2d: a mixed set (only the second reference differs) is refused as well,
+    # because every sent reference must equal the one planned size.
+    first, _, third = small_case.sent_references
+    mixed = small_case.model_copy(
+        update={"sent_references": (first, wrong_size.sent_references[1], third)}
+    )
+    with pytest.raises(ValueError, match="geometry changed"):
+        module._validate_reference_case(resolved, binding, small, capped_dir, mixed)
     (capped_dir / "reference-sent-1.png").write_bytes(png(32, 32, color=(1, 2, 3)))
     with pytest.raises((ValueError, OSError)):
         module._validate_reference_case(resolved, binding, small, capped_dir, small_case)
+
+
+@pytest.mark.parametrize(
+    ("side", "sent"),
+    [
+        # WP12-B2e (Codex medium): under the 1 MP cap but not a multiple of 16.
+        (1_000, 992),
+        # Over the cap and not a multiple (the C01/C13 fixture reference size).
+        (1_254, 1_024),
+    ],
+)
+def test_http_harness_sends_each_reference_at_the_size_multiple(
+    project_root: Path, side: int, sent: int
+) -> None:
+    """The FLUX HTTP harness applies correction's decision-55 transform (WP12-B2e)."""
+
+    import io
+
+    from PIL import Image
+
+    import image_correction.flux2_private_http as module
+    from image_correction.contracts import ImageSize
+
+    resolved = load_runtime_settings(REFERENCE_PROFILE, project_root)
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.source_size_multiple == 16
+    image = Image.new("RGB", (side, side), (20, 40, 60))
+    # An off-centre block, so every transposed reference derivation is distinct.
+    image.paste((200, 30, 10), (0, 0, side // 3, side // 5))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    source = buffer.getvalue()
+    request = module._reference_request(
+        source,
+        png(side, side, color=255),
+        ImageSize(width=side, height=side),
+        SimpleNamespace(capabilities=_reference_capabilities()),
+        prompt="Improve local texture",
+        seed=7,
+        count=2,
+    )
+    capped = module._capped_reference_request(request, local)
+    assert [(item.sent_width, item.sent_height) for item in capped.records] == [(sent, sent)] * 2
+    assert all(item.downscaled for item in capped.records)
+    for reference, record in zip(capped.request.references, capped.records, strict=True):
+        with Image.open(io.BytesIO(reference.image.data)) as decoded:
+            assert decoded.size == (sent, sent)
+        assert reference.image.descriptor.sha256 == record.sent_sha256
+    # Non-default multiple: the same references are rounded to 64 instead.
+    coarse = module._capped_reference_request(
+        request, local.model_copy(update={"source_size_multiple": 64})
+    )
+    assert all(item.sent_width % 64 == 0 and item.sent_width <= sent for item in coarse.records)
 
 
 def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:

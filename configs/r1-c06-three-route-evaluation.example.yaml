@@ -449,12 +449,12 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2c/flux-http-c06/flux2-http-qualification.json
-      http_evidence_sha256: 65b428c162141e49737fd197a5fec4874e67a167d179dc40166f86003a4e4a09
+      http_evidence_path: ./runs/r2-wp12b2e/flux-http-c06/flux2-http-qualification.json
+      http_evidence_sha256: 4a371b62f20450750941355e39ecda0d732ac049f31074ba6a8e0b29a78ce749
       http_qualification:
         # R2 WP12-B2: this listener serves no Images Edit endpoint (images_edit null),
         # so its HTTP evidence is its own run, not the native-mask example's.
-        output_directory: ./runs/r2-wp12b2c/flux-http-c06
+        output_directory: ./runs/r2-wp12b2e/flux-http-c06
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

@@ -48,6 +48,7 @@ from .flux2_smoke import (
     validate_flux2_qualification_report,
 )
 from .local_editor import LocalEditorError
+from .reference_downscale import REFERENCE_GEOMETRY_MISMATCH, REFERENCE_SIZE_NOT_MULTIPLE
 
 if TYPE_CHECKING:
     from .resource_envelope import ResourceInventoryProbe
@@ -68,12 +69,24 @@ class FluxReferenceListenerService(EditorManagedService):
     admission with ``reference_too_large``; the provider never resizes it. The check runs
     first for a request of this capability, so the precise code is returned even when the
     same reference also breaks the aggregate reference budget.
+
+    R2 WP12-B2d (PM decision, fail closed): the pinned pipeline center-crops every later
+    reference to the first one's size, so a set whose references do not all have exactly
+    the first reference's size is refused with ``reference_geometry_mismatch``, also
+    before admission. The listener never transforms a reference onto a common canvas.
+
+    R2 WP12-B2e (Codex medium): the pipeline also rounds the first reference down to the
+    size multiple and crops the set to it, so a reference whose width or height is not a
+    multiple of ``reference_size_multiple`` is refused with ``reference_size_not_multiple``
+    after the cap check and before the geometry check. Correction sends every reference
+    already resized to the multiple (``reference_downscale``); nothing is cropped here.
     """
 
     def __init__(
         self,
         *args: Any,
         max_pixels_per_reference: int,
+        reference_size_multiple: int,
         **kwargs: Any,
     ) -> None:
         if (
@@ -81,21 +94,37 @@ class FluxReferenceListenerService(EditorManagedService):
             or not 1 <= max_pixels_per_reference <= FLUX_REFERENCE_MAX_PIXELS
         ):
             raise ValueError("FLUX listener per-reference pixel cap is invalid")
+        if (
+            type(reference_size_multiple) is not int
+            or reference_size_multiple < 1
+            or reference_size_multiple**2 > max_pixels_per_reference
+        ):
+            raise ValueError("FLUX listener reference size multiple is invalid")
         super().__init__(*args, **kwargs)
         if not self.config.reference_evaluation_enabled:
             raise ValueError("FLUX listener per-reference cap needs a reference route")
         self.max_pixels_per_reference = max_pixels_per_reference
+        self.reference_size_multiple = reference_size_multiple
 
     def _validate_request(self, request: EditRequest) -> None:
-        if request.capabilities == self.capabilities and any(
-            reference.image.descriptor.size.width * reference.image.descriptor.size.height
-            > self.max_pixels_per_reference
-            for reference in request.references
-        ):
-            raise LocalEditorError(
-                REFERENCE_TOO_LARGE_CODE,
-                "Editor reference exceeds its per-reference pixel cap.",
-            )
+        if request.capabilities == self.capabilities:
+            sizes = [reference.image.descriptor.size for reference in request.references]
+            if any(size.width * size.height > self.max_pixels_per_reference for size in sizes):
+                raise LocalEditorError(
+                    REFERENCE_TOO_LARGE_CODE,
+                    "Editor reference exceeds its per-reference pixel cap.",
+                )
+            multiple = self.reference_size_multiple
+            if any(size.width % multiple or size.height % multiple for size in sizes):
+                raise LocalEditorError(
+                    REFERENCE_SIZE_NOT_MULTIPLE,
+                    "Editor reference sides must be multiples of the size multiple.",
+                )
+            if any(size != sizes[0] for size in sizes[1:]):
+                raise LocalEditorError(
+                    REFERENCE_GEOMETRY_MISMATCH,
+                    "Editor references must all have the first reference's size.",
+                )
         super()._validate_request(request)
 
 
@@ -349,10 +378,13 @@ def flux_service_from_settings(
         )
     if local.max_pixels_per_reference is None:
         raise FluxRouteError("FLUX reference route lacks its per-reference pixel cap")
+    if local.source_size_multiple is None:
+        raise FluxRouteError("FLUX reference route lacks its size multiple")
     return FluxReferenceListenerService(
         service_config,
         binding.capabilities,
         registry_factory,
         resource_envelope=resource_envelope,
         max_pixels_per_reference=local.max_pixels_per_reference,
+        reference_size_multiple=local.source_size_multiple,
     )

@@ -14,8 +14,9 @@ produces it only from observed behavior:
   shape and extension-field projection as the correction adapter, uploading the source and
   every ordered reference as image bytes;
 * it sends each operator reference as the correction pipeline would: under the binding's
-  ``reference_max_pixels`` a larger reference is downscaled first (``reference_downscale``),
-  and the report records its original and sent size and digest (decision 55);
+  ``reference_max_pixels`` a larger reference is downscaled first, and any reference whose
+  sides are not size multiples is resized to them (``reference_downscale``, decision 55
+  and WP12-B2e); the report records its original and sent size and digest;
 * the reference edit's prompt is the binding's projection (``flux_reference_compact_v1`` or
   ``edit_instruction_v06``) of a test-owned request built from the operator prompt and the
   ordered references, so the evidence names the projection it exercised (decision 54);
@@ -134,6 +135,20 @@ from .flux_reference_prompt import (
     compile_flux_reference_instruction,
 )
 from .image_headers import read_encoded_image_header
+from .images_edit_served_evidence import (
+    MAX_REPORT_BYTES,
+    MICRO_BATCH_IMPLEMENTATION_FILES,
+    MICRO_BATCH_REPORT_SCHEMA_VERSION,
+    MICRO_BATCH_REPORT_TEST,
+    REPORT_NAME,
+    served_runtime_identity,
+)
+from .images_edit_served_evidence import (
+    implementation_files_sha256 as _files_sha256,
+)
+from .images_edit_served_evidence import (
+    implementation_sha256 as _combined_sha256,
+)
 from .local_editor import LocalEditorError
 from .openai_images_editor import (
     OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
@@ -148,7 +163,12 @@ from .openai_transport_safety import reject_ambient_openai_configuration
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
-from .reference_downscale import downscale_reference_png, planned_reference_size
+from .reference_downscale import (
+    ReferenceGeometryMismatchError,
+    downscale_reference_png,
+    planned_reference_size,
+    require_uniform_reference_sizes,
+)
 from .references import ReferenceRole
 from .runtime_pins import (
     DIFFUSERS_COMMIT,
@@ -162,17 +182,15 @@ from .runtime_pins import (
 from .safe_artifact_io import read_bounded_project_file
 from .sam3_process_ownership import WindowsJob, WindowsOwnedProcess
 
-REPORT_NAME = "images-edit-qualification.json"
 EVIDENCE_NAME = "images-edit-capability.json"
 FAILURE_NAME = "images-edit-failure.json"
 SERVER_LOG_NAME = "editor-serve.log"
-# v2 (R2 WP12-B2): references, the size and reference refusals, maskless routes and the
-# listener's WeeLLM budgets. v3 (R2 WP12-B2b): original and sent references, the reference
-# prompt projection, the listener mode, and per-case worker timings and GPU peaks.
-REPORT_SCHEMA_VERSION = "images_edit_served_qualification_v3"
-REPORT_TEST = "managed_images_edit_endpoint"
-# Protocol-bound parser limits of this driver's own inputs and service-info reads.
-MAX_REPORT_BYTES = 4 * 1024 * 1024
+# The report identity and hash scope live in ``images_edit_served_evidence``, which
+# composition re-checks without importing this driver (R2 WP12-B2d).
+REPORT_SCHEMA_VERSION = MICRO_BATCH_REPORT_SCHEMA_VERSION
+REPORT_TEST = MICRO_BATCH_REPORT_TEST
+IMPLEMENTATION_FILES = MICRO_BATCH_IMPLEMENTATION_FILES
+# Protocol-bound parser limit of this driver's service-info reads.
 MAX_SERVICE_INFO_BYTES = 4 * 1024 * 1024
 MIN_POLL_MILLISECONDS = 50
 MAX_POLL_MILLISECONDS = 5_000
@@ -188,6 +206,20 @@ PARTIAL_MARGIN_DIVISOR = 4
 # kept tiny: the refused tail of the body stays small enough that the loopback server
 # reads it before it closes the connection, and the client receives the 400 response.
 OVERFLOW_REFERENCE_SIDE = 16
+# Test-fixture geometry of the capped listener's geometry refusal probe (R2 WP12-B2d): two
+# uniform references of one and two size multiples in height, both far under the cap.
+GEOMETRY_PROBE_MULTIPLES = ((1, 1), (1, 2))
+# Test-fixture geometry of the capped listener's size-multiple refusal probe (R2 WP12-B2e):
+# one uniform square reference this many pixels narrower than one size multiple, so
+# neither side is a multiple and its area stays under the smallest valid cap (the
+# multiple squared); the cap check, which runs first, therefore never answers it.
+NON_MULTIPLE_PROBE_SHORTFALL_PIXELS = 1
+# Protocol-bound: the capped FLUX.2 Klein listener refuses these before admission with 422.
+_REFERENCE_REFUSAL_STATUS = 422
+# Test-only probe content (WP12-B2d QA P3-7): the uniform probe references carry geometry
+# only; every probe that uses them is refused, or checked, before any pixel matters.
+# Mid-grey is neither the black nor the white of a mask.
+_UNIFORM_PROBE_FILL = (128, 128, 128)
 _EXTENSION_FIELDS: tuple[ExtensionField, ...] = ("seed", "strength")
 # Test-owned identifiers and cues of the reference case's structured request. Only its
 # projected text is sent, as the ``prompt`` field; none of these is a wire field.
@@ -203,48 +235,6 @@ _SERVED_BACKEND_IDS = {
     "qwen_image_2_1": "qwen_image_2_1",
 }
 _WEELLM_DISTRIBUTION = "weellm"
-_RUNTIME_DISTRIBUTIONS = (
-    "torch",
-    "diffusers",
-    "transformers",
-    "accelerate",
-    "safetensors",
-    "weellm",
-    "gguf",
-    "openai",
-    "httpx",
-    "fastapi",
-    "starlette",
-    "uvicorn",
-    "python-multipart",
-    "pillow",
-    "numpy",
-)
-IMPLEMENTATION_FILES = (
-    "images_edit_qualification.py",
-    "images_edit_endpoint.py",
-    "editor_service.py",
-    "managed_service_server.py",
-    "service_boundary.py",
-    "openai_images_editor.py",
-    "masking.py",
-    "image_headers.py",
-    "editor_contracts.py",
-    "editor_process.py",
-    "editor_worker.py",
-    "editor_worker_protocol.py",
-    "concurrency.py",
-    "local_editor.py",
-    # R2 WP12-B2b: the reference downscale and the prompt projections this driver applies.
-    "reference_downscale.py",
-    "deterministic_composite.py",
-    "flux_reference_prompt.py",
-    "edit_compiler.py",
-    # R2 WP12-B2c: the capped FLUX reference listener (decision 59) this driver serves, and
-    # the prompt token guard the Images Edit adapter imports (decision 64).
-    "private_flux_evaluation.py",
-    "flux_prompt_tokens.py",
-)
 
 
 class ImagesEditQualificationError(RuntimeError):
@@ -281,6 +271,12 @@ class EndpointProbe:
     served_reference_limit: int = 0
     # The binding's projection of the reference edit's prompt; None without references.
     reference_prompt_projection: str | None = None
+    # A capped FLUX reference listener's per-reference cap and size multiple (decision
+    # 59); None for any other listener. With them the exercise proves the listener's live
+    # ``reference_too_large`` and ``reference_geometry_mismatch`` refusals (WP12-B2d)
+    # and its ``reference_size_not_multiple`` refusal (WP12-B2e).
+    listener_reference_cap: int | None = None
+    listener_size_multiple: int | None = None
 
     @property
     def native_mask(self) -> bool:
@@ -291,8 +287,9 @@ class EndpointProbe:
 class ReferenceInput:
     """One validated operator reference: its file and geometry, and what is sent.
 
-    Under the binding's ``reference_max_pixels`` a larger reference is sent as the
-    correction pipeline's downscale; otherwise the sent values equal the original ones.
+    Under the binding's ``reference_max_pixels`` a reference is sent as the correction
+    pipeline's resize (within the cap and a size multiple on both sides); otherwise
+    the sent values equal the original ones.
     """
 
     path: Path
@@ -432,19 +429,13 @@ def _seconds(value: Any) -> float | None:
 def implementation_files_sha256(files: Sequence[str] = IMPLEMENTATION_FILES) -> dict[str, str]:
     """Return each driver-scope file's SHA-256 (the report binds the exact code)."""
 
-    here = Path(__file__).parent
-    return {name: hashlib.sha256((here / name).read_bytes()).hexdigest() for name in files}
+    return _files_sha256(files)
 
 
 def implementation_sha256(files: Sequence[str] = IMPLEMENTATION_FILES) -> str:
     """Bind the served endpoint, its scheduler and the driver, not mutable Git state."""
 
-    digest = hashlib.sha256()
-    here = Path(__file__).parent
-    for name in files:
-        digest.update(name.encode("ascii") + b"\0")
-        digest.update((here / name).read_bytes() + b"\0")
-    return digest.hexdigest()
+    return _combined_sha256(files)
 
 
 def served_reference_limit(local: LocalEditorSettings) -> int:
@@ -634,11 +625,38 @@ def plan_images_edit_qualification(
             )
         )
         reference_bytes.append(sent)
+    if binding.reference_max_pixels is not None:
+        # R2 WP12-B2d: a capped FLUX route sends only references that all share the first
+        # one's size, as correction does; the pinned pipeline would crop any other.
+        try:
+            require_uniform_reference_sizes(
+                [(item.sent_width, item.sent_height) for item in reference_inputs]
+            )
+        except ReferenceGeometryMismatchError as error:
+            raise ImagesEditQualificationError(
+                "sent references do not share the first reference's size "
+                "(reference_geometry_mismatch)"
+            ) from error
     if reference_inputs and (
         sum(item.sent_width * item.sent_height for item in reference_inputs)
         > local.max_total_reference_pixels
     ):
         raise ImagesEditQualificationError("references exceed the listener's reference pixels")
+    capped_listener = (
+        served_reference_limit(local) >= 1 and local.max_pixels_per_reference is not None
+    )
+    if capped_listener:
+        assert local.max_pixels_per_reference is not None
+        if local.source_size_multiple is None or local.source_size_multiple < 2:
+            # The size-multiple refusal probe needs a multiple that some side can miss.
+            raise ImagesEditQualificationError("capped listener has no usable size multiple")
+        side = reference_cap_probe_side(local.max_pixels_per_reference, local.source_size_multiple)
+        if side * side > local.max_image_pixels or served_reference_limit(local) < len(
+            GEOMETRY_PROBE_MULTIPLES
+        ):
+            raise ImagesEditQualificationError(
+                "the listener's reference refusal probes exceed another listener bound"
+            )
     if len(source) + sum(len(item) for item in reference_bytes) > binding.max_total_input_bytes:
         raise ImagesEditQualificationError("source and references exceed the binding's bytes")
     listener_url = validate_base_url(local.base_url, allow_remote_endpoint=True)
@@ -675,6 +693,8 @@ def plan_images_edit_qualification(
         references=tuple(reference_bytes),
         served_reference_limit=served_reference_limit(local),
         reference_prompt_projection=projection,
+        listener_reference_cap=local.max_pixels_per_reference if capped_listener else None,
+        listener_size_multiple=local.source_size_multiple if capped_listener else None,
     )
     return ImagesEditQualificationPlan(
         route_id=route_id,
@@ -729,7 +749,8 @@ def _sent_reference(
     """Return one reference as the correction pipeline sends it under the binding's cap.
 
     The cap, size multiple and decode bound are the ones ``openai_images_correction_route``
-    gives ``reference_downscale``; a reference that already fits is sent unchanged.
+    gives ``reference_downscale``; only a reference that fits and whose sides are already
+    size multiples is sent unchanged (WP12-B2e).
     """
 
     cap = binding.reference_max_pixels
@@ -797,11 +818,58 @@ def wire_mask(
 def overflow_reference() -> bytes:
     """Return the small generated PNG the reference-overflow refusal sends."""
 
+    return uniform_png(OVERFLOW_REFERENCE_SIDE, OVERFLOW_REFERENCE_SIDE)
+
+
+def uniform_png(width: int, height: int) -> bytes:
+    """Return a test-owned uniform PNG; it carries no content, only geometry."""
+
     buffer = io.BytesIO()
-    Image.new("RGB", (OVERFLOW_REFERENCE_SIDE, OVERFLOW_REFERENCE_SIDE), (128, 128, 128)).save(
-        buffer, format="PNG"
-    )
+    Image.new("RGB", (width, height), _UNIFORM_PROBE_FILL).save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def reference_cap_probe_side(cap: int, size_multiple: int) -> int:
+    """Return the smallest square side, a size multiple, whose area exceeds ``cap``.
+
+    A listener that resized such a reference instead of refusing it would be caught; the
+    FLUX HTTP harness sizes its own cap probe the same way (decision 59).
+    """
+
+    if type(cap) is not int or type(size_multiple) is not int or cap < 1 or size_multiple < 1:
+        raise ImagesEditQualificationError("reference cap probe geometry is invalid")
+    return (math.isqrt(cap) // size_multiple + 1) * size_multiple
+
+
+def reference_refusal_probes(
+    probe: EndpointProbe,
+) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
+    """Return the capped listener's three reference refusal probes, or none.
+
+    Each probe is its case name (also the expected code) and the sizes of the uniform
+    references it sends: ``reference_too_large`` one reference just above the listener
+    cap, ``reference_size_not_multiple`` one small reference whose sides are not size
+    multiples (WP12-B2e), and ``reference_geometry_mismatch`` two small references of
+    different sizes (WP12-B2d).
+    """
+
+    cap, multiple = probe.listener_reference_cap, probe.listener_size_multiple
+    if cap is None or multiple is None:
+        return ()
+    if multiple < 2:
+        raise ImagesEditQualificationError("a size multiple of one admits no non-multiple probe")
+    side = reference_cap_probe_side(cap, multiple)
+    odd = multiple - NON_MULTIPLE_PROBE_SHORTFALL_PIXELS
+    return (
+        ("reference_too_large", ((side, side),)),
+        ("reference_size_not_multiple", ((odd, odd),)),
+        (
+            "reference_geometry_mismatch",
+            tuple(
+                (width * multiple, height * multiple) for width, height in GEOMETRY_PROBE_MULTIPLES
+            ),
+        ),
+    )
 
 
 def partial_box(width: int, height: int) -> tuple[int, int, int, int]:
@@ -1310,42 +1378,64 @@ def run_refusals(
     *,
     check_alive: Callable[[], None],
 ) -> None:
-    """Send every refusal probe and require its fixed HTTP 400 code and no candidate."""
+    """Send every refusal probe and require its fixed status and code and no candidate.
+
+    The wire refusals answer HTTP 400. A capped FLUX reference listener also answers 422
+    ``reference_too_large``, ``reference_size_not_multiple`` (R2 WP12-B2e) and
+    ``reference_geometry_mismatch`` (R2 WP12-B2d); each of those cases records the
+    reference sizes it sent.
+    """
 
     width, height = probe.width, probe.height
     overflow = tuple(overflow_reference() for _ in range(probe.served_reference_limit + 1))
-    refusals: list[tuple[str, dict[str, Any], str]] = [
-        ("wrong_model", {"mask": edit_mask, "model": WRONG_MODEL}, "model_mismatch"),
+    refusals: list[tuple[str, dict[str, Any], int, str]] = [
+        ("wrong_model", {"mask": edit_mask, "model": WRONG_MODEL}, 400, "model_mismatch"),
     ]
     if probe.native_mask:
         refusals += [
-            ("empty_mask", {"mask": masks["empty"]}, "mask_invalid"),
-            ("mask_geometry", {"mask": masks["geometry"]}, "mask_geometry_mismatch"),
+            ("empty_mask", {"mask": masks["empty"]}, 400, "mask_invalid"),
+            ("mask_geometry", {"mask": masks["geometry"]}, 400, "mask_geometry_mismatch"),
         ]
     else:
-        refusals.append(("mask_unsupported", {"mask": masks["refused"]}, "mask_unsupported"))
+        refusals.append(("mask_unsupported", {"mask": masks["refused"]}, 400, "mask_unsupported"))
     refusals += [
         (
             "size_mismatch",
             {"mask": edit_mask, "size": f"{width // 2}x{height // 2}"},
+            400,
             "size_mismatch",
         ),
         (
             "reference_overflow",
             {"mask": edit_mask, "references": overflow},
+            400,
             "reference_limit_exceeded",
         ),
     ]
-    for name, call, expected_code in refusals:
+    probe_sizes: dict[str, tuple[tuple[int, int], ...]] = {}
+    for name, sizes in reference_refusal_probes(probe):
+        probe_sizes[name] = sizes
+        references = tuple(uniform_png(width, height) for width, height in sizes)
+        refusals.append(
+            (name, {"mask": edit_mask, "references": references}, _REFERENCE_REFUSAL_STATUS, name)
+        )
+    for name, call, expected_status, expected_code in refusals:
         check_alive()
         status, code, candidate, elapsed = _call_edit(
             client, probe, **{"model": probe.model, "extension": {"seed": probe.seed}, **call}
         )
-        if status != 400 or code != expected_code or candidate is not None:
+        if status != expected_status or code != expected_code or candidate is not None:
             raise ImagesEditQualificationError(f"{name} was not refused as {expected_code}")
-        result.cases.append(
-            {"case": name, "status": status, "code": code, "elapsed_seconds": round(elapsed, 3)}
-        )
+        case: dict[str, Any] = {
+            "case": name,
+            "status": status,
+            "code": code,
+            "elapsed_seconds": round(elapsed, 3),
+        }
+        if name in probe_sizes:
+            case["reference_sizes"] = [list(size) for size in probe_sizes[name]]
+            case["listener_reference_cap"] = probe.listener_reference_cap
+        result.cases.append(case)
 
 
 def record_edit_case(
@@ -1625,6 +1715,13 @@ def build_capability_evidence(
         required |= {"mask_unsupported", "instruction"}
     if references:
         required.add("reference")
+    if references and plan_binding.reference_max_pixels is not None:
+        # R2 WP12-B2d and B2e: a capped route's listener proved its reference refusals live.
+        required |= {
+            "reference_too_large",
+            "reference_size_not_multiple",
+            "reference_geometry_mismatch",
+        }
     if not required.issubset(names):
         raise ImagesEditQualificationError("the exercise is missing a required case")
     if exercise.observed_reference_images != references:
@@ -1770,16 +1867,17 @@ def verify_runtime_identity(
 
 
 def runtime_pins() -> dict[str, Any]:
-    versions: dict[str, str | None] = {}
-    for name in _RUNTIME_DISTRIBUTIONS:
-        try:
-            versions[name] = importlib.metadata.version(name)
-        except importlib.metadata.PackageNotFoundError:
-            versions[name] = None
+    """Return the report's runtime record.
+
+    The interpreter, operating system, machine and distribution versions come from
+    ``served_runtime_identity``, which composition compares with the current environment
+    (WP12-B2e P3-1). The full platform string and the pinned labels are provenance only:
+    the OS build changes with every patch, and the labels are constants of hashed files.
+    """
+
     return {
-        "python": platform.python_version(),
+        **served_runtime_identity(),
         "platform": platform.platform(),
-        "distributions": versions,
         "diffusers_commit": DIFFUSERS_COMMIT,
         "diffusers_runtime_label": DIFFUSERS_RUNTIME_LABEL,
         "weellm_revision": WEELLM_REVISION,

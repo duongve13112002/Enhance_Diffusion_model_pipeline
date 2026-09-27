@@ -1696,7 +1696,7 @@ class LocalEditorSettings(FrozenConfigModel):
     # reference listener admits. A larger one is refused with ``reference_too_large`` and
     # never resized by the provider. Required key with no default; null on every other
     # listener (``validate_deployment_and_limits``).
-    max_pixels_per_reference: StrictInt | None = Field(ge=1, le=67_108_864)
+    max_pixels_per_reference: StrictInt | None = Field(ge=1, le=EDITOR_SOURCE_MAX_PIXELS_LIMIT)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
@@ -2274,10 +2274,13 @@ ImagesEditPromptProjection = Literal[
 _OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection"})
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
-# Protocol-bound ``runtime_id`` of the project's own served ``editor-serve`` endpoint. That
-# listener counts prompt tokens itself and refuses ``prompt_too_long``; any other FLUX.2
-# Klein runtime gets the client-side token guard (decision 64, ``flux_prompt_tokens``).
+# Protocol-bound ``runtime_id`` of the project's own served ``editor-serve`` endpoint; a
+# binding to a managed listener must name it. The token guard does not key on this label
+# (R2 WP12-B2d, QA P3-2): ``managed_flux_listener_serves`` decides it by model identity.
 PROJECT_EDITOR_RUNTIME_ID = "editor-serve"
+# Protocol-bound backend of the managed FLUX.2 Klein listener, which counts prompt tokens
+# itself and refuses ``prompt_too_long`` (decision 64).
+MANAGED_FLUX_LISTENER_BACKEND = "flux2_klein_native_mask"
 # Artifact-bound upper bound of a FLUX.2 Klein route's reference cap (decision 55): the
 # reference area the pinned ``Flux2KleinInpaintPipeline`` targets (1024 x 1024 pixels,
 # ``pipeline_flux2_klein_inpaint.py``). That pipeline's own resize is a no-op for the
@@ -2351,8 +2354,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     max_raw_reference_pixels: StrictInt | None
     # R2 WP12-B2c decision 64: the project-local directory holding the approved FLUX.2
     # Klein tokenizer files (``flux_prompt_tokens``), which counts every prompt before it
-    # is sent to an external FLUX.2 Klein runtime. Required key: set exactly on a FLUX.2
-    # Klein route whose runtime is not the project's ``editor-serve``.
+    # is sent to a FLUX.2 Klein runtime. Required key: set exactly on a FLUX.2 Klein
+    # binding that does not target this profile's managed FLUX.2 Klein listener, whatever
+    # its ``runtime_id`` (WP12-B2d, ``EditorSettings.validate_managed_images_edit_bindings``).
     prompt_tokenizer_path: str | None
     # 1 only for a capacity-one endpoint (decision 56), whose evidence must say so.
     max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
@@ -2480,17 +2484,14 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             # Parser/decode-safety bound (the editor source parser limit): a reference is
             # decoded once, to be downscaled, so the ceiling stays finite.
             raise ValueError("max_raw_reference_pixels is outside its supported range")
-        external_flux_route = (
-            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-            and self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
-        )
-        if (self.prompt_tokenizer_path is None) == external_flux_route:
-            # Decision 64: an external FLUX.2 Klein runtime may truncate silently, so its
-            # prompt is always counted; the project's listener counts its own.
-            raise ValueError(
-                "prompt_tokenizer_path is required by, and only valid for, a FLUX.2 Klein "
-                "route outside the project's editor-serve"
-            )
+        if (
+            self.prompt_tokenizer_path is not None
+            and self.model_variant not in FLUX_IMAGES_MODEL_VARIANTS
+        ):
+            # Decision 64: only a FLUX.2 Klein prompt is counted. Whether a FLUX.2 Klein
+            # binding needs the path depends on the listener it targets, which the editor
+            # settings check (WP12-B2d, QA P3-2).
+            raise ValueError("prompt_tokenizer_path is valid only for a FLUX.2 Klein route")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
@@ -2538,6 +2539,26 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 "a production-qualified Images Edit route needs a full 40-hex runtime commit"
             )
         return self
+
+
+def managed_flux_listener_serves(
+    binding: OpenAIImagesEditorSettings, listener: LocalEditorSettings | None
+) -> bool:
+    """Return whether a FLUX.2 Klein binding provably targets the managed FLUX listener.
+
+    ``listener`` is the managed block this profile runs at the binding's URL (or None).
+    Only that listener counts FLUX.2 Klein prompt tokens itself, so only a binding to it
+    is exempt from the client-side guard (decision 64). The decision follows the model
+    identity and the listener's backend, never the binding's ``runtime_id`` label (R2
+    WP12-B2d, QA P3-2).
+    """
+
+    return (
+        binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+        and listener is not None
+        and listener.deployment_mode == "managed_local"
+        and listener.backend == MANAGED_FLUX_LISTENER_BACKEND
+    )
 
 
 class HttpQualificationSettings(FrozenConfigModel):
@@ -2885,6 +2906,17 @@ class EditorSettings(FrozenConfigModel):
                 raise ValueError("two different managed editors share one listener URL")
         for images in self.openai_images_bindings():
             local = managed.get(validate_base_url(images.base_url, allow_remote_endpoint=True))
+            if images.model_variant in FLUX_IMAGES_MODEL_VARIANTS and (
+                images.prompt_tokenizer_path is None
+            ) != managed_flux_listener_serves(images, local):
+                # Decision 64 and R2 WP12-B2d (QA P3-2): a FLUX.2 Klein runtime may truncate
+                # silently, so every FLUX.2 Klein prompt is counted unless the binding
+                # targets this profile's managed FLUX listener, which counts its own. A
+                # relabelled ``runtime_id`` exempts nothing.
+                raise ValueError(
+                    "prompt_tokenizer_path is required on a FLUX.2 Klein binding unless it "
+                    "targets this profile's managed FLUX.2 Klein listener, and invalid there"
+                )
             if local is None:
                 continue
             served = local.images_edit
@@ -2893,8 +2925,8 @@ class EditorSettings(FrozenConfigModel):
             listener_key = None if local.service is None else local.service.inbound_api_key_file
             if (
                 images.data_boundary != "self_hosted"
-                # Decision 64: only the project's listener is exempt from the client-side
-                # FLUX token guard, so a binding to it must name that runtime.
+                # A binding to the project's listener names that runtime; the token guard
+                # itself follows the listener backend, not this label (WP12-B2d).
                 or images.runtime_id != PROJECT_EDITOR_RUNTIME_ID
                 or images.mask_encoding != served.mask_encoding
                 or not set(images.extension_fields).issubset(served.extension_fields)

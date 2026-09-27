@@ -281,10 +281,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2c/flux-http-eval/flux2-http-qualification.json
-      http_evidence_sha256: d9590e311e26e8901ebb5cf1cb8f48c292098ba65a3dbeb3ee7fb10b410b9355
+      http_evidence_path: ./runs/r2-wp12b2e/flux-http-eval/flux2-http-qualification.json
+      http_evidence_sha256: 53746590ad6877dcd8492a1c551e9c7b5fbadf4cba80ff419b48253588257269
       http_qualification:
-        output_directory: ./runs/r2-wp12b2c/flux-http-eval
+        output_directory: ./runs/r2-wp12b2e/flux-http-eval
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

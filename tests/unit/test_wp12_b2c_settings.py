@@ -208,20 +208,20 @@ def test_prompt_tokenizer_path_accepts_a_non_default_project_path(project_root: 
     ("profile", "path", "value", "message"),
     [
         # An external FLUX.2 Klein route is always counted.
-        (VLLM_OMNI, ("openai_images",), None, "prompt_tokenizer_path is required by"),
-        # The project's editor-serve listener counts its own prompt.
+        (VLLM_OMNI, ("openai_images",), None, "prompt_tokenizer_path is required on a FLUX"),
+        # The project's managed FLUX listener counts its own prompt.
         (
             R1_PRIVATE,
             ("openai_images_routes", FLUX_ROUTE),
             FOUR_B_TOKENIZER,
-            "prompt_tokenizer_path is required by",
+            "prompt_tokenizer_path is required on a FLUX",
         ),
         # No other model variant has a FLUX tokenizer.
         (
             DEV,
             ("openai_images_routes", "qwen-image-images-edit"),
             FOUR_B_TOKENIZER,
-            "prompt_tokenizer_path is required by",
+            "prompt_tokenizer_path is valid only for a FLUX.2 Klein route",
         ),
     ],
 )
@@ -242,8 +242,11 @@ def test_managed_binding_must_name_the_project_listener_runtime() -> None:
     payload = _raw(R1_PRIVATE)
     binding = _binding(payload)
     binding["runtime_id"] = "vllm-omni"
-    binding["prompt_tokenizer_path"] = FOUR_B_TOKENIZER
     _refused(payload, "Images Edit binding differs from its managed editor endpoint")
+    # WP12-B2d: whatever it is labelled, a binding to the managed FLUX listener carries no
+    # client-side tokenizer, because that listener counts and refuses by itself.
+    binding["prompt_tokenizer_path"] = FOUR_B_TOKENIZER
+    _refused(payload, "prompt_tokenizer_path is required on a FLUX.2 Klein binding unless")
 
 
 def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:

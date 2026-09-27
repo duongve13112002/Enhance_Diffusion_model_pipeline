@@ -13,17 +13,34 @@ The tokenizer is artifact-bound: its files must be exactly the ``tokenizer`` fil
 the approved component manifest, each with the manifest's size and SHA-256, in one
 project-local directory with no other entry. A missing, extra or changed file is a
 precise setup error; there is no estimate and no skipped check. Only the FLUX.2 Klein 4B
-tokenizer is approved; a 9B route has no approved tokenizer artifact and fails closed.
+tokenizer is approved; a 9B route has no approved tokenizer manifest and fails closed.
+
+R2 WP12-B2d (QA P2-1): the counter is built from the verified file bytes with the Rust
+``tokenizers`` library and the Jinja chat template. It never imports torch or
+transformers into the correction process; token-for-token parity with the pinned
+``Qwen2TokenizerFast`` is a checked test.
+
+R2 WP12-B2e (QA P3-3): the Jinja environment mirrors only the part of the pinned
+transformers 5.17.0 ``_compile_jinja_template`` environment that the approved template
+uses: an ``ImmutableSandboxedEnvironment`` with ``trim_blocks``, ``lstrip_blocks`` and the
+``loopcontrols`` extension, transformers' non-escaping ``tojson`` filter and the
+``raise_exception`` global. It leaves out the ``AssistantTracker`` extension (the
+``{% generation %}`` tag) and the ``strftime_now`` global, because the approved 4B
+template uses neither (a test reads it). A template that used either would fail closed
+as a setup error and never count differently: an unknown tag does not compile at load,
+and a call of the undefined ``strftime_now`` raises at render, which the counter reports
+as an uncountable prompt.
 """
 
 from __future__ import annotations
 
 import hashlib
 import importlib
+import json
 import os
 import stat
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
@@ -55,12 +72,33 @@ PROMPT_TOKENIZER_SETUP_CODE: Final = "prompt_tokenizer_setup_required"
 _MAX_TOKENIZER_FILE_BYTES: Final = 64 * 1024 * 1024
 # Artifact-bound: the manifest directory prefix of the tokenizer files.
 _TOKENIZER_PREFIX: Final = "tokenizer/"
+# Artifact-bound: the approved tokenizer files the torch-free counter reads (all of them
+# must also be in the manifest); the other approved files are verified but unused.
+_TOKENIZER_JSON: Final = "tokenizer.json"
+_CHAT_TEMPLATE: Final = "chat_template.jinja"
+_TOKENIZER_CONFIG: Final = "tokenizer_config.json"
+# Artifact-bound: the named special tokens the pinned transformers 5.17.0 passes to a chat
+# template (``SpecialTokensMixin.SPECIAL_TOKENS_ATTRIBUTES``); WP12-B2d QA P3-3 aligned
+# this label with the configuration audit.
+_SPECIAL_TOKEN_NAMES: Final = (
+    "bos_token",
+    "eos_token",
+    "unk_token",
+    "sep_token",
+    "pad_token",
+    "cls_token",
+    "mask_token",
+)
 
 
 class FluxPromptTokenizerError(RuntimeError):
     """The approved FLUX.2 Klein tokenizer is missing, changed or cannot count a prompt."""
 
     code = PROMPT_TOKENIZER_SETUP_CODE
+
+
+class FluxPromptTokenizerUnapprovedError(FluxPromptTokenizerError):
+    """The FLUX.2 Klein variant has no approved tokenizer manifest (no install can fix it)."""
 
 
 # Artifact-bound: the approved tokenizer manifest of each FLUX.2 Klein variant, as
@@ -132,16 +170,135 @@ class FluxPromptTokenCounter:
         return self.count(prompt) <= self.limit
 
 
-def _load_tokenizer(directory: Path) -> Any:
-    """Load the verified directory with the tokenizer class the pinned pipelines use.
+class _PinnedChatTokenizer:
+    """The two calls the counter makes, over verified tokenizer bytes, without torch.
 
-    The component manifest's ``model_index.json`` names ``Qwen2TokenizerFast``; the pinned
-    transformers exports it lazily, so it is looked up at run time.
+    ``apply_chat_template`` renders the verified ``chat_template.jinja`` as the pinned
+    transformers ``render_jinja_template`` does for one conversation, in the mirrored
+    environment subset the module docstring lists; ``__call__``
+    encodes with the verified ``tokenizer.json`` and its own post-processor, as the pinned
+    ``Qwen2TokenizerFast.__call__`` does with ``add_special_tokens=True``.
     """
 
-    transformers = importlib.import_module("transformers")
-    tokenizer_class = transformers.Qwen2TokenizerFast
-    return tokenizer_class.from_pretrained(str(directory), local_files_only=True)
+    __slots__ = ("_special_tokens", "_template", "_template_error", "_tokenizer")
+
+    def __init__(
+        self,
+        *,
+        tokenizer: Any,
+        template: Any,
+        template_error: type[Exception],
+        special_tokens: Mapping[str, str],
+    ) -> None:
+        self._tokenizer = tokenizer
+        self._template = template
+        self._template_error = template_error
+        self._special_tokens = dict(special_tokens)
+
+    def apply_chat_template(
+        self,
+        conversation: Sequence[Mapping[str, str]],
+        *,
+        tokenize: bool,
+        add_generation_prompt: bool,
+        enable_thinking: bool,
+    ) -> str:
+        if tokenize is not False:
+            raise ValueError("the FLUX prompt counter renders text only")
+        try:
+            # transformers passes its named special tokens, then the call's keywords.
+            rendered = self._template.render(
+                **self._special_tokens,
+                messages=[dict(message) for message in conversation],
+                tools=None,
+                documents=None,
+                add_generation_prompt=add_generation_prompt,
+                enable_thinking=enable_thinking,
+            )
+        except self._template_error as error:
+            raise ValueError("the FLUX chat template cannot render the prompt") from error
+        if type(rendered) is not str:
+            raise TypeError("the FLUX chat template did not return text")
+        return rendered
+
+    def __call__(self, text: str, *, truncation: bool) -> dict[str, list[int]]:
+        if truncation is not False:
+            raise ValueError("the FLUX prompt counter never truncates")
+        encoding = self._tokenizer.encode(text, add_special_tokens=True)
+        return {"input_ids": [int(token) for token in encoding.ids]}
+
+
+def _special_tokens(config_bytes: bytes) -> dict[str, str]:
+    """Return the named special tokens of the verified ``tokenizer_config.json``."""
+
+    config = json.loads(config_bytes.decode("utf-8"))
+    if type(config) is not dict:
+        raise ValueError("FLUX tokenizer configuration is not an object")
+    tokens: dict[str, str] = {}
+    for name in _SPECIAL_TOKEN_NAMES:
+        value = config.get(name)
+        if value is None:
+            continue
+        if type(value) is not str or not value:
+            # The approved file names each token as a plain string; any other form is a
+            # different artifact, not something to reinterpret.
+            raise ValueError("FLUX tokenizer special token is not a plain string")
+        tokens[name] = value
+    return tokens
+
+
+def _load_pinned_chat_tokenizer(files: Mapping[str, bytes]) -> _PinnedChatTokenizer:
+    """Build the torch-free counter from the verified file bytes; nothing is re-read."""
+
+    missing = {_TOKENIZER_JSON, _CHAT_TEMPLATE, _TOKENIZER_CONFIG} - set(files)
+    if missing:
+        raise FluxPromptTokenizerError("FLUX tokenizer manifest lacks a required file")
+    tokenizers = importlib.import_module("tokenizers")
+    jinja_sandbox = importlib.import_module("jinja2.sandbox")
+    jinja_ext = importlib.import_module("jinja2.ext")
+    jinja_exceptions = importlib.import_module("jinja2.exceptions")
+    template_error: type[Exception] = jinja_exceptions.TemplateError
+
+    def raise_exception(message: str) -> None:
+        raise template_error(message)
+
+    def tojson(
+        value: Any,
+        ensure_ascii: bool = False,
+        indent: int | None = None,
+        separators: tuple[str, str] | None = None,
+        sort_keys: bool = False,
+    ) -> str:
+        # The pinned transformers overrides Jinja's HTML-escaping ``tojson`` this way.
+        return json.dumps(
+            value,
+            ensure_ascii=ensure_ascii,
+            indent=indent,
+            separators=separators,
+            sort_keys=sort_keys,
+        )
+
+    try:
+        special_tokens = _special_tokens(files[_TOKENIZER_CONFIG])
+        environment = jinja_sandbox.ImmutableSandboxedEnvironment(
+            trim_blocks=True, lstrip_blocks=True, extensions=[jinja_ext.loopcontrols]
+        )
+        environment.filters["tojson"] = tojson
+        environment.globals["raise_exception"] = raise_exception
+        template = environment.from_string(files[_CHAT_TEMPLATE].decode("utf-8"))
+    except template_error as error:
+        raise ValueError("FLUX chat template does not compile") from error
+    try:
+        tokenizer = tokenizers.Tokenizer.from_str(files[_TOKENIZER_JSON].decode("utf-8"))
+    except Exception as error:
+        # The Rust binding reports a malformed file as a bare ``Exception``.
+        raise ValueError("FLUX tokenizer.json cannot load") from error
+    return _PinnedChatTokenizer(
+        tokenizer=tokenizer,
+        template=template,
+        template_error=template_error,
+        special_tokens=special_tokens,
+    )
 
 
 def load_flux_prompt_token_counter(
@@ -153,14 +310,15 @@ def load_flux_prompt_token_counter(
 ) -> FluxPromptTokenCounter:
     """Verify the approved tokenizer files in ``tokenizer_path`` and load a counter.
 
-    ``tokenizer_loader`` replaces only the final library load (test seam); every file is
-    verified against the approved manifest before and after it runs.
+    The default counter is built from the verified bytes themselves, so no file is read
+    twice. ``tokenizer_loader`` replaces that build with a load from the directory (test
+    seam); the files are then verified again after it runs.
     """
 
     approved = _APPROVED_TOKENIZER_MANIFESTS.get(model_variant)
     if approved is None:
-        raise FluxPromptTokenizerError(
-            "no approved FLUX.2 Klein tokenizer artifact exists for this model variant"
+        raise FluxPromptTokenizerUnapprovedError(
+            "no approved FLUX.2 Klein tokenizer manifest exists for this model variant"
         )
     manifest_path, manifest_sha256, repository, revision = approved
     try:
@@ -201,14 +359,17 @@ def load_flux_prompt_token_counter(
         raise FluxPromptTokenizerError(
             "the approved FLUX.2 Klein tokenizer is not installed at the configured path"
         ) from error
-    _verify_tokenizer_files(paths.root, directory, expected)
-    loader = _load_tokenizer if tokenizer_loader is None else tokenizer_loader
+    files = _verify_tokenizer_files(paths.root, directory, expected)
     try:
-        tokenizer = loader(directory)
+        if tokenizer_loader is None:
+            tokenizer: Any = _load_pinned_chat_tokenizer(files)
+        else:
+            tokenizer = tokenizer_loader(directory)
     except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError) as error:
         raise FluxPromptTokenizerError("the approved FLUX.2 Klein tokenizer cannot load") from error
-    # The library read the files after the first check; re-verify that they are unchanged.
-    _verify_tokenizer_files(paths.root, directory, expected)
+    if tokenizer_loader is not None:
+        # The seam read the files after the first check; re-verify that they are unchanged.
+        _verify_tokenizer_files(paths.root, directory, expected)
     return FluxPromptTokenCounter(
         model_variant=model_variant,
         manifest_sha256=manifest_sha256,
@@ -218,8 +379,11 @@ def load_flux_prompt_token_counter(
 
 def _verify_tokenizer_files(
     project_root: Path, directory: Path, expected: Mapping[str, tuple[int, str]]
-) -> None:
-    """Require exactly the approved files, as regular files with their size and digest."""
+) -> dict[str, bytes]:
+    """Require exactly the approved files, as regular files with their size and digest.
+
+    Returns the verified bytes of every file, keyed by file name.
+    """
 
     reparse_point = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
     names = set()
@@ -246,6 +410,7 @@ def _verify_tokenizer_files(
         raise FluxPromptTokenizerError(
             "FLUX tokenizer directory does not hold exactly the approved files"
         )
+    verified: dict[str, bytes] = {}
     for name, (size, digest) in sorted(expected.items()):
         try:
             data = read_bounded_project_file(
@@ -261,6 +426,8 @@ def _verify_tokenizer_files(
             ) from error
         if hashlib.sha256(data).hexdigest() != digest:
             raise FluxPromptTokenizerError("FLUX tokenizer file differs from its manifest")
+        verified[name] = data
+    return verified
 
 
 __all__ = [
@@ -269,5 +436,6 @@ __all__ = [
     "PROMPT_TOO_LONG_CODE",
     "FluxPromptTokenCounter",
     "FluxPromptTokenizerError",
+    "FluxPromptTokenizerUnapprovedError",
     "load_flux_prompt_token_counter",
 ]

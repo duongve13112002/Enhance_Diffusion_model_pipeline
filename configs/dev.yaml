@@ -223,8 +223,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2c/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "2bad7248a98a5eb45cd406f1f43d3d284163e772ff64ed1b4e3fc1b8589b135a"
+      capability_evidence_path: ./runs/r2-wp12b2e/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "2f1e9dc042309d5a218012e9fa81c75975a25208137c07ea4e7988ab7931fcbf"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -263,8 +263,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2c/flux-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "7c67a7d0a7c8ba7a014cf449c023836a7df3545a6dea0472f36a600f64bea438"
+      capability_evidence_path: ./runs/r2-wp12b2e/flux-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "e034a165a975fa4078822f64a67d479a39f4b0b8783a8cf3e3e3cd5662b454bb"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -304,8 +304,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2c/qwen-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "0f57220b5725c7014db34147143184c99b15eb4e95aa44cd5f4e444f794d4bc9"
+      capability_evidence_path: ./runs/r2-wp12b2e/qwen-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "3e1b3d813db8467ac63529d451ec78d9c786d88aa57319470e74612e86010bfe"
     # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
@@ -349,8 +349,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2c/qwen-2048-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "a99fb37fc7c93555d9d890de6c55d9ec4b05f203dbd9eab5dcbea78fdf24f9e8"
+      capability_evidence_path: ./runs/r2-wp12b2e/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "8db18dcfedd6d0063f0c98dfdc8de7215710e991a21f1e701d739e1cf954d432"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -737,10 +737,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-wp12b2/qwen-base-1536x1024/qwen21-qualification.json
-        capability_evidence_sha256: 0171f57b94d698b5da8f2b2a84f10d7648aeeae6d1ccc1093efb9e7d74c9c9e8
-        concurrency_evidence_path: ./runs/r2-wp12b2/qwen-service-1536x1024/qwen21-service-concurrency.json
-        concurrency_evidence_sha256: 187aac8ef9e6da5690fcf1c277939bc8063cedebe1bf9d929e29fb0e0eda697b
+        capability_evidence_path: ./runs/r2-wp12b2e/qwen-base-1536x1024/qwen21-qualification.json
+        capability_evidence_sha256: b3a84aaf9d34aefbb43ccbe563531975740d859d0ddc182b8508810b71d0d98c
+        concurrency_evidence_path: ./runs/r2-wp12b2e/qwen-service-1536x1024/qwen21-service-concurrency.json
+        concurrency_evidence_sha256: d062f8864bbf7edc07a8d61acce803f973494677343ca1b38a7b5ad898a80f3b
     qwen-image-2048:
       backend: qwen_image_2_1
       model_package_id: qwen-image-2.1-weellm-components-v1
@@ -877,8 +877,8 @@ editor:
         server_header_enabled: false
         # Capacity one binds its base report alone; nothing overlaps, so there is no
         # service-concurrency report (decision 56).
-        capability_evidence_path: ./runs/r2-wp12b2b/qwen-base-2048/qwen21-qualification.json
-        capability_evidence_sha256: "105c4c821e959768f8d33bc158a0011c899d22ef9dcad42cd9baa87380aba199"
+        capability_evidence_path: ./runs/r2-wp12b2e/qwen-base-2048/qwen21-qualification.json
+        capability_evidence_sha256: "2696c60d9f9e7b760dad058de50e1e20b7d31bba27e8d3c5d9097f176e8cf7a8"
         concurrency_evidence_path: null
         concurrency_evidence_sha256: null
   services:
@@ -894,10 +894,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2c/flux-http-dev/flux2-http-qualification.json
-      http_evidence_sha256: 8e80038de9f5ee9801c023b87d00cfb20196510c145977adffeda72b771abba0
+      http_evidence_path: ./runs/r2-wp12b2e/flux-http-dev/flux2-http-qualification.json
+      http_evidence_sha256: b6907c5278150f13bf54b4a4b340b0ef73e25460f4e2cb7985d733f3fa3517b9
       http_qualification:
-        output_directory: ./runs/r2-wp12b2c/flux-http-dev
+        output_directory: ./runs/r2-wp12b2e/flux-http-dev
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -926,10 +926,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2c/qwen-http-dev/qwen21-http-qualification.json
-      http_evidence_sha256: aa88750d966edc49054a52c3f526ac95ceca760b3b68ff674156f60c138edf39
+      http_evidence_path: ./runs/r2-wp12b2e/qwen-http-dev/qwen21-http-qualification.json
+      http_evidence_sha256: daf3e6bc0837562c549c6d1298affc1b07fb0a70ebfa167da8c60ceee35eccd8
       http_qualification:
-        output_directory: ./runs/r2-wp12b2c/qwen-http-dev
+        output_directory: ./runs/r2-wp12b2e/qwen-http-dev
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

@@ -41,6 +41,7 @@ from test_local_editor import capabilities as sdxl_capabilities
 from wp12_tls_material import free_port, loopback_server
 
 from image_correction.config import (
+    FLUX_REFERENCE_MAX_PIXELS,
     WEELLM_REVISION,
     ConfigurationError,
     load_runtime_settings,
@@ -87,8 +88,10 @@ from image_correction.images_edit_qualification import (
     partial_box,
     plan_images_edit_qualification,
     port_is_free,
+    reference_cap_probe_side,
     reference_case_prompt,
     reference_case_request,
+    reference_refusal_probes,
     require_mask_locality,
     require_owned_server,
     require_visible_edit,
@@ -102,9 +105,11 @@ from image_correction.images_edit_qualification import (
     wait_for_port_release,
     wire_mask,
 )
+from image_correction.images_edit_served_evidence import served_runtime_identity
 from image_correction.local_editor import SDXL_MODEL_ID, EditorBackendRegistry
 from image_correction.openai_images_editor import OpenAIImagesEditConfig, managed_listener_budget
 from image_correction.paths import ProjectPaths
+from image_correction.private_flux_evaluation import FluxReferenceListenerService
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
 
@@ -232,15 +237,31 @@ def _managed_service(
     window: float,
     max_batch_size: int = 2,
     references: int = 0,
+    max_pixels_per_reference: int | None = None,
+    reference_size_multiple: int = 8,
 ) -> EditorManagedService:
-    """``test_images_edit_endpoint._service`` with a chosen identity and batch size."""
+    """``test_images_edit_endpoint._service`` with a chosen identity and batch size.
+
+    ``max_pixels_per_reference`` builds the real capped FLUX reference listener class
+    (decision 59), which refuses an oversized, non-multiple (WP12-B2e) or mismatched
+    reference set with 422.
+    """
 
     def factory(_slot: int) -> EditorBackendRegistry:
         registry = EditorBackendRegistry()
         registry.register(RecordingBackend(capabilities.backend_id, record))
         return registry
 
-    return EditorManagedService(
+    capped: dict[str, Any] = (
+        {}
+        if max_pixels_per_reference is None
+        else {
+            "max_pixels_per_reference": max_pixels_per_reference,
+            "reference_size_multiple": reference_size_multiple,
+        }
+    )
+    service_class = EditorManagedService if not capped else FluxReferenceListenerService
+    return service_class(
         EditorServiceConfig(
             max_image_bytes=100_000,
             max_image_pixels=1_000_000,
@@ -260,6 +281,7 @@ def _managed_service(
         ),
         capabilities,
         factory,
+        **capped,
     )
 
 
@@ -271,6 +293,8 @@ def _served_app(
     images_edit: Settings | None = None,
     max_batch_size: int = 2,
     references: int = 0,
+    max_pixels_per_reference: int | None = None,
+    reference_size_multiple: int = 8,
 ) -> tuple[Any, Any]:
     managed = _managed_service(
         record,
@@ -278,6 +302,8 @@ def _served_app(
         window=window,
         max_batch_size=max_batch_size,
         references=references,
+        max_pixels_per_reference=max_pixels_per_reference,
+        reference_size_multiple=reference_size_multiple,
     )
     endpoint = images_edit or Settings("openai_alpha", ("seed", "strength"))
     original = managed.lifecycle_snapshot
@@ -599,7 +625,11 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
 
 
 def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path, dev) -> None:
-    """FLUX.2 Klein: the reference edit carries the partial mask and every reference."""
+    """FLUX.2 Klein: the reference edit carries the partial mask and every reference.
+
+    The listener is the real capped reference listener class (1,024 pixels per reference,
+    size multiple 8); the exercise proves its three 422 refusals (WP12-B2d and B2e).
+    """
 
     result, record = _exercise(
         tmp_path,
@@ -609,14 +639,39 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
             "capabilities": _flux_capabilities(2),
             "images_edit": Settings("openai_alpha", ("seed",)),
             "references": 2,
+            "max_pixels_per_reference": 1_024,
         },
         model=FLUX2_MODEL_ID,
         strength=None,
         references=REFERENCES,
         served_reference_limit=2,
         reference_prompt_projection="flux_reference_compact_v1",
+        listener_reference_cap=1_024,
+        listener_size_multiple=8,
     )
     cases = {case["case"]: case for case in result.cases}
+    # One 40 x 40 reference (the smallest multiple-of-8 square above 1,024 pixels), one
+    # 7 x 7 reference (not a multiple of 8), then two small references of different sizes:
+    # all refused before admission, with no candidate.
+    assert cases["reference_too_large"] == {
+        "case": "reference_too_large",
+        "status": 422,
+        "code": "reference_too_large",
+        "elapsed_seconds": cases["reference_too_large"]["elapsed_seconds"],
+        "reference_sizes": [[40, 40]],
+        "listener_reference_cap": 1_024,
+    }
+    assert cases["reference_size_not_multiple"] == {
+        "case": "reference_size_not_multiple",
+        "status": 422,
+        "code": "reference_size_not_multiple",
+        "elapsed_seconds": cases["reference_size_not_multiple"]["elapsed_seconds"],
+        "reference_sizes": [[7, 7]],
+        "listener_reference_cap": 1_024,
+    }
+    assert cases["reference_geometry_mismatch"]["status"] == 422
+    assert cases["reference_geometry_mismatch"]["code"] == "reference_geometry_mismatch"
+    assert cases["reference_geometry_mismatch"]["reference_sizes"] == [[8, 8], [8, 16]]
     assert cases["reference"]["reference_count"] == 2
     assert cases["reference"]["outside_mae"] == 0.0 and cases["reference"]["inside_mae"] > 0
     assert [len(batch) for batch in record["batches"]] == [1, 1, 1, 2]
@@ -645,6 +700,19 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     evidence = build_capability_evidence(
         binding, capabilities, result, report_sha256="a" * 64, listener_budget=budget
     )
+    # A capped route's evidence needs all three live reference refusals.
+    for missing in (
+        "reference_too_large",
+        "reference_size_not_multiple",
+        "reference_geometry_mismatch",
+    ):
+        partial = dataclasses.replace(
+            result, cases=[case for case in result.cases if case["case"] != missing]
+        )
+        with pytest.raises(ImagesEditQualificationError, match="missing a required case"):
+            build_capability_evidence(
+                binding, capabilities, partial, report_sha256="a" * 64, listener_budget=budget
+            )
     assert evidence.mask_transport is MaskTransport.NATIVE_MASK
     assert evidence.reference_support is ReferenceSupport.MULTIPLE
     assert evidence.managed_listener_budget == budget and budget is not None
@@ -1747,9 +1815,15 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     assert job.spawned[0]["argv"][-1] == "qwen-image-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_served_qualification_v3"
+    assert report["schema_version"] == "images_edit_served_qualification_v5"
     assert report["test"] == "managed_images_edit_endpoint"
     assert report["listener_mode"] == "micro_batch"
+    # WP12-B2e QA P3-1: the compared runtime identity and the served listener URL.
+    assert {key: report["runtime"][key] for key in ("python", "os", "machine")} == {
+        key: served_runtime_identity()[key] for key in ("python", "os", "machine")
+    }
+    assert report["runtime"]["distributions"] == served_runtime_identity()["distributions"]
+    assert report["service_base_url"] == plan.service_base_url
     assert report["reference_prompt"] is None and report["reference_max_pixels"] is None
     assert report["capacity_rejection_observed"] is False
     assert report["timings"]["inference_steps"] == plan.local.inference_steps
@@ -1896,7 +1970,7 @@ def test_live_runner_refuses_to_publish_while_the_endpoint_still_accepts(
     assert partial["candidate_check_passed"] is True and partial["outside_mae"] == 0.0
     assert [item["size"] for item in partial["batches"]] == [1]
     assert len(failure["rounds"]) == 1 and failure["rounds"][0]["micro_batched"] is True
-    assert failure["schema_version"] == "images_edit_served_qualification_v3"
+    assert failure["schema_version"] == "images_edit_served_qualification_v5"
     assert failure["timings"]["inference_steps"] == plan.local.inference_steps
     assert failure["reference_prompt"] is None
     assert not (plan.output_directory / "images-edit-qualification.json").exists()
@@ -2078,9 +2152,11 @@ def test_plan_sends_references_under_the_binding_cap(dev, tmp_path: Path) -> Non
     assert plan.probe.references[1] == small
     assert (second.sent_sha256, second.sent_byte_count) == (second.sha256, second.byte_count)
     assert plan.probe.reference_prompt_projection == "flux_reference_compact_v1"
-    # Non-default cap: under 1,024 pixels both references are sent as reviewed.
+    # Non-default cap: under 1,024 pixels the references would be sent as reviewed, but
+    # at two sizes, which the pinned pipeline would crop: refused (WP12-B2d, fail closed).
     wide = dataclasses.replace(resolved, settings=_flux_with_references(dev, 2, 1024))
-    assert plan_images_edit_qualification(wide, **inputs).probe.references == (large, small)
+    with pytest.raises(ImagesEditQualificationError, match="reference_geometry_mismatch"):
+        plan_images_edit_qualification(wide, **inputs)
     # No cap: the originals are sent, and the listener budget then refuses them.
     uncapped = dataclasses.replace(
         resolved, settings=_flux_with_references(dev, 2, None, max_total_reference_pixels=512)
@@ -2099,6 +2175,105 @@ def test_plan_sends_references_under_the_binding_cap(dev, tmp_path: Path) -> Non
             resolved,
             **_plan_inputs(sha256, route_id=FLUX_ROUTE, strength=strength, references=strip),
         )
+    # References of one size are sent unchanged under the non-default 1,024-pixel cap.
+    twins = _write_references(resolved, (large, _reference_png((30, 10, 200), (32, 32))))
+    matched = _plan_inputs(sha256, route_id=FLUX_ROUTE, strength=strength, references=twins)
+    sent = plan_images_edit_qualification(wide, **matched).probe.references
+    assert [Image.open(io.BytesIO(item)).size for item in sent] == [(32, 32), (32, 32)]
+    assert sent[0] == large
+
+
+@pytest.mark.parametrize(
+    ("size", "sent"),
+    [
+        # WP12-B2e (Codex medium): under the cap but not a multiple of 16.
+        ((1_000, 1_000), (992, 992)),
+        # Over the 1 MP cap and not a multiple (the C01/C13 fixture reference size).
+        ((1_254, 1_254), (1_024, 1_024)),
+        # Already a multiple and under the cap: sent as reviewed.
+        ((1_024, 992), (1_024, 992)),
+    ],
+)
+def test_served_driver_sends_each_reference_at_the_size_multiple(
+    dev, size: tuple[int, int], sent: tuple[int, int]
+) -> None:
+    """The served driver applies correction's decision-55 transform (WP12-B2e)."""
+
+    from image_correction import images_edit_qualification as module
+
+    settings = _flux_with_references(dev, 2, FLUX_REFERENCE_MAX_PIXELS)
+    binding = settings.editor.openai_images_routes[FLUX_ROUTE]
+    assert binding.source_size_multiple == 16
+    original = _reference_png((10, 200, 30), size)
+    data, width, height = module._sent_reference(binding, original, *size)
+    assert (width, height) == sent
+    with Image.open(io.BytesIO(data)) as decoded:
+        assert decoded.size == sent
+    assert (data == original) is (sent == size)
+    # Non-default multiple: the same reference is rounded to 64 instead.
+    coarse = binding.model_copy(update={"source_size_multiple": 64})
+    _data, *coarse_size = module._sent_reference(coarse, original, *size)
+    assert all(
+        side % 64 == 0 and side <= limit for side, limit in zip(coarse_size, sent, strict=True)
+    )
+
+
+def test_plan_probes_a_capped_listener_s_three_reference_refusals(dev, tmp_path: Path) -> None:
+    """WP12-B2d and B2e: a capped FLUX listener is exercised with its 422 refusals."""
+
+    same = _reference_png((10, 200, 30), (16, 16))
+    settings = _flux_with_references(dev, 2, 256, max_pixels_per_reference=256)
+    local = settings.editor.local_services["flux2-klein"]
+    multiple = local.source_size_multiple
+    resolved, sha256 = _tmp_project(dev, tmp_path, settings=settings)
+    references = _write_references(resolved, (same, same))
+    inputs = _plan_inputs(sha256, route_id=FLUX_ROUTE, strength=0.37, references=references)
+    probe = plan_images_edit_qualification(resolved, **inputs).probe
+    assert (probe.listener_reference_cap, probe.listener_size_multiple) == (256, multiple)
+    side = reference_cap_probe_side(256, multiple)
+    assert side % multiple == 0 and side * side > 256 >= (side - multiple) ** 2
+    odd = multiple - 1
+    # The non-multiple probe fits even the smallest valid cap (the multiple squared), so
+    # the listener's cap check, which runs first, never answers it.
+    assert odd % multiple and odd * odd <= multiple * multiple == 256
+    assert reference_refusal_probes(probe) == (
+        ("reference_too_large", ((side, side),)),
+        ("reference_size_not_multiple", ((odd, odd),)),
+        ("reference_geometry_mismatch", ((multiple, multiple), (multiple, 2 * multiple))),
+    )
+    # A size multiple of one has no non-multiple side: the probe and the plan refuse it.
+    with pytest.raises(ImagesEditQualificationError, match="no non-multiple probe"):
+        reference_refusal_probes(dataclasses.replace(probe, listener_size_multiple=1))
+    for unusable in (1, None):
+        with pytest.raises(ImagesEditQualificationError, match="no usable size multiple"):
+            plan_images_edit_qualification(
+                dataclasses.replace(
+                    resolved,
+                    settings=_flux_with_references(
+                        dev, 2, 256, max_pixels_per_reference=256, source_size_multiple=unusable
+                    ),
+                ),
+                **inputs,
+            )
+    # Non-default cap: the probe follows the listener's own cap.
+    wider = _flux_with_references(dev, 2, 256, max_pixels_per_reference=1_024)
+    probe = plan_images_edit_qualification(
+        dataclasses.replace(resolved, settings=wider), **inputs
+    ).probe
+    assert probe.listener_reference_cap == 1_024
+    # An uncapped listener is not probed.
+    assert reference_refusal_probes(dataclasses.replace(probe, listener_reference_cap=None)) == ()
+    # The geometry probe needs two references; a one-reference listener cannot give it.
+    single = _flux_with_references(dev, 1, 256, max_pixels_per_reference=256)
+    one = _write_references(resolved, (same,))
+    with pytest.raises(ImagesEditQualificationError, match="exceed another listener bound"):
+        plan_images_edit_qualification(
+            dataclasses.replace(resolved, settings=single),
+            **_plan_inputs(sha256, route_id=FLUX_ROUTE, strength=0.37, references=one),
+        )
+    for cap, size_multiple in ((0, 16), (256, 0), (True, 16)):
+        with pytest.raises(ImagesEditQualificationError, match="probe geometry is invalid"):
+            reference_cap_probe_side(cap, size_multiple)
 
 
 def test_plan_refuses_a_listener_mode_or_projection_it_does_not_exercise(

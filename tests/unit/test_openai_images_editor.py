@@ -1048,9 +1048,21 @@ async def test_external_flux_prompt_token_guard_refuses_before_transport() -> No
             transport=transport,
             prompt_token_counter=object(),  # type: ignore[arg-type]
         )
+    # WP12-B2d (QA P3-2): the ``editor-serve`` label alone exempts nothing; only a binding
+    # composition proved to target the managed FLUX listener runs without a counter.
+    relabelled = config(
+        runtime_id="editor-serve",
+        capability_evidence=evidence(runtime_id="editor-serve"),
+    )
+    assert relabelled.requires_prompt_token_guard
+    with pytest.raises(images_module.FluxPromptTokenizerError):
+        AsyncOpenAIImagesEditorAdapter(relabelled, lambda: SECRET, transport=transport)
+    with pytest.raises(ValueError, match=r"only a self-hosted FLUX\.2 Klein editor-serve route"):
+        config(served_by_managed_flux_listener=True)
     managed = config(
         runtime_id="editor-serve",
         capability_evidence=evidence(runtime_id="editor-serve"),
+        served_by_managed_flux_listener=True,
     )
     assert not managed.requires_prompt_token_guard
     with pytest.raises(ValueError, match="counts no prompt tokens"):

@@ -11,6 +11,7 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Prevention:**
   - Anchor on the end of the last item. For a one-line item, replace that whole line with the line followed by the new item. Otherwise anchor on the heading that follows the list.
   - After every numbered-list edit, grep the item numbers and confirm they are in ascending order.
+- **Recurrence (2026-09-27):** item 70 was inserted before 69. The anchor was a string that 69 contains. The ascending-order grep caught it immediately and it was fixed. Before choosing an anchor, first grep for the item numbers to find the list's real last item.
 
 ### Hiding the GPU with `CUDA_VISIBLE_DEVICES` breaks the CPU suite
 
@@ -158,6 +159,29 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** after R2 WP3 changed `editor_service.py` for FLUX, production composition of `dev.yaml` refused the SDXL route with "service concurrency evidence is stale".
 - **Root cause:** the SDXL service-concurrency report hashes `editor_service.py`, `concurrency.py`, `editor_process.py` and other shared service files, not only the SDXL adapter.
 - **Prevention:** before handoff, load production capabilities for every ordered route of every changed profile (not only the route you changed). Re-qualify every route whose evidence hashes a file you touched, and list the affected hash scopes in the handoff.
+
+### Hand-maintained hash scopes drift from the import graph
+
+- **Symptom:** WP12-B2c QA found that the Qwen private HTTP scope did not hash four modules that its serve child imports. WP12-B2d then derived every top scope from the imports. The lists were missing modules:
+  - Qwen HTTP: 32 modules, the four named ones among them.
+  - FLUX HTTP: 23.
+  - Served and capacity-one: 45, including the package `__main__.py` that the served driver starts.
+
+  Every list also missed `__init__.py`. An edit to any of these modules would not have staled the evidence.
+- **Root cause:** each list was written by hand when its driver was added. Later imports, including function-level imports, were never added. Reviews checked each list against the files the reviewer expected, not against the imports.
+- **Prevention:** `tests/unit/test_evidence_hash_scopes.py` recomputes each top scope's import closure. It counts module-level and function-level imports and `-m` subprocess entry points; `if TYPE_CHECKING` imports are skipped. It fails when a list misses a module. A module may leave a scope only through `SCOPE_EXCLUSIONS`, with a reason. When you add an import to a hashed module, run that test before any live run, because the added file stales every report whose scope gains it.
+- **Recurrence (R2 WP12-B2d to B2e):** the first import-closed lists excluded 68 modules as "bound by their own evidence". Two independent reviews found that 62 of them were hashed by no scope, and 41 of them run in the qualified correction process (`result_gate`, `technical_verifier`, `correction_runtime` and others). The reason had been asserted, never checked.
+  - An exclusion now needs a category, the exact hashed importers and import levels (pinned by a test), and a reason verified by an execution trace and by reading the call sites. An excluded module that runs at import time in a hashed process may only define names.
+  - A change to hashed behaviour also makes docstrings and comments in hashed files stale. Search the hashed files for statements the change invalidates before the first live step; a later wording fix stales every report whose scope holds that file.
+
+### Evidence path strings are bound; rebind whole values, not substrings
+
+- **Symptom:** in R2 WP12-B2d every rebind wrote `././runs/r2-wp12b2d/...` into the profiles. Composition still passed, because the path resolves to the same file. Normalizing the paths to `./runs/...` afterwards made the Qwen private HTTP report and the served Qwen 1536 and Qwen 2048 capacity-one reports refuse ("Qwen HTTP evidence is invalid", "it was recorded with other listener settings"). Those three runs had to be repeated (about 40 GPU minutes).
+- **Root cause:** `.tmp/wp12b2/rebind.py` matched the old path as a substring. It was called with `runs/...` while the profile held `./runs/...`, so the old `./` stayed and the new value added a second one. The Qwen HTTP report and the served reports record the listener settings, including the evidence path strings, exactly as written. So a cosmetic path fix is an evidence change.
+- **Prevention:**
+  - Rebind by the whole YAML value. `rebind.py` now accepts the old path with or without `./`, replaces the whole value, and asserts that the result has no `././`.
+  - After each rebind, grep the profiles for `././` and run the composition check before starting the next live step, because a later report may record the path you just wrote.
+  - Fix path spelling before the live round, never after it.
 
 ### A live service read right after a response can race idle teardown
 

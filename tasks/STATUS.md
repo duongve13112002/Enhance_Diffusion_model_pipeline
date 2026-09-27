@@ -277,6 +277,136 @@ These are user-confirmed requirements, answered in chat.
     - If it fails decision 57, keep V09 and continue to WP8.
 68. **Codex failure fallback (user):** if Codex is unavailable, the task moves to a Claude agent. This covers exhausted quota, a sandbox that cannot run pytest in `.venv`, and a pilot that fails QA. Reviews then fall back to Opus QA only. The gap is recorded in STATUS and the final report, and the plan is not blocked.
 69. **WP8 reference route (user):** if WP12-B2c qualifies the FLUX three-reference route, WP8 also runs it on every case that has references. SDXL, FLUX without references and Qwen at 1536x1024 still run all 14 cases. Decision 53 bounds every generation call.
+70. **GPT-6 Astra for high-risk reviews (user, 2026-09-27):** within the plan approved under decision 65, the PM may call Codex GPT-6 Astra for a read-only review of high-risk changes. Astra is used without waiting for a Sol blocker; this relaxes §13's escalation rule for reviews only.
+    - **High-risk means:**
+      - evidence integrity (hash scopes, evidence validators, digest binding);
+      - fail-closed guards whose failure silently changes outputs (prompt truncation, reference cropping, geometry);
+      - security (credentials, service keys, TLS);
+      - process, GPU and lifecycle safety.
+    - **How it runs:** Astra runs as a read-only `task` with `--model gpt-6-astra`, because the `review` commands cannot select a model. Its findings are verified with runnable evidence like any other finding.
+    - **Unchanged:** implementation routing keeps §13, where Astra writes only after a recorded Sol blocker.
+71. **WP8 references go to the editor (user, 2026-09-27):** "without a reference, how would the model know what to correct".
+    - In `sprint4-cases.yaml`, C01 and C13 switch their target references to `send_to_editor: true`. Each has one 1254x1254 reference.
+    - C08 stays `false`: its image illustrates the source, not the target.
+    - The change is made in WP8 with a fixture test. It supersedes the PM default (keep the fixtures) recorded in the WP12-B2d entry.
+72. **WP8 reference variants (user):** cases that send references run two labelled variants.
+    - **With references:** a route without reference capability reports `unsupported` truthfully. It never drops the references silently (CLAUDE.md §10).
+    - **Without references:** every route runs the same case with no references, clearly labelled, so the comparison shows what the references add.
+73. **Qwen-Image-2.1 with references (user):** not qualified for WP8. Qwen reports `unsupported` in the with-reference variant. Qualifying Qwen with references is a separate task after WP8, subject to user approval.
+74. **Codex as a helper (user, 2026-09-27):** within the plan approved under decision 65, the PM may give Codex supporting work whenever it helps, because Codex is installed locally.
+    - **Allowed work:** read-only analysis, diagnosis, independent candidate designs (for example the WP13 prompt candidate), fixture or documentation drafts returned as text, and reviews.
+    - **One writer at a time:** Codex gets `--write` only when no other agent writes to the main checkout.
+    - **Testing:** Codex's sandbox cannot start the `.venv` interpreter, so Claude-side agents run tests on anything Codex drafts.
+    - **Reviewer rule:** the decision-65 reviewer rule still applies. A Codex draft is reviewed by Claude, and a Claude change by Codex.
+75. **Codex-first mode (user, 2026-09-27; N042).** Claude quota is low, so Codex does most of the work.
+    - **Writing and review:** Codex GPT-6 Sol writes code. A fresh Codex Sol thread reviews it read-only, with effort matched to risk, and the PM re-runs the tests. Opus QA is used only for high-risk work (evidence hashes, GPU or process lifecycle, security).
+    - **GPT-6 Astra:** used rarely, because it is expensive. It replaces decision 70's default Astra reviews. Its main role is a pipeline-level audit of effectiveness against the targets, security and edge cases, run now (N042) and again after WP8. Otherwise it is called only when a high-risk review stays disputed or blocked.
+    - **GPU live runs:** Codex writes the code with detailed notes, and an Opus agent runs it on the GPU and fixes bugs. The fixes are recorded for Codex.
+    - **Sandbox (user action):** the user granted `CodexSandboxUsers` RX on the per-user Python312 directory. That directory's parent `AppData\Local\Programs` has inheritance disabled, which is the root cause of the earlier `.venv` launch failure. The user also added a deny ACE for `CodexSandboxUsers` on `.secrets`.
+    - **Sandbox (PM action, disclosed to the user):** the PM's first `workspace-write` probe triggered Codex's own setup. The setup added Modify for `CodexSandboxUsers` on the project tree and a write deny on `.git`.
+    - **Worktrees (user-approved):** decision 74's one-writer rule is read as one writer per checkout. Codex writes in an isolated git worktree under `.tmp/worktrees/` while another agent writes to the main checkout, and its changes are integrated only after that agent's work is committed.
+76. **Fix Astra A01 and A03 before WP8 (user, 2026-09-27; N042).**
+    - A01: substantive uncovered source text blocks an automatic no-op or authorization and routes the case to review. No keyword list.
+    - A03: singular or relational targets do not auto-select `all`; they route to review.
+    - The WP runs after WP13 and before WP8. Codex writes it and Opus QA reviews it.
+77. **WP8 separates pipeline reachability from editor quality (user, 2026-09-27; N042 A02 and A05).** Reference and missing-object cases use a reviewed plan labelled "reviewed plan" and never count as autonomous success. A reference-aware audit and missing-object planning come after WP8.
+78. **Other Astra findings (user, 2026-09-27; N042).**
+    - A08 (partially confirmed) joins the decision-76 WP: explicit wording for negative requirements, plus a "no spoon" mapping test.
+    - A12 (stale snapshot statements) is cleaned up before WP8.
+    - A09 and A10 are known limitations, fixed after WP8. WP8 measures the server-side release bound after a client cancel.
+79. **WP8 visual scoring (user, 2026-09-27).** Codex Sol scores every image against a fixed rubric, if its sandbox can view images. The PM reviews all images of the best and worst cases and a random sample of about 20%. Every score names its scorer; if Codex cannot view images, the PM scores them all.
+80. **Claude quota exhausted before a GPU step (user, 2026-09-27).** Codex may run the GPU work after the PM probes GPU and loopback access inside its sandbox. The same limits apply: one heavy model at a time, decision-53 bounds, and every process and GPU allocation stopped.
+81. **Role split (user, 2026-09-27; in force until the user changes it).** Codex is the main code writer. Claude is the PM (briefs, plans, verification, integration, commits) and runs QA only when needed. GPU runs follow decisions 75 and 80.
+
+## 2026-09-27 R2 WP12-B2e done: correction-path hash scopes, a fuller served re-check, references at the size multiple
+
+- **State:** `DONE`. Reviewed under decision 75 by Opus QA and a Codex GPT-6 Sol adversarial review; the Astra review planned under decision 70 was replaced by the decision-75 Sol review. Committed with this entry.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report).
+  - Task record: [R2 WP12-B2e](R2_WP12_B2E_TASK.md). It holds the scope additions, the exclusion table and how it was verified, the Configuration audit, the digests, the stale list, the decisions and the handoff.
+- **Done:**
+  - **Opus P2-1 and Codex high (PM option A):** every top hash scope (FLUX and Qwen private HTTP, served, capacity one) now hashes the correction-path, planning, verification and gate modules: 41 more modules each, 105-108 files. 16 exclusions remain (other CLI commands, other services, the Gemini editor route), each with pinned importers and a reason verified by trace and call-site reading. The "bound by their own evidence" claim is removed. A test proves that a change to a newly scoped module stales the report.
+  - **Opus P3-1 and P3-2:** the served re-check also compares the listener mode with `concurrency_mode`, the interpreter, OS, machine and 21 runtime distribution versions, the listener URL, and the served Images Edit advertisement, capacity and GPU lease configuration. Profile digests are not compared (binding the evidence changes them); the outcome-relevant fields are compared one by one. Report schemas: served v5, capacity one v2.
+  - **Opus P3-3, P3-4, P3-5 and P3-7:** the Jinja mirror and its two fail-closed omissions are documented and tested (the approved template needs neither); the no-torch test goes through `openai_images_prompt_token_counter`; the closure test follows `-m` entry points; the probe fill has an audit row.
+  - **Codex medium (PM decision):** every sent reference is rounded down to the route's size multiple (LANCZOS, aspect kept, never upscaled) in correction and both harnesses, with the original and sent size and SHA-256 recorded. 1000x1000 is sent at 992x992 and 1254x1254 at 1024x1024 (r1-private). The managed listener refuses a non-multiple reference with `422 reference_size_not_multiple` on both endpoints.
+- **Live on the 8 GB GPU** (0 MiB before and after every step, one heavy model at a time), all bound and recomputed:
+  - **Re-run because the changes staled them:** Qwen base 1536 and 2048 and the Qwen service report; FLUX HTTP for r1-private, dev, native-mask and C06; Qwen HTTP dev; served SDXL, FLUX and Qwen dev, served r1-private and Qwen 2048 capacity one.
+  - Every candidate and base output is byte-identical to its WP12-B2d run.
+  - The served r1-private run recorded all three live refusals from `/v1/images/edits`: 422 `reference_too_large`, 422 `reference_size_not_multiple` and 422 `reference_geometry_mismatch`.
+  - Decision 53 held for every generation call (at most 2.24 times the single-request seconds per step, in the dev FLUX served round 0, which was slower than in WP12-B2d; not investigated).
+- **Implementer finding (decision 9):** after the two Qwen base runs, three statements in two hashed files (`flux2_private_http.py`, `images_edit_qualification.py`) still described the old behaviour. They were corrected before any report that hashes those files, outside the Qwen base scope, and the source snapshot was re-taken.
+- **Pending PM review:** implementer decisions 1-12 in the task record. Consequence for WP13: an edit to any VLM, observation, visual-verifier or `qwen_service` module now stales the FLUX and Qwen private HTTP, served and capacity-one reports, so WP13 needs an editor re-run before it hands off.
+- **Reported, not changed:** `docs/note/N042-astra-pipeline-audit-1.md`, an untracked note another agent wrote during this task, has CR line endings.
+- **Stale, not re-run:** the VLM manifest `af347642…` (WP13), `configs/qwen-image-2-1.example.yaml` (WP4), the ignored `wp9-*` and `wp10-*` locals, and the `linux-h200.yaml` SDXL placeholder.
+- **Gates:**
+  - Suite: 4,635 passed, 28 skipped, coverage 87.52 %.
+  - 14 of 14 mutants were killed.
+  - 58 of 58 profiles load. 82 bound digests recompute, and 26 of 26 composition checks pass.
+  - The source snapshot is unchanged since step 03.
+  - Lint, format, flake8, mypy, `git diff --check` and LF are clean, except the N042 note.
+  - GPU at 0 MiB.
+- **Not run:** Linux and the H200; the external vLLM-Omni and SGLang routes; a live 1000x1000 or 1254x1254 reference edit; a quality review of any candidate.
+- **Reviews:**
+  - **Opus QA** (agent review under user delegation): PASS WITH FIXES, no P0 to P2.
+    - Every claimed gate reproduced: 4,635 passed with 87.51 % coverage; 82 digests; 26 of 26 composition checks; the evidence digests; the snapshots.
+    - P3-1 was fixed: a missing-GPU-lease test that kills its mutant.
+    - P3-2: the definitions-only check of excluded modules misses some import-time side effects. The fix is test-only.
+    - P3-3: independent per-axis round-down distorts thin references. `planned_reference_size(31, 1000, 1048576, 16)` gives `(16, 992)`; 4000x120 gives 4000x112.
+    - P3-4: the served geometry-mismatch probe cannot pass when the cap is below 2*m^2. It fails closed, and no bound profile is affected.
+    - Observation: the served re-check compares the WeeLLM and Diffusers version strings but not their Git commits. The compute child still refuses a wrong commit at load.
+    - Implementer decisions 1-11 agreed; decision 12 is moot.
+  - **Codex GPT-6 Sol adversarial review** (Codex gpt-6-sol under user delegation, `.tmp/codex-reviews/wp12b2e-adversarial-review.txt`): needs attention, with two medium findings. They are the same issues as Opus P3-3 (aspect distortion) and the Opus observation (a same-version rebuild of a Git-pinned runtime passes the re-check).
+- **PM reconciliation (PM decision pending user review):**
+  - B2e is committed now. Every bound report is current, and the changes are strictly safer than HEAD, which sent non-multiple references that the pinned pipeline crops.
+  - No current evidence is wrong: the live references are square, and a wrong Git commit is refused at load.
+  - Fixing these findings edits hashed files and would need another GPU round. They therefore go to a follow-up, **WP12-B2f**, run together with WP13's editor re-run, which WP13 needs anyway:
+    - refuse or bound aspect-ratio error on reference round-down;
+    - compare the installed VCS commit and module origin for Git-pinned runtimes;
+    - have the plan refuse a cap below 2*m^2 for the geometry probe;
+    - tighten the P3-2 test;
+    - reword the "aspect kept" documentation.
+  - Codex writes WP12-B2f under decision 81.
+
+## 2026-09-27 R2 WP12-B2d done: served-report re-check, closed hash scopes, one reference size, torch-free prompt guard
+
+- **State:** `DONE` by the implementer. The reviews found further gaps, which go to WP12-B2e before commit.
+  - **Opus QA** (agent review under user delegation): PASS WITH FIXES.
+    - P2-1: 62 of the 68 hash-scope exclusions are not bound by any evidence. They include correction-path modules: `result_gate`, `technical_verifier`, `visual_composition`, `correction_runtime`, `reviewed_authorizations`, `support_assembly` and `immutables`.
+    - P3-1 to P3-7.
+  - **Codex adversarial review** (host default config `gpt-6-sol` at `xhigh`; session `01a0e1f1-c9b2-70e1-9bb3-d569796b3dbf`; output in `.tmp/codex-reviews/wp12b2d-adversarial-review.txt`): "needs-attention".
+    - High: the same exclusion gap as Opus P2-1. The two reviews found it independently.
+    - Medium: an under-cap reference whose sides are not multiples of 16 (for example 1000x1000) passes the equal-size check, and the pinned pipeline then rounds and center-crops it silently.
+  - **PM decisions pending user review (decision 58):**
+    - **P2-1, option A (conservative):** hash every executed correction-path module in the top-level scopes and re-run the four top-level reports once. Keep an exclusion only with a per-module reason that the module cannot change a qualified outcome.
+    - **P3-1:** the served re-check also compares the recorded library versions (torch, diffusers, transformers, WeeLLM, tokenizers) and the served identity fields. A library upgrade then stales served evidence.
+    - **Codex medium:** every sent reference is resized to the route's size multiple with the approved decision-55 downscale transform (LANCZOS, round down, never upscale), and the transform is recorded in provenance. References are not refused for this. This keeps the WP8 1254x1254 references usable and prevents the silent pipeline crop.
+    - **WP8 reference route:** every reference in `sprint4-cases.yaml` has `send_to_editor: false`, so under the current fixtures decision 69 would send no references. The PM does not change fixture semantics. The WP8 reference route runs only on cases whose fixtures send references, and the question goes to the user.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report).
+  - Task record: [R2 WP12-B2d](R2_WP12_B2D_TASK.md). It holds the Configuration audit, the digests, the stale list, the severity result, the per-list scope additions and the handoff.
+- **Done:**
+  - **Codex high, served report:** composition re-reads each managed Images Edit route's `images-edit-qualification.json`. It requires the bound report SHA-256, a current report kind, implementation digests equal to the current bytes, and the current route, binding, listener, service ID, budget and served identity. A stale report fails closed with the reason. Other loaders checked: none needed a fix. The R1 editor-smoke manifest loader binds no implementation digest; it was recorded for the PM.
+  - **Codex high, hash scopes:** the Qwen HTTP, FLUX HTTP, served and capacity-one lists are closed over their project imports, enforced by `test_evidence_hash_scopes.py`, with a reviewed 68-module exclusion table. They had been missing 32, 23 and 45 modules.
+  - **Severity, settled by test:** without the four modules the Qwen serve child and driver fail to import. A trace of the Qwen flows ran none of them. So the omission was an import-failure risk, not a behaviour change.
+  - **Codex medium:** a reference set whose sent sizes differ is refused with `reference_geometry_mismatch`, in correction before any decode, in both harnesses, and on the listener (422 before admission). There is no common-canvas transform, and no WP8 case sends two references.
+  - **Opus P2-1:** the prompt guard uses Rust `tokenizers` plus the pinned Jinja chat template. It never imports torch; parity is tested against the transformers tokenizer. Pins: `tokenizers==0.23.2`, `Jinja2==3.1.6`, `MarkupSafe==3.0.3`.
+  - **Opus P3-2:** the guard applies by model identity. Relabelling `runtime_id` no longer skips it.
+  - **Opus P3-3:** the 9B setup error says that no approved 9B tokenizer manifest exists.
+  - **Opus P3-5:** `Field(le=EDITOR_SOURCE_MAX_PIXELS_LIMIT)`, plus the audit rows.
+- **Live on the 8 GB GPU** (0 MiB before and after every step), all bound and recomputed:
+  - **Re-run because the changes staled them:** Qwen base 1536 and 2048 and the Qwen service report; FLUX HTTP for r1-private, dev, native-mask and C06; Qwen HTTP dev; served SDXL, FLUX and Qwen dev, served r1-private and Qwen 2048 capacity one.
+  - Every candidate and base output is byte-identical to its previous run.
+  - The served r1-private run recorded both live refusals from `/v1/images/edits`: 422 `reference_too_large` and 422 `reference_geometry_mismatch`.
+  - Decision 53 held for every generation call.
+- **Implementer error, corrected:** the rebind script wrote `././runs/...` paths into nine profiles. Normalizing them staled the three Qwen reports that record listener path strings (Qwen HTTP dev, served Qwen 1536, capacity-one 2048), so those were re-run. The superseded reports are unbound under `runs/r2-wp12b2d/superseded-doubled-path/`. A lesson was added.
+- **Pending PM review:** implementer decisions 1-10 in the task record. Open follow-ups: approval of a 9B tokenizer manifest; optionally, an implementation digest for the R1 editor-smoke manifest loader.
+- **Stale, not re-run:** the VLM manifest `af347642…` (WP13), `configs/qwen-image-2-1.example.yaml` (WP4), the ignored `wp9-*` and `wp10-*` locals, and the `linux-h200.yaml` SDXL placeholder.
+- **Gates:**
+  - Suite: 4,574 passed, 28 skipped, coverage 87.48 %.
+  - 12 of 12 mutants were killed.
+  - 58 of 58 profiles load. 82 bound digests recompute, and 26 of 26 composition checks pass.
+  - The hash-scope snapshot is unchanged.
+  - Lint, format, flake8, mypy, `git diff --check` and LF are clean.
+  - GPU at 0 MiB.
+- **Not run:** Linux and the H200; the external vLLM-Omni and SGLang routes; a quality review of any candidate.
 
 ## 2026-09-27 R2 WP12-B2c done: listener reference cap, capped references on every path, prompt-token guard
 

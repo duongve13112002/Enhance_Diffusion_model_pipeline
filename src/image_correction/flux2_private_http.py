@@ -183,6 +183,76 @@ IMPLEMENTATION_FILES = (
     # that loads it for correction.
     "flux_prompt_tokens.py",
     "external_openai_services.py",
+    # R2 WP12-B2d: the rest of the import closure (the package init and every project
+    # module these files import or start with -m, minus the reviewed exclusions of
+    # tests/unit/test_evidence_hash_scopes.py, which checks this list is closed).
+    "__init__.py",
+    "contracts.py",
+    "edit_compiler.py",
+    "editor_artifacts.py",
+    "editor_model_packages.py",
+    "editor_smoke.py",
+    "gpu_lease.py",
+    "host_service_set.py",
+    "images_edit_served_evidence.py",
+    "model_artifacts.py",
+    "openai_transport_safety.py",
+    "outbound_tls.py",
+    "qwen21_artifacts.py",
+    "qwen21_capacity_one.py",
+    "qwen21_component_mapping.py",
+    "qwen21_editor.py",
+    "qwen21_qualification.py",
+    "r1_cli_manifests.py",
+    "references.py",
+    "runtime_pins.py",
+    "sam3_contracts.py",
+    "secrets.py",
+    "service_boundary.py",
+    # R2 WP12-B2e (Opus QA P2-1, option A): the correction service's intake, planning,
+    # reference binding, verification, gate and VLM request modules, which WP12-B2d had
+    # excluded. Only other CLI commands, services and route types stay unhashed.
+    "audit_plan.py",
+    "audit_service.py",
+    "commit_identity.py",
+    "correction_api.py",
+    "correction_gate.py",
+    "correction_jobs.py",
+    "correction_jobs_api.py",
+    "correction_runtime.py",
+    "evaluation_replay.py",
+    "gemini_call_ledger.py",
+    "gemini_flash_lite_planner.py",
+    "gemini_requirement_provider.py",
+    "immutables.py",
+    "observation_audit.py",
+    "observation_verify.py",
+    "orchestration.py",
+    "planner_schema_diagnostics.py",
+    "planner_wire_schema.py",
+    "production_prompt_formats.py",
+    "prompt_segments.py",
+    "prompts.py",
+    "qwen_requirement_provider.py",
+    "qwen_service.py",
+    "reference_bundles.py",
+    "reference_pipeline.py",
+    "reference_retrieval.py",
+    "requirement_ledger.py",
+    "requirement_planner.py",
+    "requirement_reconciliation.py",
+    "requirement_runtime.py",
+    "result_gate.py",
+    "reviewed_authorizations.py",
+    "sam3_client.py",
+    "support_assembly.py",
+    "technical_verifier.py",
+    "verification_contracts.py",
+    "visual_composition.py",
+    "visual_verifier.py",
+    "vlm_evidence.py",
+    "vlm_prompts.py",
+    "vlm_runtime.py",
 )
 
 
@@ -218,8 +288,8 @@ class HttpInput(_Evidence):
 class HttpSentReference(_Evidence):
     """One ordered reference as generated and as sent under the listener cap (decision 59).
 
-    Both PNGs are retained next to the report; a reference that already fits is sent
-    unchanged, so its two files are equal.
+    Both PNGs are retained next to the report; a reference that fits and whose sides are
+    already size multiples is sent unchanged, so its two files are equal (WP12-B2e).
     """
 
     order_index: StrictInt = Field(ge=0, le=2)
@@ -1545,8 +1615,8 @@ def _capped_reference_request(
     """Downscale every reference to the listener's cap, as correction does (decision 59).
 
     The cap, the route's size multiple and the listener's decode bound are applied with
-    ``reference_downscale``; a reference that already fits is sent unchanged. The
-    transport prompt is re-projected from the sent bindings.
+    ``reference_downscale``; a reference that fits is still rounded down to the size
+    multiple (WP12-B2e). The transport prompt is re-projected from the sent bindings.
     """
 
     cap = local.max_pixels_per_reference

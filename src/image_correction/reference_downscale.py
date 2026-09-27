@@ -11,15 +11,32 @@ reference's colour metadata. Because the cap runs in the correction pipeline, th
 bytes reach a managed or a remote Images Edit provider, and the sent size and digest are
 recorded. The managed FLUX.2 Klein listener refuses any larger reference (decision 59).
 
-A reference that already fits is sent unchanged. A reference that cannot be decoded
-unambiguously (``deterministic_composite.canonical_rgba8``) or whose side would round to
-zero is refused with ``reference_downscale_unsupported``; nothing is silently skipped.
+R2 WP12-B2e (Codex review of WP12-B2d, medium): the pinned pipeline also rounds the first
+reference down to its size multiple and center-crops the whole set to that size, so a
+reference whose sides are not multiples would lose its edge pixels silently. Every sent
+reference is therefore brought to the route's size multiple by the same transform, even
+one that already fits the cap: a 1000x1000 reference is sent as 992x992 at multiple 16.
+Only a reference whose sides are already multiples and that fits the cap is sent
+unchanged. Every reference gets a record of its original and sent size and digest. The
+managed listener refuses a reference whose sides are not multiples with
+``reference_size_not_multiple`` instead of letting the pipeline crop it.
+
+A reference that cannot be decoded unambiguously (``deterministic_composite.canonical_rgba8``)
+or whose side would round below one size multiple is refused with
+``reference_downscale_unsupported``; nothing is silently skipped.
+
+R2 WP12-B2d (PM decision, fail closed): because the pinned pipeline would center-crop every
+later reference to the first one's size, a reference set whose sent sizes are not all
+exactly the first reference's sent size is refused with ``reference_geometry_mismatch``
+before any decode. There is no common-canvas transform. The managed listener refuses such
+a set as well.
 """
 
 from __future__ import annotations
 
 import hashlib
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Final
 
@@ -42,8 +59,11 @@ from image_correction.editor_contracts import (
     ImageRole,
 )
 
-# Stable refusal code (protocol-bound).
+# Stable refusal codes (protocol-bound). The listener answers the geometry and the size
+# multiple codes with 422.
 REFERENCE_DOWNSCALE_UNSUPPORTED: Final = "reference_downscale_unsupported"
+REFERENCE_GEOMETRY_MISMATCH: Final = "reference_geometry_mismatch"
+REFERENCE_SIZE_NOT_MULTIPLE: Final = "reference_size_not_multiple"
 # Suffix of a downscaled reference's image ID, as for a composite-route sent image.
 _SENT_IMAGE_SUFFIX: Final = ".sent"
 # Lossless PNG container setting (protocol-bound): it changes only the compressed bytes,
@@ -55,6 +75,21 @@ class ReferenceDownscaleError(ValueError):
     """A reference cannot be brought under the route's cap without an interpretation."""
 
     code = REFERENCE_DOWNSCALE_UNSUPPORTED
+
+
+class ReferenceGeometryMismatchError(ReferenceDownscaleError):
+    """The sent references would not all share the first reference's exact size."""
+
+    code = REFERENCE_GEOMETRY_MISMATCH
+
+
+def require_uniform_reference_sizes(sizes: Sequence[tuple[int, int]]) -> None:
+    """Refuse a reference set whose sizes are not all exactly the first one's."""
+
+    if any(size != sizes[0] for size in sizes[1:]):
+        raise ReferenceGeometryMismatchError(
+            "every sent reference must have exactly the first reference's size"
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,19 +149,22 @@ def planned_reference_size(
 ) -> tuple[int, int]:
     """Return the sent size of a ``width`` x ``height`` reference under ``max_pixels``.
 
-    A reference that fits is unchanged. Otherwise both sides scale by
-    ``sqrt(max_pixels / (width * height))`` and round down to ``size_multiple``; a side
-    that would round to zero is refused.
+    Both sides scale by ``min(1, sqrt(max_pixels / (width * height)))`` and round down
+    to ``size_multiple``, so a reference that fits keeps its size only when both sides are
+    already multiples (WP12-B2e). A side that would round below one multiple is refused.
     """
 
     values = (width, height, max_pixels, size_multiple)
     if any(type(value) is not int or value < 1 for value in values):
         raise ValueError("reference geometry must be positive integers")
     if width * height <= max_pixels:
-        return width, height
-    scale = math.sqrt(max_pixels / (width * height))
-    sent_width = int(width * scale) // size_multiple * size_multiple
-    sent_height = int(height * scale) // size_multiple * size_multiple
+        # Never upscaled: a reference that fits only loses its sides' remainders.
+        sent_width = width // size_multiple * size_multiple
+        sent_height = height // size_multiple * size_multiple
+    else:
+        scale = math.sqrt(max_pixels / (width * height))
+        sent_width = int(width * scale) // size_multiple * size_multiple
+        sent_height = int(height * scale) // size_multiple * size_multiple
     # Floating-point rounding must never let the product exceed the cap.
     while sent_width * sent_height > max_pixels and min(sent_width, sent_height) > 0:
         if sent_width >= sent_height:
@@ -213,12 +251,27 @@ def cap_reference(
 def cap_request_references(
     request: EditRequest, cap: ReferenceCap
 ) -> tuple[EditRequest, tuple[SentReferenceRecord, ...]]:
-    """Return the request with every reference under ``cap`` and one record per reference."""
+    """Return the request with every reference under ``cap`` and one record per reference.
+
+    The planned sent sizes are checked first: a set that would not share the first
+    reference's exact size is refused before any reference is decoded (WP12-B2d).
+    """
 
     if not isinstance(cap, ReferenceCap):
         raise TypeError("reference cap is invalid")
     if not request.references:
         return request, ()
+    require_uniform_reference_sizes(
+        [
+            planned_reference_size(
+                reference.image.descriptor.size.width,
+                reference.image.descriptor.size.height,
+                cap.max_pixels,
+                cap.size_multiple,
+            )
+            for reference in request.references
+        ]
+    )
     pairs = [cap_reference(reference, cap) for reference in request.references]
     records = tuple(record for _, record in pairs)
     if not any(record.downscaled for record in records):

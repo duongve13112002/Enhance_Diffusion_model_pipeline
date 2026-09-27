@@ -13,4 +13,6 @@ google-genai==2.23.0
 # Parent-side Qwen-Image-2.1 admission tokenizer (R2 WP4 QA P2-1): the editor
 # service loads processor/tokenizer.json with tokenizers.Tokenizer.from_file so
 # the parent never imports torch or transformers. Matches both Windows locks.
+# The editor image installs this file before requirements.txt, so the pin stays
+# here too; it must equal requirements.txt's pin (tests/unit/test_requirement_pins.py).
 tokenizers==0.23.2

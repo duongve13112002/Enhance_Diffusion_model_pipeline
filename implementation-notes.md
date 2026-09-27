@@ -1838,6 +1838,89 @@ The first full-suite run had one timing failure in `test_knowledge_index.py::tes
 
 **Stale and not re-run:** the VLM manifest `af347642…` (WP13), `configs/qwen-image-2-1.example.yaml` (WP4), the ignored `wp9-*` and `wp10-*` locals, and the `linux-h200.yaml` SDXL placeholder.
 
+## 2026-09-27: R2 WP12-B2d served-report re-check, closed hash scopes, one reference size and a torch-free prompt guard
+
+**Task:** close the WP12-B2c review findings routed by the PM: the Codex adversarial review's two highs and one medium, and Opus QA P2-1, P3-2, P3-3 and P3-5. Then re-run exactly the reports those changes stale.
+- Agent: Claude Code, Claude Opus 5.5, `opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report.
+- Host: Windows 11, RTX 5070 Laptop 8 GB, driver 616.92.
+- Nothing was committed.
+- The record, digests, stale list, severity result and Configuration audit are in [the task file](tasks/R2_WP12_B2D_TASK.md).
+
+**Decisions and reasons:**
+- **Served-report re-check lives in its own module.** `images_edit_served_evidence.py` holds both served hash-scope lists and the validator, so composition never imports the served drivers.
+  - It compares the recorded binding without its own `capability_evidence_path` and `capability_evidence_sha256`. Those two fields are written after the report, so they cannot be in it.
+  - External runtimes have no project report; their evidence stays hash-bound only (documented limit).
+- **Hash scopes by import closure.** Each top scope (Qwen HTTP, FLUX HTTP, served, capacity one) is closed over its project imports. Module-level and function-level imports count; `if TYPE_CHECKING` imports do not. `__init__.py` is included, and the served lists also include `__main__.py`.
+  - Other services' modules are excluded through a reviewed 68-entry table in the test.
+  - Tradeoff: an edit to an excluded module does not stale editor evidence. Hashing them would stale every editor report on each unrelated change.
+  - Correction (WP12-B2d independent QA): the implementer's claim that "their own evidence binds them" does not hold. 62 of the 68 excluded modules are hashed by no evidence scope at all. Some sit on the correction path of the qualified editor routes (`immutables`, `technical_verifier`, `result_gate`, `verification_contracts`, `support_assembly`, `visual_composition`, `correction_runtime`, `reviewed_authorizations`), so an edit to them stales no evidence. PM decision pending; see the QA section of the task record.
+  - Resolved in WP12-B2e (PM decision: option A): those modules are now hashed, and 16 exclusions remain, each with a verified per-module reason (entry below).
+  - The alternative, hand-listing only the files a reviewer thinks relevant, is what drifted: 32 missing modules in Qwen HTTP, 23 in FLUX HTTP and 45 in the served list. See the lesson "Hand-maintained hash scopes drift from the import graph".
+- **Severity settled by test.** An import block showed that the Qwen serve child and its driver fail to import without `reference_downscale` or `flux_reference_prompt`, and the production consumer and CLI fail without any of the four modules. A `sys.monitoring` trace of the exercised Qwen flows ran no function in those files. The omission could break an import loudly, but it could not change the Qwen computation.
+- **Mixed-size references fail closed** (PM decision). The planned sent sizes are checked before any decode (`reference_geometry_mismatch`), in correction, in both harnesses and on the listener (422). There is no common-canvas transform. No WP8 case sends two references.
+- **Torch-free guard.** Rust `tokenizers` over the verified `tokenizer.json` bytes, plus the verified `chat_template.jinja` in a sandboxed Jinja environment configured like the pinned transformers renderer. The parity test checks text and ids against the transformers tokenizer. A subprocess test checks that the guard imports neither torch nor transformers. `requirements.txt` now pins `tokenizers`, `Jinja2` and `MarkupSafe` at the installed `.venv` versions.
+- **Guard by model identity.** A FLUX.2 Klein binding needs `prompt_tokenizer_path` unless its URL is this profile's managed `flux2_klein_native_mask` listener. Relabelling `runtime_id` no longer skips the guard, and the adapter refuses a wrongly claimed exemption.
+
+**Evidence loaders checked for the same gap:** served Images Edit evidence was fixed. The FLUX, Qwen and SDXL base, service and HTTP validators already recompute digests. The external `project_editor_v1`, external embedding and R1 editor-smoke manifest loaders are hash-bound or configuration-bound by design, because they have no project code to re-hash or they do not admit a route.
+
+**Live results (0 MiB before and after every step; all bound and recomputed; digests in the task record):**
+- **Re-run and rebound:**
+  - Qwen base at 1536x1024 and 2048x2048, and the Qwen service report (their scope holds `qwen21_qualification.py`).
+  - FLUX private HTTP for r1-private, dev, native-mask and C06, and Qwen private HTTP for dev.
+  - Served SDXL, FLUX and Qwen for dev, the served r1-private reference route, and the Qwen 2048 capacity-one route.
+- **Computation unchanged:** every candidate and base output is byte-identical to its previous run with the same inputs and seed.
+- **Live refusals:** the served r1-private run got 422 `reference_too_large` for one 1040x1040 reference and 422 `reference_geometry_mismatch` for 16x16 plus 16x32 references, both from `/v1/images/edits` and without a candidate.
+- **Decision 53:** every generation call finished under 15 minutes and within 3 times the single-request seconds per step (at most 2.19 times, counting the whole FLUX HTTP batch time).
+- **Implementer error, corrected:** the rebind script matched evidence paths as substrings and wrote `././runs/...` into nine profiles. Composition passed, because the path resolves to the same file. A dry run on ignored copies showed that normalizing the paths refuses the Qwen private HTTP report and the served Qwen 1536 and 2048 reports, because they record the listener's evidence path strings. The paths were normalized and those three runs were repeated. The superseded reports are under `runs/r2-wp12b2d/superseded-doubled-path/` and are not bound. The script now replaces whole values; see the lesson "Evidence path strings are bound; rebind whole values, not substrings".
+
+**Gates (GPU idle, after every live run):**
+- Suite: 4,574 passed, 28 skipped, coverage 87.48 %, with no flake. The pre-live run failed exactly the two tests that compose the live-bound evidence, because the new check refused the then-stale served reports.
+- 12 of 12 mutants were killed on isolated copies.
+- 58 of 58 profiles load. 82 bound digests recompute, with 3 intentional placeholders. 26 of 26 composition checks pass.
+- The hash-scope snapshot is unchanged.
+- ruff, format, flake8, mypy, `git diff --check` and LF are clean.
+- GPU at 0 MiB with no process left.
+
+**Not run:** Linux and the H200; the external vLLM-Omni and SGLang routes; the VLM manifest (WP13); a quality review (every candidate is byte-identical to its previous run).
+
+## 2026-09-27: R2 WP12-B2e correction-path hash scopes, a fuller served re-check and references at the size multiple
+
+**Task:** close the WP12-B2d review findings routed by the PM: Opus QA P2-1 (PM decision: option A), P3-1 to P3-5 and P3-7, and the Codex review's high (the P2-1 gap) and medium (under-cap references whose sides are not size multiples). Then re-run exactly the reports those changes stale.
+- Agent: Claude Code, Claude Opus 5.5, `opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report.
+- Host: Windows 11, RTX 5070 Laptop 8 GB, driver 616.92.
+- Nothing was committed.
+- The record, the exclusion table, digests, stale list and Configuration audit are in [the task file](tasks/R2_WP12_B2E_TASK.md).
+
+**Decisions and reasons:**
+- **Executed-path rule for the top hash scopes.** A top scope hashes every module whose code can run in a process of the qualified path: the driver, the listener it starts, and the correction service that composes and runs the qualified route, from intake and planning through the sent request to the candidate's verification and gate. Each of the four top scopes gained the same 41 modules (105-108 files now).
+  - Exclusions remain only for code that runs for another CLI command, another service or another route type: 16 modules, each with a category, pinned importers and a reason. A test fails when a new import edge reaches an excluded module, and an excluded module that runs at import time in a hashed process may only define names.
+  - The reasons were verified by the import graph, by a `sys.monitoring` trace of 383 qualification, route and composition CPU tests (no excluded function ran; three modules only evaluated PEP 695 generic-parameter scopes at definition time), and by reading each call site.
+  - The Gemini planner modules stay hashed: they are planner providers of the same correction process, not another editor route (conservative reading of option A).
+  - Tradeoff accepted by the PM: an edit to any correction-path, planning or VLM verification module now stales the FLUX and Qwen private HTTP, served and capacity-one reports. WP13 VLM changes will therefore need an editor re-run.
+- **Served re-check compares runtime and served configuration, not profile digests.** The report records and composition compares the interpreter, operating system, machine and 21 distribution versions, the listener URL, the served Images Edit advertisement, capacity and GPU lease configuration, and the listener mode against the listener's `concurrency_mode`. The profile digests change whenever the evidence is bound into the profile, and the profile holds unrelated services, so they are not compared; each outcome-relevant field is compared instead. The full platform string (its OS build changes with every patch) and the lease counters are provenance only.
+- **Resize every reference to the size multiple (PM decision).** Correction, the private HTTP harness and the served harness round every reference that fits down to the route's `source_size_multiple` with the approved decision-55 transform (LANCZOS, aspect kept, never upscaled), and record it. References are not refused on the client for their size. The managed listener refuses a non-multiple reference with `422 reference_size_not_multiple` as defence in depth, and the served run proves that refusal live.
+- **Jinja mirror unchanged.** The approved 4B chat template uses neither `{% generation %}` nor `strftime_now`, and both omissions fail closed, so neither was implemented; the omission is documented and tested.
+
+**Alternatives rejected:** comparing the profile digests (every rebind would stale the report); refusing under-cap non-multiple references on the client (it would make the 1254x1254 WP8 references unusable, against the PM decision); keeping the planning modules excluded as "not on the edit path" (they decide the instruction the route receives).
+
+**Live (8 GB RTX 5070 Laptop, Windows, driver 616.92; one heavy model at a time; 0 MiB with no compute process before and after every step; reports under `runs/r2-wp12b2e/`):**
+- **Re-run because the changes staled them, then rebound by whole-value replacement:** Qwen base 1536 and 2048 and the Qwen service report; FLUX private HTTP for r1-private, dev, native-mask and C06; Qwen private HTTP dev; served SDXL, FLUX and Qwen dev, served r1-private and Qwen 2048 capacity one. Thirteen steps, all exit 0; the digests are in the task record.
+- **Computation unchanged:** every candidate and base output is byte-identical to its WP12-B2d run with the same inputs and seed. The live references (1536x1024, sent at 1248x832) were already multiples of 16, so the resize-to-multiple rule changed no live input. The Qwen private HTTP provenance differs only in `capability_id`, which hashes the re-run base and service report digests.
+- **Live refusals:** the served r1-private run got 422 `reference_too_large` (1040x1040), 422 `reference_size_not_multiple` (15x15) and 422 `reference_geometry_mismatch` (16x16 plus 16x32), all from `/v1/images/edits` and without a candidate.
+- **Decision 53:** every generation call finished under 15 minutes (longest: the Qwen 2048 base call, 588.1 s) and within 3 times the single-request seconds per step (at most 2.24 times, the dev FLUX served round 0).
+- **Observation, not investigated:** the dev FLUX served round 0 took 137.4 s (worker startup 37.0 s, inference 98.6 s) against 101.6 s in WP12-B2d; the other rounds matched, and its candidates are byte-identical.
+- **Implementer finding (decision 9):** after the Qwen base reports were bound, two `flux2_private_http.py` docstrings and one `images_edit_qualification.py` comment were found to contradict the new behaviour. They were corrected before step 03, outside the Qwen base scope, and the source snapshot was re-taken; composition confirms that the two base reports are still current.
+
+**Gates (GPU idle, after every live run):**
+- Suite: 4,635 passed, 28 skipped, coverage 87.52 %, with no flake. The pre-live run failed exactly the two tests that compose the live-bound evidence, because the changes had staled it.
+- 14 of 14 mutants were killed on isolated copies after the live round (13 of 13 before it).
+- 58 of 58 profiles load. 82 bound digests recompute, with 3 intentional placeholders. 26 of 26 composition checks pass.
+- The source snapshot taken before step 03 is unchanged; the one taken before step 01 differs only in the two decision-9 wording fixes.
+- ruff, format, flake8, mypy, `git diff --check` and LF are clean, except the CR line endings of another agent's untracked N042 note.
+- GPU at 0 MiB with no process left.
+
+**Not run:** Linux and the H200; the external vLLM-Omni and SGLang routes; the VLM manifest (WP13); a live non-multiple reference through `/v1/edit` and a live 1000x1000 or 1254x1254 reference edit (unit tests cover both); a quality review (every candidate is byte-identical to its previous run).
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

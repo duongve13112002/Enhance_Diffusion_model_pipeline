@@ -374,6 +374,11 @@ class OpenAIImagesEditConfig(BaseModel):
     # Resolved, preflighted CA bundle of the binding (``tls_ca_bundle_file``); None
     # keeps the default trust store.
     tls_ca_bundle: Path | None = None
+    # Derived by composition, never read from a profile (R2 WP12-B2d, QA P3-2): True only
+    # when ``config.managed_flux_listener_serves`` finds this profile's managed FLUX.2
+    # Klein listener behind ``base_url``. Safety-bound default: False keeps the client-side
+    # token guard on every FLUX.2 Klein route, whatever its ``runtime_id``.
+    served_by_managed_flux_listener: StrictBool = False
 
     @field_validator("base_url")
     @classmethod
@@ -479,15 +484,25 @@ class OpenAIImagesEditConfig(BaseModel):
         expected_projection = None if self.max_reference_images == 0 else self.prompt_projection
         if evidence.reference_prompt_projection != expected_projection:
             raise ValueError("configured prompt projection lacks capability evidence")
+        if self.served_by_managed_flux_listener and (
+            self.model_variant not in FLUX_IMAGES_MODEL_VARIANTS
+            or self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
+            or self.data_boundary != "self_hosted"
+        ):
+            raise ValueError("only a self-hosted FLUX.2 Klein editor-serve route is managed")
         return self
 
     @property
     def requires_prompt_token_guard(self) -> bool:
-        """Decision 64: a FLUX.2 Klein runtime other than ``editor-serve`` is guarded."""
+        """Decision 64: every FLUX.2 Klein route is guarded but the managed listener's.
+
+        R2 WP12-B2d (QA P3-2): the exemption follows the model identity and the listener
+        composition found, not the ``runtime_id`` label.
+        """
 
         return (
             self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-            and self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
+            and not self.served_by_managed_flux_listener
         )
 
 

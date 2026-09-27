@@ -71,8 +71,10 @@ from .images_edit_qualification import (
     run_refusals,
     write_exercise_inputs,
 )
-from .images_edit_qualification import (
-    IMPLEMENTATION_FILES as SERVED_IMPLEMENTATION_FILES,
+from .images_edit_served_evidence import (
+    CAPACITY_ONE_IMPLEMENTATION_FILES,
+    CAPACITY_ONE_REPORT_SCHEMA_VERSION,
+    CAPACITY_ONE_REPORT_TEST,
 )
 from .openai_images_editor import (
     OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
@@ -80,19 +82,17 @@ from .openai_images_editor import (
     OpenAIImagesEditCapabilityEvidence,
 )
 
-REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v1"
-REPORT_TEST: Final = "managed_images_edit_capacity_one_endpoint"
+# The report identity and hash scope live in ``images_edit_served_evidence``, which
+# composition re-checks without importing this driver (R2 WP12-B2d).
+REPORT_SCHEMA_VERSION: Final = CAPACITY_ONE_REPORT_SCHEMA_VERSION
+REPORT_TEST: Final = CAPACITY_ONE_REPORT_TEST
 # Protocol-bound case names of this exercise.
 HELD_CASE: Final = "instruction"
 REJECTION_CASE: Final = "capacity_rejection"
 # Protocol-bound refusal a capacity-one endpoint gives a second concurrent request.
 OVERLOADED_STATUS: Final = 429
 OVERLOADED_CODE: Final = "overloaded"
-IMPLEMENTATION_FILES: Final = (
-    "images_edit_capacity_one_qualification.py",
-    "qwen21_capacity_one.py",
-    *SERVED_IMPLEMENTATION_FILES,
-)
+IMPLEMENTATION_FILES: Final = CAPACITY_ONE_IMPLEMENTATION_FILES
 _REQUIRED_CASES: Final = frozenset(
     {
         "wrong_model",

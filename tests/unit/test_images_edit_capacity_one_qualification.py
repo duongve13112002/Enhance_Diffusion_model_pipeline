@@ -641,10 +641,10 @@ def test_plan_binds_the_capacity_one_route(dev, tmp_path: Path) -> None:
 
 
 def test_capacity_one_scope_binds_both_drivers() -> None:
-    assert IMPLEMENTATION_FILES[:2] == (
-        "images_edit_capacity_one_qualification.py",
-        "qwen21_capacity_one.py",
-    )
+    assert IMPLEMENTATION_FILES[0] == "images_edit_capacity_one_qualification.py"
+    # WP12-B2d: the micro-batch scope is import-closed, so it already names the
+    # capacity-one listener module this driver serves.
+    assert "qwen21_capacity_one.py" in SERVED_IMPLEMENTATION_FILES
     assert set(SERVED_IMPLEMENTATION_FILES) < set(IMPLEMENTATION_FILES)
     # Outside the micro-batch scope, so adding it did not stale micro-batch evidence.
     assert "images_edit_capacity_one_qualification.py" not in SERVED_IMPLEMENTATION_FILES
@@ -774,7 +774,7 @@ def test_runner_publishes_capacity_one_evidence_through_an_in_process_endpoint(
     assert job.spawned[0]["argv"][-1] == "qwen-image-2048-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_capacity_one_qualification_v1"
+    assert report["schema_version"] == "images_edit_capacity_one_qualification_v2"
     assert report["test"] == "managed_images_edit_capacity_one_endpoint"
     assert report["listener_mode"] == "capacity_one"
     assert report["capacity_rejection_observed"] is True
