@@ -1828,3 +1828,14 @@ Each update must include status, date, changed files, actual evidence and blocke
 - **Contract limitation:** the wire cannot carry `depends_on`, so an atomic attribute has no verified entity binding. PM decision pending user review: the contract was kept unchanged for WP13, and the limitation is recorded for Astra audit 2 and WP8.
 - **Held-out:** not consumed; `runs/wp13/heldout-registry.json` does not exist. It stays reserved for a future planner candidate.
 - **PM decision pending user review:** stop prompt iteration and keep V09. Four prompt arms failed identically, which points to a planner model or contract capability limit, not prompt wording. Options for the user (final report): extend the wire and ledger with explicit bindings, try a larger planner model, or relax gold to accept compound items. Next step: generate the new WP10 manifest with V09, then run the B2f GPU re-run.
+
+## 2026-09-28 R2 WP12-B2f GPU re-run done, profiles rebound
+
+- **G1:** 13 fresh GPU reports. Sol attempt 3 produced 11 (`runs/r2-wp12b2f/g1-sol3-20260927-2359/`). Astra attempt 1 produced #12 and #13 (`runs/r2-wp12b2f/g1-astra1-20260928-020149/`) after fixing a staged-profile config-hash mismatch. Attempts 1 and 2 stopped before any model work because of PM path instructions and a relative-interpreter `Popen` path; see LESSONS_LEARNED.
+- **Visual review:** Codex reviewed every output; the PM spot-checked some. The Qwen routes produce a clean cobalt mug. The served SDXL mug stays white and gains paint brushes, identical to B2e for the same seed. FLUX repaints only part of the mug. Qualification proves protocol, concurrency and geometry, not edit quality; these limits go to WP8.
+- **G2:** 31 whole-value binding replacements across dev, r1-private, native-mask and C06, each matching its staged copy byte for byte. `verify_bindings` gives 35 OK and `check_composition` 14 OK; the PM re-ran both and each exited 0. Full suite: 4776 passed, 28 skipped.
+- **Independent QA** (fresh read-only Sol): READY TO RELEASE (`.tmp/codex-reviews/b2f-g2-qa.txt`).
+  - P2: the quality limits above.
+  - P3: the read-only sandbox blocked Torch temp files, so QA re-checked bindings in memory, and the PM's own composition run passed.
+- **CI:** Windows and Linux CI CPU suite not_run (Actions quota exhausted, decision 84).
+- **Open items:** the VLM concurrency smokes for the new WP10 manifest; the wire contract cannot carry `depends_on` (from WP13); SDXL and FLUX quality.

@@ -234,8 +234,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2e/flux-images-edit-reference/images-edit-capability.json
-      capability_evidence_sha256: "2be723c6dd2d66a65d58fecaa3729d1e6e5fc446b0e032eddc93841c2ce8b242"
+      capability_evidence_path: ./runs/r2-wp12b2f/g1-astra1-20260928-020149/flux-images-edit-reference/images-edit-capability.json
+      capability_evidence_sha256: "887fc43f855f8dbb64f5c4c2d26bcf1aa486ae568d033e737101e02c30f0d6f8"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -518,10 +518,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: true
-      http_evidence_path: ./runs/r2-wp12b2e/flux-http-reference/flux2-http-qualification.json
-      http_evidence_sha256: 07dfbf11b76cf28283efc42743c4e5f83ff02271c73263583340d746b5700344
+      http_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-http-reference/flux2-http-qualification.json
+      http_evidence_sha256: 713f278d1243aaaa70ef0b8076741ef5d85379e07c933be0b065b90d479e5df8
       http_qualification:
-        output_directory: ./runs/r2-wp12b2e/flux-http-reference
+        output_directory: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-http-reference
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

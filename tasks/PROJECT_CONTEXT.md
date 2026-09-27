@@ -1,6 +1,27 @@
 # Project Context Snapshot
 
-## 2026-09-27 START HERE (authoritative over every older section below)
+## 2026-09-28 START HERE (authoritative over every older section below)
+
+- **State:** `IMPLEMENTING` R2.
+- **Done:**
+  - Decision 62: commit `c757b98`.
+  - WP13: phases A, B and C. No planner candidate qualified on tuning (V09, C, X and D all scored 0/5 effective), so V09 stays. The held-out set is unused. See N044 and STATUS.
+  - New WP10 `gpu_live` manifest `3e09fcbd…`. It covers the stage calls only, so VLM concurrency smokes are not yet bound to current sources.
+  - WP12-B2f: CPU guards; wide evidence scopes (decision 89); 13 fresh GPU reports under `runs/r2-wp12b2f/`; tracked profiles rebound. QA verdict: READY TO RELEASE.
+- **Working mode (decisions 85, 88, 90-92):**
+  - Codex does all implementation, GPU runs and QA. A fresh read-only Sol thread reviews high-risk work.
+  - Escalation per task: Sol x3, then Astra x3, then `BLOCKED`.
+  - Every Codex job gets a background waiter.
+  - The PM verifies, commits and pushes (CI is not_run until the Actions quota resets).
+  - Gemini: at most 50 calls for R2 in total, 25 of them still unused.
+- **Next, in order:**
+  1. The decision-76/78 WP: A01, A03, A08, and the A12 docs cleanup.
+  2. WP12-B3.
+  3. WP8: Codex writes the plan, Sol reviews it, then the PM starts (decision 90). Carry the known quality limits: the SDXL served mug stays white, FLUX repaints only partly, and planner items are compound with no verified attribute binding.
+  4. Astra audit 2.
+  5. The final Vietnamese report, including the pending PM decisions from `.tmp/pm_pending_status_updates.md`.
+
+## 2026-09-27 snapshot (superseded by the 2026-09-28 section above)
 
 - **State:** `IMPLEMENTING` R2.
 - **Done/current:** WP12-B2, B2b and B2c (commits `4985ae7`, `357c045`, `e9ff47f`), and WP12-B2d with B2e. QA3 rejected B2f Attempt 3's allowlist for a class-creation-hook P1. **PM decision pending user review:** Attempt 4 (Astra 2, final decision-87 escalation) retires all definitions-only exemptions and requires full entry-root closure equality. P1 **FIXED**, CPU acceptance complete; `REVIEWING` pending independent QA. Only tests and B2f docs changed. Four ordered scope lists/digests remain identical (134/134/136/137 files), preserving the exact **13-report** stale inventory and GPU ordering. All 16 historical exclusions stay hashed; 8/8 copied-manifest mutations are rejected. Focused: **47 passed in 44.80s**. Full suite: **4766 passed, 28 skipped, 1 warning in 420.49s (0:07:00)**. Ruff/format/mypy and scoped diff checks pass. The task's Attempt 4 contains the audit and handoff. Obsolete ignored mutation cleanup was blocked by automatic approval review; artifacts remain labelled historical. No runtime/evidence/WP13 edits, install, network, GPU, commit, push or stash occurred. Independent QA and live qualification remain separate gates.

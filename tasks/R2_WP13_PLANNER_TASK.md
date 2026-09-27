@@ -1,5 +1,60 @@
 # R2 WP13: Multilingual Requirement-Planner Prompt
 
+### WP10 manifest (Sol attempt 1)
+
+#### Task brief, Configuration impact, and preflight
+
+- **Objective and scope:** Run section 4 of `R2_WP13_PHASE_B_RUNBOOK.md` in the main checkout after the Phase B/C tuning gates retained V09. Requalify the existing WP10 planner, audit, and verifier seams against the stored WP10 job and WP11 SDXL result; verify and compare the new manifest with `af34764208c29c2985a15226cde082be0f242d4b8e0c2118a52e40a803fd05cf`. No runtime source or tracked configuration change was authorized.
+- **Configuration impact:** None to runtime schema, source defaults, or tracked profiles: this task generates one ignored profile from `configs/dev.yaml`. `vision` model, provider, artifact identity, endpoint, device, resource, concurrency, quality, timeouts, and lifecycle remain validated by the existing runtime schema and generated profile. The runbook explicitly sets `thinking=off`, output root, GPU sample interval, stored input paths, and `gpu_live` evidence class; the audit below records those operational inputs.
+- **Preflight:** HEAD `14db151`; `PLANNER_PROMPT_REVISION=REQUIREMENT_LEDGER_V09`; `git diff --exit-code -- src/image_correction/requirement_planner.py src/image_correction/prompt_segments.py src/image_correction/requirement_ledger.py` exited 0. `nvidia-smi` exited 0: RTX 5070 Laptop GPU 0/8151 MiB. The new create-only profile and output root were absent; stored job, authorization, WP11 verifier directory, pinned Qwen GGUF/projector, llama.cpp executable and manifests were present. The two configured Qwen file SHA-256 values matched `configs/dev.yaml`. `.venv/Scripts/python.exe` reported the project `.venv` as `sys.prefix`. Every Python command below used the runbook's `Invoke-ProjectPython` helper with project-local `TMP=TEMP=.tmp/codex-tmp` and `PYTHONPATH=src`.
+- **Existing checkout finding:** `git status` reported ` D .secrets/README.md` before this task, despite the clean-tree handoff. This task did not inspect or alter `.secrets/`.
+
+#### Commands, exits, and live evidence
+
+| Command or check | Exit code and result |
+|---|---|
+| `git diff --exit-code -- src/image_correction/requirement_planner.py src/image_correction/prompt_segments.py src/image_correction/requirement_ledger.py`; `nvidia-smi --query-gpu=index,name,memory.used,memory.total --format=csv` | 0 each; V09 files clean, GPU 0/8151 MiB. |
+| `Invoke-ProjectPython scripts/wp10_vlm_live_requalification.py profile --base configs/dev.yaml --label wp13-final --output-root runs/wp13-vlm-requalification --thinking off` | 0; created `configs/evaluation/wp10-wp13-final.local.yaml`. |
+| `Invoke-ProjectPython scripts/wp10_vlm_live_requalification.py stages --config configs/evaluation/wp10-wp13-final.local.yaml --label wp13-final --job-dir runs/corrections/r2-tags-mug-20260925044605 --authorization runs/corrections/r2-tags-mug-20260925044605/reviewed_authorization-b13e90bf2da9d6dcdb990b002b709496e968c69f3d48cc8b1fee46f494c5ada7.blob --verifier-dir runs/r2-wp11-live/sdxl-tags-mug --output-root runs/wp13-vlm-requalification --gpu-sample-seconds 0.5 --confirm-live` | 0; one managed llama.cpp server, 4 VLM call records; summary under `wp13-final/summary.json`. |
+| `Invoke-ProjectPython scripts/wp10_vlm_live_requalification.py manifest --output-root runs/wp13-vlm-requalification --profile configs/evaluation/wp10-wp13-final.local.yaml --evidence-class gpu_live` | 0; 1 summary evidence file, 4 VLM call records. |
+| `Invoke-ProjectPython -m pytest -q tests/unit/test_wp10_requalification_script.py --basetemp=.tmp/codex-tmp/pytest-wp10-manifest-sol1 -p no:cacheprovider` | 0; 14 passed. Read-only SHA-256 check of all 15 implementation sources, the profile, summary, and 4 call records found 0 mismatches. |
+| Post-run `nvidia-smi` GPU and compute-app queries | 0 each; 0/8151 MiB and no compute process. |
+| Optional post-run process inspection | `Get-CimInstance Win32_Process` exited 1 with access denied; `Get-Process -Name llama-server` exited 0 and found 0 processes. This inspection error occurred after all three runbook commands and did not trigger another live run. |
+
+| Stage | Outcome | Time | Finding |
+|---|---|---:|---|
+| Planner and audit combined | `awaiting_review`; `reviewed_replay_required`; 4 requirements | 11.31 s | The driver reports one combined duration, not separate planner and audit durations. Ledger SHA-256 `f48075fc19c3227d617cc99508eae5b78c4b928d8663d3305d802d2fd1e5a192`; audit-plan SHA-256 `14d469461a7fcb59bbeb888a1a544ec209559f1341c5b799485be163e8c15016`. |
+| Verifier | `completed`; recommendation `reject`; prompt `OBSERVATION_VERIFY_V01` | 7.95 s | Rejection remains a live quality finding, not an execution error. |
+| Cleanup and total | No cleanup errors; 0 MiB board memory after | 19.27 s total | 35 GPU samples, peak 2340 MiB; board memory 0 MiB before and after. |
+
+**Manifest:** `runs/wp13-vlm-requalification/evidence-manifest.json`, SHA-256 **`3e09fcbd1aab47ef232b913b4ad3ef391b7640ca55761dac1f1113ac31511c56`**. It declares `evidence_class=gpu_live`; the live summary identifies managed llama.cpp b10883. This evidence covers the three production stage seams and the recorded input artifacts; it does not certify planner semantics or the rejected image.
+
+#### Comparison with superseded manifest `af347642…`
+
+The old manifest at `runs/r2-wp12b1/vlm-post-wp9/evidence-manifest.json` bound 12 implementation sources, 6 evidence files, and 13 calls across thinking-off image/audit/concurrency smokes, stages, and a thinking-on probe. The new manifest binds 15 implementation sources, 1 summary file, and 4 calls from the runbook's stage invocation. **Newly hashed sources:** `src/image_correction/requirement_planner.py`, `src/image_correction/prompt_segments.py`, and `src/image_correction/requirement_ledger.py`. Shared source hashes also differ for `scripts/wp10_vlm_live_requalification.py` and `src/image_correction/config.py`; the new manifest binds their current bytes. Both manifests are GPU-live evidence, but the new manifest's exact class is `gpu_live` and it does not repeat the old smoke/probe coverage.
+
+The old stage summary reported planner/audit `awaiting_review` with `reviewed_replay_required` in 11.50 s, verifier `completed` with `reject` in 8.22 s, and 19.72 s total. The new outcomes are the same, with 11.31 s, 7.95 s, and 19.27 s respectively. Both used 0 MiB before/after and peaked at 2340 MiB. The ledger digest changed from `953d303fd4b8ce2cf8a4611ed5535c93b6cadb7f9cc6e4ece589b6a15fc48876` to `f48075fc19c3227d617cc99508eae5b78c4b928d8663d3305d802d2fd1e5a192`; the audit-plan digest stayed the same. The review requirement, verifier rejection, changed ledger digest, and narrower evidence scope are findings to carry forward; no fix or rerun was attempted.
+
+#### Configuration audit
+
+| Operational value or behavior | Configuration path / validation | Example/profile | Override or failure evidence | Classification |
+|---|---|---|---|---|
+| Pinned Qwen model, managed llama.cpp provider, GPU topology, limits, timeouts, and unload policy | Existing `vision` and `model_setup` runtime schema; local artifact digests checked against `configs/dev.yaml` | Generated `configs/evaluation/wp10-wp13-final.local.yaml` from `configs/dev.yaml` | Live run accepted the profile, used the pinned local files, and returned GPU memory to 0 MiB; no override was introduced by this task | configurable |
+| Stage thinking off and evidence persistence off | `vision.thinking`, stage overrides, and `vision.reasoning_evidence` validation | Generated profile records thinking off and run-owned evidence directory | All 4 live records report `thinking=false`; CPU `test_thinking_on_profile_requires_an_explicit_budget` covers the rejected on-without-budget input | configurable |
+| Output root and label | `--output-root`, `--label`; project containment and portable-label checks | `runs/wp13-vlm-requalification/wp13-final` | Fresh non-default root/label accepted; CPU path and label refusal tests passed | configurable |
+| Stored job, authorization, and verifier result paths | CLI `--job-dir`, `--authorization`, `--verifier-dir`; project containment and stored image digest checks | Runbook section 4 paths | Live run bound the authorization SHA-256 and reconstructed the stored images; CPU changed/unstored-image refusal tests passed | configurable |
+| GPU sample interval | `--gpu-sample-seconds` CLI | Runbook value 0.5 s | 35 live samples recorded; no runtime source default changed | configurable |
+| Manifest evidence class | `--evidence-class` CLI; manifest schema string | Runbook value `gpu_live` | Manifest readback and all bound hashes verified; CPU manifest-digest-change test passed | configurable |
+
+No runtime code or operational literal was added in this task. Existing schema, artifact identity, and safety constants remain outside the change scope. The driver does not separately time planner and audit, and its CPU suite does not independently override every inherited `configs/dev.yaml` field; this requalification does not claim a new configuration release.
+
+#### Handoff
+
+- **Current status:** Section 4 completed; new `gpu_live` manifest exists with the SHA-256 above. Planner/audit need review and the verifier rejected the candidate; neither result is silently promoted to success.
+- **What was already done:** Confirmed V09 and clean planner diff, ran the three runbook commands once with `.venv`/project-local environment, passed 14 CPU tests, verified manifest hashes, compared the old and new evidence, and confirmed GPU cleanup.
+- **What the next agent must do:** Review the live `awaiting_review` and `reject` findings in the context of the correction task; handle the separate WP12-B2f re-run under its own task. Preserve the pre-existing `.secrets/README.md` working-tree state for its owner.
+- **What must not be repeated:** Do not reuse the create-only profile/label, claim the old smoke/probe coverage for this manifest, treat structural evidence as semantic approval, substitute models/runtimes, or alter the stored job and authorization.
+
 ### Phase C1 (Sol attempt 1)
 
 #### Task brief, Configuration impact, and plan

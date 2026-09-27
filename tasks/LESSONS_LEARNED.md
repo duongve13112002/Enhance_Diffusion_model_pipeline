@@ -474,3 +474,12 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Write fixtures with LF.
   - Before freezing a hash, confirm that `git add` would not change the bytes: no CRLF warning, and the working-copy hash equals `git hash-object`-normalized content.
   - Hash the committed blob content.
+
+### Check path and loader contracts before writing a GPU handoff
+
+- **Symptom:** two Codex GPU attempts on 2026-09-27 stopped at their first command, before any model work, because of the PM's own instructions. In WP13 phase B attempt 2, a leftover generated profile blocked the profile command, and the prompt said to stop rather than handle it. In WP12-B2f G1 attempt 1, the staged profiles were placed under `.tmp/`, but `load_runtime_settings` accepts configs only under `configs/`.
+- **Root cause:** the handoff copied paths from an older task file without checking the loader's path contract or the leftover state of earlier attempts.
+- **Prevention:**
+  - Before launching a GPU handoff, dry-run the first command's config load on CPU, for example with `load_runtime_settings` on the staged path.
+  - List the generated files that earlier attempts left behind.
+  - Stage profiles as git-ignored `configs/evaluation/*.local.yaml` files.
