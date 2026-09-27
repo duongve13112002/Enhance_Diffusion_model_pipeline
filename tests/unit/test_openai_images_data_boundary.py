@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from prompt_token_fakes import counter_for
 from pydantic import ValidationError
 from test_openai_images_correction_route import (
     DUMMY_KEY,
@@ -264,16 +265,19 @@ def test_executor_loads_request_assets_with_the_route_boundary(
     capabilities = _load_route_capabilities(resolved, ROUTE)
     registry = Registry(capabilities)
     runtime = Runtime(registry, expect_cloud=boundary == "third_party")
+    config = _openai_images_route_config(resolved, ROUTE)
     executor = OpenAIImagesCorrectionRouteExecutor(
         resolved=resolved,
         service_id=ROUTE,
         capabilities=capabilities,
-        config=_openai_images_route_config(resolved, ROUTE),
+        config=config,
         registry=registry,  # type: ignore[arg-type]
         runtime_loader=lambda: runtime,  # type: ignore[arg-type,return-value]
         technical_profile=technical_profiles_from_runtime(resolved)[ROUTE],
         sam_client_factory=lambda: None,  # type: ignore[arg-type,return-value]
         credential_provider=lambda: DUMMY_KEY,
+        # Decision 64: both boundaries guard the external FLUX.2 Klein prompt.
+        prompt_token_counter=counter_for(config),
     )
     authorization = registry.for_job_route("job-b", ROUTE)
     if boundary == "third_party":

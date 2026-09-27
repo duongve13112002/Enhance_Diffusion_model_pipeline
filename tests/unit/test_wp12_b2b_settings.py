@@ -95,10 +95,12 @@ def test_a_flux_reference_route_refuses_the_v06_projection() -> None:
     payload = _raw(R1_PRIVATE)
     _r1_route(payload)["prompt_projection"] = "edit_instruction_v06"
     _refused(payload, "compact FLUX reference projection is required by")
-    # An explicit null cap keeps references as reviewed; it is still declared.
+    # WP12-B2c QA P3-3: a FLUX.2 Klein reference route is never uncapped, so an explicit
+    # null cap (with its null raw ceiling) is refused too.
     _r1_route(payload)["prompt_projection"] = "flux_reference_compact_v1"
     _r1_route(payload)["reference_max_pixels"] = None
-    assert _validate(payload).editor.openai_images_routes[FLUX_ROUTE].reference_max_pixels is None
+    _r1_route(payload)["max_raw_reference_pixels"] = None
+    _refused(payload, "requires a reference_max_pixels cap")
 
 
 @pytest.mark.parametrize("profile", VLLM_OMNI)

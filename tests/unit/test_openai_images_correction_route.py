@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 import yaml
 from PIL import Image
+from prompt_token_fakes import counter_for, fake_counter
 from test_candidate_coordinator import job_store, queue_candidate, settings
 from test_openai_images_editor import expected_reference_projection
 from test_support_assembly import SOURCE, _request
@@ -157,13 +158,27 @@ def resolved_for(
     model_license_acknowledgement: str | None = None,
     preservation: dict[str, Any] | None = None,
     reference_max_pixels: int | None = None,
+    max_raw_reference_pixels: int | None = None,
+    reference_free: bool = False,
 ) -> Any:
+    """Resolve the vLLM-Omni example against a mock; ``reference_free`` drops references.
+
+    WP12-B2c QA P3-5: a route with a reference cap cannot also composite at a
+    ``max_resolution``, so the downscaled-canvas tests use a reference-free route.
+    """
+
+    reference_fields: dict[str, Any] = (
+        {"max_reference_images": 0, "reference_support": "none", "observed_reference_images": 0}
+        if reference_free
+        else {}
+    )
     document = evidence_document(
         base_url,
         data_boundary=data_boundary,
         source_size_multiple=source_size_multiple,
         production_qualified=production_qualified,
         model_variant=model_variant,
+        **reference_fields,
     )
     encoded = json.dumps(document, separators=(",", ":")).encode()
     (project_tmp / "runs").mkdir(exist_ok=True)
@@ -184,6 +199,16 @@ def resolved_for(
     if reference_max_pixels is not None:
         # Decision 55: a non-default per-reference cap (the example declares 1048576).
         images["reference_max_pixels"] = reference_max_pixels
+    if max_raw_reference_pixels is not None:
+        # Decision 63: a non-default raw ceiling (the example declares 16777216).
+        images["max_raw_reference_pixels"] = max_raw_reference_pixels
+    if reference_free:
+        images.update(
+            max_reference_images=0,
+            reference_max_pixels=None,
+            max_raw_reference_pixels=None,
+            prompt_projection="edit_instruction_v06",
+        )
     route = payload["editor"]["services"][ROUTE]
     route["production_eligible"] = production_eligible
     route["evaluation_only"] = not production_eligible
@@ -273,11 +298,12 @@ def build_executor(
     monkeypatch.setattr(
         route_module, "visual_pipeline_verifier_from_settings", lambda *_a, **_k: Visual()
     )
+    config = _openai_images_route_config(resolved, ROUTE)
     executor = OpenAIImagesCorrectionRouteExecutor(
         resolved=resolved,
         service_id=ROUTE,
         capabilities=capabilities,
-        config=_openai_images_route_config(resolved, ROUTE),
+        config=config,
         registry=registry,  # type: ignore[arg-type]
         runtime_loader=lambda: runtime,  # type: ignore[arg-type,return-value]
         technical_profile=technical_profiles_from_runtime(resolved)[ROUTE],
@@ -286,6 +312,8 @@ def build_executor(
             segment=lambda _work: pytest.fail("placement support must not call SAM"),
         ),
         credential_provider=lambda: DUMMY_KEY,
+        # Decision 64: the external FLUX.2 Klein route is guarded by a test-owned counter.
+        prompt_token_counter=counter_for(config),
     )
     return executor, registry, runtime, capabilities
 
@@ -427,6 +455,7 @@ async def test_max_resolution_sends_a_downscaled_canvas_through_the_real_executo
             mock,
             monkeypatch,
             preservation={"mask_dilation_px": 1, "max_resolution": 80},
+            reference_free=True,
         )
         # The placement region [0.25, 0.75] on the 80x48 sent canvas.
         mock.candidate_factory = paint_box_candidate((20, 12, 60, 36))
@@ -482,6 +511,7 @@ def test_a_downscaling_route_sends_only_the_planned_downscale(
             mock,
             monkeypatch,
             preservation={"mask_dilation_px": 0, "max_resolution": 80},
+            reference_free=True,
         )
     strategy = executor._technical_profile.preservation
     assert strategy.png_compress_level is not None
@@ -670,6 +700,13 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
         return executor
 
     monkeypatch.setattr(production_module, "OpenAIImagesCorrectionRouteExecutor", capture)
+    # Decision 64: composition loads the route's approved counter; a test-owned one here.
+    counter = fake_counter()
+    monkeypatch.setattr(
+        production_module,
+        "openai_images_prompt_token_counter",
+        lambda _resolved, service_id: counter if service_id == ROUTE else None,
+    )
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
@@ -688,6 +725,12 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
     composition = production_module.correction_production_from_settings(resolved)
     assert composition.route_capability_ids == {ROUTE: f"{ROUTE}-capability"}
     assert len(built) == 1 and built[0]._cloud_editor is False
+    assert built[0]._prompt_token_counter is counter
+    # Decision 63: references decode up to the raw ceiling and are sent under the cap.
+    assert (built[0]._reference_cap.max_pixels, built[0]._reference_cap.max_decode_pixels) == (
+        1_048_576,
+        16_777_216,
+    )
 
 
 def test_executor_refuses_identity_drift_and_changed_controls(
@@ -708,16 +751,34 @@ def test_executor_refuses_identity_drift_and_changed_controls(
         "sam_client_factory": lambda: None,
         "credential_provider": lambda: DUMMY_KEY,
     }
+    counter = counter_for(config)
+    assert counter is not None
     for override in (
         {"service_id": "unknown-route"},
         {"capabilities": capabilities.model_copy(update={"max_concurrent_requests": 3})},
         {"config": config.model_copy(update={"runtime_revision": "other"})},
         {"config": config.model_copy(update={"extension_fields": frozenset()})},
         {"credential_provider": "not-callable"},
+        # Decision 64: a guarded FLUX route needs its own variant's approved counter.
+        {"prompt_token_counter": None},
+        {"prompt_token_counter": fake_counter("flux2-klein-9b")},
+        {"prompt_token_counter": object()},
     ):
         with pytest.raises(OpenAIImagesCorrectionRouteError):
-            OpenAIImagesCorrectionRouteExecutor(**{**kwargs, **override})
+            OpenAIImagesCorrectionRouteExecutor(
+                **{**kwargs, "prompt_token_counter": counter, **override}
+            )
+    # WP12-B2c QA P3-4: a capacity-one route has no correction executor at all.
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="capacity-one"):
+        OpenAIImagesCorrectionRouteExecutor(
+            **{
+                **kwargs,
+                "prompt_token_counter": counter,
+                "config": config.model_copy(update={"max_concurrent_requests": 1}),
+            }
+        )
 
+    kwargs["prompt_token_counter"] = counter
     executor = OpenAIImagesCorrectionRouteExecutor(**kwargs)
     assert executor.supports("job-a")
     now = time.monotonic()
@@ -753,15 +814,20 @@ def test_executor_refuses_identity_drift_and_changed_controls(
 
 
 def test_transport_gate_and_owned_call_are_bounded_and_idempotent() -> None:
-    gate = _TransportGate(1)
+    gate = _TransportGate(2)
+    assert gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: False)
     assert gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: False)
     assert not gate.acquire(deadline=time.monotonic() + 0.05, cancelled=lambda: False)
     assert not gate.acquire(deadline=time.monotonic() + 1, cancelled=lambda: True)
+    gate.release()
     gate.release()
     with pytest.raises(OpenAIImagesCorrectionRouteError, match="accounting"):
         gate.release()
     with pytest.raises(ValueError, match="capacity"):
         _TransportGate(0)
+    # WP12-B2c QA P3-4: waiting on a single slot would serialize concurrent jobs.
+    with pytest.raises(OpenAIImagesCorrectionRouteError, match="capacity-one"):
+        _TransportGate(1)
 
     owned = _OwnedImagesCall()
     closed: list[str] = []

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 from PIL import Image
+from prompt_token_fakes import counter_for
 from pydantic import ValidationError
 from test_openai_images_editor import (
     edit_request,
@@ -118,6 +119,9 @@ def route_config(
     native = encoding != "none"
     references = spec["max_reference_images"]
     reference_support = "none" if references == 0 else ("single" if references == 1 else "multiple")
+    flux_cap = (
+        1_000_000 if spec["model_variant"].startswith("flux2-klein-") and references else None
+    )
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
             "evidence_revision": "openai_images_edit_probe_v4",
@@ -194,6 +198,10 @@ def route_config(
             "transport_retries": 0,
             "backend_extension_policy": "forbid",
             "prompt_projection": route_projection(evidence),
+            # QA P3-3 and decision 63: a FLUX.2 Klein reference route declares its cap and
+            # raw ceiling (here the whole 1 MP input budget); every other route declares null.
+            "reference_max_pixels": flux_cap,
+            "max_raw_reference_pixels": flux_cap,
             "capability_evidence": evidence,
         }
     )
@@ -236,7 +244,10 @@ def request_for(
 
 
 async def run_edit(config: OpenAIImagesEditConfig, request: EditRequest) -> Any:
-    async with AsyncOpenAIImagesEditorAdapter(config, lambda: DUMMY_KEY) as adapter:
+    # Decision 64: an external FLUX.2 Klein route counts its prompt (test-only counter).
+    async with AsyncOpenAIImagesEditorAdapter(
+        config, lambda: DUMMY_KEY, prompt_token_counter=counter_for(config)
+    ) as adapter:
         return await adapter.edit(request, compile_edit_instruction(request))
 
 
@@ -483,7 +494,9 @@ async def test_wrong_key_and_model_mismatch_are_server_rejections() -> None:
         config = route_config("vllm_omni", mock.base_url)
         request = request_for(openai_images_capabilities_from_config(config))
         mismatch = await run_edit(config, request)
-        async with AsyncOpenAIImagesEditorAdapter(config, lambda: "wrong-key") as adapter:
+        async with AsyncOpenAIImagesEditorAdapter(
+            config, lambda: "wrong-key", prompt_token_counter=counter_for(config)
+        ) as adapter:
             unauthorized = await adapter.edit(request, compile_edit_instruction(request))
 
     assert mismatch.reason_codes == ("openai_images_request_rejected",)

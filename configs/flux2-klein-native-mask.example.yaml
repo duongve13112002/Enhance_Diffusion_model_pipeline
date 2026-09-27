@@ -217,6 +217,7 @@ editor:
     reference_soft_limit: 0
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
+    max_pixels_per_reference: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: 16
@@ -280,10 +281,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2b/flux-http-eval/flux2-http-qualification.json
-      http_evidence_sha256: 265fb2349bef1c41d5883a27ef1feb8fe8c81e70ca87b752c69abe1482674afa
+      http_evidence_path: ./runs/r2-wp12b2c/flux-http-eval/flux2-http-qualification.json
+      http_evidence_sha256: d9590e311e26e8901ebb5cf1cb8f48c292098ba65a3dbeb3ee7fb10b410b9355
       http_qualification:
-        output_directory: ./runs/r2-wp12b2b/flux-http-eval
+        output_directory: ./runs/r2-wp12b2c/flux-http-eval
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

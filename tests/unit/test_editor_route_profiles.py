@@ -49,7 +49,9 @@ _EXPECTED_ORDER: dict[str, tuple[str, ...] | None] = {
     "configs/qwen-image-2-1.example.yaml": None,
     "configs/r1-c06-three-route-evaluation.example.yaml": ("flux2-klein", "sdxl", "gemini-c06"),
     "configs/r1-gemini-planner-e2e.example.yaml": ("sdxl",),
-    "configs/r1-private-flux-evaluation.example.yaml": ("flux2-klein", "sdxl"),
+    # R2 WP12-B2c: correction reaches the three-reference listener only through its
+    # served Images Edit route; the profile serves no SDXL Images Edit route.
+    "configs/r1-private-flux-evaluation.example.yaml": ("flux2-klein-images-edit",),
     "configs/r1-white-mug-e2e.example.yaml": ("sdxl",),
     "configs/vlm-llamacpp.example.yaml": None,
     "configs/vlm-sglang.example.yaml": None,
@@ -189,12 +191,14 @@ def test_bound_served_evidence_refuses_a_mismatched_digest(
         openai_images_config_from_settings(resolved, route_id)
 
 
-def test_reference_example_images_edit_route_fails_closed_until_bound(project_root: Path) -> None:
-    """R2 WP12-B2 QA: the three-reference served route stays evaluation-only and unbound.
+def test_reference_example_images_edit_route_is_bound_and_fails_closed_without_evidence(
+    project_root: Path,
+) -> None:
+    """R2 WP12-B2c: the three-reference served route is bound and stays evaluation-only.
 
-    Its private HTTP run is blocked by the 512-token FLUX prompt limit, so the placeholder
-    digest must keep the route from composing. Its transport timeout and bounds are still
-    validated against the listener it targets.
+    Its served evidence lives under the ignored runs/, so a fresh checkout without it must
+    still fail closed; with it the route composes. One changed digest digit fails closed.
+    Its transport timeout and bounds are still validated against the listener it targets.
     """
 
     route_id = "flux2-klein-images-edit"
@@ -206,13 +210,27 @@ def test_reference_example_images_edit_route_fails_closed_until_bound(project_ro
     local = editor.local_services["flux2-klein"]
     assert editor.services[route_id].evaluation_only
     assert not editor.services[route_id].production_eligible
-    assert binding.capability_evidence_sha256 == "0" * 64
+    assert binding.capability_evidence_sha256 != "0" * 64
+    assert binding.capability_evidence_path is not None
     assert binding.max_reference_images == local.reference_hard_limit == 3
     assert local.images_edit is not None
     assert local.images_edit.mask_encoding == binding.mask_encoding
     assert binding.request_timeout_seconds >= local.end_to_end_deadline_seconds
-    with pytest.raises(ExternalServiceConfigurationError):
-        openai_images_config_from_settings(resolved, route_id)
+    present = (project_root / binding.capability_evidence_path).is_file()
+    if present:
+        config = openai_images_config_from_settings(resolved, route_id)
+        assert config.capability_evidence.max_reference_images == 3
+    else:
+        with pytest.raises(ExternalServiceConfigurationError):
+            openai_images_config_from_settings(resolved, route_id)
+    payload = resolved.settings.model_dump(mode="python")
+    changed = payload["editor"]["openai_images_routes"][route_id]
+    bound = changed["capability_evidence_sha256"]
+    changed["capability_evidence_sha256"] = ("1" if bound[0] == "0" else "0") + bound[1:]
+    tampered = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    message = "hash does not match configuration" if present else "could not be loaded"
+    with pytest.raises(ExternalServiceConfigurationError, match=message):
+        openai_images_config_from_settings(tampered, route_id)
     for field, value, message in (
         (
             "request_timeout_seconds",

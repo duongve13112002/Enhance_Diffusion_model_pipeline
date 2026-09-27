@@ -1793,6 +1793,51 @@ The first full-suite run had one timing failure in `test_knowledge_index.py::tes
 
 **Decisions pending PM review:** no reference cap in `configs/dev.yaml` (its FLUX route has no references); the 512x512 comparison run as a 262,144-pixel, aspect-preserving cap; the `config.py` comment fix after the first snapshot; the 900 s Qwen 2048 deadline; the r1-private route options.
 
+## 2026-09-27: R2 WP12-B2c listener reference cap, capped references on every path, prompt-token guard and B2b QA follow-ups
+
+**Task:** implement user decisions 59, 63 and 64, close WP12-B2b QA P3-1 and P3-3 to P3-6, qualify the r1-private three-reference FLUX route at 1,048,576 pixels per reference, run the decision 60 comparison at 262,144, and re-run every report the hashed-file changes staled. Claude Code, Claude Opus 5.5, `opus-implementer-xhigh`, effort xhigh, skills gpu-live-run, config-audit and handoff-report. Windows 11, RTX 5070 Laptop 8 GB, driver 616.92. Nothing committed. The record, digests, comparison, stale list and Configuration audit are in [the task file](tasks/R2_WP12_B2C_TASK.md).
+
+**Code changes:**
+- **Decision 59, listener.** `LocalEditorSettings.max_pixels_per_reference` is a required key: an integer on a managed FLUX.2 Klein listener with references, `null` elsewhere. `FluxReferenceListenerService` (`private_flux_evaluation.py`) refuses a larger reference before admission with 422 `reference_too_large` on both endpoints and never resizes. The cap is part of the capability identity. A binding to that listener must set `reference_max_pixels` at most the cap and name `runtime_id: editor-serve`.
+- **Decision 59, clients.** Correction already downscaled. The private HTTP harness (schema `0.4`) and the served Images Edit harness now downscale with `reference_downscale` too, and record the original and sent size and SHA-256. The HTTP harness proves the refusal with a 1040x1040 probe (`reference_cap_refusal`).
+- **r1-private order `[flux2-klein-images-edit]`.** Correction refuses `project_editor_v1` routes, so only the Images Edit executor applies the cap there.
+- **Decision 63.** `max_raw_reference_pixels` splits the raw decode and preflight ceiling from the downscale target; 16,777,216 on r1-private and both vLLM-Omni examples.
+- **Decision 64.** `prompt_tokenizer_path` on every FLUX.2 Klein binding outside `editor-serve`. `flux_prompt_tokens.py` verifies the approved tokenizer files by exact set, size and SHA-256 before and after loading, and counts the projected prompt with the pinned chat template. More than 512 tokens is refused before transport; a missing or changed artifact is a setup error.
+- **QA follow-ups.**
+  - P3-1: the FLUX HTTP report's `memory_budget` marker must say `enforced`, with limits recomputed from the profile; the WP12-B2b diagnostics are marked `bypassed_diagnostic`.
+  - P3-3: `reference_max_pixels` is required with no source default.
+  - P3-4: capacity-one refusal in `_TransportGate` and the executor.
+  - P3-5: a reference cap and a composite `max_resolution` are exclusive.
+  - P3-6: the center-crop is documented in `docs/editors.md` and the N032 addendum.
+
+**Live results (0 MiB before and after every step; all bound and recomputed):**
+- **r1-private FLUX, three references (bound):**
+  - Private HTTP: references sent at 1248x832; a 104.4 s reference request and a 95.1 s two-caller batch; peak 6,110 MiB; the cap probe was refused with 422.
+  - Served: a 104.5 s reference edit (22.5 s per step) at 5,988 MiB; 3 of 3 rounds batched, with 16 ms gaps. The 100 ms window stays, so the service report stays valid.
+- **Decision 60 comparison (unbound):** at 262,144 the references go at 624x416. The reference edit takes 66.6 s (13.1 s per step) at 4,294 MiB. In one seed a second, cut-off handle appears, transferred from the mirrored reference. Profiles keep 1,048,576 until the user decides.
+- **Re-runs, bound:**
+  - FLUX HTTP for dev, native-mask and C06: 89.0-90.0 s. The machine is back to WP12-B2 speed.
+  - Qwen HTTP for dev: 429.4 s.
+  - Served SDXL (5 of 5 rounds), FLUX (3 of 3) and Qwen at 1536x1024 (2 of 2, 1.7 times the single step).
+  - Qwen 2048 capacity one: 589.3 s, a real 429, and a candidate byte-identical to WP12-B2b.
+- **Decision 53:** every generation call finished under 15 minutes and within 3 times the single-request seconds per step.
+
+**Findings recorded, not fixed (pending PM review):**
+- **Tokenizer cost:** transformers `Qwen2TokenizerFast` imports torch, which takes about 3.0 s and 600 MiB of RSS. A torch-free loader is a follow-up.
+- **Qwen HTTP scope gap:** `qwen21_qualification.HTTP_IMPLEMENTATION_FILES` omits `flux_prompt_tokens.py`, `reference_downscale.py` and `flux_reference_prompt.py`, which `openai_images_editor.py` imports. Every `qwen21_*.py` was on the do-not-edit list.
+- **Served evidence:** correction binds the endpoint evidence and report digest but not the driver implementation digest, so served re-runs follow the recorded-digest rule rather than a composition failure.
+- **Literal:** `Field(le=67_108_864)` should use the named `EDITOR_SOURCE_MAX_PIXELS_LIMIT` at the next planned `config.py` change.
+- **9B:** the 9B vLLM-Omni example fails closed until a 9B tokenizer artifact is approved.
+
+**Gates:**
+- Suite: 4,501 passed, 28 skipped, coverage 87.39 %, with no flake.
+- 11 of 11 mutants were killed on isolated copies.
+- 58 of 58 profiles load. 82 bound digests recompute, with 3 intentional placeholders. 26 of 26 composition checks pass.
+- The hash-scope snapshot is unchanged.
+- ruff, format, flake8, mypy, `git diff --check` and LF are clean.
+
+**Stale and not re-run:** the VLM manifest `af347642…` (WP13), `configs/qwen-image-2-1.example.yaml` (WP4), the ignored `wp9-*` and `wp10-*` locals, and the `linux-h200.yaml` SDXL placeholder.
+
 ## Entry format for future work
 
 For each meaningful decision, record date, task, question, specification requirement, chosen action, why it was necessary, alternatives, tradeoffs, risks, affected files, research links, tests actually run, unresolved questions and user approval where needed. Use precise states such as proposed, approved, implemented, tested, blocked or superseded. A template heading is not evidence of completed work.

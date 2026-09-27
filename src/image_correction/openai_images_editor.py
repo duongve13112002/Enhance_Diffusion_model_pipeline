@@ -31,9 +31,11 @@ from pydantic import (
 )
 
 from image_correction.config import (
+    EDITOR_SOURCE_MAX_PIXELS_LIMIT,
     FLUX_IMAGES_MODEL_VARIANTS,
     FLUX_REFERENCE_MAX_PIXELS,
     OPENAI_IMAGES_EXTENSION_FIELDS,
+    PROJECT_EDITOR_RUNTIME_ID,
     WEELLM_EDITOR_BACKENDS,
     WEELLM_RUNTIME_LABEL_PREFIX,
 )
@@ -61,6 +63,12 @@ from image_correction.editor_contracts import (
     PreservationMode,
     RawCandidateProvenance,
     ReferenceSupport,
+)
+from image_correction.flux_prompt_tokens import (
+    PROMPT_TOKENIZER_SETUP_CODE,
+    PROMPT_TOO_LONG_CODE,
+    FluxPromptTokenCounter,
+    FluxPromptTokenizerError,
 )
 from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.image_headers import (
@@ -345,8 +353,12 @@ class OpenAIImagesEditConfig(BaseModel):
     output_format: OutputFormat
     fixed_output_size: ImageSize | None
     max_reference_images: StrictInt
-    # Decision 55: the largest reference the client sends; null for no cap.
-    reference_max_pixels: StrictInt | None = None
+    # Decision 55: the largest reference the client sends. Required, with no default
+    # (WP12-B2c, QA P3-3): a FLUX.2 Klein reference route sets it, every other route None.
+    reference_max_pixels: StrictInt | None
+    # Decision 63: the largest raw reference admitted and decoded before that downscale;
+    # set exactly where ``reference_max_pixels`` is.
+    max_raw_reference_pixels: StrictInt | None
     max_concurrent_requests: StrictInt
     request_timeout_seconds: StrictFloat
     max_input_image_bytes: StrictInt
@@ -415,13 +427,23 @@ class OpenAIImagesEditConfig(BaseModel):
         )
         if (self.prompt_projection == "flux_reference_compact_v1") != flux_reference_route:
             raise ValueError("Images Edit prompt projection does not fit the model variant")
-        if self.reference_max_pixels is not None and (
-            not flux_reference_route
-            or not self.source_size_multiple**2
+        # Exactly a FLUX.2 Klein reference route carries a cap (WP12-B2c, QA P3-3), and
+        # its raw-reference ceiling (decision 63) lies between that cap and the parser bound.
+        if (self.reference_max_pixels is None) == flux_reference_route or (
+            self.reference_max_pixels is not None
+            and not self.source_size_multiple**2
             <= self.reference_max_pixels
-            <= FLUX_REFERENCE_MAX_PIXELS
+            <= min(FLUX_REFERENCE_MAX_PIXELS, self.max_input_pixels)
         ):
             raise ValueError("reference pixel cap does not fit the Images Edit route")
+        if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None) or (
+            self.max_raw_reference_pixels is not None
+            and self.reference_max_pixels is not None
+            and not self.reference_max_pixels
+            <= self.max_raw_reference_pixels
+            <= EDITOR_SOURCE_MAX_PIXELS_LIMIT
+        ):
+            raise ValueError("raw reference ceiling does not fit the Images Edit route")
 
         evidence = self.capability_evidence
         identity = (
@@ -458,6 +480,31 @@ class OpenAIImagesEditConfig(BaseModel):
         if evidence.reference_prompt_projection != expected_projection:
             raise ValueError("configured prompt projection lacks capability evidence")
         return self
+
+    @property
+    def requires_prompt_token_guard(self) -> bool:
+        """Decision 64: a FLUX.2 Klein runtime other than ``editor-serve`` is guarded."""
+
+        return (
+            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+            and self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
+        )
+
+
+def _validated_token_counter(
+    config: OpenAIImagesEditConfig, counter: FluxPromptTokenCounter | None
+) -> FluxPromptTokenCounter | None:
+    """Require exactly the route's approved FLUX token counter, or none (decision 64)."""
+
+    if not config.requires_prompt_token_guard:
+        if counter is not None:
+            raise ValueError("this Images Edit route counts no prompt tokens")
+        return None
+    if not isinstance(counter, FluxPromptTokenCounter):
+        raise FluxPromptTokenizerError("this FLUX.2 Klein route requires its prompt token counter")
+    if counter.model_variant != config.model_variant:
+        raise FluxPromptTokenizerError("the prompt token counter belongs to another FLUX variant")
+    return counter
 
 
 class AsyncImagesEditTransport(Protocol):
@@ -639,12 +686,14 @@ class AsyncOpenAIImagesEditorAdapter:
         credential_provider: CredentialProvider,
         *,
         transport: AsyncImagesEditTransport | None = None,
+        prompt_token_counter: FluxPromptTokenCounter | None = None,
     ) -> None:
         if not isinstance(config, OpenAIImagesEditConfig):
             raise TypeError("config must be OpenAIImagesEditConfig")
         if not callable(credential_provider):
             raise TypeError("credential_provider must be callable")
         self._config = config
+        self._prompt_token_counter = _validated_token_counter(config, prompt_token_counter)
         self._transport = transport or _OfficialAsyncImagesEditTransport(
             config,
             credential_provider,
@@ -900,6 +949,17 @@ class AsyncOpenAIImagesEditorAdapter:
             prompt = instruction.text
         if len(prompt) > self._config.max_prompt_characters:
             return "openai_images_prompt_too_large"
+        if self._config.requires_prompt_token_guard:
+            # Decision 64: count exactly the text that would be sent; an external FLUX.2
+            # Klein runtime would otherwise truncate it silently.
+            counter = self._prompt_token_counter
+            try:
+                if counter is None:
+                    raise FluxPromptTokenizerError("prompt token counter is unavailable")
+                if not counter.fits(prompt):
+                    return "openai_images_" + PROMPT_TOO_LONG_CODE
+            except FluxPromptTokenizerError:
+                return "openai_images_" + PROMPT_TOKENIZER_SETUP_CODE
         try:
             if compile_edit_instruction(request) != instruction:
                 return "openai_images_instruction_invalid"
@@ -1083,6 +1143,7 @@ class _OpenAIImagesValidationCore:
     """Share the exact async adapter validation/parser implementation with sync callers."""
 
     _config: OpenAIImagesEditConfig
+    _prompt_token_counter: FluxPromptTokenCounter | None
 
     def _prepare_request(
         self,
@@ -1125,12 +1186,14 @@ class OpenAIImagesEditorAdapter(_OpenAIImagesValidationCore):
         credential_provider: CredentialProvider,
         *,
         transport: ImagesEditTransport | None = None,
+        prompt_token_counter: FluxPromptTokenCounter | None = None,
     ) -> None:
         if not isinstance(config, OpenAIImagesEditConfig):
             raise TypeError("config must be OpenAIImagesEditConfig")
         if not callable(credential_provider):
             raise TypeError("credential_provider must be callable")
         self._config = config
+        self._prompt_token_counter = _validated_token_counter(config, prompt_token_counter)
         self._sync_transport = transport or _OfficialImagesEditTransport(
             config,
             credential_provider,
@@ -1481,6 +1544,9 @@ def _rejection_status(reason: str) -> EditorResultStatus:
         reason.endswith("instruction_invalid")
         or reason.endswith("input_invalid")
         or reason.endswith("too_large")
+        # Decision 64: refused like the managed listener's ``prompt_too_long``.
+        or reason.endswith(PROMPT_TOO_LONG_CODE)
+        or reason.endswith(PROMPT_TOKENIZER_SETUP_CODE)
     ):
         return EditorResultStatus.FAILED
     return EditorResultStatus.UNSUPPORTED

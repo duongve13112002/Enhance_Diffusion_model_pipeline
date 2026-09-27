@@ -209,6 +209,9 @@ editor:
       fixed_output_width: null
       fixed_output_height: null
       max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: null
       max_concurrent_requests: 2
       request_timeout_seconds: 480.0
       max_input_image_bytes: 16777216
@@ -220,8 +223,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2b/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "c5a78febd12a7f8a17d264e3e66031b12a90f3d08561beae6ce4a7025ae85777"
+      capability_evidence_path: ./runs/r2-wp12b2c/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "2bad7248a98a5eb45cd406f1f43d3d284163e772ff64ed1b4e3fc1b8589b135a"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -246,6 +249,9 @@ editor:
       fixed_output_width: null
       fixed_output_height: null
       max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: null
       max_concurrent_requests: 2
       request_timeout_seconds: 480.0
       max_input_image_bytes: 16777216
@@ -257,8 +263,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2b/flux-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "27f3889685ae21831f7fc96b60ba0705e3c9d381385099912d7cf3b7a8ece0a1"
+      capability_evidence_path: ./runs/r2-wp12b2c/flux-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "7c67a7d0a7c8ba7a014cf449c023836a7df3545a6dea0472f36a600f64bea438"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -283,6 +289,9 @@ editor:
       fixed_output_width: null
       fixed_output_height: null
       max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: null
       max_concurrent_requests: 2
       # Covers the listener's end-to-end deadline (900 s request + 180 s startup).
       request_timeout_seconds: 1080.0
@@ -295,8 +304,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2b/qwen-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "c5fd4db83cb93aac1eb0333eafd6a7b06e36c296cd66eeeb9e7310ad74b0d23b"
+      capability_evidence_path: ./runs/r2-wp12b2c/qwen-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "0f57220b5725c7014db34147143184c99b15eb4e95aa44cd5f4e444f794d4bc9"
     # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
@@ -324,6 +333,9 @@ editor:
       fixed_output_width: null
       fixed_output_height: null
       max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: null
       max_concurrent_requests: 1
       # Covers the listener's end-to-end deadline (900 s request plus 180 s worker
       # startup; the measured startup was 28.5-96.5 s).
@@ -337,8 +349,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2b/qwen-2048-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "9e661a9d5f2a50513175e00bd3d652323c8cd1176942787853e53a386ec8e763"
+      capability_evidence_path: ./runs/r2-wp12b2c/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "a99fb37fc7c93555d9d890de6c55d9ec4b05f203dbd9eab5dcbea78fdf24f9e8"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -418,6 +430,7 @@ editor:
     reference_soft_limit: 0
     reference_overflow_mode: strict
     max_total_reference_pixels: 1
+    max_pixels_per_reference: null
     max_output_bytes: 16777216
     max_prompt_characters: 16384
     max_queue_depth: 16
@@ -537,6 +550,7 @@ editor:
       reference_soft_limit: 0
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
+      max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -670,6 +684,7 @@ editor:
       reference_soft_limit: 0
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
+      max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       max_queue_depth: 16
@@ -805,6 +820,7 @@ editor:
       reference_soft_limit: 0
       reference_overflow_mode: strict
       max_total_reference_pixels: 1
+      max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
       # Capacity one (decision 56): one admitted request, no queue beyond it, no batch
@@ -878,10 +894,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2b/flux-http-dev/flux2-http-qualification.json
-      http_evidence_sha256: 8479046b821d2a4f4e39dad2336a3d53a574a727f642f5f746d9e692fa3fc83f
+      http_evidence_path: ./runs/r2-wp12b2c/flux-http-dev/flux2-http-qualification.json
+      http_evidence_sha256: 8e80038de9f5ee9801c023b87d00cfb20196510c145977adffeda72b771abba0
       http_qualification:
-        output_directory: ./runs/r2-wp12b2b/flux-http-dev
+        output_directory: ./runs/r2-wp12b2c/flux-http-dev
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -910,10 +926,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2b/qwen-http-dev/qwen21-http-qualification.json
-      http_evidence_sha256: d5ae0abb7d2c50a48cff4f959a922695aee328df91339d060765318baf7c52b2
+      http_evidence_path: ./runs/r2-wp12b2c/qwen-http-dev/qwen21-http-qualification.json
+      http_evidence_sha256: aa88750d966edc49054a52c3f526ac95ceca760b3b68ff674156f60c138edf39
       http_qualification:
-        output_directory: ./runs/r2-wp12b2b/qwen-http-dev
+        output_directory: ./runs/r2-wp12b2c/qwen-http-dev
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

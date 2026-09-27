@@ -18,6 +18,7 @@ from typing import Any
 import openai
 import pytest
 from PIL import Image
+from prompt_token_fakes import counter_for, fake_counter
 from pydantic import ValidationError
 
 from image_correction import openai_images_editor as images_module
@@ -240,6 +241,18 @@ def config(**overrides: Any) -> OpenAIImagesEditConfig:
         "capability_evidence": selected_evidence,
     }
     values.update(overrides)
+    # WP12-B2c QA P3-3 and decision 63: exactly a FLUX.2 Klein reference route declares a
+    # cap and its raw ceiling; the default admits the whole 100-pixel input budget.
+    flux_references = (
+        values["model_variant"] in FLUX_IMAGES_MODEL_VARIANTS
+        and values["max_reference_images"] >= 1
+    )
+    values.setdefault(
+        "reference_max_pixels", values["max_input_pixels"] if flux_references else None
+    )
+    values.setdefault(
+        "max_raw_reference_pixels", values["max_input_pixels"] if flux_references else None
+    )
     return OpenAIImagesEditConfig.model_validate(values)
 
 
@@ -457,10 +470,14 @@ def adapter(
     *,
     settings: OpenAIImagesEditConfig | None = None,
 ) -> AsyncOpenAIImagesEditorAdapter:
+    selected = settings or config()
+    # Decision 64: the default route is an external FLUX.2 Klein runtime, so it carries
+    # a (test-only) prompt token counter.
     return AsyncOpenAIImagesEditorAdapter(
-        settings or config(),
+        selected,
         lambda: SECRET,
         transport=transport,
+        prompt_token_counter=counter_for(selected),
     )
 
 
@@ -924,17 +941,125 @@ async def test_reference_above_the_client_cap_is_refused_before_transport() -> N
 
     request = edit_request()
     transport = FakeTransport()
-    refused = await adapter(transport, settings=config(reference_max_pixels=11)).edit(
-        request, compile_edit_instruction(request)
-    )
+    refused = await adapter(
+        transport, settings=config(reference_max_pixels=11, max_raw_reference_pixels=100)
+    ).edit(request, compile_edit_instruction(request))
     assert refused.status is EditorResultStatus.FAILED
     assert refused.reason_codes == ("openai_images_reference_too_large",)
     assert not transport.calls
 
-    await adapter(transport, settings=config(reference_max_pixels=12)).edit(
-        request, compile_edit_instruction(request)
-    )
+    await adapter(
+        transport, settings=config(reference_max_pixels=12, max_raw_reference_pixels=12)
+    ).edit(request, compile_edit_instruction(request))
     assert len(transport.calls) == 1
+
+
+def test_raw_reference_ceiling_is_split_from_the_downscale_target() -> None:
+    """Decision 63: the raw ceiling exists exactly with a cap and lies in [cap, 64 MP]."""
+
+    split = config(reference_max_pixels=12, max_raw_reference_pixels=100)
+    assert (split.reference_max_pixels, split.max_raw_reference_pixels) == (12, 100)
+    for invalid in (
+        {"reference_max_pixels": 12, "max_raw_reference_pixels": None},
+        {"reference_max_pixels": None, "max_raw_reference_pixels": 100},
+        {"reference_max_pixels": 12, "max_raw_reference_pixels": 11},
+        {"reference_max_pixels": 12, "max_raw_reference_pixels": 67_108_865},
+        # The downscale target never exceeds what the route may send.
+        {"reference_max_pixels": 101, "max_raw_reference_pixels": 200},
+    ):
+        with pytest.raises(ValidationError):
+            config(**invalid)
+    for missing in ("reference_max_pixels", "max_raw_reference_pixels"):
+        values = config().model_dump(mode="python")
+        del values[missing]
+        with pytest.raises(ValidationError):
+            OpenAIImagesEditConfig.model_validate(values)
+
+
+@pytest.mark.asyncio
+async def test_external_flux_prompt_token_guard_refuses_before_transport() -> None:
+    """Decision 64: count the exact sent prompt; over the limit or unset fails closed."""
+
+    from image_correction.flux_reference_prompt import compile_flux_reference_instruction
+
+    request = edit_request()
+    prompt = compile_edit_instruction(request)
+    settings = config()
+    assert settings.requires_prompt_token_guard
+    # The counted text is the projection actually sent, not the reviewed instruction.
+    assert settings.prompt_projection == "flux_reference_compact_v1"
+    words = len(compile_flux_reference_instruction(request).split())
+    assert words != len(prompt.text.split())
+    transport = FakeTransport()
+    # Exactly at the limit (words plus the fake chat wrapper) passes.
+    at_limit = AsyncOpenAIImagesEditorAdapter(
+        settings,
+        lambda: SECRET,
+        transport=transport,
+        prompt_token_counter=fake_counter(limit=words + 2),
+    )
+    assert (await at_limit.edit(request, prompt)).status is EditorResultStatus.COMPLETED
+    assert len(transport.calls) == 1
+    over = AsyncOpenAIImagesEditorAdapter(
+        settings,
+        lambda: SECRET,
+        transport=transport,
+        prompt_token_counter=fake_counter(limit=words + 1),
+    )
+    refused = await over.edit(request, prompt)
+    assert refused.status is EditorResultStatus.FAILED
+    assert refused.reason_codes == ("openai_images_prompt_too_long",)
+    assert len(transport.calls) == 1
+
+    class BrokenTokenizer:
+        def apply_chat_template(self, *_args: object, **_kwargs: object) -> str:
+            raise ValueError("synthetic tokenizer failure")
+
+        def __call__(self, *_args: object, **_kwargs: object) -> dict[str, list[int]]:
+            return {"input_ids": []}
+
+    broken = AsyncOpenAIImagesEditorAdapter(
+        settings,
+        lambda: SECRET,
+        transport=transport,
+        prompt_token_counter=images_module.FluxPromptTokenCounter(
+            model_variant="flux2-klein-4b", manifest_sha256="0" * 64, tokenizer=BrokenTokenizer()
+        ),
+    )
+    failed = await broken.edit(request, prompt)
+    assert failed.reason_codes == ("openai_images_prompt_tokenizer_setup_required",)
+    assert failed.status is EditorResultStatus.FAILED
+    assert len(transport.calls) == 1
+    # The route cannot be built without its counter, with a foreign one, or with a
+    # counter it does not need.
+    with pytest.raises(images_module.FluxPromptTokenizerError):
+        AsyncOpenAIImagesEditorAdapter(settings, lambda: SECRET, transport=transport)
+    with pytest.raises(images_module.FluxPromptTokenizerError):
+        AsyncOpenAIImagesEditorAdapter(
+            settings,
+            lambda: SECRET,
+            transport=transport,
+            prompt_token_counter=fake_counter("flux2-klein-9b"),
+        )
+    with pytest.raises(images_module.FluxPromptTokenizerError):
+        OpenAIImagesEditorAdapter(
+            settings,
+            lambda: SECRET,
+            transport=transport,
+            prompt_token_counter=object(),  # type: ignore[arg-type]
+        )
+    managed = config(
+        runtime_id="editor-serve",
+        capability_evidence=evidence(runtime_id="editor-serve"),
+    )
+    assert not managed.requires_prompt_token_guard
+    with pytest.raises(ValueError, match="counts no prompt tokens"):
+        AsyncOpenAIImagesEditorAdapter(
+            managed, lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
+        )
+    # The project's own listener counts and refuses itself, so no client counter runs.
+    managed_adapter = AsyncOpenAIImagesEditorAdapter(managed, lambda: SECRET, transport=transport)
+    assert (await managed_adapter.edit(request, prompt)).status is EditorResultStatus.COMPLETED
 
 
 @pytest.mark.asyncio
@@ -1400,7 +1525,9 @@ def test_synchronous_editor_threads_overlap_and_enforce_bound() -> None:
     request = edit_request()
     instruction = compile_edit_instruction(request)
     transport = FakeSyncTransport(delay=0.05)
-    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    instance = OpenAIImagesEditorAdapter(
+        config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
+    )
 
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: instance(request, instruction), range(4)))
@@ -1418,7 +1545,9 @@ def test_synchronous_overload_precedes_rejected_image_preflight() -> None:
     request = edit_request()
     instruction = compile_edit_instruction(request)
     transport = FakeSyncTransport(delay=0.1)
-    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    instance = OpenAIImagesEditorAdapter(
+        config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
         active = tuple(pool.submit(instance.edit, request, instruction) for _ in range(2))
         deadline = time.monotonic() + 1.0
@@ -1437,7 +1566,9 @@ def test_synchronous_overload_precedes_rejected_image_preflight() -> None:
 def test_synchronous_editor_redacts_provider_failures_without_retry() -> None:
     request = edit_request()
     transport = FakeSyncTransport(failure=RuntimeError(SECRET))
-    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    instance = OpenAIImagesEditorAdapter(
+        config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
+    )
     result = instance.edit(request, compile_edit_instruction(request))
     assert result.reason_codes == ("openai_images_request_failed",)
     assert SECRET not in repr(result) and SECRET not in repr(instance)
@@ -1465,7 +1596,9 @@ def test_sync_close_waits_until_candidate_validation_finishes() -> None:
             return BlockingResponse()
 
     transport = Transport()
-    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    instance = OpenAIImagesEditorAdapter(
+        config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
+    )
     with ThreadPoolExecutor(max_workers=2) as pool:
         edit = pool.submit(instance.edit, request, instruction)
         assert parse_started.wait(timeout=1.0)
@@ -1491,7 +1624,9 @@ def test_sync_close_redacts_failure_and_retries_cleanup() -> None:
             self.closed += 1
 
     transport = FlakyCloseTransport()
-    instance = OpenAIImagesEditorAdapter(config(), lambda: SECRET, transport=transport)
+    instance = OpenAIImagesEditorAdapter(
+        config(), lambda: SECRET, transport=transport, prompt_token_counter=fake_counter()
+    )
     with pytest.raises(OpenAIImagesLifecycleError) as caught:
         instance.close()
     assert caught.value.code == "openai_images_close_failed"

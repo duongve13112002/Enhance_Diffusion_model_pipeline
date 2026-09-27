@@ -28,6 +28,7 @@ from image_correction.external_openai_services import (
 )
 from image_correction.openai_images_editor import (
     OpenAIImagesEditCapabilityEvidence,
+    OpenAIImagesEditConfig,
     managed_listener_budget,
 )
 
@@ -118,9 +119,96 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
         "backend_extension_policy": "forbid",
         "capability_evidence_path": "./runs/capability-evidence/openai-images.json",
         "capability_evidence_sha256": "0" * 64,
+        # WP12-B2c QA P3-3 and decision 63: no cap and no raw ceiling without references.
+        "reference_max_pixels": None,
+        "max_raw_reference_pixels": None,
     }
     values.update(overrides)
+    # Decision 64: exactly an external FLUX.2 Klein binding names its approved tokenizer.
+    external_flux = (
+        str(values["model_variant"]).startswith("flux2-klein-")
+        and values["runtime_id"] != "editor-serve"
+    )
+    values.setdefault("prompt_tokenizer_path", FLUX_TOKENIZER if external_flux else None)
     return OpenAIImagesEditorSettings.model_validate(values)
+
+
+FLUX_TOKENIZER = "./models/editors/flux2-klein-native-mask/components/tokenizer"
+
+
+def test_prompt_tokenizer_path_is_required_exactly_for_an_external_flux_binding() -> None:
+    """Decision 64: required, and only valid, on a FLUX.2 Klein route off editor-serve."""
+
+    assert image_settings().prompt_tokenizer_path == FLUX_TOKENIZER
+    managed = image_settings(
+        runtime_id="editor-serve",
+        base_url="http://127.0.0.1:8101/v1",
+        allow_remote_endpoint=False,
+        service_api_key_file=None,
+    )
+    assert managed.prompt_tokenizer_path is None
+    for updates in (
+        {"prompt_tokenizer_path": None},
+        {"runtime_id": "editor-serve", "prompt_tokenizer_path": FLUX_TOKENIZER},
+        {
+            "data_boundary": "third_party",
+            "model_variant": "operator-declared",
+            "prompt_tokenizer_path": FLUX_TOKENIZER,
+        },
+    ):
+        with pytest.raises(ValidationError, match="prompt_tokenizer_path is required by"):
+            image_settings(**updates)
+    values = image_settings().model_dump(mode="python")
+    del values["prompt_tokenizer_path"]
+    with pytest.raises(ValidationError, match="every setting explicitly"):
+        OpenAIImagesEditorSettings.model_validate(values)
+
+
+def test_raw_reference_ceiling_is_required_with_the_cap_and_bounded() -> None:
+    """Decision 63: the ceiling lies in [reference_max_pixels, 64 MP] and exists with it."""
+
+    capped = image_settings(
+        max_reference_images=1,
+        prompt_projection="flux_reference_compact_v1",
+        reference_max_pixels=1_000,
+        max_raw_reference_pixels=16_777_216,
+    )
+    assert (capped.reference_max_pixels, capped.max_raw_reference_pixels) == (1_000, 16_777_216)
+    for updates, message in (
+        ({"max_raw_reference_pixels": None}, "required by, and only valid with"),
+        ({"max_raw_reference_pixels": 999}, "outside its supported range"),
+        ({"max_raw_reference_pixels": 67_108_865}, "outside its supported range"),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            image_settings(
+                max_reference_images=1,
+                prompt_projection="flux_reference_compact_v1",
+                reference_max_pixels=1_000,
+                **{"max_raw_reference_pixels": 16_777_216, **updates},
+            )
+    with pytest.raises(ValidationError, match="required by, and only valid with"):
+        image_settings(max_raw_reference_pixels=16_777_216)
+
+
+@pytest.mark.parametrize("key", ["reference_max_pixels", "max_raw_reference_pixels"])
+def test_reference_cap_keys_are_required_without_a_source_default(key: str) -> None:
+    """QA P3-3 and decision 63: omitting either key fails; neither has a source default."""
+
+    for overrides in (
+        {},
+        {
+            "max_reference_images": 1,
+            "prompt_projection": "flux_reference_compact_v1",
+            "reference_max_pixels": 1_000,
+            "max_raw_reference_pixels": 16_777_216,
+        },
+    ):
+        values = image_settings(**overrides).model_dump(mode="python")
+        del values[key]
+        with pytest.raises(ValidationError, match="explicitly"):
+            OpenAIImagesEditorSettings.model_validate(values)
+    assert OpenAIImagesEditorSettings.model_fields[key].is_required()
+    assert OpenAIImagesEditConfig.model_fields[key].is_required()
 
 
 def test_embedding_example_maps_every_external_setting(project_root: Path) -> None:

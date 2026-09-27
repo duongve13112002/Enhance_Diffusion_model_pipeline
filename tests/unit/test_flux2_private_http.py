@@ -42,7 +42,7 @@ def _report_payload() -> dict[str, object]:
     first = "flux-http-a"
     second = "flux-http-b"
     return {
-        "schema_version": "0.3",
+        "schema_version": "0.4",
         "evidence_type": "http_gpu_live",
         "test": "flux2_two_http_callers",
         "passed": True,
@@ -131,6 +131,13 @@ def _report_payload() -> dict[str, object]:
         ],
         "exercised_reference_count": 0,
         "reference_case": None,
+        "reference_cap_refusal": None,
+        # The r1-private budgets (6.0 GB VRAM above the 10 MiB baseline, 16.0 GB RAM).
+        "memory_budget": {
+            "check": "enforced",
+            "vram_limit_mib": 6.0 * 1024 + 10,
+            "ram_limit_bytes": 16 * 1024**3,
+        },
         "scheduler_admitted": 2,
         "scheduler_completed": 2,
         "scheduler_rejected": 0,
@@ -221,9 +228,29 @@ def test_report_requires_two_overlapping_callers_and_actual_batch() -> None:
     wrong_rejection = deepcopy(valid)
     wrong_rejection["wrong_capability_rejected"] = False
     mutations.append(wrong_rejection)
+    # WP12-B2b QA P3-1: an enforced budget cannot record a peak above its own limits.
+    above_vram = deepcopy(valid)
+    above_vram["peak_gpu_used_mib"] = 6 * 1024 + 11
+    mutations.append(above_vram)
+    above_ram = deepcopy(valid)
+    above_ram["process_tree_peak_rss_bytes"] = 16 * 1024**3 + 1
+    mutations.append(above_ram)
+    unmarked = deepcopy(valid)
+    del unmarked["memory_budget"]
+    mutations.append(unmarked)
+    unknown_marker = deepcopy(valid)
+    unknown_marker["memory_budget"]["check"] = "skipped"
+    mutations.append(unknown_marker)
+    old_schema = deepcopy(valid)
+    old_schema["schema_version"] = "0.3"
+    mutations.append(old_schema)
     for mutation in mutations:
         with pytest.raises(ValueError):
             FluxHttpReport.model_validate(mutation)
+    # A bypassed diagnostic may record its real peak; only the validator refuses it.
+    bypassed = deepcopy(above_vram)
+    bypassed["memory_budget"]["check"] = "bypassed_diagnostic"
+    assert FluxHttpReport.model_validate(bypassed).memory_budget.check == "bypassed_diagnostic"
 
 
 def test_config_pair_topology_and_non_default_qualification_overrides(project_root: Path) -> None:
@@ -706,6 +733,57 @@ def test_injected_two_caller_transport_retains_raw_files_without_live_report(
     assert all((project_tmp / item.output_file).is_file() for item in result["candidates"])
     assert all((project_tmp / item.provenance_file).is_file() for item in result["candidates"])
     assert not (project_tmp / module.REPORT_NAME).exists()
+    assert result["reference_case"] is None and result["reference_cap_refusal"] is None
+
+    # Decision 59: a reference route probes the listener's refusal between the
+    # wrong-capability check and the callers, and the probe must not touch admission.
+    monkeypatch.setattr(module, "_service_info", lambda *_args: dict(info))
+    probes: list[object] = []
+
+    def probe(_base_url: str, request: object, _local: object, _timeout: float) -> str:
+        probes.append(request)
+        return "refusal"
+
+    monkeypatch.setattr(module, "_require_reference_cap_refusal", probe)
+    monkeypatch.setattr(module, "_exercise_reference_request", lambda *_a, **_k: "case")
+    capped = SimpleNamespace(request="capped-request")
+    with_reference = project_tmp / "with-reference"
+    with_reference.mkdir()
+    result = module._exercise_http_callers(
+        binding,
+        local,
+        requests,
+        with_reference,
+        process,
+        None,
+        [],
+        [],
+        poll_seconds=0.01,
+        reference_request=capped,
+    )
+    assert probes == ["capped-request"]
+    assert result["reference_cap_refusal"] == "refusal" and result["reference_case"] == "case"
+
+    def admitting_probe(*_args: object) -> str:
+        info["concurrency"] = {"admitted": 1}
+        return "refusal"
+
+    monkeypatch.setattr(module, "_require_reference_cap_refusal", admitting_probe)
+    changed = project_tmp / "probe-admitted"
+    changed.mkdir()
+    with pytest.raises(FluxHttpError, match="cap probe changed scheduler admission"):
+        module._exercise_http_callers(
+            binding,
+            local,
+            requests,
+            changed,
+            process,
+            None,
+            [],
+            [],
+            poll_seconds=0.01,
+            reference_request=capped,
+        )
 
 
 def test_owned_server_teardown_escalates_and_allows_fresh_restart(
@@ -1173,6 +1251,14 @@ def test_owned_ram_vram_sampling_and_report_publication_bounds(
     monkeypatch.setattr(module, "_gpu_sample", lambda _gpu_id: high)
     with pytest.raises(FluxHttpError, match="VRAM budget"):
         module._sample_owned(process, job, local, samples, rss)
+    # P3-1: the sampler and the report's marker share one limit computation.
+    assert module._memory_limits(local, 10) == (6.0 * 1024 + 10, 16 * 1024**3)
+    assert module._memory_limits(local.model_copy(update={"weellm_vram_budget_gb": 5.5}), 0)[0] == (
+        5.5 * 1024
+    )
+    for field in ("weellm_vram_budget_gb", "weellm_ram_budget_gb"):
+        with pytest.raises(FluxHttpError, match="memory budgets"):
+            module._memory_limits(local.model_copy(update={field: None}), 10)
     path = project_tmp / "atomic-test.json"
     module._publish_report(path, {"passed": False, "test_only": True}, project_root=project_root)
     assert path.is_file() and not path.with_name(path.name + ".staging").exists()
@@ -1589,6 +1675,7 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
                 "callers": synthetic["callers"],
                 "candidates": synthetic["candidates"],
                 "reference_case": None,
+                "reference_cap_refusal": None,
             }
 
         monkeypatch.setattr(
@@ -2054,6 +2141,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         RawCandidateProvenance,
         reference_input_manifest,
     )
+    from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 
     resolved = load_runtime_settings(REFERENCE_PROFILE, project_root)
     local = resolved.settings.editor.local_for_route("flux2-klein")
@@ -2105,6 +2193,10 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
     samples: list[object] = []
     monkeypatch.setattr(module, "_sample_owned", lambda *_a: samples.append(True))
     process = SimpleNamespace(poll=lambda: None)
+    # 64x64 references fit under the 1 MP listener cap, so they are sent unchanged.
+    capped = module._capped_reference_request(request, local)
+    assert capped.request == request and capped.max_pixels_per_reference == 1_048_576
+    assert not any(record.downscaled for record in capped.records)
     reordered = tuple(reversed(reference_input_manifest(request)))
     with pytest.raises(FluxHttpError, match="ordered provenance"):
         module._exercise_reference_request(
@@ -2116,7 +2208,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
                     )
                 )
             ),
-            request,
+            capped,
             project_tmp,
             process,
             None,
@@ -2127,7 +2219,7 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
         )
     case = module._exercise_reference_request(
         Client(result(reference_input_manifest(request))),
-        request,
+        capped,
         project_tmp,
         process,
         None,
@@ -2144,11 +2236,23 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
     assert case.prompt_projection == "flux_reference_compact_v1"
     assert case.prompt_sha256 == hashlib.sha256(request.transport_prompt.encode()).hexdigest()
     assert case.prompt_characters == len(request.transport_prompt)
+    assert case.max_pixels_per_reference == 1_048_576
+    assert [item.sent_file for item in case.sent_references] == [
+        f"reference-sent-{index}.png" for index in range(3)
+    ]
+    for item, original in zip(case.sent_references, request.references, strict=True):
+        assert (project_tmp / item.original_file).read_bytes() == original.image.data
+        assert (project_tmp / item.sent_file).read_bytes() == original.image.data
     # A request without its compact transport prompt is not the exercised case.
     with pytest.raises(FluxHttpError, match="ordered provenance"):
         module._exercise_reference_request(
             Client(result(reference_input_manifest(request))),
-            request.model_copy(update={"transport_prompt": None}),
+            module._CappedReferenceRequest(
+                request.model_copy(update={"transport_prompt": None}),
+                capped.originals,
+                capped.records,
+                capped.max_pixels_per_reference,
+            ),
             project_tmp,
             process,
             None,
@@ -2158,6 +2262,14 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
             poll_seconds=0.01,
         )
     assert (project_tmp / case.output_file).read_bytes() == candidate_bytes
+    with pytest.raises(FluxHttpError, match="inconsistent"):
+        module._CappedReferenceRequest(
+            request, capped.originals, capped.records[:2], capped.max_pixels_per_reference
+        )
+    with pytest.raises(FluxHttpError, match="per-reference pixel cap"):
+        module._capped_reference_request(
+            request, local.model_copy(update={"max_pixels_per_reference": None})
+        )
     binding = SimpleNamespace(
         capabilities=caps,
         source_sha256=hashlib.sha256(source).hexdigest(),
@@ -2192,6 +2304,58 @@ def test_reference_case_is_sent_through_the_owned_client_and_rebound(
                 project_tmp,
                 case.model_copy(update={"reference_sha256s": duplicated}),
             )
+    # Decision 59: the case binds the listener's cap it ran under.
+    with pytest.raises(ValueError, match="identity changed"):
+        module._validate_reference_case(
+            resolved,
+            binding,
+            local.model_copy(update={"max_pixels_per_reference": 262_144}),
+            project_tmp,
+            case,
+        )
+
+    # Non-default cap: every reference above it is downscaled before transport, and the
+    # retained original and sent PNGs are re-verified against their records.
+    small = local.model_copy(update={"max_pixels_per_reference": 1_024})
+    downscaled = module._capped_reference_request(request, small)
+    assert [(item.sent_width, item.sent_height) for item in downscaled.records] == [(32, 32)] * 3
+    assert all(item.downscaled and item.max_pixels == 1_024 for item in downscaled.records)
+    assert downscaled.request.transport_prompt is not None
+    assert downscaled.request.transport_prompt == compile_flux_reference_instruction(
+        downscaled.request.model_copy(update={"transport_prompt": None})
+    )
+    capped_dir = project_tmp / "capped"
+    capped_dir.mkdir()
+    sent.clear()
+    small_case = module._exercise_reference_request(
+        Client(result(reference_input_manifest(downscaled.request))),
+        downscaled,
+        capped_dir,
+        process,
+        None,
+        small,
+        [],
+        [],
+        poll_seconds=0.01,
+    )
+    assert small_case.reference_sha256s == tuple(item.sent_sha256 for item in downscaled.records)
+    module._validate_reference_case(resolved, binding, small, capped_dir, small_case)
+    # A sent geometry that is not the planned downscale of the source is refused.
+    wrong_size = small_case.model_copy(
+        update={
+            "sent_references": tuple(
+                item.model_copy(
+                    update={"record": item.record.model_copy(update={"sent_width": 16})}
+                )
+                for item in small_case.sent_references
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="geometry changed"):
+        module._validate_reference_case(resolved, binding, small, capped_dir, wrong_size)
+    (capped_dir / "reference-sent-1.png").write_bytes(png(32, 32, color=(1, 2, 3)))
+    with pytest.raises((ValueError, OSError)):
+        module._validate_reference_case(resolved, binding, small, capped_dir, small_case)
 
 
 def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
@@ -2214,15 +2378,50 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         "prompt_projection": "flux_reference_compact_v1",
         "prompt_sha256": "8" * 64,
         "prompt_characters": 900,
+        "max_pixels_per_reference": 1_048_576,
+        "sent_references": [
+            {
+                "order_index": index,
+                "original_file": f"reference-original-{index}.png",
+                "sent_file": f"reference-sent-{index}.png",
+                "record": {
+                    "reference_id": f"reference-{index}",
+                    "original_image_id": f"reference-image-{index}",
+                    "original_sha256": original * 64,
+                    "original_width": 1536,
+                    "original_height": 1024,
+                    "original_byte_count": 4096,
+                    "sent_image_id": f"reference-image-{index}-sent",
+                    "sent_sha256": digest * 64,
+                    "sent_width": 1248,
+                    "sent_height": 832,
+                    "sent_byte_count": 2048,
+                    "max_pixels": 1_048_576,
+                },
+            }
+            for index, (original, digest) in enumerate((("1", "a"), ("2", "b"), ("3", "c")))
+        ],
+    }
+    refusal = {
+        "request_id": "flux-http-reference-cap-probe",
+        "status_code": 422,
+        "code": "reference_too_large",
+        "retryable": False,
+        "reference_width": 1040,
+        "reference_height": 1040,
+        "max_pixels_per_reference": 1_048_576,
+        "admission_unchanged": True,
     }
     valid = {
         **_report_payload(),
         "exercised_reference_count": 3,
         "reference_case": reference_case,
+        "reference_cap_refusal": refusal,
         "scheduler_admitted": 3,
         "scheduler_completed": 3,
     }
     assert FluxHttpReport.model_validate(valid).exercised_reference_count == 3
+    first_sent = reference_case["sent_references"][0]
     for changed in (
         {"exercised_reference_count": 2},
         {"scheduler_admitted": 2},
@@ -2234,9 +2433,40 @@ def test_report_binds_reference_count_to_the_retained_case_and_route() -> None:
         {"reference_case": {**reference_case, "prompt_sha256": "short"}},
         {"reference_case": {**reference_case, "prompt_characters": 0}},
         {"schema_version": "0.2"},
+        # Decision 59: the refusal probe is present exactly with a reference case, at the
+        # same cap, above it, and each sent record matches the case's ordered digests.
+        {"reference_cap_refusal": None},
+        {"reference_cap_refusal": {**refusal, "max_pixels_per_reference": 262_144}},
+        {"reference_cap_refusal": {**refusal, "reference_width": 1024, "reference_height": 1024}},
+        {"reference_cap_refusal": {**refusal, "code": "invalid_request"}},
+        {"reference_case": {**reference_case, "max_pixels_per_reference": 262_144}},
+        {
+            "reference_case": {
+                **reference_case,
+                "sent_references": reference_case["sent_references"][1:],
+            }
+        },
+        {
+            "reference_case": {
+                **reference_case,
+                "sent_references": [
+                    {**first_sent, "sent_file": "reference-sent-1.png"},
+                    *reference_case["sent_references"][1:],
+                ],
+            }
+        },
+        {
+            "reference_case": {
+                **reference_case,
+                "reference_sha256s": ["a" * 64, "c" * 64, "b" * 64],
+            }
+        },
     ):
         with pytest.raises(ValueError):
             FluxHttpReport.model_validate({**valid, **changed})
+    no_references = {**_report_payload(), "reference_cap_refusal": refusal}
+    with pytest.raises(ValueError, match="cap refusal"):
+        FluxHttpReport.model_validate(no_references)
     production = FluxHttpReport.model_validate(
         {**_report_payload(), "production_eligible": True, "evaluation_only": False}
     )
@@ -2286,6 +2516,121 @@ def test_reference_route_rejects_evidence_without_its_exercised_references(
     with pytest.raises(FluxHttpError) as raised:
         validate_flux_http_report(resolved, binding)
     assert "identity or code changed" in str(raised.value.__cause__)
+    # WP12-B2b QA P3-1: a bypassed diagnostic, or limits other than the profile's, are
+    # refused before any identity check, whatever the file is called.
+    for budget in (
+        {**payload["memory_budget"], "check": "bypassed_diagnostic"},
+        {**payload["memory_budget"], "vram_limit_mib": 7.0 * 1024 + 10},
+        {**payload["memory_budget"], "ram_limit_bytes": 32 * 1024**3},
+    ):
+        raw = json.dumps({**payload, "memory_budget": budget}).encode()
+
+        def verified(*_args: object, _raw: bytes = raw, **_kwargs: object) -> tuple[Path, bytes]:
+            return project_tmp / "report.json", _raw
+
+        monkeypatch.setattr(module, "_verified_evidence", verified)
+        with pytest.raises(FluxHttpError) as raised:
+            validate_flux_http_report(resolved, binding)
+        assert "memory budget was not enforced" in str(raised.value.__cause__)
+
+
+def test_marked_wp12b2b_diagnostics_are_refused(project_root: Path) -> None:
+    """The three budget-bypassed WP12-B2b diagnostics carry the marker (when present)."""
+
+    root = project_root / "runs" / "r2-wp12b2b"
+    reports = sorted(
+        root.glob(
+            "diag-flux-http-reference-*/"
+            "flux2-http-qualification.DIAGNOSTIC-budget-check-bypassed-never-bind.json"
+        )
+    )
+    if not reports:
+        pytest.skip("ignored WP12-B2b diagnostic runs are not present in this checkout")
+    for path in reports:
+        data = json.loads(path.read_bytes())
+        assert data["memory_budget"]["check"] == "bypassed_diagnostic"
+        with pytest.raises(ValueError):
+            FluxHttpReport.model_validate(data)
+
+
+def test_reference_cap_probe_requires_the_listener_refusal(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 59: one reference just above the cap must be refused, never resized."""
+
+    import image_correction.flux2_private_http as module
+    from image_correction.contracts import ImageSize
+
+    resolved = load_runtime_settings(REFERENCE_PROFILE, project_root)
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None and local.max_pixels_per_reference == 1_048_576
+    request = module._reference_request(
+        _asymmetric_png(),
+        png(64, 64, color=255),
+        ImageSize(width=64, height=64),
+        SimpleNamespace(capabilities=_reference_capabilities()),
+        prompt="Improve local texture",
+        seed=7,
+        count=3,
+    )
+    refused = httpx.Response(
+        422,
+        json={"error": {"code": "reference_too_large", "message": "x", "retryable": False}},
+    )
+    replies = [
+        refused,
+        httpx.Response(200, json={"accepted": True}),
+        httpx.Response(422, text="not-json"),
+        httpx.Response(
+            422,
+            json={"error": {"code": "invalid_request", "message": "x", "retryable": False}},
+        ),
+        httpx.Response(
+            422,
+            json={"error": {"code": "reference_too_large", "message": "x", "retryable": True}},
+        ),
+        httpx.Response(422, content=b"x" * 4_097),
+        httpx.Response(422, json={"error": ["invalid"]}),
+    ]
+    bodies: list[bytes] = []
+    real_client = httpx.Client
+
+    def handler(sent_request: httpx.Request) -> httpx.Response:
+        assert str(sent_request.url) == "http://127.0.0.1:8101/v1/edit"
+        assert sent_request.headers["X-Editor-Contract-Version"] == "0.2"
+        bodies.append(sent_request.read())
+        return replies.pop(0)
+
+    monkeypatch.setattr(
+        module.httpx,
+        "Client",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+    )
+    outcome = module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, local, 2.0)
+    # The smallest 16-multiple square above 1 MP: 1040 x 1040 = 1,081,600 pixels.
+    assert (outcome.reference_width, outcome.reference_height) == (1040, 1040)
+    assert outcome.max_pixels_per_reference == 1_048_576 and outcome.code == "reference_too_large"
+    body = bodies[0]
+    assert b'name="reference-0"' in body and b'name="reference-1"' not in body
+    assert module.REFERENCE_CAP_PROBE_ID.encode() in body
+    for _ in range(6):
+        with pytest.raises(FluxHttpError):
+            module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, local, 2.0)
+    # A smaller non-default cap moves the probe with it.
+    replies.append(refused)
+    smaller = local.model_copy(update={"max_pixels_per_reference": 262_144})
+    probe = module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, smaller, 2.0)
+    assert (probe.reference_width, probe.reference_height) == (528, 528)
+    for invalid in (
+        local.model_copy(update={"max_pixels_per_reference": None}),
+        local.model_copy(update={"max_image_pixels": 1_048_576}),
+    ):
+        with pytest.raises(FluxHttpError):
+            module._require_reference_cap_refusal("http://127.0.0.1:8101/v1", request, invalid, 2.0)
+    with pytest.raises(FluxHttpError, match="no reference route"):
+        module._require_reference_cap_refusal(
+            "http://127.0.0.1:8101/v1", request.model_copy(update={"references": ()}), local, 2.0
+        )
 
 
 def test_settled_service_info_waits_for_bounded_idle_teardown(

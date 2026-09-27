@@ -327,6 +327,13 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
         "openai_images_credential_provider",
         lambda _r, binding: ("credentials", binding),
     )
+    # Decision 64: the route's prompt token counter comes from its own binding.
+    counter = object()
+    monkeypatch.setattr(
+        production_module,
+        "openai_images_prompt_token_counter",
+        lambda _r, service_id: counter if service_id == "sdxl" else None,
+    )
 
     class FakeImagesExecutor:
         def __init__(self, **kwargs):  # type: ignore[no-untyped-def]
@@ -348,10 +355,19 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     (executor,) = executors
     assert executor["service_id"] == "sdxl" and executor["config"] == "route-config"
     assert executor["credential_provider"] == ("credentials", images)
+    assert executor["prompt_token_counter"] is counter
     resolver = captured_app["review_resolver"]
     assert resolver("missing", "actor-1") is None  # type: ignore[operator]
     resolved_review = resolver("authorization-1", "actor-1")  # type: ignore[operator]
     assert resolved_review.authorization_id == "authorization-1"
+
+    # A missing or changed tokenizer artifact is a precise setup error at composition.
+    def unavailable(_r: object, _service_id: str) -> None:
+        raise production_module.ExternalServiceConfigurationError("tokenizer absent")
+
+    monkeypatch.setattr(production_module, "openai_images_prompt_token_counter", unavailable)
+    with pytest.raises(CorrectionProductionError, match=r"prompt tokenizer .* is not set up"):
+        correction_production_from_settings(resolved)  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(

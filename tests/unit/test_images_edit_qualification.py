@@ -451,6 +451,8 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         output_format=binding.output_format,
         fixed_output_size=None,
         max_reference_images=binding.max_reference_images,
+        reference_max_pixels=binding.reference_max_pixels,
+        max_raw_reference_pixels=binding.max_raw_reference_pixels,
         max_concurrent_requests=binding.max_concurrent_requests,
         request_timeout_seconds=binding.request_timeout_seconds,
         max_input_image_bytes=binding.max_input_image_bytes,
@@ -628,8 +630,15 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     assert "The native mask marks the only area that may change." in sent_prompt
     assert "Use images 2, 3." in sent_prompt and "Image 3 (illustration)" in sent_prompt
     assert "images-edit-reference-case" not in sent_prompt
-    binding = dev.settings.editor.openai_images_routes[FLUX_ROUTE].model_copy(
-        update={"max_reference_images": 2, "prompt_projection": "flux_reference_compact_v1"}
+    served = dev.settings.editor.openai_images_routes[FLUX_ROUTE]
+    # A FLUX.2 Klein reference route carries its cap and raw ceiling (WP12-B2c).
+    binding = served.model_copy(
+        update={
+            "max_reference_images": 2,
+            "prompt_projection": "flux_reference_compact_v1",
+            "reference_max_pixels": 262_144,
+            "max_raw_reference_pixels": served.max_input_pixels,
+        }
     )
     budget = managed_listener_budget(dev.settings.editor.local_services["flux2-klein"])
     capabilities = EditorCapabilities.model_validate(result.service_info_before["capabilities"])
@@ -2002,8 +2011,19 @@ def test_cli_reports_a_refused_plan_without_starting_anything(capsys, tmp_path: 
     assert not (ROOT / "runs" / "wp12b1-cpu-test-never-created").exists()
 
 
-def _flux_with_references(dev: Any, references: int, cap: int | None, **listener: Any) -> Any:
-    """Dev settings whose FLUX.2 Klein route sends ``references`` under ``cap`` pixels."""
+def _flux_with_references(
+    dev: Any,
+    references: int,
+    cap: int | None,
+    *,
+    ceiling: int | None = 4_194_304,
+    **listener: Any,
+) -> Any:
+    """Dev settings whose FLUX.2 Klein route sends ``references`` under ``cap`` pixels.
+
+    ``ceiling`` is the binding's raw decode ceiling (decision 63); it is set exactly
+    when the cap is.
+    """
 
     editor = dev.settings.editor
     local = editor.local_services["flux2-klein"].model_copy(
@@ -2020,6 +2040,7 @@ def _flux_with_references(dev: Any, references: int, cap: int | None, **listener
             "max_reference_images": references,
             "prompt_projection": "flux_reference_compact_v1",
             "reference_max_pixels": cap,
+            "max_raw_reference_pixels": None if cap is None else ceiling,
         }
     )
     routes = {**editor.openai_images_routes, FLUX_ROUTE: binding}
@@ -2066,6 +2087,11 @@ def test_plan_sends_references_under_the_binding_cap(dev, tmp_path: Path) -> Non
     )
     with pytest.raises(ImagesEditQualificationError, match="reference pixels"):
         plan_images_edit_qualification(uncapped, **inputs)
+    # Decision 63: a reference between the cap and the raw ceiling is downscaled (above);
+    # one above the non-default ceiling is refused, as correction refuses it at preflight.
+    tight = dataclasses.replace(resolved, settings=_flux_with_references(dev, 2, 256, ceiling=512))
+    with pytest.raises(ImagesEditQualificationError, match="raw ceiling"):
+        plan_images_edit_qualification(tight, **inputs)
     # A reference whose short side would round to zero is refused, not skipped.
     strip = _write_references(resolved, (_reference_png((1, 2, 3), (64, 16)), small))
     with pytest.raises(ImagesEditQualificationError, match="cannot be brought under the cap"):

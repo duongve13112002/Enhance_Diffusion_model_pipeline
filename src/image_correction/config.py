@@ -1692,6 +1692,11 @@ class LocalEditorSettings(FrozenConfigModel):
     reference_soft_limit: StrictInt = Field(default=0, ge=0, le=64)
     reference_overflow_mode: Literal["strict", "warning"] = "strict"
     max_total_reference_pixels: StrictInt = Field(default=1, ge=1, le=67_108_864)
+    # R2 WP12-B2c decision 59: the largest single reference a managed FLUX.2 Klein
+    # reference listener admits. A larger one is refused with ``reference_too_large`` and
+    # never resized by the provider. Required key with no default; null on every other
+    # listener (``validate_deployment_and_limits``).
+    max_pixels_per_reference: StrictInt | None = Field(ge=1, le=67_108_864)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)
     max_prompt_characters: StrictInt = Field(default=16_384, ge=1_024, le=65_536)
     # At least 2 for a micro-batch listener, exactly 1 for ``capacity_one`` (validator).
@@ -1822,6 +1827,34 @@ class LocalEditorSettings(FrozenConfigModel):
         if self.guidance_scale is not None or self.strength is not None:
             raise ValueError("Qwen-Image-2.1 editor has no guidance or strength control")
 
+    def _validate_reference_pixel_cap(self) -> None:
+        """Require the per-reference cap exactly on a managed FLUX.2 Klein reference listener.
+
+        Decision 59: that listener refuses a larger reference instead of letting the pinned
+        pipeline see it (its own 1 MP resize is a no-op for the adapter's list input, N032),
+        so the cap lies in ``[source_size_multiple**2, FLUX_REFERENCE_MAX_PIXELS]`` and
+        cannot exceed the aggregate reference budget. Qwen-Image-2.1 resizes every reference
+        itself, and every other listener takes no references, so they declare null.
+        """
+
+        cap = self.max_pixels_per_reference
+        if not (self.reference_evaluation_enabled and self.backend == "flux2_klein_native_mask"):
+            if cap is not None:
+                raise ValueError(
+                    "max_pixels_per_reference applies only to a managed FLUX.2 Klein listener "
+                    "with references"
+                )
+            return
+        if cap is None:
+            raise ValueError("a FLUX.2 Klein reference listener requires max_pixels_per_reference")
+        if self.source_size_multiple is None:
+            raise ValueError("a FLUX.2 Klein reference listener requires source_size_multiple")
+        if (
+            not self.source_size_multiple**2 <= cap <= FLUX_REFERENCE_MAX_PIXELS
+            or cap > self.max_total_reference_pixels
+        ):
+            raise ValueError("max_pixels_per_reference is outside its supported range")
+
     def _validate_concurrency_mode(self) -> None:
         """Keep micro-batch listeners at capacity 2+ and bound the capacity-one mode.
 
@@ -1895,6 +1928,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 raise ValueError("reference_hard_limit exceeds the Qwen-Image-2.1 input ceiling")
         elif self.reference_hard_limit or self.reference_soft_limit:
             raise ValueError("reference limits require reference_evaluation_enabled")
+        self._validate_reference_pixel_cap()
         if self.max_batch_size is not None and self.max_batch_size > self.max_concurrent_requests:
             raise ValueError("editor batch size cannot exceed concurrency")
         self._validate_concurrency_mode()
@@ -2233,12 +2267,17 @@ OpenAIImagesModelVariant = Literal[
 ImagesEditPromptProjection = Literal[
     "edit_instruction_v06", "sdxl_clip_v1", "flux_reference_compact_v1"
 ]
-# Keys added by WP12-A2 and WP12-B2b whose omission keeps the earlier behavior (V06
-# prompt, no reference cap), so the ignored local evaluation profiles keep loading.
-# Tracked profiles declare them; a FLUX.2 Klein reference route must declare both.
-_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection", "reference_max_pixels"})
+# Key added by WP12-A2 whose omission keeps the earlier V06 prompt, so the ignored local
+# evaluation profiles keep loading. Tracked profiles declare it, and a FLUX.2 Klein
+# reference route must. ``reference_max_pixels`` (WP12-B2b) is required on every binding
+# since WP12-B2c (QA P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
+_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection"})
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
+# Protocol-bound ``runtime_id`` of the project's own served ``editor-serve`` endpoint. That
+# listener counts prompt tokens itself and refuses ``prompt_too_long``; any other FLUX.2
+# Klein runtime gets the client-side token guard (decision 64, ``flux_prompt_tokens``).
+PROJECT_EDITOR_RUNTIME_ID = "editor-serve"
 # Artifact-bound upper bound of a FLUX.2 Klein route's reference cap (decision 55): the
 # reference area the pinned ``Flux2KleinInpaintPipeline`` targets (1024 x 1024 pixels,
 # ``pipeline_flux2_klein_inpaint.py``). That pipeline's own resize is a no-op for the
@@ -2302,9 +2341,19 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     fixed_output_height: StrictInt | None
     max_reference_images: StrictInt = Field(ge=0, le=64)
     # R2 WP12-B2b decision 55: the pixel cap the correction pipeline applies to every
-    # reference before transport (aspect kept, size multiple kept, never upscaled). Only
-    # a FLUX.2 Klein reference route may set it; null sends references as reviewed.
-    reference_max_pixels: StrictInt | None = None
+    # reference before transport (aspect kept, size multiple kept, never upscaled).
+    # Required key with no default (WP12-B2c, QA P3-3): a FLUX.2 Klein route that sends
+    # references sets it, and every other route declares null.
+    reference_max_pixels: StrictInt | None
+    # R2 WP12-B2c decision 63: the largest raw reference the correction pipeline admits and
+    # decodes before downscaling it to ``reference_max_pixels``; a larger one is refused
+    # before any decode. Required key: set exactly where ``reference_max_pixels`` is.
+    max_raw_reference_pixels: StrictInt | None
+    # R2 WP12-B2c decision 64: the project-local directory holding the approved FLUX.2
+    # Klein tokenizer files (``flux_prompt_tokens``), which counts every prompt before it
+    # is sent to an external FLUX.2 Klein runtime. Required key: set exactly on a FLUX.2
+    # Klein route whose runtime is not the project's ``editor-serve``.
+    prompt_tokenizer_path: str | None
     # 1 only for a capacity-one endpoint (decision 56), whose evidence must say so.
     max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
     request_timeout_seconds: StrictFloat = Field(gt=0, le=3_600)
@@ -2325,9 +2374,6 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
-        missing = set(cls.model_fields).difference(value) - _OPENAI_IMAGES_OPTIONAL_KEYS
-        if missing:
-            raise ValueError("OpenAI Images Edit profile must declare every setting explicitly")
         references = value.get("max_reference_images")
         if (
             value.get("model_variant") in FLUX_IMAGES_MODEL_VARIANTS
@@ -2340,6 +2386,9 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 "a FLUX.2 Klein reference route must declare prompt_projection and "
                 "reference_max_pixels explicitly"
             )
+        missing = set(cls.model_fields).difference(value) - _OPENAI_IMAGES_OPTIONAL_KEYS
+        if missing:
+            raise ValueError("OpenAI Images Edit profile must declare every setting explicitly")
         return value
 
     @field_validator("transport_retries", mode="before")
@@ -2396,6 +2445,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
                 "the compact FLUX reference projection is required by, and only valid for, "
                 "a FLUX.2 Klein route that sends references"
             )
+        if flux_reference_route and self.reference_max_pixels is None:
+            # Decisions 55 and 59: an uncapped reference could exceed what a FLUX.2 Klein
+            # runtime admits (the managed listener refuses it), so the cap is never absent.
+            raise ValueError("a FLUX.2 Klein reference route requires a reference_max_pixels cap")
         if self.reference_max_pixels is not None:
             if self.model_variant == "qwen-image-2.1":
                 raise ValueError(
@@ -2410,9 +2463,34 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             if not (
                 self.source_size_multiple**2
                 <= self.reference_max_pixels
-                <= FLUX_REFERENCE_MAX_PIXELS
+                <= min(FLUX_REFERENCE_MAX_PIXELS, self.max_input_pixels)
             ):
+                # A sent reference must also pass the adapter's input pixel bound.
                 raise ValueError("reference_max_pixels is outside its supported range")
+        if (self.max_raw_reference_pixels is None) != (self.reference_max_pixels is None):
+            raise ValueError(
+                "max_raw_reference_pixels is required by, and only valid with, reference_max_pixels"
+            )
+        if self.max_raw_reference_pixels is not None and not (
+            self.reference_max_pixels is not None
+            and self.reference_max_pixels
+            <= self.max_raw_reference_pixels
+            <= EDITOR_SOURCE_MAX_PIXELS_LIMIT
+        ):
+            # Parser/decode-safety bound (the editor source parser limit): a reference is
+            # decoded once, to be downscaled, so the ceiling stays finite.
+            raise ValueError("max_raw_reference_pixels is outside its supported range")
+        external_flux_route = (
+            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+            and self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
+        )
+        if (self.prompt_tokenizer_path is None) == external_flux_route:
+            # Decision 64: an external FLUX.2 Klein runtime may truncate silently, so its
+            # prompt is always counted; the project's listener counts its own.
+            raise ValueError(
+                "prompt_tokenizer_path is required by, and only valid for, a FLUX.2 Klein "
+                "route outside the project's editor-serve"
+            )
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
@@ -2815,6 +2893,9 @@ class EditorSettings(FrozenConfigModel):
             listener_key = None if local.service is None else local.service.inbound_api_key_file
             if (
                 images.data_boundary != "self_hosted"
+                # Decision 64: only the project's listener is exempt from the client-side
+                # FLUX token guard, so a binding to it must name that runtime.
+                or images.runtime_id != PROJECT_EDITOR_RUNTIME_ID
                 or images.mask_encoding != served.mask_encoding
                 or not set(images.extension_fields).issubset(served.extension_fields)
                 or images.source_size_multiple != local.source_size_multiple
@@ -2826,6 +2907,17 @@ class EditorSettings(FrozenConfigModel):
                 # Decision 56: a capacity-one binding needs a capacity-one listener, and a
                 # capacity-one listener cannot back a binding that claims overlap.
                 raise ValueError("Images Edit binding capacity differs from its managed editor")
+            if (
+                local.max_pixels_per_reference is not None
+                and images.max_reference_images
+                and (
+                    images.reference_max_pixels is None
+                    or images.reference_max_pixels > local.max_pixels_per_reference
+                )
+            ):
+                # Decision 59: the listener refuses any larger reference, so the binding's
+                # client-side cap must bring every reference under it before transport.
+                raise ValueError("Images Edit binding reference cap exceeds its managed editor")
             served_references = (
                 local.reference_hard_limit if local.reference_evaluation_enabled else 0
             )
@@ -4240,6 +4332,19 @@ class RuntimeSettings(FrozenConfigModel):
             # Decision 56: concurrent correction jobs would receive 429 from a
             # capacity-one endpoint instead of overlapping, so it is never ordered.
             raise ValueError("candidate policy cannot order a capacity-one Images Edit route")
+        for route_id, preservation in correction.preservation.items():
+            images = self.editor.openai_images_for_route(route_id)
+            if (
+                images is not None
+                and images.reference_max_pixels is not None
+                and preservation.max_resolution is not None
+            ):
+                # WP12-B2b QA P3-5: the reference cap runs on the request as sent, so a
+                # composite downscale would record its intermediate as the "original" and
+                # resample the references twice (bicubic, then LANCZOS).
+                raise ValueError(
+                    "a route cannot combine reference_max_pixels with composite max_resolution"
+                )
         if self.service_profile == "correction" and any(
             self.editor.services[service_id].protocol == "project_editor_v1"
             for service_id in ordered
@@ -4838,7 +4943,17 @@ def resolve_runtime_settings(
             settings.editor.openai_images.capability_evidence_path,
             approved_directories={"configs", "runs"},
         )
+        if settings.editor.openai_images.prompt_tokenizer_path is not None:
+            components["openai_images_prompt_tokenizer"] = project_paths.resolve(
+                settings.editor.openai_images.prompt_tokenizer_path,
+                approved_directories={"models"},
+            )
     for route_id, images in settings.editor.openai_images_routes.items():
+        if images.prompt_tokenizer_path is not None:
+            # Decision 64: the approved tokenizer stays under models/ like its snapshot.
+            components[f"openai_images_route:{route_id}:prompt_tokenizer"] = project_paths.resolve(
+                images.prompt_tokenizer_path, approved_directories={"models"}
+            )
         components[f"openai_images_route:{route_id}:capability_evidence"] = project_paths.resolve(
             images.capability_evidence_path,
             approved_directories={"configs", "runs"},

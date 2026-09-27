@@ -240,6 +240,96 @@ These are user-confirmed requirements, answered in chat.
     - Make `test_managed_embeddings`, `test_editor_process`, `test_gemini_smoke` and the SAM 3 transient-child test deterministic, using events or barriers instead of wall-clock waits.
     - Show that each change does not mask a real race: the test must still fail with the guarded behaviour removed.
     - PM addition from WP12-B2b QA P3-8: `test_knowledge_index.py::test_close_cancels_build_and_drains_embedding_within_configured_bound` is in scope too.
+63. **Downscale before refusing on external FLUX routes (user, 2026-09-27; research N041):**
+    - `openai_images_edit` FLUX.2 Klein routes (vLLM-Omni) split the raw reference decode ceiling from the downscale target (`reference_max_pixels`). A reference between the two is downscaled with provenance; one above the ceiling is still refused.
+    - This replaces the conservative PM decision in the WP12-B2c brief (keep refusing).
+    - It is folded into WP12-B2c, so that `config.py` changes only once before the live round.
+    - Qwen-Image-2.1 routes gain nothing (SGLang resizes every condition image to the output area) and keep refusing the cap.
+    - External routes remain `not_run` live.
+64. **Prompt-token guard on external FLUX routes (user):**
+    - Per N041, pinned vLLM-Omni truncates FLUX.2 prompts at 512 tokens silently.
+    - Correction counts the compiled prompt's tokens with the pinned FLUX.2 Klein tokenizer before calling an external FLUX route. The tokenizer is an artifact-bound, hash-verified project-local file. A prompt over the limit fails closed as `prompt_too_long`, the same as the WeeLLM listener.
+    - This is folded into WP12-B2c. Where the tokenizer artifact is missing, fail with a setup error; never fall back to an estimate.
+65. **Cross-family delegation with Codex (user, 2026-09-27):** a pilot of Claude PM ↔ Codex routing. The routing is written into CLAUDE.md and AGENTS.md (kept byte-synchronized) only after the pilot is evaluated.
+    - **Scope limit (user, same day):**
+      - The approval covers only the current plan: WP12-B2c, the decision-62 flaky-test task, WP13, WP12-B3, WP8 and the final report.
+      - Any other feature or plan uses Codex only when the user explicitly asks for it.
+      - The PM never starts Codex work on its own initiative outside this plan.
+      - When the routing is written into CLAUDE.md and AGENTS.md, it must carry this rule: Codex use requires explicit user approval per plan.
+    - **Reviewer rule:** the independent reviewer is from a different model family than the implementer.
+      - Claude-implemented hard tasks (evidence-hashed code, live GPU, prompts) get both an Opus QA and a Codex review (`review` and/or `adversarial-review`).
+      - Claude-implemented easy or medium tasks get a Codex review.
+      - Codex-implemented tasks get an Opus QA.
+      - The PM verifies every finding by test or reproduction before acting on it. Disagreements are settled by runnable evidence.
+    - **Codex writing scope, pilot:** CPU-only tasks, starting with the decision-62 flaky-test task. Live GPU work stays with Claude agents until a pilot shows that Codex's Windows sandbox can use the GPU and run bounded long processes.
+    - **Models:** CLAUDE.md §13's Codex column. GPT-6 Luna for easy and medium, GPT-6 Sol for hard work and every adversarial review, and GPT-6 Astra only after Sol attempted the task and a concrete blocker is recorded. Effort is chosen per task, not the local default xhigh. The model actually used is recorded from Codex's own result.
+    - **Operation:**
+      - One writer in the main checkout at a time; reviews are read-only and may run in parallel.
+      - Codex is invoked through `codex-companion.mjs` from PowerShell, because the Bash tool is broken (a truncated shell snapshot).
+      - Codex gets the same brief template (Configuration impact) and must return the Configuration audit and the four handoff headings.
+      - The prompt restates: no `.secrets/`, `.venv` only, project-local temp and cache, and no commit.
+      - Results are labelled "Codex <model> (<effort>) under user delegation", with the session id.
+    - **Risks:** ChatGPT quota use; no technical barrier stops Codex from reading `.secrets/` (only the rules do).
+66. **Reference cap while the user is away (user, 2026-09-27):** profiles keep 1,048,576. WP12-B2c's 1 MP vs 262,144 image comparison goes into the final report; the user decides on return. WP8 runs at 1 MP.
+67. **WP13 attempt budget (user):**
+    - At most two candidate prompts: one written by Claude and one by Codex, both evaluated on the same tuning set.
+    - Only the better candidate runs on the held-out set, exactly once.
+    - If it fails decision 57, keep V09 and continue to WP8.
+68. **Codex failure fallback (user):** if Codex is unavailable, the task moves to a Claude agent. This covers exhausted quota, a sandbox that cannot run pytest in `.venv`, and a pilot that fails QA. Reviews then fall back to Opus QA only. The gap is recorded in STATUS and the final report, and the plan is not blocked.
+69. **WP8 reference route (user):** if WP12-B2c qualifies the FLUX three-reference route, WP8 also runs it on every case that has references. SDXL, FLUX without references and Qwen at 1536x1024 still run all 14 cases. Decision 53 bounds every generation call.
+
+## 2026-09-27 R2 WP12-B2c done: listener reference cap, capped references on every path, prompt-token guard
+
+- **State:** `DONE`. The independent reviews under decision 65 found gaps that go to WP12-B2d before WP8 uses the reference route.
+  - **Opus QA** (agent review under user delegation): PASS WITH FIXES. P2-1: the torch-importing tokenizer loader. P3-1 to P3-6.
+  - **Codex adversarial review** (Codex, host default config `gpt-6-sol` at `xhigh`; the job record does not name the model; job `review-muj882tr-l1ala6`, session `01a0e0ca-6d61-7a51-8b1a-85db09fa9cea`; output copied to `.tmp/codex-reviews/`): "do not ship yet".
+    - High: correction accepts served capability evidence without re-checking the served report's implementation digest (`external_openai_services.py:351-364`).
+    - High: the Qwen HTTP hash scope omits four imported modules.
+    - Medium: mixed-aspect references are center-cropped silently by the pinned pipeline.
+    - Codex could not run `.venv` Python in its sandbox ("missing base interpreter").
+  - **PM reconciliation:**
+    - The served-digest gap predates B2c; the implementer flagged it too.
+    - The Qwen scope severity is disputed (Codex: behaviour change; Opus: import failure only). WP12-B2d settles it with a runnable test, and adds the modules either way.
+    - The mixed-aspect crop is real and matters for WP8 references.
+    - All of these, plus Opus P2-1, P3-2, P3-3 and P3-5, go to WP12-B2d. P3-6 (a new flake) goes to the decision-62 task.
+  - **Implementer decisions 1, 3, 4 and 5 (QA-listed):** PM decision pending user review (decision 58).
+    - 1: r1-private correction has no SDXL fallback; this is accepted as an evaluation-only profile.
+    - 3: the raw ceiling is 16,777,216.
+    - 4: the P2-1 re-qualification is paid now in WP12-B2d.
+    - 5: the 9B vLLM-Omni example stays fail-closed without an approved tokenizer.
+  - Implemented by a delegated Opus 5.5 agent (`opus-implementer-xhigh`, effort xhigh).
+  - Task record: [R2 WP12-B2c](R2_WP12_B2C_TASK.md). It holds the Configuration audit, the digests, the comparison, the stale list and the handoff.
+- **Done:**
+  - Decision 59: the listener refuses a reference above `max_pixels_per_reference` with 422 `reference_too_large`. Correction, the HTTP harness and the served harness downscale first and record the original and sent size and SHA-256.
+  - Decision 63: `max_raw_reference_pixels`.
+  - Decision 64: the pinned FLUX.2 Klein tokenizer counts every prompt for an external FLUX route. More than 512 tokens is refused before transport; a missing artifact is a setup error.
+  - The r1-private order is `[flux2-klein-images-edit]`.
+  - QA P3-1 and P3-3 to P3-6 are closed.
+- **Live on the 8 GB GPU** (0 MiB before and after every step), all bound and recomputed:
+  - **r1-private three-reference FLUX route:** qualified at 1,048,576 pixels per reference, with references sent at 1248x832.
+    - HTTP: a 104.4 s reference request, peak 6,110 MiB, and the cap probe refused with 422.
+    - Served: a 104.5 s reference edit at 5,988 MiB; 3 of 3 rounds batched with 16 ms gaps. The 100 ms window stays, so the service report stays valid.
+    - It is now usable for WP8 (decision 69).
+  - **Re-runs, because their hash scopes changed:**
+    - FLUX HTTP for dev, native-mask and C06, and Qwen HTTP for dev.
+    - Served SDXL, FLUX and Qwen for dev.
+    - Qwen 2048 capacity one.
+- **Decision 60 comparison (unbound diagnostic):** at 262,144 the reference edit took 66.6 s against 104.5 s, and peaked at 4,294 MiB against 5,988 MiB. In one seed a second, cut-off handle came from the mirrored reference. The images are under `runs/r2-wp12b2c/compare/`. Profiles keep 1,048,576 until the user decides (decision 66).
+- **Pending PM review:** decisions 1-11 in the task record. They include:
+  - the torch-based tokenizer loader (about 3.0 s and 600 MiB RSS);
+  - the 9B example failing closed (no approved tokenizer);
+  - the Qwen HTTP hash-scope gap (`qwen21_qualification.HTTP_IMPLEMENTATION_FILES` omits three imported files);
+  - the `Field(le=67_108_864)` literal;
+  - served-evidence composition that does not recheck the driver implementation digest.
+- **Stale, not re-run:** the VLM manifest `af347642…` (WP13), `configs/qwen-image-2-1.example.yaml` (WP4), the ignored `wp9-*` and `wp10-*` locals, and the `linux-h200.yaml` SDXL placeholder.
+- **Gates:**
+  - Suite: 4,501 passed, 28 skipped, coverage 87.39 %, with no decision-62 flake.
+  - 11 of 11 mutants were killed on isolated copies.
+  - 58 of 58 profiles load. 82 bound digests recompute, and 26 of 26 composition checks pass.
+  - The hash-scope snapshot is unchanged.
+  - Lint, format, flake8, mypy, `git diff --check` and LF are clean.
+  - GPU at 0 MiB.
+- **Not run:** Linux and the H200; the external vLLM-Omni and SGLang routes (decision 63); a live mixed-aspect reference case; a quality review of any candidate.
 
 ## 2026-09-27 R2 WP12-B2b done: compact FLUX reference prompt, reference cap, capacity-one Qwen 2048
 

@@ -240,6 +240,10 @@ IMPLEMENTATION_FILES = (
     "deterministic_composite.py",
     "flux_reference_prompt.py",
     "edit_compiler.py",
+    # R2 WP12-B2c: the capped FLUX reference listener (decision 59) this driver serves, and
+    # the prompt token guard the Images Edit adapter imports (decision 64).
+    "private_flux_evaluation.py",
+    "flux_prompt_tokens.py",
 )
 
 
@@ -729,13 +733,17 @@ def _sent_reference(
     """
 
     cap = binding.reference_max_pixels
-    if cap is None:
+    ceiling = binding.max_raw_reference_pixels
+    if cap is None or ceiling is None:
         return data, width, height
+    if width * height > ceiling:
+        # Decision 63: correction refuses a reference above the raw ceiling at preflight.
+        raise ImagesEditQualificationError("reference exceeds the binding's raw ceiling")
     try:
         target = planned_reference_size(width, height, cap, binding.source_size_multiple)
         if target == (width, height):
             return data, width, height
-        sent = downscale_reference_png(data, target, max_decode_pixels=binding.max_input_pixels)
+        sent = downscale_reference_png(data, target, max_decode_pixels=ceiling)
     except ValueError as error:
         raise ImagesEditQualificationError("reference cannot be brought under the cap") from error
     return sent, target[0], target[1]

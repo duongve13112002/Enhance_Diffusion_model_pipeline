@@ -8,13 +8,28 @@ binds that exercised count and the route may never advertise more. Since R2 WP12
 (decision 54, report 0.3) that request carries the compact FLUX reference projection as
 its transport prompt, as the served Images Edit endpoint passes a route's projected
 prompt; the listener counts its tokens with the pinned tokenizer and never truncates.
+
+Report 0.4 (R2 WP12-B2c) adds three things:
+
+* Decision 59: the listener refuses any reference above its per-reference pixel cap, so
+  this harness downscales the synthetic references with ``reference_downscale`` before
+  sending them, as correction does, and retains each original and sent PNG with its
+  size and digest. A live probe sends one reference just above the cap and records the
+  listener's ``reference_too_large`` refusal with unchanged admission.
+* QA P3-1: the report records its memory-budget check and the limits it enforced. Only
+  ``enforced`` reports validate; a diagnostic that bypasses ``_sample_owned`` must set
+  ``MEMORY_BUDGET_CHECK`` to ``bypassed_diagnostic``, and any report whose peaks exceed
+  the recomputed limits fails validation whatever it claims.
+
 The module name predates R2 WP3 (private evaluation) and is kept as recorded naming debt.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import math
 import os
 import re
 import signal
@@ -29,9 +44,14 @@ from pathlib import Path
 from typing import Any, Literal, Self
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
-from .config import LocalEditorSettings, ResolvedRuntimeSettings, resolve_runtime_settings
+from .config import (
+    FLUX_REFERENCE_MAX_PIXELS,
+    LocalEditorSettings,
+    ResolvedRuntimeSettings,
+    resolve_runtime_settings,
+)
 from .contracts import ImageSize
 from .editor_client import EditorExternalClient, EditorExternalClientConfig, _request_metadata
 from .editor_concurrency_smoke import (
@@ -75,10 +95,18 @@ from .image_headers import validate_encoded_image_header
 from .managed_service_server import ManagedServiceServerError, _verified_evidence
 from .paths import ProjectPathError, resolve_project_path
 from .private_flux_evaluation import (
+    REFERENCE_TOO_LARGE_CODE,
     FluxRouteBinding,
     load_flux_route_binding,
 )
 from .qwen_smoke import _gpu_memory_snapshot
+from .reference_downscale import (
+    ReferenceCap,
+    ReferenceDownscaleError,
+    SentReferenceRecord,
+    cap_request_references,
+    planned_reference_size,
+)
 from .references import ReferenceRole
 from .resource_envelope import GIB_BYTES
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
@@ -90,10 +118,19 @@ from .sam3_process_ownership import (
 )
 
 REPORT_NAME = "flux2-http-qualification.json"
+# 0.4 (R2 WP12-B2c): capped references with retained files, the listener's per-reference
+# refusal and the memory-budget marker.
+REPORT_SCHEMA_VERSION = "0.4"
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 MAX_PROVENANCE_BYTES = 65_536
 CALLER_IDS = frozenset({"flux-http-a", "flux-http-b"})
 REFERENCE_REQUEST_ID = "flux-http-reference"
+# Test-owned request of the live per-reference cap probe (decision 59).
+REFERENCE_CAP_PROBE_ID = "flux-http-reference-cap-probe"
+# Safety-bound (WP12-B2b QA P3-1): the memory-budget mode this harness enforces and the
+# only one a production validator admits. A diagnostic that replaces ``_sample_owned``
+# must set ``bypassed_diagnostic`` here, so its report says so by content.
+MEMORY_BUDGET_CHECK: Literal["enforced", "bypassed_diagnostic"] = "enforced"
 # Deterministic, test-owned reference derivations of the qualification source; they
 # carry no third-party content and exist only to exercise ordered reference transport.
 _REFERENCE_TRANSPOSES = (
@@ -142,6 +179,10 @@ IMPLEMENTATION_FILES = (
     # R2 WP12-B2b: the reference projection and the correction-side reference cap.
     "flux_reference_prompt.py",
     "reference_downscale.py",
+    # R2 WP12-B2c: the external-route prompt token guard (decision 64) and the factory
+    # that loads it for correction.
+    "flux_prompt_tokens.py",
+    "external_openai_services.py",
 )
 
 
@@ -174,12 +215,65 @@ class HttpInput(_Evidence):
     seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
 
 
+class HttpSentReference(_Evidence):
+    """One ordered reference as generated and as sent under the listener cap (decision 59).
+
+    Both PNGs are retained next to the report; a reference that already fits is sent
+    unchanged, so its two files are equal.
+    """
+
+    order_index: StrictInt = Field(ge=0, le=2)
+    original_file: Literal[
+        "reference-original-0.png", "reference-original-1.png", "reference-original-2.png"
+    ]
+    sent_file: Literal["reference-sent-0.png", "reference-sent-1.png", "reference-sent-2.png"]
+    record: SentReferenceRecord
+
+    @model_validator(mode="after")
+    def require_indexed_files(self) -> Self:
+        if (
+            self.original_file != f"reference-original-{self.order_index}.png"
+            or self.sent_file != f"reference-sent-{self.order_index}.png"
+            or self.record.reference_id != f"reference-{self.order_index}"
+        ):
+            raise ValueError("HTTP sent reference files do not match their order")
+        return self
+
+
+class HttpReferenceCapRefusal(_Evidence):
+    """The live listener refused one reference above its per-reference cap (decision 59)."""
+
+    request_id: Literal["flux-http-reference-cap-probe"]
+    status_code: Literal[422]
+    code: Literal["reference_too_large"]
+    retryable: Literal[False]
+    reference_width: StrictInt = Field(ge=1)
+    reference_height: StrictInt = Field(ge=1)
+    max_pixels_per_reference: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    admission_unchanged: Literal[True]
+
+    @model_validator(mode="after")
+    def require_reference_above_cap(self) -> Self:
+        if self.reference_width * self.reference_height <= self.max_pixels_per_reference:
+            raise ValueError("HTTP reference cap probe did not exceed the cap")
+        return self
+
+
+class HttpMemoryBudget(_Evidence):
+    """The memory-budget check the owned sampler applied (WP12-B2b QA P3-1)."""
+
+    check: Literal["enforced", "bypassed_diagnostic"]
+    vram_limit_mib: StrictFloat = Field(gt=0)
+    ram_limit_bytes: StrictInt = Field(ge=1)
+
+
 class HttpReferenceCase(_Evidence):
     """One request that carried exactly the route's hard limit of ordered references."""
 
     request_id: Literal["flux-http-reference"]
     source_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     mask_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    # The digests of the references as sent, in order (the listener's manifest).
     reference_sha256s: tuple[str, ...] = Field(min_length=1, max_length=3)
     seed: StrictInt = Field(ge=0, le=0x7FFF_FFFF_FFFF_FFFF)
     output_file: Literal["candidate-flux-http-reference.png"]
@@ -196,6 +290,9 @@ class HttpReferenceCase(_Evidence):
     prompt_projection: Literal["flux_reference_compact_v1"]
     prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     prompt_characters: StrictInt = Field(ge=1)
+    # R2 WP12-B2c decision 59: the listener's cap and each reference under it.
+    max_pixels_per_reference: StrictInt = Field(ge=1, le=FLUX_REFERENCE_MAX_PIXELS)
+    sent_references: tuple[HttpSentReference, ...] = Field(min_length=1, max_length=3)
 
     @model_validator(mode="after")
     def require_ordered_references(self) -> Self:
@@ -203,12 +300,24 @@ class HttpReferenceCase(_Evidence):
             raise ValueError("HTTP reference digest is invalid")
         if self.completed_monotonic < self.submitted_monotonic:
             raise ValueError("HTTP reference interval is inconsistent")
+        if (
+            tuple(item.order_index for item in self.sent_references)
+            != tuple(range(len(self.reference_sha256s)))
+            or tuple(item.record.sent_sha256 for item in self.sent_references)
+            != self.reference_sha256s
+            or any(
+                item.record.max_pixels != self.max_pixels_per_reference
+                for item in self.sent_references
+            )
+        ):
+            raise ValueError("HTTP sent references do not match the reference case")
         return self
 
 
 class FluxHttpReport(_Evidence):
     # 0.3 (R2 WP12-B2b): the reference case records its compact transport prompt.
-    schema_version: Literal["0.3"]
+    # 0.4 (R2 WP12-B2c): capped references, the cap refusal and the memory-budget marker.
+    schema_version: Literal["0.4"]
     evidence_type: Literal["http_gpu_live"]
     test: Literal["flux2_two_http_callers"]
     passed: Literal[True]
@@ -247,6 +356,9 @@ class FluxHttpReport(_Evidence):
     candidates: tuple[HttpRawCandidate, HttpRawCandidate]
     exercised_reference_count: StrictInt = Field(ge=0, le=3)
     reference_case: HttpReferenceCase | None
+    # Present exactly when the route exercises references (decision 59).
+    reference_cap_refusal: HttpReferenceCapRefusal | None
+    memory_budget: HttpMemoryBudget
     scheduler_admitted: StrictInt = Field(ge=2, le=3)
     scheduler_completed: StrictInt = Field(ge=2, le=3)
     scheduler_rejected: Literal[0]
@@ -276,6 +388,20 @@ class FluxHttpReport(_Evidence):
             or (self.evaluation_only and self.production_eligible)
         ):
             raise ValueError("HTTP reference or scheduler evidence is inconsistent")
+        if (self.reference_cap_refusal is None) != (self.reference_case is None) or (
+            self.reference_case is not None
+            and self.reference_cap_refusal is not None
+            and self.reference_cap_refusal.max_pixels_per_reference
+            != self.reference_case.max_pixels_per_reference
+        ):
+            raise ValueError("HTTP reference cap refusal is inconsistent")
+        if self.memory_budget.check == "enforced" and (
+            self.peak_gpu_used_mib > self.memory_budget.vram_limit_mib
+            or self.process_tree_peak_rss_bytes > self.memory_budget.ram_limit_bytes
+        ):
+            # An enforced sampler stops a run at the first sample above either limit, so
+            # a peak above one means the check did not run as recorded.
+            raise ValueError("HTTP memory peaks exceed the enforced budget")
         callers = {item.request_id: item for item in self.callers}
         if set(callers) != CALLER_IDS or any(
             item.outcome != "completed" for item in callers.values()
@@ -422,6 +548,7 @@ def validate_flux_http_report(
         report = FluxHttpReport.model_validate_json(raw)
         local = resolved.settings.editor.local_for_route(binding.route_id)
         assert local is not None
+        _require_enforced_memory_budget(report, local)
         capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding)
         if (
             report.route_id != binding.route_id
@@ -450,6 +577,11 @@ def validate_flux_http_report(
             or report.evaluation_only != route.evaluation_only
             or report.exercised_reference_count
             != (local.reference_hard_limit if local.reference_evaluation_enabled else 0)
+            or (
+                report.reference_cap_refusal is not None
+                and report.reference_cap_refusal.max_pixels_per_reference
+                != local.max_pixels_per_reference
+            )
             or report.baseline_gpu.index != local.gpu_ids[0]
             or any(
                 item.source_sha256 != binding.source_sha256
@@ -601,14 +733,17 @@ def run_flux_http_qualification(
         )
         requests[request_id] = EditRequest.model_validate(request.model_dump())
     reference_request = (
-        _reference_request(
-            source,
-            masks["batch_a"],
-            size,
-            binding,
-            prompt=prompt,
-            seed=seed_a,
-            count=local.reference_hard_limit,
+        _capped_reference_request(
+            _reference_request(
+                source,
+                masks["batch_a"],
+                size,
+                binding,
+                prompt=prompt,
+                seed=seed_a,
+                count=local.reference_hard_limit,
+            ),
+            local,
         )
         if local.reference_evaluation_enabled
         else None
@@ -728,6 +863,7 @@ def run_flux_http_qualification(
             reference_request=reference_request,
         )
         expected_requests = 2 + (reference_request is not None)
+        # The cap probe is refused before admission, so it adds no scheduler request.
         after_info = _settled_service_info(
             binding.base_url,
             expected_requests,
@@ -824,8 +960,9 @@ def run_flux_http_qualification(
             },
         )
         raise FluxHttpError("FLUX HTTP qualification failed") from failure
+    vram_limit_mib, ram_limit_bytes = _memory_limits(local, baseline.memory_used_mib)
     payload = {
-        "schema_version": "0.3",
+        "schema_version": REPORT_SCHEMA_VERSION,
         "evidence_type": "http_gpu_live",
         "test": "flux2_two_http_callers",
         "passed": True,
@@ -863,9 +1000,15 @@ def run_flux_http_qualification(
         "observed_batch": result_data["observed_batch"],
         "candidates": result_data["candidates"],
         "exercised_reference_count": (
-            0 if reference_request is None else len(reference_request.references)
+            0 if reference_request is None else len(reference_request.request.references)
         ),
         "reference_case": result_data["reference_case"],
+        "reference_cap_refusal": result_data["reference_cap_refusal"],
+        "memory_budget": {
+            "check": MEMORY_BUDGET_CHECK,
+            "vram_limit_mib": vram_limit_mib,
+            "ram_limit_bytes": ram_limit_bytes,
+        },
         "scheduler_admitted": result_data["scheduler"]["admitted"],
         "scheduler_completed": result_data["scheduler"]["completed"],
         "scheduler_rejected": result_data["scheduler"]["rejected"],
@@ -913,6 +1056,18 @@ def run_flux_http_qualification(
                 project_root=resolved.project_paths.root,
                 expected_sha256=provenance_sha256,
             )
+        for item in () if report.reference_case is None else report.reference_case.sent_references:
+            for name, byte_count, digest in (
+                (item.original_file, item.record.original_byte_count, item.record.original_sha256),
+                (item.sent_file, item.record.sent_byte_count, item.record.sent_sha256),
+            ):
+                read_bounded_project_file(
+                    output / name,
+                    max_bytes=local.max_image_bytes,
+                    project_root=resolved.project_paths.root,
+                    expected_bytes=byte_count,
+                    expected_sha256=digest,
+                )
         _publish_report(
             output / REPORT_NAME,
             report.model_dump(mode="json"),
@@ -963,6 +1118,36 @@ def _owned_ids(
     return job.process_ids() if job is not None else linux_process_group_ids(process.pid)
 
 
+def _require_enforced_memory_budget(report: FluxHttpReport, local: LocalEditorSettings) -> None:
+    """WP12-B2b QA P3-1: only a run whose sampler enforced the configured budget qualifies.
+
+    The marker is report content, never a file name, and its limits must be the ones the
+    current profile would enforce above the recorded baseline. The report model already
+    refuses an enforced report whose peaks exceed those limits.
+    """
+
+    budget = report.memory_budget
+    if budget.check != "enforced" or (budget.vram_limit_mib, budget.ram_limit_bytes) != (
+        _memory_limits(local, report.baseline_gpu.memory_used_mib)
+    ):
+        raise ValueError("FLUX HTTP memory budget was not enforced as configured")
+
+
+def _memory_limits(local: LocalEditorSettings, baseline_mib: int) -> tuple[float, int]:
+    """Return the enforced board VRAM (MiB) and process-tree RAM (bytes) limits.
+
+    The VRAM limit is the WeeLLM VRAM budget above the GPU's measured baseline; the RAM
+    limit is the WeeLLM RAM budget. ``_sample_owned`` and the report use the same values.
+    """
+
+    if local.weellm_ram_budget_gb is None or local.weellm_vram_budget_gb is None:
+        raise FluxHttpError("FLUX HTTP memory budgets are not configured")
+    return (
+        float(local.weellm_vram_budget_gb * 1_024 + baseline_mib),
+        int(local.weellm_ram_budget_gb * GIB_BYTES),
+    )
+
+
 def _sample_owned(
     process: subprocess.Popen[bytes] | WindowsOwnedProcess,
     job: WindowsJob | None,
@@ -974,14 +1159,13 @@ def _sample_owned(
     rss = _process_tree_rss_bytes(ids)
     if rss is None:
         raise FluxHttpError("FLUX HTTP process-tree RAM sample is unavailable")
-    assert local.weellm_ram_budget_gb is not None
     assert local.gpu_ids is not None
-    assert local.weellm_vram_budget_gb is not None
-    if rss > int(local.weellm_ram_budget_gb * GIB_BYTES):
+    vram_limit_mib, ram_limit_bytes = _memory_limits(local, samples[0].memory_used_mib)
+    if rss > ram_limit_bytes:
         raise FluxHttpError("FLUX HTTP process tree exceeded RAM budget")
     rss_samples.append(rss)
     sample = _gpu_sample(local.gpu_ids[0])
-    if sample.memory_used_mib > local.weellm_vram_budget_gb * 1_024 + samples[0].memory_used_mib:
+    if sample.memory_used_mib > vram_limit_mib:
         raise FluxHttpError("FLUX HTTP GPU exceeded VRAM budget")
     samples.append(sample)
 
@@ -1077,7 +1261,7 @@ def _exercise_http_callers(
     rss_samples: list[int],
     *,
     poll_seconds: float,
-    reference_request: EditRequest | None = None,
+    reference_request: _CappedReferenceRequest | None = None,
 ) -> dict[str, Any]:
     config = _client_config(binding, local)
     result: dict[str, tuple[float, float, EditorResult]] = {}
@@ -1100,6 +1284,20 @@ def _exercise_http_callers(
         after_wrong = _service_info(binding.base_url, local.end_to_end_deadline_seconds)
         if after_wrong["concurrency"] != before_wrong["concurrency"]:
             raise FluxHttpError("wrong capability changed scheduler admission")
+        reference_cap_refusal = None
+        if reference_request is not None:
+            # Decision 59: one reference just above the listener's cap is refused before
+            # admission with its precise code; the listener never resizes it.
+            before_probe = _service_info(binding.base_url, local.end_to_end_deadline_seconds)
+            reference_cap_refusal = _require_reference_cap_refusal(
+                binding.base_url,
+                reference_request.request,
+                local,
+                local.end_to_end_deadline_seconds,
+            )
+            after_probe = _service_info(binding.base_url, local.end_to_end_deadline_seconds)
+            if after_probe["concurrency"] != before_probe["concurrency"]:
+                raise FluxHttpError("reference cap probe changed scheduler admission")
 
         def call(request_id: str) -> None:
             try:
@@ -1220,6 +1418,7 @@ def _exercise_http_callers(
         "candidates": tuple(candidates),
         "inputs": tuple(inputs),
         "reference_case": reference_case,
+        "reference_cap_refusal": reference_cap_refusal,
     }
 
 
@@ -1291,18 +1490,87 @@ def _reference_request(
         }
     )
     request = EditRequest.model_validate(changed.model_dump(mode="python"))
+    return _with_transport_prompt(request)
+
+
+def _with_transport_prompt(request: EditRequest) -> EditRequest:
+    """Return ``request`` carrying the compact projection of its own bindings (decision 54)."""
+
+    bare = EditRequest.model_validate(
+        {**request.model_dump(mode="python"), "transport_prompt": None}
+    )
     try:
-        prompt_text = compile_flux_reference_instruction(request)
+        prompt_text = compile_flux_reference_instruction(bare)
     except ValueError as error:
         raise FluxHttpError("FLUX HTTP reference prompt cannot be projected") from error
     return EditRequest.model_validate(
-        {**request.model_dump(mode="python"), "transport_prompt": prompt_text}
+        {**bare.model_dump(mode="python"), "transport_prompt": prompt_text}
+    )
+
+
+class _CappedReferenceRequest:
+    """The reference request as sent under the listener cap, with its originals."""
+
+    __slots__ = ("max_pixels_per_reference", "originals", "records", "request")
+
+    def __init__(
+        self,
+        request: EditRequest,
+        originals: tuple[EditorReferenceBinding, ...],
+        records: tuple[SentReferenceRecord, ...],
+        max_pixels_per_reference: int,
+    ) -> None:
+        if (
+            len(originals) != len(request.references)
+            or len(records) != len(originals)
+            or any(
+                record.reference_id != original.reference_id
+                or record.original_sha256 != original.image.descriptor.sha256
+                or record.sent_sha256 != sent.image.descriptor.sha256
+                for record, original, sent in zip(
+                    records, originals, request.references, strict=True
+                )
+            )
+        ):
+            raise FluxHttpError("FLUX HTTP capped references are inconsistent")
+        self.request = request
+        self.originals = originals
+        self.records = records
+        self.max_pixels_per_reference = max_pixels_per_reference
+
+
+def _capped_reference_request(
+    request: EditRequest, local: LocalEditorSettings
+) -> _CappedReferenceRequest:
+    """Downscale every reference to the listener's cap, as correction does (decision 59).
+
+    The cap, the route's size multiple and the listener's decode bound are applied with
+    ``reference_downscale``; a reference that already fits is sent unchanged. The
+    transport prompt is re-projected from the sent bindings.
+    """
+
+    cap = local.max_pixels_per_reference
+    if cap is None or local.source_size_multiple is None:
+        raise FluxHttpError("FLUX HTTP reference route lacks its per-reference pixel cap")
+    try:
+        capped, records = cap_request_references(
+            request,
+            ReferenceCap(
+                max_pixels=cap,
+                size_multiple=local.source_size_multiple,
+                max_decode_pixels=local.max_image_pixels,
+            ),
+        )
+    except (ReferenceDownscaleError, ValueError) as error:
+        raise FluxHttpError("FLUX HTTP references cannot be brought under the cap") from error
+    return _CappedReferenceRequest(
+        _with_transport_prompt(capped), tuple(request.references), records, cap
     )
 
 
 def _exercise_reference_request(
     client: EditorExternalClient,
-    request: EditRequest,
+    capped: _CappedReferenceRequest,
     output: Path,
     process: subprocess.Popen[bytes] | WindowsOwnedProcess,
     job: WindowsJob | None,
@@ -1314,6 +1582,7 @@ def _exercise_reference_request(
 ) -> HttpReferenceCase:
     """Send the reference request through the same owned service and retain its evidence."""
 
+    request = capped.request
     outcome: list[tuple[float, float, EditorResult]] = []
     errors: list[BaseException] = []
 
@@ -1364,6 +1633,24 @@ def _exercise_reference_request(
     provenance_bytes = reply.provenance.model_dump_json().encode()
     _write_exclusive_bytes(output / output_file, reply.candidate.data)
     _write_exclusive_bytes(output / provenance_file, provenance_bytes)
+    sent_references = []
+    for index, (original, sent, record) in enumerate(
+        zip(capped.originals, request.references, capped.records, strict=True)
+    ):
+        original_file = f"reference-original-{index}.png"
+        sent_file = f"reference-sent-{index}.png"
+        _write_exclusive_bytes(output / original_file, original.image.data)
+        _write_exclusive_bytes(output / sent_file, sent.image.data)
+        sent_references.append(
+            HttpSentReference.model_validate(
+                {
+                    "order_index": index,
+                    "original_file": original_file,
+                    "sent_file": sent_file,
+                    "record": record,
+                }
+            )
+        )
     return HttpReferenceCase.model_validate(
         {
             "request_id": REFERENCE_REQUEST_ID,
@@ -1384,6 +1671,8 @@ def _exercise_reference_request(
             "prompt_projection": FLUX_REFERENCE_PROMPT_PROJECTION,
             "prompt_sha256": hashlib.sha256(request.transport_prompt.encode("utf-8")).hexdigest(),
             "prompt_characters": len(request.transport_prompt),
+            "max_pixels_per_reference": capped.max_pixels_per_reference,
+            "sent_references": tuple(sent_references),
         }
     )
 
@@ -1407,9 +1696,11 @@ def _validate_reference_case(
         or binding.source_sha256 in case.reference_sha256s
         or (case.width, case.height) != (binding.source_width, binding.source_height)
         or case.byte_count > local.max_output_bytes
+        or case.max_pixels_per_reference != local.max_pixels_per_reference
     ):
         raise ValueError("HTTP reference case identity changed")
     root = resolved.project_paths.root
+    _validate_sent_references(root, binding, local, directory, case)
     image = read_bounded_project_file(
         resolve_project_path(
             root, directory / case.output_file, approved_directories={"runs"}, require_exists=True
@@ -1450,6 +1741,163 @@ def _validate_reference_case(
         != tuple(range(len(case.reference_sha256s)))
     ):
         raise ValueError("HTTP reference provenance identity changed")
+
+
+def _validate_sent_references(
+    root: Path,
+    binding: FluxRouteBinding,
+    local: LocalEditorSettings,
+    directory: Path,
+    case: HttpReferenceCase,
+) -> None:
+    """Re-verify each retained original and sent reference against its record (0.4)."""
+
+    assert local.source_size_multiple is not None
+    planned = planned_reference_size(
+        binding.source_width,
+        binding.source_height,
+        case.max_pixels_per_reference,
+        local.source_size_multiple,
+    )
+    originals = [item.record.original_sha256 for item in case.sent_references]
+    if len(set(originals)) != len(originals) or binding.source_sha256 in originals:
+        raise ValueError("HTTP original references are not distinct")
+    for item in case.sent_references:
+        record = item.record
+        if (record.original_width, record.original_height) != (
+            binding.source_width,
+            binding.source_height,
+        ) or (record.sent_width, record.sent_height) != planned:
+            # The synthetic references are same-size derivations of the source, so each
+            # one is sent at exactly the planned downscale of the source geometry.
+            raise ValueError("HTTP sent reference geometry changed")
+        for name, byte_count, digest, width, height in (
+            (
+                item.original_file,
+                record.original_byte_count,
+                record.original_sha256,
+                record.original_width,
+                record.original_height,
+            ),
+            (
+                item.sent_file,
+                record.sent_byte_count,
+                record.sent_sha256,
+                record.sent_width,
+                record.sent_height,
+            ),
+        ):
+            data = read_bounded_project_file(
+                resolve_project_path(
+                    root, directory / name, approved_directories={"runs"}, require_exists=True
+                ),
+                max_bytes=local.max_image_bytes,
+                project_root=root,
+                expected_bytes=byte_count,
+                expected_sha256=digest,
+            )
+            validate_encoded_image_header(
+                data,
+                expected_sha256=digest,
+                expected_width=width,
+                expected_height=height,
+                expected_media_type="image/png",
+                max_image_pixels=local.max_image_pixels,
+            )
+
+
+def _reference_cap_probe_png(side: int) -> bytes:
+    """Return a test-owned, uniform square PNG (it carries no content, only geometry)."""
+
+    from PIL import Image
+
+    encoded = io.BytesIO()
+    Image.new("RGB", (side, side), (96, 128, 160)).save(encoded, format="PNG", optimize=False)
+    return encoded.getvalue()
+
+
+def _require_reference_cap_refusal(
+    base_url: str,
+    reference_request: EditRequest,
+    local: LocalEditorSettings,
+    timeout: float,
+) -> HttpReferenceCapRefusal:
+    """Prove the live listener refuses one reference just above its cap (decision 59).
+
+    The probe's side is the smallest multiple of the route's size multiple whose square
+    exceeds the cap, so a listener that resized instead of refusing would be caught.
+    """
+
+    cap = local.max_pixels_per_reference
+    multiple = local.source_size_multiple
+    if cap is None or multiple is None or not reference_request.references:
+        raise FluxHttpError("FLUX HTTP reference cap probe has no reference route")
+    side = (math.isqrt(cap) // multiple + 1) * multiple
+    if side * side > local.max_image_pixels or side * side > local.max_total_reference_pixels:
+        raise FluxHttpError("FLUX HTTP reference cap probe exceeds another listener bound")
+    data = _reference_cap_probe_png(side)
+    template = reference_request.references[0]
+    probe_reference = template.model_copy(
+        update={
+            "image": _payload(
+                "reference-cap-probe-image",
+                ImageRole.REFERENCE,
+                data,
+                ImageSize(width=side, height=side),
+            )
+        }
+    )
+    probe = EditRequest.model_validate(
+        {
+            **reference_request.model_dump(mode="python"),
+            "request_id": REFERENCE_CAP_PROBE_ID,
+            "references": (probe_reference,),
+            "edits": (
+                reference_request.edits[0].model_copy(
+                    update={"reference_ids": (probe_reference.reference_id,)}
+                ),
+            ),
+            "transport_prompt": None,
+        }
+    )
+    probe = _with_transport_prompt(probe)
+    assert probe.native_mask is not None
+    with httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout) as client:
+        response = client.post(
+            f"{base_url}/edit",
+            headers={"X-Editor-Contract-Version": probe.schema_version},
+            files=[
+                ("metadata", ("request.json", _request_metadata(probe), "application/json")),
+                ("source", ("source.bin", probe.source.data, "image/png")),
+                ("mask", ("mask.bin", probe.native_mask.image.data, "image/png")),
+                ("reference-0", ("reference-0.bin", data, "image/png")),
+            ],
+        )
+    if response.status_code != 422 or len(response.content) > 4_096:
+        raise FluxHttpError("reference above the cap was not refused as expected")
+    try:
+        error = response.json()["error"]
+    except (ValueError, KeyError, TypeError) as failure:
+        raise FluxHttpError("reference cap refusal response is invalid") from failure
+    if (
+        not isinstance(error, dict)
+        or error.get("code") != REFERENCE_TOO_LARGE_CODE
+        or error.get("retryable") is not False
+    ):
+        raise FluxHttpError("reference cap refusal reason differs")
+    # The caller proves admission unchanged by sampling service-info around this probe.
+    return HttpReferenceCapRefusal.model_validate(
+        {
+            "request_id": REFERENCE_CAP_PROBE_ID,
+            "status_code": 422,
+            "code": REFERENCE_TOO_LARGE_CODE,
+            "retryable": False,
+            "reference_width": side,
+            "reference_height": side,
+            "max_pixels_per_reference": cap,
+            "admission_unchanged": True,
+        }
+    )
 
 
 def _require_wrong_capability_rejection(

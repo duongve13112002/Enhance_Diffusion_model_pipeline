@@ -3,10 +3,13 @@
 A FLUX.2 Klein reference route may declare ``reference_max_pixels``. Before any
 transport, every larger reference is downscaled to fit it: the aspect ratio is kept,
 both sides are rounded down to the route's size multiple, and nothing is ever upscaled.
-The resize uses Lanczos, the filter the pinned FLUX.2 Klein pipeline uses for its own
-reference resize, and the result is a lossless PNG that keeps the reference's colour
-metadata. Because the cap runs in the correction pipeline, the same bytes reach a
-managed or a remote Images Edit provider, and the sent size and digest are recorded.
+The resize uses Lanczos, the filter the pinned FLUX.2 Klein pipeline would use for its
+own 1 MP reference resize; that resize never runs for the managed adapter's list input
+(N032), where the pipeline instead center-crops every reference to the first reference's
+size (N032 addendum, WP12-B2c QA P3-6). The result is a lossless PNG that keeps the
+reference's colour metadata. Because the cap runs in the correction pipeline, the same
+bytes reach a managed or a remote Images Edit provider, and the sent size and digest are
+recorded. The managed FLUX.2 Klein listener refuses any larger reference (decision 59).
 
 A reference that already fits is sent unchanged. A reference that cannot be decoded
 unambiguously (``deterministic_composite.canonical_rgba8``) or whose side would round to

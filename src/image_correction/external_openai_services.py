@@ -18,6 +18,11 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
 )
 from image_correction.contracts import ImageSize
+from image_correction.flux_prompt_tokens import (
+    FluxPromptTokenCounter,
+    FluxPromptTokenizerError,
+    load_flux_prompt_token_counter,
+)
 from image_correction.openai_embeddings import (
     AsyncOpenAIEmbeddingClient,
     OpenAIEmbeddingClient,
@@ -229,6 +234,7 @@ def openai_images_config_from_settings(
         fixed_output_size=fixed_size,
         max_reference_images=settings.max_reference_images,
         reference_max_pixels=settings.reference_max_pixels,
+        max_raw_reference_pixels=settings.max_raw_reference_pixels,
         max_concurrent_requests=settings.max_concurrent_requests,
         request_timeout_seconds=settings.request_timeout_seconds,
         max_input_image_bytes=settings.max_input_image_bytes,
@@ -261,6 +267,41 @@ def managed_listener_for(editor: EditorSettings, base_url: str) -> LocalEditorSe
     return None
 
 
+def openai_images_prompt_token_counter(
+    resolved: ResolvedRuntimeSettings,
+    service_id: str | None = None,
+) -> FluxPromptTokenCounter | None:
+    """Load the verified FLUX prompt token counter a binding requires (decision 64).
+
+    A binding without ``prompt_tokenizer_path`` returns None; one with it gets the counter
+    of the approved tokenizer artifact, or a setup error when that artifact is absent or
+    changed. Nothing is estimated and the check is never skipped.
+    """
+
+    settings, _ = _openai_images_binding(resolved, service_id)
+    if settings.prompt_tokenizer_path is None:
+        return None
+    key = (
+        f"openai_images_route:{service_id}:prompt_tokenizer"
+        if service_id is not None and service_id in resolved.settings.editor.openai_images_routes
+        else "openai_images_prompt_tokenizer"
+    )
+    tokenizer_path = resolved.component_paths.get(key)
+    if tokenizer_path is None:
+        raise ExternalServiceConfigurationError("prompt tokenizer path was not resolved")
+    try:
+        return load_flux_prompt_token_counter(
+            resolved.project_paths,
+            model_variant=settings.model_variant,
+            tokenizer_path=tokenizer_path,
+        )
+    except FluxPromptTokenizerError as error:
+        raise ExternalServiceConfigurationError(
+            "the FLUX.2 Klein prompt tokenizer is not set up: install the approved "
+            "tokenizer files at the configured prompt_tokenizer_path"
+        ) from error
+
+
 def openai_images_editor_from_settings(
     resolved: ResolvedRuntimeSettings,
     service_id: str | None = None,
@@ -271,6 +312,7 @@ def openai_images_editor_from_settings(
     return OpenAIImagesEditorAdapter(
         openai_images_config_from_settings(resolved, service_id),
         openai_images_credential_provider(resolved, settings),
+        prompt_token_counter=openai_images_prompt_token_counter(resolved, service_id),
     )
 
 
@@ -284,6 +326,7 @@ def async_openai_images_editor_from_settings(
     return AsyncOpenAIImagesEditorAdapter(
         openai_images_config_from_settings(resolved, service_id),
         openai_images_credential_provider(resolved, settings),
+        prompt_token_counter=openai_images_prompt_token_counter(resolved, service_id),
     )
 
 

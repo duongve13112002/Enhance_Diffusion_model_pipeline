@@ -57,8 +57,10 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
     openai_images_credential_provider,
+    openai_images_prompt_token_counter,
 )
 from image_correction.flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
+from image_correction.flux_prompt_tokens import FluxPromptTokenCounter
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.managed_service_server import (
@@ -239,6 +241,7 @@ def correction_production_from_settings(
                 technical_profile=technical[service_id],
                 sam_client_factory=lambda: _sam_client(resolved),
                 credential_provider=openai_images_credential_provider(resolved, images),
+                prompt_token_counter=_openai_images_token_counter(resolved, service_id),
             )
         else:
             # The refusal above admits only the two protocols this loop builds.
@@ -645,6 +648,19 @@ def _openai_images_route_config(
     except (ExternalServiceConfigurationError, ValueError) as error:
         raise CorrectionProductionError(
             "OpenAI Images route evidence is unavailable or invalid"
+        ) from error
+
+
+def _openai_images_token_counter(
+    resolved: ResolvedRuntimeSettings, service_id: str
+) -> FluxPromptTokenCounter | None:
+    """Load an external FLUX route's approved prompt token counter (decision 64)."""
+
+    try:
+        return openai_images_prompt_token_counter(resolved, service_id)
+    except ExternalServiceConfigurationError as error:
+        raise CorrectionProductionError(
+            "the FLUX.2 Klein prompt tokenizer of an Images Edit route is not set up"
         ) from error
 
 

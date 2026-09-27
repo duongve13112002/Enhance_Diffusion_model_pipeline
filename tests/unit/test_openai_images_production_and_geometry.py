@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 import yaml
 from PIL import Image
+from prompt_token_fakes import counter_for, fake_counter
 from pydantic import ValidationError
 from test_candidate_coordinator import job_store, passed_result, queue_candidate
 from test_candidate_coordinator import route as coordinator_route
@@ -74,6 +75,7 @@ from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteExecutor,
 )
 from image_correction.openai_images_editor import OpenAIImagesEditCapabilityEvidence
+from image_correction.reference_downscale import ReferenceCap
 from image_correction.references import BindingDecision
 from image_correction.support_assembly import ReferenceImageEvidence
 from tests.support.images_edit_mocks import (
@@ -94,16 +96,19 @@ def _route(payload: dict[str, Any]) -> dict[str, Any]:
 def _executor_kwargs(resolved: Any) -> dict[str, Any]:
     capabilities = _load_route_capabilities(resolved, ROUTE)
     registry = Registry(capabilities)
+    config = _openai_images_route_config(resolved, ROUTE)
     return {
         "resolved": resolved,
         "service_id": ROUTE,
         "capabilities": capabilities,
-        "config": _openai_images_route_config(resolved, ROUTE),
+        "config": config,
         "registry": registry,
         "runtime_loader": lambda: Runtime(registry),
         "technical_profile": technical_profiles_from_runtime(resolved)[ROUTE],
         "sam_client_factory": lambda: None,
         "credential_provider": lambda: DUMMY_KEY,
+        # Decision 64: a test-owned counter guards the external FLUX.2 Klein route.
+        "prompt_token_counter": counter_for(config),
     }
 
 
@@ -269,6 +274,10 @@ def test_live_qualified_self_hosted_route_is_production_eligible_at_every_layer(
     )
     monkeypatch.setattr(
         production_module, "DurableCorrectionRuntime", lambda **kwargs: SimpleNamespace(**kwargs)
+    )
+    # Decision 64: composition loads the approved counter; a test-owned one stands in.
+    monkeypatch.setattr(
+        production_module, "openai_images_prompt_token_counter", lambda *_a: fake_counter()
     )
     composition = production_module.correction_production_from_settings(resolved)
     assert composition.route_capability_ids == {ROUTE: f"{ROUTE}-capability"}
@@ -535,11 +544,22 @@ async def _run_with_fallback(
     return await run_job(coordinator, job), calls, results
 
 
+# Decision 63 at test scale: the 8x8 source fits a 64-pixel input budget, references are
+# sent under a 16-pixel cap, and raw references are admitted up to a 100-pixel ceiling
+# that lies above the input budget.
+_SMALL_REFERENCE_ROUTE: dict[str, Any] = {
+    "source_size_multiple": 1,
+    "max_input_pixels": 64,
+    "reference_max_pixels": 16,
+    "max_raw_reference_pixels": 100,
+}
+
+
 @pytest.mark.asyncio
 async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # The 8x8 source fits a 64-pixel budget; the 9x9 reference does not. The adapter would
+    # Decision 63: the 11x11 reference exceeds the 100-pixel raw ceiling. The adapter would
     # refuse it only after the route committed; the route preflight refuses it first.
     with running_mock(
         VLLM_OMNI_FLUX2_KLEIN,
@@ -548,12 +568,17 @@ async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
         candidate_factory=echo_candidate,
     ) as mock:
         executor, registry, _, capabilities = build_executor(
-            project_tmp, mock, monkeypatch, source_size_multiple=1, max_input_pixels=64
+            project_tmp, mock, monkeypatch, **_SMALL_REFERENCE_ROUTE
         )
-        assert executor._source_geometry.max_reference_pixels == 64
+        # The preflight and the decode bound are the raw ceiling, not the input budget.
+        assert executor._source_geometry.max_reference_pixels == 100
+        assert executor._source_geometry.max_pixels == 64
+        assert executor._reference_cap == ReferenceCap(
+            max_pixels=16, size_multiple=1, max_decode_pixels=100
+        )
         authorization = registry.for_job_route("reference-job", ROUTE)
         authorization.support_request = _with_reference(
-            authorization.support_request, _png_bytes(9, 9)
+            authorization.support_request, _png_bytes(11, 11)
         )
         outcome, calls, results = await _run_with_fallback(
             project_tmp, executor, capabilities, "reference-job"
@@ -572,7 +597,9 @@ async def test_oversized_reference_is_an_advanceable_refusal_before_transport(
 async def test_reference_within_the_budget_still_reaches_the_server(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Control for the refusal above: an 8x8 reference fits and is uploaded as image bytes.
+    # Control for the refusal above (decision 63): a 9x9 reference lies above the input
+    # budget and the cap but under the raw ceiling, so it is downscaled and uploaded.
+    original = _png_bytes(9, 9)
     with running_mock(
         VLLM_OMNI_FLUX2_KLEIN,
         served_model=MODEL,
@@ -580,19 +607,23 @@ async def test_reference_within_the_budget_still_reaches_the_server(
         candidate_factory=echo_candidate,
     ) as mock:
         executor, registry, _, capabilities = build_executor(
-            project_tmp, mock, monkeypatch, source_size_multiple=1, max_input_pixels=64
+            project_tmp, mock, monkeypatch, **_SMALL_REFERENCE_ROUTE
         )
         authorization = registry.for_job_route("reference-ok-job", ROUTE)
-        authorization.support_request = _with_reference(
-            authorization.support_request, _png_bytes(8, 8)
-        )
-        _, calls, _ = await _run_with_fallback(
+        authorization.support_request = _with_reference(authorization.support_request, original)
+        _, calls, results = await _run_with_fallback(
             project_tmp, executor, capabilities, "reference-ok-job"
         )
 
     (received,) = mock.requests
-    assert len(received.image_parts()) == 2
+    _source_part, reference_part = received.image_parts()
+    with Image.open(io.BytesIO(reference_part.data)) as sent:
+        assert sent.size == (4, 4)
     assert calls[0] == ROUTE
+    (result,) = results
+    (record,) = result.sent_references
+    assert (record.original_width, record.original_height, record.max_pixels) == (9, 9, 16)
+    assert record.original_sha256 == hashlib.sha256(original).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -645,11 +676,21 @@ async def test_reference_above_the_route_cap_is_downscaled_before_transport(
 def test_route_executor_refuses_a_reference_cap_that_drifted_from_the_binding(
     project_tmp: Path,
 ) -> None:
-    resolved = resolved_for(project_tmp, LOOPBACK, source_size_multiple=1, max_input_pixels=4_096)
+    resolved = resolved_for(
+        project_tmp,
+        LOOPBACK,
+        source_size_multiple=1,
+        max_input_pixels=4_096,
+        reference_max_pixels=1_024,
+    )
     kwargs = _executor_kwargs(resolved)
-    kwargs["config"] = kwargs["config"].model_copy(update={"reference_max_pixels": 256})
-    with pytest.raises(OpenAIImagesCorrectionRouteError):
-        OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    OpenAIImagesCorrectionRouteExecutor(**kwargs)
+    config = kwargs["config"]
+    for drift in ({"reference_max_pixels": 256}, {"max_raw_reference_pixels": 4_096}):
+        with pytest.raises(OpenAIImagesCorrectionRouteError, match="identity differs"):
+            OpenAIImagesCorrectionRouteExecutor(
+                **{**kwargs, "config": config.model_copy(update=drift)}
+            )
 
 
 @pytest.mark.asyncio
@@ -664,7 +705,12 @@ async def test_source_above_the_pixel_cap_is_refused_and_the_next_route_runs(
         candidate_factory=echo_candidate,
     ) as mock:
         executor, _, _, capabilities = build_executor(
-            project_tmp, mock, monkeypatch, source_size_multiple=1, max_input_pixels=63
+            project_tmp,
+            mock,
+            monkeypatch,
+            source_size_multiple=1,
+            max_input_pixels=63,
+            reference_max_pixels=16,
         )
         outcome, calls, results = await _run_with_fallback(
             project_tmp, executor, capabilities, "source-cap-job"
@@ -681,7 +727,8 @@ def test_vllm_omni_example_geometry_refuses_inputs_above_one_megapixel(
     project_tmp: Path,
 ) -> None:
     # The executor built with the vLLM-Omni example geometry (multiple 32, 1,048,576
-    # pixels) admits 1024x1024 and refuses a larger source or reference before transport.
+    # pixels) admits 1024x1024 and refuses a larger source before transport. Decision 63:
+    # a reference is admitted up to the 16,777,216-pixel raw ceiling and then downscaled.
     resolved = resolved_for(
         project_tmp, LOOPBACK, source_size_multiple=32, max_input_pixels=1_048_576
     )
@@ -697,7 +744,9 @@ def test_vllm_omni_example_geometry_refuses_inputs_above_one_megapixel(
     assert not bounds.admits(1056, 1024)
     assert not bounds.admits(1024, 1000)
     assert bounds.admits_reference(1024, 1024)
-    assert not bounds.admits_reference(1025, 1024)
+    assert bounds.admits_reference(1536, 1024)
+    assert bounds.admits_reference(4096, 4096)
+    assert not bounds.admits_reference(4097, 4096)
 
     preflight = route_capability_preflight(bounds)
     request = edit_request()

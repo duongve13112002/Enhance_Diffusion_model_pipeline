@@ -218,16 +218,17 @@ def test_external_route_cannot_claim_the_managed_flux_provider(provider: str) ->
         # R2 WP12-A2: dev reaches both managed editors through their Images Edit routes.
         ("configs/dev.yaml", ("flux2-klein-images-edit", "sdxl-images-edit")),
         ("configs/r1-c06-three-route-evaluation.example.yaml", ("flux2-klein", "sdxl")),
-        ("configs/r1-private-flux-evaluation.example.yaml", ("flux2-klein", "sdxl")),
+        # R2 WP12-B2c: the served Images Edit route of the three-reference listener only.
+        ("configs/r1-private-flux-evaluation.example.yaml", ("flux2-klein-images-edit",)),
     ],
 )
 def test_development_and_evaluation_profiles_order_flux_before_sdxl(
-    project_root: Path, profile: str, order: tuple[str, str]
+    project_root: Path, profile: str, order: tuple[str, ...]
 ) -> None:
     settings = load_runtime_settings(profile, project_root).settings
     assert settings.correction is not None
     ordered = settings.correction.candidate_policy.ordered_service_ids
-    assert ordered[:2] == order
+    assert ordered[: len(order)] == order
     route = settings.editor.services["flux2-klein"]
     local = settings.editor.local_for_route("flux2-klein")
     assert local is not None and local.model_package_support_status == "implemented"
@@ -268,10 +269,18 @@ def test_reference_example_is_local_and_evaluation_only(
     )
     settings = resolved.settings
     assert settings.correction is not None
-    assert settings.correction.candidate_policy.ordered_service_ids == (
-        "flux2-klein",
-        "sdxl",
-    )
+    # Correction refuses project_editor_v1 routes, so it orders the served route only.
+    assert settings.correction.candidate_policy.ordered_service_ids == ("flux2-klein-images-edit",)
+    assert set(settings.correction.technical_verification) == {"flux2-klein-images-edit"}
+    assert settings.correction.preservation["flux2-klein-images-edit"].max_resolution is None
+    images = settings.editor.openai_images_routes["flux2-klein-images-edit"]
+    local = settings.editor.local_services["flux2-klein"]
+    # Decisions 59 and 63: the binding downscales to the listener's refusal cap and
+    # admits raw references up to its whole input budget; the managed route needs no
+    # client-side token counter (decision 64).
+    assert images.reference_max_pixels == local.max_pixels_per_reference == 1_048_576
+    assert images.max_raw_reference_pixels == images.max_input_pixels == 16_777_216
+    assert images.runtime_id == "editor-serve" and images.prompt_tokenizer_path is None
     assert settings.editor.services["flux2-klein"].reference_evaluation_enabled
     assert settings.editor.services["flux2-klein"].evaluation_only
     assert not settings.editor.services["flux2-klein"].production_eligible

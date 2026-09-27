@@ -41,6 +41,27 @@ The upstream generator emits 1536x1024 images (1,572,864 pixels). The FLUX route
 - Visual quality review at 1536x1024. The base report proves geometry, masks, batching and teardown, not edit quality.
 - Re-check this note whenever the Diffusers or WeeLLM pin changes.
 
+## Addendum (2026-09-27, R2 WP12-B2c QA P3-6): reference geometry
+
+Question: after the pipeline's own 1 MP reference branch, what geometry does each ordered reference reach the transformer at?
+
+Evidence: pinned Diffusers `e0118ade2f60234c41bacf40330a7e2f61108849` (`0.41.0.dev0`, read from the installed `.venv` and its `direct_url.json`), plus one Pillow 12.3.0 check in the same environment. Source inspection only; no live run.
+
+- `pipeline_flux2_klein_inpaint.py:1037-1056`: the branch that shrinks references above 1024 x 1024 pixels calls `VaeImageProcessor.resize`, which returns the adapter's list input unchanged (the same no-op as for the source above; WP12-B2b re-confirmed it for references). The pipeline then sets the target size from the **first** reference only: its width and height, each rounded down to a multiple of 16. It calls `image_processor.preprocess(image_reference, height, width, resize_mode="crop")`.
+- `image_processor.py:685-689` and `:503-504` (`VaeImageProcessor.preprocess` and `resize`): each list item goes to `self._resize_and_crop(image, width, height)`.
+- `pipelines/flux2/image_processor.py:125-153` (`Flux2ImageProcessor._resize_and_crop`, the pipeline's `image_processor` class since `:239`): despite its name, it only center-crops to `(width, height)` and never resizes.
+- Pillow 12.3.0: a crop box outside the image pads with black (checked: a 4x4 image cropped to 8x8 has `(0, 0, 0)` at the corner).
+
+Findings:
+
+1. Every reference reaches the transformer at the first reference's size, rounded down to 16. A larger reference loses its borders to a center crop. A smaller one is padded with black on every side. Aspect ratio is never adapted.
+2. The pipeline never shrinks references on this call path. Only a client-side cap bounds their size: the correction-side downscale (decision 55), which WP12-B2c extends to every qualified path, and the managed listener's per-reference refusal (decision 59).
+3. A client downscale keeps each reference's aspect ratio and its size multiple, so a set of references with one aspect ratio arrives uncropped. A set with mixed aspect ratios is still cropped or padded to the first reference's size. The downscale does not change that, and the project does not re-crop references itself.
+
+Decision impact: `docs/editors.md` documents the crop for operators. Order references so that the first has the intended framing, and prefer references with one aspect ratio. The r1-private qualification references are three same-size derivations of the source, so this run exercises no crop.
+
+Validation still required: a live mixed-aspect reference case (`not_run`), and a re-check whenever the Diffusers pin changes.
+
 ## Index update
 
 Row N032 in [README.md](README.md).

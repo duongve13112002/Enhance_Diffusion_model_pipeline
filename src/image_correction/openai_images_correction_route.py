@@ -38,6 +38,7 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
 )
+from image_correction.flux_prompt_tokens import FluxPromptTokenCounter
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
@@ -52,9 +53,14 @@ from image_correction.reviewed_authorizations import (
 from image_correction.sam3_client import Sam3ExternalClient
 from image_correction.visual_composition import visual_pipeline_verifier_from_settings
 
-AdapterFactory = Callable[
-    [OpenAIImagesEditConfig, CredentialProvider], AsyncOpenAIImagesEditorAdapter
-]
+# Called with the route's prompt token counter as a keyword only on a guarded FLUX route.
+AdapterFactory = Callable[..., AsyncOpenAIImagesEditorAdapter]
+
+# Safety-bound (decision 56, WP12-B2b QA P3-4): a capacity-one endpoint answers a second
+# concurrent request with 429, so waiting for its single slot here would silently
+# serialize concurrent correction jobs. Configuration never orders such a route; the
+# executor and its transport gate refuse one as well.
+_MIN_TRANSPORT_CAPACITY = 2
 
 
 class OpenAIImagesCorrectionRouteError(RuntimeError):
@@ -67,6 +73,10 @@ class _TransportGate:
     def __init__(self, capacity: int) -> None:
         if type(capacity) is not int or capacity < 1:
             raise ValueError("Images Edit transport capacity is invalid")
+        if capacity < _MIN_TRANSPORT_CAPACITY:
+            raise OpenAIImagesCorrectionRouteError(
+                "a capacity-one Images Edit route never gets a waiting transport gate"
+            )
         self._capacity = capacity
         self._active = 0
         self._condition = threading.Condition()
@@ -167,7 +177,15 @@ class OpenAIImagesCorrectionRouteExecutor:
         sam_client_factory: Callable[[], Sam3ExternalClient],
         credential_provider: CredentialProvider,
         adapter_factory: AdapterFactory = AsyncOpenAIImagesEditorAdapter,
+        prompt_token_counter: FluxPromptTokenCounter | None = None,
     ) -> None:
+        if (
+            isinstance(config, OpenAIImagesEditConfig)
+            and config.max_concurrent_requests < _MIN_TRANSPORT_CAPACITY
+        ):
+            raise OpenAIImagesCorrectionRouteError(
+                "a capacity-one Images Edit route has no correction executor"
+            )
         editor = resolved.settings.editor
         selected = editor.services.get(service_id)
         images = editor.openai_images_for_route(service_id)
@@ -190,6 +208,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.max_input_pixels != images.max_input_pixels
             or config.prompt_projection != images.prompt_projection
             or config.reference_max_pixels != images.reference_max_pixels
+            or config.max_raw_reference_pixels != images.max_raw_reference_pixels
             or config.production_qualification != images.production_qualification
             or capabilities != openai_images_capabilities_from_config(config)
         ):
@@ -220,21 +239,43 @@ class OpenAIImagesCorrectionRouteExecutor:
             size_multiple=multiple,
             # The adapter refuses any larger input image after it may already be
             # committed to this route; refusing here keeps the policy advanceable.
-            max_reference_pixels=config.max_input_pixels,
+            # Decision 63: a capped route admits raw references up to its separate
+            # ceiling, because the pipeline downscales them to the cap before transport.
+            max_reference_pixels=(
+                config.max_input_pixels
+                if config.max_raw_reference_pixels is None
+                else config.max_raw_reference_pixels
+            ),
         )
         # Decision 55: references above the route's cap are downscaled by the pipeline
         # before transport, so a managed or remote provider receives the same bytes.
+        # Decision 63: the decode bound is the raw ceiling itself. Preflight has admitted
+        # every reference up to it, so a lower bound would refuse each one it admitted for
+        # downscaling, and a higher one could never be reached.
         self._reference_cap = (
             None
-            if config.reference_max_pixels is None
+            if config.reference_max_pixels is None or config.max_raw_reference_pixels is None
             else ReferenceCap(
                 max_pixels=config.reference_max_pixels,
                 size_multiple=multiple,
-                max_decode_pixels=config.max_input_pixels,
+                max_decode_pixels=config.max_raw_reference_pixels,
             )
         )
         if not callable(credential_provider) or not callable(adapter_factory):
             raise OpenAIImagesCorrectionRouteError("Images Edit route factories are invalid")
+        # Decision 64: an external FLUX.2 Klein route counts every prompt with its approved
+        # tokenizer before transport; a missing or foreign counter is a setup error here.
+        if config.requires_prompt_token_guard != (prompt_token_counter is not None) or (
+            prompt_token_counter is not None
+            and (
+                not isinstance(prompt_token_counter, FluxPromptTokenCounter)
+                or prompt_token_counter.model_variant != config.model_variant
+            )
+        ):
+            raise OpenAIImagesCorrectionRouteError(
+                "Images Edit route lacks its approved prompt token counter"
+            )
+        self._prompt_token_counter = prompt_token_counter
         self._resolved = resolved
         self._service_id = service_id
         self._capabilities = capabilities
@@ -418,7 +459,15 @@ class OpenAIImagesCorrectionRouteExecutor:
         request: EditRequest,
         instruction: CompiledEditorInstruction,
     ) -> EditorResult:
-        adapter = self._adapter_factory(config, self._credential_provider)
+        adapter = (
+            self._adapter_factory(config, self._credential_provider)
+            if self._prompt_token_counter is None
+            else self._adapter_factory(
+                config,
+                self._credential_provider,
+                prompt_token_counter=self._prompt_token_counter,
+            )
+        )
         try:
             task = asyncio.create_task(adapter.edit(request, instruction))
             owned.register(asyncio.get_running_loop(), task)

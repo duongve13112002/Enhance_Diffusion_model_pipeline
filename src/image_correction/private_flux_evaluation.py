@@ -9,9 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from .config import FLUX2_KLEIN_REVISION, ResolvedRuntimeSettings, resolve_runtime_settings
+from .config import (
+    FLUX2_KLEIN_REVISION,
+    FLUX_REFERENCE_MAX_PIXELS,
+    ResolvedRuntimeSettings,
+    resolve_runtime_settings,
+)
 from .editor_contracts import (
     CancellationSupport,
     CanvasMode,
@@ -19,11 +24,13 @@ from .editor_contracts import (
     ConcurrencyEvidence,
     ConcurrencyMode,
     EditorCapabilities,
+    EditRequest,
     IdempotencySupport,
     MaskExecutionEvidence,
     MaskTransport,
     ReferenceSupport,
 )
+from .editor_service import EditorManagedService
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
     FLUX2_MODEL_ID,
@@ -40,14 +47,56 @@ from .flux2_smoke import (
     Flux2QualificationReport,
     validate_flux2_qualification_report,
 )
+from .local_editor import LocalEditorError
 
 if TYPE_CHECKING:
-    from .editor_service import EditorManagedService
     from .resource_envelope import ResourceInventoryProbe
+
+# Protocol-bound listener refusal code (decision 59): the endpoint maps it to HTTP 422 on
+# both ``/v1/edit`` and ``/v1/images/edits``, like any other non-retryable input refusal.
+REFERENCE_TOO_LARGE_CODE = "reference_too_large"
 
 
 class FluxRouteError(RuntimeError):
     """FLUX route setup failed without exposing local artifact paths."""
+
+
+class FluxReferenceListenerService(EditorManagedService):
+    """The managed FLUX.2 Klein reference listener with a per-reference pixel cap.
+
+    Decision 59: a reference larger than ``max_pixels_per_reference`` is refused before
+    admission with ``reference_too_large``; the provider never resizes it. The check runs
+    first for a request of this capability, so the precise code is returned even when the
+    same reference also breaks the aggregate reference budget.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        max_pixels_per_reference: int,
+        **kwargs: Any,
+    ) -> None:
+        if (
+            type(max_pixels_per_reference) is not int
+            or not 1 <= max_pixels_per_reference <= FLUX_REFERENCE_MAX_PIXELS
+        ):
+            raise ValueError("FLUX listener per-reference pixel cap is invalid")
+        super().__init__(*args, **kwargs)
+        if not self.config.reference_evaluation_enabled:
+            raise ValueError("FLUX listener per-reference cap needs a reference route")
+        self.max_pixels_per_reference = max_pixels_per_reference
+
+    def _validate_request(self, request: EditRequest) -> None:
+        if request.capabilities == self.capabilities and any(
+            reference.image.descriptor.size.width * reference.image.descriptor.size.height
+            > self.max_pixels_per_reference
+            for reference in request.references
+        ):
+            raise LocalEditorError(
+                REFERENCE_TOO_LARGE_CODE,
+                "Editor reference exceeds its per-reference pixel cap.",
+            )
+        super()._validate_request(request)
 
 
 @dataclass(frozen=True, slots=True)
@@ -167,11 +216,15 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
         "service_report_sha256": service.concurrency_evidence_sha256,
     }
     if local.reference_evaluation_enabled:
+        if local.max_pixels_per_reference is None:
+            raise FluxRouteError("FLUX reference route lacks its per-reference pixel cap")
         identity["references"] = {
             "hard_limit": local.reference_hard_limit,
             "soft_limit": local.reference_soft_limit,
             "overflow_mode": local.reference_overflow_mode,
             "max_total_pixels": local.max_total_reference_pixels,
+            # Decision 59: the listener's refusal bound is part of the route capability.
+            "max_pixels_per_reference": local.max_pixels_per_reference,
         }
     identity_sha256 = hashlib.sha256(
         json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -249,10 +302,13 @@ def flux_service_from_settings(
     *,
     resource_inventory_probe: ResourceInventoryProbe | None = None,
 ) -> EditorManagedService:
-    """Create a managed FLUX service from verified live evidence."""
+    """Create a managed FLUX service from verified live evidence.
+
+    A reference route gets the capped listener (``FluxReferenceListenerService``); a
+    route without references keeps the plain service, which refuses every reference.
+    """
 
     from .editor_service import (
-        EditorManagedService,
         _registry_factory_from_settings,
         editor_resource_envelope_from_settings,
         editor_service_config_from_settings,
@@ -281,9 +337,22 @@ def flux_service_from_settings(
     resource_envelope = editor_resource_envelope_from_settings(
         resolved, resource_inventory_probe=resource_inventory_probe
     )
-    return EditorManagedService(
+    registry_factory = _registry_factory_from_settings(
+        resolved, resource_envelope=resource_envelope
+    )
+    if not local.reference_evaluation_enabled:
+        return EditorManagedService(
+            service_config,
+            binding.capabilities,
+            registry_factory,
+            resource_envelope=resource_envelope,
+        )
+    if local.max_pixels_per_reference is None:
+        raise FluxRouteError("FLUX reference route lacks its per-reference pixel cap")
+    return FluxReferenceListenerService(
         service_config,
         binding.capabilities,
-        _registry_factory_from_settings(resolved, resource_envelope=resource_envelope),
+        registry_factory,
         resource_envelope=resource_envelope,
+        max_pixels_per_reference=local.max_pixels_per_reference,
     )

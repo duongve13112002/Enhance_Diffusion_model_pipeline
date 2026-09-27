@@ -198,6 +198,9 @@ editor:
       fixed_output_width: null
       fixed_output_height: null
       max_reference_images: 0
+      reference_max_pixels: null
+      max_raw_reference_pixels: null
+      prompt_tokenizer_path: null
       max_concurrent_requests: 2
       request_timeout_seconds: 480.0
       max_input_image_bytes: 16777216
