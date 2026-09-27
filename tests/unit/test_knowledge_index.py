@@ -1558,10 +1558,29 @@ async def test_close_cancels_build_and_drains_embedding_within_configured_bound(
     project_root: Path,
     project_tmp: Path,
 ) -> None:
+    cleanup_started = asyncio.Event()
+    release_cleanup = asyncio.Event()
+
+    class CoordinatedEmbedding(_SlowCancellingProductionEmbedding):
+        async def embed(
+            self, input_texts: tuple[str, ...], *, input_kind: str
+        ) -> EmbeddingBatchResult:
+            del input_texts, input_kind
+            self.active += 1
+            self.started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cleanup_started.set()
+                await release_cleanup.wait()
+                raise
+            finally:
+                self.active -= 1
+
     runtime = _production_runtime(
         project_root,
         project_tmp,
-        close_timeout_seconds=0.1,
+        close_timeout_seconds=1.0,
     )
     store = KnowledgeStore(
         project_tmp,
@@ -1570,7 +1589,7 @@ async def test_close_cancels_build_and_drains_embedding_within_configured_bound(
         runtime.store_limits,
     )
     _write(store, _corpus())
-    embedding = _SlowCancellingProductionEmbedding(cleanup_seconds=0.005)
+    embedding = CoordinatedEmbedding(cleanup_seconds=0.0)
     service = ConcreteKnowledgeProductionService(
         store=store,
         runtime=runtime,
@@ -1578,13 +1597,19 @@ async def test_close_cancels_build_and_drains_embedding_within_configured_bound(
         now=lambda: NOW,
     )
     await service.start_index_build(actor_id="curator-1", idempotency_key="slow-build")
-    await embedding.started.wait()
+    await asyncio.wait_for(embedding.started.wait(), timeout=5.0)
 
-    started_at = asyncio.get_running_loop().time()
-    await service.close()
-    elapsed = asyncio.get_running_loop().time() - started_at
+    close_started_at = asyncio.get_running_loop().time()
+    close_task = asyncio.create_task(service.close())
+    try:
+        await asyncio.wait_for(cleanup_started.wait(), timeout=5.0)
+        assert not close_task.done()
+    finally:
+        release_cleanup.set()
+    await asyncio.wait_for(close_task, timeout=5.0)
+    # Allow fixed scheduler slack while retaining the configured 1 s close contract.
+    assert asyncio.get_running_loop().time() - close_started_at <= 1.0 + 0.5
 
-    assert elapsed < runtime.managed_embedding.close_timeout_seconds  # type: ignore[union-attr]
     assert embedding.active == 0
     assert embedding.closed is True
     assert service._build_task is not None and service._build_task.done()

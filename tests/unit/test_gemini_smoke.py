@@ -8,6 +8,7 @@ import json
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from test_gemini_editor import (
@@ -20,6 +21,7 @@ from test_gemini_editor import (
     interaction,
 )
 
+import image_correction.gemini_smoke as smoke_module
 from image_correction.config import load_runtime_settings
 from image_correction.editor_contracts import (
     ConcurrencyMode,
@@ -118,7 +120,6 @@ class BarrierInteractions(FakeInteractions):
         try:
             # Liveness bound only; peak_active still proves the overlap on slow runners.
             await asyncio.wait_for(self._both_entered.wait(), timeout=10.0)
-            await asyncio.sleep(0.04)
             return self.response
         finally:
             self.active -= 1
@@ -187,7 +188,16 @@ async def test_failed_diagnostic_stops_after_one_paid_attempt(
 async def test_minimum_two_call_subset_retains_overlap_candidates_and_closes_clients(
     project_root: Path,
     project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    ticks = 0
+
+    def logical_time() -> float:
+        nonlocal ticks
+        ticks += 1
+        return float(ticks)
+
+    monkeypatch.setattr(smoke_module, "time", SimpleNamespace(monotonic=logical_time))
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     output = _output(project_tmp, "gemini-live")
     interactions = BarrierInteractions(interaction())

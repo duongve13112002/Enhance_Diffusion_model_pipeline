@@ -487,12 +487,14 @@ async def test_managed_startup_failure_becomes_redacted_review_evidence() -> Non
 
 @pytest.mark.asyncio
 async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning() -> None:
+    entered = asyncio.Event()
     exited = asyncio.Event()
 
     class SlowClient(_Client):
         async def request_inline_completion(self, **kwargs: Any) -> OwnedRawResponse:
-            await asyncio.sleep(0.05)
-            return await super().request_inline_completion(**kwargs)
+            entered.set()
+            await asyncio.Event().wait()
+            raise AssertionError("the planner must cancel the blocked Qwen request")
 
     @asynccontextmanager
     async def context(_deadline: float, _work_deadline: float) -> AsyncIterator[AsyncQwenClient]:
@@ -510,12 +512,15 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=provider,
-        timeout_seconds=0.01,
-        cleanup_timeout_seconds=0.002,
+        timeout_seconds=0.5,
+        cleanup_timeout_seconds=0.2,
     )
-    started = time.monotonic()
-
-    result = await service.plan(_invocation())
+    planner_started_at = asyncio.get_running_loop().time()
+    task = asyncio.create_task(service.plan(_invocation()))
+    await asyncio.wait_for(entered.wait(), timeout=5.0)
+    result = await asyncio.wait_for(task, timeout=5.0)
+    # The fixed slack covers event-loop scheduling and result assembly on CI.
+    assert asyncio.get_running_loop().time() - planner_started_at <= 0.5 + 0.25
 
     assert result.decision is PlannerServiceDecision.NEEDS_REVIEW
     assert (
@@ -523,7 +528,6 @@ async def test_planner_deadline_cancels_qwen_and_exits_context_before_returning(
         or result.ledger.planner_attempts[0].outcome is PlannerAttemptOutcome.DEADLINE_EXCEEDED
     )
     assert exited.is_set()
-    assert time.monotonic() - started < 0.04
 
 
 @pytest.mark.asyncio

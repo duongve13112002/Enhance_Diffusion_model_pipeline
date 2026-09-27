@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from image_correction.managed_embeddings import (
     QWEN3_EMBEDDING_REVISION,
     ManagedEmbeddingBackendResult,
     ManagedEmbeddingError,
+    ManagedEmbeddingLifecycle,
     ManagedEmbeddingService,
     ManagedEmbeddingSettings,
 )
@@ -114,6 +115,25 @@ class ExplodingSequence(Sequence[str]):
 
     def __iter__(self) -> Iterator[str]:
         raise AssertionError("overloaded input must not be inspected")
+
+
+async def _wait_for_state(
+    service: ManagedEmbeddingService, predicate: Callable[[ManagedEmbeddingLifecycle], bool]
+) -> None:
+    async def until_state() -> None:
+        while not predicate(service.snapshot()):
+            await asyncio.sleep(0)
+
+    await asyncio.wait_for(until_state(), timeout=5.0)
+
+
+async def _wait_for_elapsed_interval(seconds: float) -> None:
+    elapsed = asyncio.Event()
+    handle = asyncio.get_running_loop().call_later(seconds, elapsed.set)
+    try:
+        await asyncio.wait_for(elapsed.wait(), timeout=5.0)
+    finally:
+        handle.cancel()
 
 
 def test_settings_expose_non_default_operational_controls(project_tmp: Path) -> None:
@@ -245,7 +265,7 @@ async def test_compatible_requests_microbatch_and_worker_unloads_on_idle(
     assert service.snapshot().max_observed_batch_inputs == 2
     assert service.snapshot().max_observed_batch_requests == 2
 
-    await asyncio.sleep(0.03)
+    await _wait_for_state(service, lambda state: state.worker_count == 0)
     assert service.snapshot().worker_count == 0
     assert factory.closed == ["cpu"]
     await service.close()
@@ -343,7 +363,7 @@ async def test_independent_requests_overlap_on_each_configured_device_and_unload
 
     release.set()
     await asyncio.gather(first, second)
-    await asyncio.sleep(0.03)
+    await _wait_for_state(service, lambda state: state.worker_count == 0)
     assert service.snapshot().worker_count == 0
     assert sorted(factory.closed) == ["cpu:0", "cpu:1"]
     await service.close()
@@ -360,12 +380,13 @@ async def test_overload_cancellation_and_close_remain_bounded(project_tmp: Path)
             max_queue_requests=2,
             batch_window_seconds=0.01,
             idle_timeout_seconds=0.0,
+            request_timeout_seconds=5.0,
         ),
         factory,
     )
     first = asyncio.create_task(service.embed(("first",)))
     second = asyncio.create_task(service.embed(("second",)))
-    await asyncio.sleep(0.03)
+    await _wait_for_state(service, lambda state: state.active_requests == 2)
     with pytest.raises(ManagedEmbeddingError, match="capacity") as overloaded:
         await service.embed(ExplodingSequence())
     assert overloaded.value.code == "managed_embedding_overloaded"
@@ -418,27 +439,39 @@ async def test_close_deadline_fails_pending_work_without_leaving_callers_waiting
     project_tmp: Path,
 ) -> None:
     gate = asyncio.Event()
+    started = asyncio.Event()
+
+    class StartedBackend(Backend):
+        async def encode(
+            self, input_texts: tuple[str, ...], *, instruction: str | None
+        ) -> ManagedEmbeddingBackendResult:
+            started.set()
+            return await super().encode(input_texts, instruction=instruction)
+
+    class StartedFactory(Factory):
+        async def __call__(self, config: ManagedEmbeddingSettings, *, device_id: str) -> Backend:
+            return StartedBackend(self.calls, self.closed, device_id, self.gate)
+
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            request_timeout_seconds=1.0,
+            request_timeout_seconds=5.0,
             close_timeout_seconds=0.02,
             batch_window_seconds=0.0,
         ),
-        Factory(gate),
+        StartedFactory(gate),
     )
     pending = asyncio.create_task(service.embed(("pending",)))
-    await asyncio.sleep(0.01)
+    await asyncio.wait_for(started.wait(), timeout=5.0)
     close_task = asyncio.create_task(service.close())
-    await asyncio.sleep(0.04)
-    assert not close_task.done()
     with pytest.raises(ManagedEmbeddingError) as request_error:
-        await pending
+        await asyncio.wait_for(pending, timeout=5.0)
     assert request_error.value.code == "managed_embedding_close_timeout"
+    assert not close_task.done()
     assert service.snapshot().active_requests == 0
     gate.set()
     with pytest.raises(ManagedEmbeddingError) as close_error:
-        await asyncio.wait_for(close_task, timeout=0.5)
+        await asyncio.wait_for(close_task, timeout=5.0)
     assert close_error.value.code == "managed_embedding_close_timeout"
     assert service.snapshot().worker_count == 0
 
@@ -476,26 +509,26 @@ async def test_timeout_retains_same_device_until_blocking_thread_exits(
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            request_timeout_seconds=0.08,
+            request_timeout_seconds=0.5,
             batch_window_seconds=0.0,
             idle_timeout_seconds=0.0,
         ),
         BlockingFactory(),
     )
     first = asyncio.create_task(service.embed(("first",)))
-    assert await asyncio.to_thread(started.wait, 0.5)
+    assert await asyncio.to_thread(started.wait, 5.0)
     with pytest.raises(ManagedEmbeddingError) as timeout:
         await first
     assert timeout.value.code == "managed_embedding_timeout"
 
     second = asyncio.create_task(service.embed(("second",)))
-    await asyncio.sleep(0.04)
+    await _wait_for_state(service, lambda state: state.active_requests == 1)
     assert calls == [("first",)]
     assert not second.done()
     assert closed == []
 
     release.set()
-    assert (await asyncio.wait_for(second, timeout=0.5)).vectors
+    assert (await asyncio.wait_for(second, timeout=5.0)).vectors
     await service.close()
     assert closed == ["cpu"]
 
@@ -532,7 +565,7 @@ async def test_queued_request_times_out_while_prior_thread_remains_blocked(
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            request_timeout_seconds=0.08,
+            request_timeout_seconds=0.5,
             max_batch_inputs=1,
             batch_window_seconds=0.0,
             idle_timeout_seconds=0.0,
@@ -540,11 +573,11 @@ async def test_queued_request_times_out_while_prior_thread_remains_blocked(
         BlockingFactory(),
     )
     first = asyncio.create_task(service.embed(("first",)))
-    assert await asyncio.to_thread(started.wait, 0.5)
+    assert await asyncio.to_thread(started.wait, 5.0)
     second = asyncio.create_task(service.embed(("second",)))
 
     with pytest.raises(ManagedEmbeddingError) as second_timeout:
-        await asyncio.wait_for(second, timeout=0.25)
+        await asyncio.wait_for(second, timeout=5.0)
     assert second_timeout.value.code == "managed_embedding_timeout"
     assert calls == [("first",)]
 
@@ -590,7 +623,7 @@ async def test_close_timeout_retains_ownership_until_blocking_thread_backend_exi
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            request_timeout_seconds=1.0,
+            request_timeout_seconds=5.0,
             close_timeout_seconds=0.02,
             batch_window_seconds=0.0,
             idle_timeout_seconds=0.0,
@@ -598,19 +631,18 @@ async def test_close_timeout_retains_ownership_until_blocking_thread_backend_exi
         BlockingFactory(),
     )
     pending = asyncio.create_task(service.embed(("blocking",)))
-    assert await asyncio.to_thread(started.wait, 0.5)
+    assert await asyncio.to_thread(started.wait, 5.0)
 
     close_task = asyncio.create_task(service.close())
-    await asyncio.sleep(0.06)
-    assert not close_task.done()
     with pytest.raises(ManagedEmbeddingError) as request_error:
-        await pending
+        await asyncio.wait_for(pending, timeout=5.0)
     assert request_error.value.code == "managed_embedding_close_timeout"
+    assert not close_task.done()
     assert not closed.is_set()
 
     release.set()
     with pytest.raises(ManagedEmbeddingError) as close_error:
-        await asyncio.wait_for(close_task, timeout=0.5)
+        await asyncio.wait_for(close_task, timeout=5.0)
     assert close_error.value.code == "managed_embedding_close_timeout"
     assert closed.is_set()
     assert service.snapshot().worker_count == 0
@@ -642,31 +674,34 @@ async def test_repeated_close_cancellation_still_joins_blocking_backend_cleanup(
         ) -> Backend:
             return BlockingCloseBackend(self.calls, self.closed, device_id)
 
+    backend_close_timeout = 0.02
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            close_timeout_seconds=0.02,
-            backend_close_timeout_seconds=0.02,
+            close_timeout_seconds=0.05,
+            backend_close_timeout_seconds=backend_close_timeout,
             batch_window_seconds=0.0,
             idle_timeout_seconds=0.01,
         ),
         BlockingCloseFactory(),
     )
     assert (await service.embed(("close",))).vectors
-    assert await asyncio.to_thread(close_started.wait, 0.5)
+    assert await asyncio.to_thread(close_started.wait, 5.0)
 
     close_task = asyncio.create_task(service.close())
-    await asyncio.sleep(0.04)
+    await _wait_for_state(service, lambda state: state.closed)
     close_task.cancel()
     await asyncio.sleep(0)
     close_task.cancel()
-    await asyncio.sleep(0.02)
+    # Cancellation may bypass wait_for's timeout callback; the loop timer proves
+    # that the backend-close interval passed while physical cleanup stayed blocked.
+    await _wait_for_elapsed_interval(backend_close_timeout)
     assert not close_task.done()
     assert not close_finished.is_set()
 
     release_close.set()
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(close_task, timeout=0.5)
+        await asyncio.wait_for(close_task, timeout=5.0)
     assert close_finished.is_set()
     assert service.snapshot().worker_count == 0
 
@@ -693,10 +728,7 @@ async def test_idle_backend_cleanup_failure_poisons_service_and_close(
         FailingCloseFactory(),
     )
     assert (await service.embed(("idle-cleanup",))).vectors
-    for _ in range(100):
-        if service.snapshot().worker_count == 0:
-            break
-        await asyncio.sleep(0.005)
+    await _wait_for_state(service, lambda state: state.worker_count == 0)
 
     assert service.snapshot().cleanup_error_code == "managed_embedding_cleanup_failed"
     with pytest.raises(ManagedEmbeddingError) as embed_error:
@@ -779,20 +811,29 @@ async def test_blocking_backend_close_retains_device_slot_before_reuse(
             batch_window_seconds=0.0,
             idle_timeout_seconds=0.01,
             backend_close_timeout_seconds=0.02,
+            request_timeout_seconds=5.0,
         ),
         ClosingFactory(),
     )
     assert (await service.embed(("first",))).vectors
-    assert await asyncio.to_thread(close_started.wait, 0.5)
+    assert await asyncio.to_thread(close_started.wait, 5.0)
+    assert service._workers
+    first_worker = next(iter(service._workers.values()))
+
+    # Idle cleanup has no close timer; establish the same interval before reuse.
+    await _wait_for_elapsed_interval(service._settings.backend_close_timeout_seconds)
 
     second = asyncio.create_task(service.embed(("second",)))
-    await asyncio.sleep(0.04)
+    await _wait_for_state(service, lambda state: state.active_requests == 1)
+    await asyncio.sleep(0)
+    assert not first_worker.done()
+    assert service._workers.get(0) is first_worker
     assert factory_calls == ["cpu"]
     assert encode_calls == [("cpu", ("first",))]
     assert not second.done()
 
     release_close.set()
-    assert (await asyncio.wait_for(second, timeout=0.5)).vectors
+    assert (await asyncio.wait_for(second, timeout=5.0)).vectors
     assert factory_calls == ["cpu", "cpu"]
     assert encode_calls == [("cpu", ("first",)), ("cpu", ("second",))]
     await service.close()
@@ -834,24 +875,21 @@ async def test_request_deadline_covers_blocking_backend_startup_and_skips_infere
     service = ManagedEmbeddingService(
         settings(
             project_tmp,
-            request_timeout_seconds=0.02,
+            request_timeout_seconds=0.5,
             batch_window_seconds=0.0,
             idle_timeout_seconds=0.0,
         ),
         BlockingLoadFactory(),
     )
     pending = asyncio.create_task(service.embed(("startup",)))
-    assert await asyncio.to_thread(load_started.wait, 0.5)
+    assert await asyncio.to_thread(load_started.wait, 5.0)
     with pytest.raises(ManagedEmbeddingError) as timeout:
-        await asyncio.wait_for(pending, timeout=0.25)
+        await asyncio.wait_for(pending, timeout=5.0)
     assert timeout.value.code == "managed_embedding_timeout"
     assert encode_calls == []
 
     release_load.set()
-    for _ in range(100):
-        if close_calls:
-            break
-        await asyncio.sleep(0.005)
+    await _wait_for_state(service, lambda state: state.worker_count == 0)
     assert encode_calls == []
     assert close_calls == ["cpu"]
     await service.close()
@@ -859,5 +897,5 @@ async def test_request_deadline_covers_blocking_backend_startup_and_skips_infere
 
 def _block_until_released(started: threading.Event, release: threading.Event) -> None:
     started.set()
-    if not release.wait(timeout=2.0):
+    if not release.wait(timeout=5.0):
         raise AssertionError("blocking backend test was not released")

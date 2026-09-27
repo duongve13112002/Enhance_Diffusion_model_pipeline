@@ -318,6 +318,23 @@ These are user-confirmed requirements, answered in chat.
 80. **Claude quota exhausted before a GPU step (user, 2026-09-27).** Codex may run the GPU work after the PM probes GPU and loopback access inside its sandbox. The same limits apply: one heavy model at a time, decision-53 bounds, and every process and GPU allocation stopped.
 81. **Role split (user, 2026-09-27; in force until the user changes it).** Codex is the main code writer. Claude is the PM (briefs, plans, verification, integration, commits) and runs QA only when needed. GPU runs follow decisions 75 and 80.
 
+## 2026-09-27 Decision 62 done: deterministic timing tests (Codex pilot)
+
+- **State:** `DONE`. [Task record](R2_D62_FLAKY_TESTS_TASK.md).
+  - Written by Codex GPT-6 Sol (high) under decisions 74, 75 and 81. It started in an isolated worktree and was finished in the main checkout.
+  - Reviewed read-only by a fresh Codex GPT-6 Sol thread (medium). The PM re-ran the gates.
+- **Changes (tests only; no `src/` change, so no evidence is staled):**
+  - Five test files replace sleeps and wall-clock windows with events, state checks or injected clocks: `test_managed_embeddings`, `test_editor_process`, `test_gemini_smoke`, `test_knowledge_index` and `test_qwen_requirement_provider`.
+  - The SAM 3 transient-child test was left unchanged: it already synchronizes through the child's ready and result frames (20 of 20).
+- **Review round:** the Sol review found five P2s. Some bound assertions had been dropped (the 1.0 s knowledge close and the 0.5 s planner deadline), deadline-expiry checks could run early, and three waits were unbounded. Codex fixed all five: the bounds are restored with a documented fixed slack, the deadline checks are event-gated, and every wait is bounded.
+- **Evidence:**
+  - Each changed test passed 20 of 20. The six files passed 3 of 3 together (182 passed, 2 symlink skips).
+  - 22 copied-source mutation proofs failed as intended.
+  - PM runs: the full suite gave 4,637 passed and 28 skipped before the review fixes, and the six files gave 182 passed after them; ruff, format and `git diff --check` are clean.
+- **Codex pilot notes (for the policy write-up):**
+  - Root cause of the earlier sandbox failure: `AppData\Local\Programs` has inheritance disabled, so the Codex sandbox accounts could not execute the per-user Python. The user fixed this with an ACL grant.
+  - Child-process tests need the project `.venv` inside the checkout root, so worktrees cannot run them.
+  - The first draft weakened two bound checks; the cross-review caught this.
 ## 2026-09-27 R2 WP12-B2e done: correction-path hash scopes, a fuller served re-check, references at the size multiple
 
 - **State:** `DONE`. Reviewed under decision 75 by Opus QA and a Codex GPT-6 Sol adversarial review; the Astra review planned under decision 70 was replaced by the decision-75 Sol review. Committed with this entry.
