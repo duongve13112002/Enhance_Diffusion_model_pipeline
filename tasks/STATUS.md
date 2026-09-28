@@ -2,6 +2,8 @@
 
 ## 2026-09-28 continuation started by the user
 
+**P3 IMPLEMENTING:** GPT-6 Sol/high received the completed Qwen task/config-impact brief and current pinned-source research. Isolated branch `codex/qwen21-preflight` starts from `490978c` in `.tmp/worktrees/qwen21-preflight-20260928`; shared dependencies are read-only, imports/temp verified. Only approved tokenizer/metadata inputs were copied (no weights). PM owns central status and integration; the agent may not commit, merge, push, install, call cloud/GPU or rewrite evidence. Source/test freeze and fresh independent QA precede canonical verification and live requalification.
+
 **Git delivery confirmed / P3 prepared:** Commit `ec1e31c08841fbed0fccd9d377f4ced824669415` (`Enforce exact FLUX prompt budgets before reviewed authorization`) was pushed successfully to the existing `origin/main`; no attribution trailer, force-push, secret/model/temp/run file staging or CI-green claim. PM prepared [the approved Qwen preflight task](R2_QWEN21_PREFLIGHT_TASK.md) and [N047](../docs/note/N047-qwen21-preauthorization-prompt-budget.md) from current source/pin inspection. P3 must finish before combined GPU qualification.
 
 **P2 local gates passed:** Canonical Windows suite: **5,055 passed, 28 skipped, one Starlette/AnyIO deprecation warning in 619.94 s; coverage 87.64%**. Separate coverage threshold check, repository Ruff/format/Flake8/mypy and synchronized rules passed. No Python process remained after the suite. See [integration report](R2_PM_FLUX_INTEGRATION_REPORT.md) for exact commands, skips, hashes and unrun gates. The earlier "running" entries below are historical; Git delivery follows the completed local gates and is not a CI or visual acceptance claim.

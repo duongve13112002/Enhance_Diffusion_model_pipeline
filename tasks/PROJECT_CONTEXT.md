@@ -2,6 +2,8 @@
 
 ## 2026-09-28 user started the continuation plan
 
+- **Active P3:** GPT-6 Sol/high is implementing the approved Qwen preflight in `.tmp/worktrees/qwen21-preflight-20260928`, branch `codex/qwen21-preflight`, base `490978c170a146ec1d374744c8fa7145a095c3b6` (planning docs atop delivered FLUX). Main is PM-owned. Shared read-only `.venv` imports were verified; only 18 approved Qwen metadata/processor files and seven FLUX tokenizer files were copied, no weights or network. Independent QA and canonical full verification follow the frozen candidate; no GPU until source freeze.
+
 - **Delivered P2:** `ec1e31c08841fbed0fccd9d377f4ced824669415` committed on `main` and pushed successfully to the confirmed GitHub `origin/main`. Working tree was clean after the commit; CI remains unavailable, not passed. P3 is now the next task, guided by [the Qwen brief](R2_QWEN21_PREFLIGHT_TASK.md) and N047. No Qwen runtime edit has started at this checkpoint.
 
 - **State:** `IMPLEMENTING` R2; the user explicitly authorized execution of `R2_PM_WORKTREE_DELIVERY_PLAN.md` in order. The older paused entries below are historical.
