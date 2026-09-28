@@ -224,8 +224,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "f96e7373b245297216a16d2b2de7df0d899650a8ae8075c300f3a63f93a52e7a"
+      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "283e43b8a01a3486902ef215e86415f5515e0091a404d0bcf82c64c429bfea53"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -265,8 +265,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "83d415c6920d35fd2bad85c9020cb507b360d149cc9796361e26528456fc1e41"
+      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "00f75da74715f4543a69783cdc69072108a3b07a2267e72efb09bbc0c060ead5"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -307,8 +307,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "1ece3c1a5d316cef645ee73b7836f1bc250ebde542268e5993505d5fce842947"
+      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-images-edit-dev/images-edit-capability.json
+      capability_evidence_sha256: "a6ca688fe550c3aeaf87d6611f30761b7ffa0837ec4fd9252f971f011f1c7123"
     # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
@@ -353,8 +353,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-wp12b2f/g1-astra1-20260928-020149/qwen-2048-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "348b3ce038b27d36b1194863001895e076585e2ec9446ab441f25fa59e819fd4"
+      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "79292b82e569dd995103c3ca3179dceb0ee6a5fe24d3a6b29ebfe79500a6083f"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -902,10 +902,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-http-dev/flux2-http-qualification.json
-      http_evidence_sha256: c37d125be934c4c7245ccb07a2983117117dafc55ffa03407c88f4bbad89d503
+      http_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-http-dev/flux2-http-qualification.json
+      http_evidence_sha256: a6375f6adaf0893501bd87ac68adf38ce9f747f1e3d0f7976264c4eb684a6da3
       http_qualification:
-        output_directory: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-http-dev
+        output_directory: ./runs/r2-d76-g1/20260928-093818/flux-http-dev
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -934,10 +934,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-http-dev/qwen21-http-qualification.json
-      http_evidence_sha256: 82e12dfa71f38a07ef0f3c8abfca1de0dbafd88c4e027b55663c695a37987836
+      http_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-http-dev/qwen21-http-qualification.json
+      http_evidence_sha256: 8661d41c85226c781705205bcc5aff5a555fcfb0c0827b6aa45a6770fb0d38b1
       http_qualification:
-        output_directory: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-http-dev
+        output_directory: ./runs/r2-d76-g1/20260928-093818/qwen-http-dev
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

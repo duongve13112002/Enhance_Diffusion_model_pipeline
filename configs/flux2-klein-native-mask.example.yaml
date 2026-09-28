@@ -284,10 +284,10 @@ editor:
       production_eligible: false
       evaluation_only: true
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-http-native-mask/flux2-http-qualification.json
-      http_evidence_sha256: e4f70b7d6122d47122106cc7241454823ef7cc8f9960de75293029ed19ef4f97
+      http_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-http-native-mask/flux2-http-qualification.json
+      http_evidence_sha256: 9f2cdd8dad799ee5fbbcf04abbe546cc93096c5c7e8ea5f47cc0a193a603b9ed
       http_qualification:
-        output_directory: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/flux-http-native-mask
+        output_directory: ./runs/r2-d76-g1/20260928-093818/flux-http-native-mask
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0

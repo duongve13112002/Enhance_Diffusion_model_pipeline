@@ -534,3 +534,13 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** QA7 refreshed a mutated authorization's artifact digest and ETag; different valid source bytes or a different bundle source ID still resolved before support refused them.
 - **Root cause:** Exhaustive index/payload integrity did not compare actual source bytes or all independently stored request/review/support/reference counterparts. Hash declarations attested only themselves.
 - **Prevention:** Tabulate every cross-artifact counterpart and recompute hashes from actual bytes before the resolver constructs authority. Test through a complete test-owned store with refreshed outer metadata, including the job submission digest when mutating stored request counterparts. For genuinely absent future artifacts (SAM responses), document the boundary and prove no edit request emerges on mismatch. Test unchanged token slots without reserializing unchanged bundle bytes. Preserve the original hash formula for each protocol: reference bundles hash the whole ledger, while the review ledger hash excludes planner attempts. Exercise nonempty reference evidence through encode/decode; empty dictionaries concealed an unhandled nested dataclass in the encoder. See Attempt 8 in R2_D76_AUDIT_FIXES_TASK.md.
+
+## 2026-09-28: A failed Codex session can leave a live, correct GPU step behind
+
+- **Symptom:** the post-D76 G1 Codex job (`task-mukmx7o7-kkbc3d`) reported `failed` after 1h11m, and its last message said it was starting step 10. The GPU still showed 2.3 GiB held by project `editor-serve`/`editor_worker` processes.
+- **Root cause:** the Codex session ended, from its own turn or session limit, while the step driver it had launched kept running. The driver has its own bounded deadline (1200 s) and cleanup. The companion status reflects the session, not the child processes.
+- **Prevention:**
+  - Before relaunching or declaring a GPU step failed, list project Python processes with their parents and command lines, and `nvidia-smi` compute apps.
+  - If a project step driver is still inside its own deadline, wait for it with a bounded waiter instead of starting a duplicate or killing it.
+  - Then verify its report, and that the GPU is back at baseline, before handing the recording work to a fresh session.
+  - Never stop a process until its command line shows it belongs to this project and to a step we started.

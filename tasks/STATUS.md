@@ -1900,3 +1900,16 @@ Each update must include status, date, changed files, actual evidence and blocke
   - The stored WP10 authorization refuses as stale, which is correct: its local profile keeps threshold 2. The re-run follows decision 98.
 - **Known limitation:** a capacity-one test failed once during Attempt 6, then passed on repeats and in every later suite. It is recorded as a possible timing race, not fixed.
 - **CI:** Windows and Linux CI not_run (Actions quota, decision 84).
+
+## 2026-09-28 Post-D76 editor evidence re-run (G1) and rebind (G2)
+
+- **G1:** the ten editor reports made stale by `e97c159` were regenerated on GPU into `runs/r2-d76-g1/20260928-093818/`. All ten passed, and GPU memory returned to 0/8151 MiB after each step.
+  - All 49 candidate PNGs are byte-identical to their B2f counterparts, so the earlier PM visual acceptance and the known limits carry over: the SDXL mug stays white, FLUX repaints only part of the mug, and the FLUX reference candidate stays mostly white.
+  - The Codex G1 session ended as `failed` while step 10 (Qwen 2048 capacity-one) was still running. The step finished within its own 1200 s driver deadline; the PM waited with a bounded waiter and stopped nothing. See LESSONS_LEARNED.
+- **G2:** whole-value rebinding of `configs/dev.yaml`, r1-private, native-mask and C06, plus `configs/README.md` and `docs/editors.md`. The four profiles are each byte-identical to their consolidated staged copy.
+  - `verify_bindings`: 35 OK. `check_composition`: 14 OK. The PM re-ran both and each exited 0.
+  - Codex full suite: 5019 passed, 28 skipped; ruff, format and mypy clean.
+  - Record: `tasks/R2_D76_AUDIT_FIXES_TASK.md`, "Post-D76 GPU G1 and G2".
+- **WP10 re-authorization, step 1 (earlier the same day):** BLOCKED before job submission. `correction-serve` correctly refused the stale editor evidence; no job, packet or authorization was created. A copy of `configs/evaluation/wp10-reauth.local.yaml` with 14 listed replacements passes both startup route checks on CPU, so the re-authorization can resume.
+- **Still stale:** the WP10 manifest, which needs the re-reviewed authorization (decision 98), and the historical correction blobs.
+- **CI:** Windows and Linux CI not_run (decision 84).
