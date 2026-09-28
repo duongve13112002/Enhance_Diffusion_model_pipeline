@@ -28,7 +28,7 @@ from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Dige
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.evaluation_replay import canonical_plan_sha256
-from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerServiceDecision,
     RequirementPlannerService,
@@ -172,6 +172,8 @@ class RequirementAuditCoordinator:
         if (
             planned.decision is not PlannerServiceDecision.COMPLETE
             or ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            or ledger.upgraded_from_version is not None
         ):
             return _blocked(
                 invocation.request.request_id,
@@ -406,6 +408,11 @@ def _validate_bundle_integrity(bundle: CorrectionReviewBundle) -> None:
         raise ValueError("review bundle requires a validated complete requirement ledger")
     if bundle.ledger.status is not LedgerStatus.COMPLETE:
         raise ValueError("review bundle requirement ledger is incomplete")
+    if (
+        bundle.ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        or bundle.ledger.upgraded_from_version is not None
+    ):
+        raise ValueError("review bundle requirement coverage is untrusted")
     if bundle.ledger.sha256 != bundle.ledger_sha256:
         raise ValueError("review bundle ledger hash does not match")
     if (

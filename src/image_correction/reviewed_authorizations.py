@@ -7,16 +7,34 @@ import hashlib
 import json
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import MISSING, dataclass, fields
 from datetime import UTC, datetime
-from typing import Any
+from typing import Annotated, Any, Literal, Self, get_type_hints
 
-from pydantic import TypeAdapter
+from pydantic import (
+    AwareDatetime,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    JsonValue,
+    TypeAdapter,
+    create_model,
+    model_validator,
+)
 
 from image_correction.audit_plan import (
+    AuditPlan,
     AuditPlanValidationContext,
     KnowledgeApplicability,
+    RegionKind,
+    RegionSelection,
     RequirementStatus,
+)
+from image_correction.contracts import (
+    CorrectionRequest,
+    CorrectionRequestV06,
+    RegistryId,
+    Sha256Digest,
 )
 from image_correction.correction_gate import CorrectionReviewBundle
 from image_correction.correction_jobs import (
@@ -24,20 +42,33 @@ from image_correction.correction_jobs import (
     CorrectionAuthorizationRecord,
     CorrectionJobConflictError,
     CorrectionJobStore,
+    _validate_authorization,
 )
 from image_correction.evaluation_replay import (
-    ReplayExpectations,
+    PlannerEvidenceSource,
     ReviewedPlanProvenance,
-    import_reviewed_plan_replay,
+    ReviewedPlanReplay,
+    canonical_plan_sha256,
 )
+from image_correction.image_headers import read_encoded_image_header, validate_encoded_image_header
 from image_correction.immutables import deep_thaw
-from image_correction.reference_pipeline import BoundReferenceContext
+from image_correction.reference_bundles import FrozenReferenceBundle
+from image_correction.reference_bundles import _digest as reference_bundle_digest
+from image_correction.reference_pipeline import (
+    BoundReferenceContext,
+    bind_schema_05_request,
+    bind_schema_06_request,
+)
+from image_correction.requirement_ledger import CoverageVerdict, RequirementLedger
+from image_correction.requirement_reconciliation import ObservationReconciliation
 from image_correction.support_assembly import (
     CandidateApproval,
+    ReferenceImageEvidence,
+    SupportAssemblyEvidence,
     SupportAssemblyRequest,
     policy_sha256,
 )
-from image_correction.visual_composition import ReviewedVisualContext
+from image_correction.visual_composition import ReviewedVisualContext, _ParsedVisualContext
 
 _BYTES_MARKER = "$correction_bytes_v1"
 _SUPPORT_ADAPTER = TypeAdapter(SupportAssemblyRequest)
@@ -64,6 +95,169 @@ class ReviewedExecutionAuthorization:
     visual_context: ReviewedVisualContext
     audit_context: AuditPlanValidationContext
     created_at: datetime
+    upgraded_from_version: Literal["1"] | None = None
+
+
+class _AuthorizationWire(BaseModel):
+    """Strict scalar envelope shared by both codec directions; grants no authority."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+    schema_version: Literal[
+        "reviewed-execution-authorization-v1", "reviewed-execution-authorization-v2"
+    ]
+    authorization_id: RegistryId
+    actor_id: RegistryId
+    job_id: RegistryId
+    request_sha256: Sha256Digest
+    review_bundle_sha256: Sha256Digest
+    config_sha256: Sha256Digest
+    service_id: RegistryId
+    capability_id: RegistryId
+    expires_at: AwareDatetime | None
+    support_request: dict[str, JsonValue]
+    visual_context: dict[str, JsonValue]
+    audit_context: dict[str, JsonValue]
+    created_at: AwareDatetime
+    upgraded_from_version: Literal["1"] | None = None
+
+    @model_validator(mode="after")
+    def validate_version_and_times(self) -> Self:
+        if (
+            self.schema_version == "reviewed-execution-authorization-v1"
+            and "upgraded_from_version" in self.model_fields_set
+        ):
+            raise ValueError("v1 authorization contains a v2 upgrade marker")
+        if self.expires_at is not None and self.expires_at <= self.created_at:
+            raise ValueError("authorization expiry must follow creation")
+        return self
+
+
+class _ReplayWire(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    plan: AuditPlan
+    provenance: ReviewedPlanProvenance
+
+
+def _wire_bytes(value: object) -> bytes:
+    if (
+        not isinstance(value, dict)
+        or set(value) != {_BYTES_MARKER}
+        or not isinstance(value[_BYTES_MARKER], str)
+    ):
+        raise ValueError("authorization byte field requires its exact wire marker")
+    return base64.b64decode(value[_BYTES_MARKER], validate=True)
+
+
+_WireBytes = Annotated[bytes, BeforeValidator(_wire_bytes)]
+
+
+def _dataclass_wire(record_type: Any, **overrides: Any) -> type[BaseModel]:
+    """Project all dataclass fields, retaining defaults and forbidding unknown fields."""
+    hints = get_type_hints(record_type, include_extras=True)
+    definitions: dict[str, Any] = {}
+    for field in fields(record_type):
+        default = ... if field.default is MISSING else field.default
+        definitions[field.name] = (overrides.get(field.name, hints[field.name]), default)
+    return create_model(
+        f"_{record_type.__name__}Wire",
+        __config__=ConfigDict(extra="forbid", strict=True, allow_inf_nan=False),
+        **definitions,
+    )
+
+
+class _ReferenceImageWire(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    reference_asset_id: RegistryId
+    image_id: RegistryId
+    data: _WireBytes
+
+
+_EvidenceWire = _dataclass_wire(
+    SupportAssemblyEvidence,
+    evidence_id=RegistryId,
+    source_image_id=RegistryId,
+    reviewed_by=RegistryId,
+    plan_sha256=Sha256Digest,
+    source_sha256=Sha256Digest,
+    config_sha256=Sha256Digest,
+    policy_sha256=Sha256Digest,
+    protected_masks=tuple[_WireBytes, ...],
+    approved_placement_region_ids=frozenset[RegistryId],
+    approved_global_region_ids=frozenset[RegistryId],
+    accepted_candidates=dict[RegistryId, CandidateApproval],
+    reference_images=dict[RegistryId, _ReferenceImageWire],
+)
+_SupportWire = _dataclass_wire(
+    SupportAssemblyRequest,
+    job_id=RegistryId,
+    source_image_id=RegistryId,
+    source_bytes=_WireBytes,
+    reviewed_plan=_ReplayWire,
+    evidence=_EvidenceWire | None,
+)
+
+
+def _wire_values(value: BaseModel) -> dict[str, Any]:
+    return {name: getattr(value, name) for name in type(value).model_fields}
+
+
+def _authorization_index(
+    authorization: ReviewedExecutionAuthorization, payload: bytes, artifact_id: str
+) -> CorrectionAuthorizationRecord:
+    # These are the original v1/v2 registration prefixes, over the exact stored bytes.
+    version = json.loads(payload)["schema_version"]
+    prefix = {
+        "reviewed-execution-authorization-v1": b"reviewed-authorization-v1\0",
+        "reviewed-execution-authorization-v2": b"reviewed-authorization-v2\0",
+    }[version]
+    derived = {
+        "payload_artifact_id": artifact_id,
+        "etag": hashlib.sha256(prefix + hashlib.sha256(payload).digest()).hexdigest(),
+    }
+    values: dict[str, Any] = {
+        field.name: (
+            derived[field.name] if field.name in derived else getattr(authorization, field.name)
+        )
+        for field in fields(CorrectionAuthorizationRecord)
+    }
+    return CorrectionAuthorizationRecord(**values)
+
+
+_REGISTRY_RESOLUTION_KEY = object()
+
+
+class RegistryResolvedReview:
+    """In-process proof of a checked durable binding; never a wire/validation model."""
+
+    __slots__ = ("actor_id", "audit_plan_sha256", "config_sha256", "job_id", "review_bundle_sha256")
+
+    job_id: str
+    actor_id: str
+    config_sha256: str
+    review_bundle_sha256: str
+    audit_plan_sha256: str
+
+    def __init__(
+        self,
+        *,
+        job_id: str,
+        actor_id: str,
+        config_sha256: str,
+        review_bundle_sha256: str,
+        audit_plan_sha256: str,
+        _key: object = None,
+    ) -> None:
+        if _key is not _REGISTRY_RESOLUTION_KEY:
+            raise TypeError("review authority can only be produced by registry resolution")
+        object.__setattr__(self, "job_id", job_id)
+        object.__setattr__(self, "actor_id", actor_id)
+        object.__setattr__(self, "config_sha256", config_sha256)
+        object.__setattr__(self, "review_bundle_sha256", review_bundle_sha256)
+        object.__setattr__(self, "audit_plan_sha256", audit_plan_sha256)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        raise AttributeError("registry-resolved review is immutable")
 
 
 class ReviewedExecutionRegistry:
@@ -117,27 +311,11 @@ class ReviewedExecutionRegistry:
             artifact, _ = self._store.add_artifact(
                 authorization.job_id,
                 CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
-                "application/vnd.image-correction.reviewed-authorization+json;version=1",
+                "application/vnd.image-correction.reviewed-authorization+json;version=2",
                 payload,
             )
-            etag = hashlib.sha256(
-                b"reviewed-authorization-v1\0" + hashlib.sha256(payload).digest()
-            ).hexdigest()
             return self._store.register_authorization(
-                CorrectionAuthorizationRecord(
-                    authorization_id=authorization.authorization_id,
-                    job_id=authorization.job_id,
-                    actor_id=authorization.actor_id,
-                    service_id=authorization.service_id,
-                    capability_id=authorization.capability_id,
-                    request_sha256=authorization.request_sha256,
-                    review_bundle_sha256=authorization.review_bundle_sha256,
-                    config_sha256=authorization.config_sha256,
-                    payload_artifact_id=artifact.artifact_id,
-                    etag=etag,
-                    expires_at=authorization.expires_at,
-                    created_at=authorization.created_at,
-                ),
+                _authorization_index(authorization, payload, artifact.artifact_id),
                 idempotency_key=idempotency_key,
             )
 
@@ -179,6 +357,52 @@ class ReviewedExecutionRegistry:
         record = self._store.authorization_for_job_route(job_id, service_id)
         return None if record is None else self._load(record)
 
+    def resolve_review_bundle(
+        self,
+        job_id: str,
+        *,
+        actor_id: str,
+        expected_bundle_sha256: str,
+        audit_context: AuditPlanValidationContext,
+    ) -> RegistryResolvedReview:
+        """Resolve the persisted review used while trusted code creates an authorization."""
+        job = self._store.get_job(job_id)
+        if job is None or job.actor_id != actor_id:
+            raise ReviewedAuthorizationError("review bundle job/actor binding changed")
+        binding = self._stored_review_binding(job_id, audit_context)
+        if binding["sha256"] != expected_bundle_sha256:
+            raise ReviewedAuthorizationError("authorization review bundle hash changed")
+        return RegistryResolvedReview(
+            job_id=job_id,
+            actor_id=actor_id,
+            config_sha256=self._config_sha256,
+            review_bundle_sha256=binding["sha256"],
+            audit_plan_sha256=binding["audit_plan_sha256"],
+            _key=_REGISTRY_RESOLUTION_KEY,
+        )
+
+    def resolve_authority(
+        self, authorization: ReviewedExecutionAuthorization
+    ) -> RegistryResolvedReview:
+        """Resolve again before promoting parsed or stored data to visual authority."""
+        stored = self.resolve(authorization.authorization_id, actor_id=authorization.actor_id)
+        if stored is None:
+            raise ReviewedAuthorizationError("authorization is not registered")
+        if stored != authorization:
+            raise ReviewedAuthorizationError("authorization manifest differs from registry payload")
+        return self.resolve_review_bundle(
+            stored.job_id,
+            actor_id=stored.actor_id,
+            expected_bundle_sha256=stored.review_bundle_sha256,
+            audit_context=stored.audit_context,
+        )
+
+    def resolve_manifest(self, payload: bytes) -> ReviewedExecutionAuthorization:
+        """Parse external bytes and require the exact revalidated registry authorization."""
+        parsed = _decode_authorization(payload)
+        self.resolve_authority(parsed)
+        return parsed
+
     def validate_destination_now(
         self,
         authorization: ReviewedExecutionAuthorization,
@@ -195,33 +419,28 @@ class ReviewedExecutionRegistry:
         self._validate(authorization, destination_references=destination_references)
 
     def _load(self, record: CorrectionAuthorizationRecord) -> ReviewedExecutionAuthorization:
+        try:
+            _validate_authorization(record)
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("authorization index is invalid") from error
         if record.config_sha256 != self._config_sha256:
             raise ReviewedAuthorizationError("authorization is stale for current configuration")
         payload = self._store.read_artifact(record.payload_artifact_id)
         authorization = _decode_authorization(payload)
-        expected = (
-            record.authorization_id,
-            record.actor_id,
-            record.job_id,
-            record.request_sha256,
-            record.review_bundle_sha256,
-            record.config_sha256,
-            record.service_id,
-            record.capability_id,
-            record.expires_at,
-        )
-        actual = (
-            authorization.authorization_id,
-            authorization.actor_id,
-            authorization.job_id,
-            authorization.request_sha256,
-            authorization.review_bundle_sha256,
-            authorization.config_sha256,
-            authorization.service_id,
-            authorization.capability_id,
-            authorization.expires_at,
-        )
-        if actual != expected:
+        artifacts = [
+            item
+            for item in self._store.artifacts_for_job(authorization.job_id)
+            if item.artifact_id == record.payload_artifact_id
+        ]
+        if len(artifacts) != 1 or (
+            artifacts[0].job_id != authorization.job_id
+            or artifacts[0].kind is not CorrectionArtifactKind.REVIEWED_AUTHORIZATION
+            or artifacts[0].sha256 != hashlib.sha256(payload).hexdigest()
+            or artifacts[0].size_bytes != len(payload)
+        ):
+            raise ReviewedAuthorizationError("authorization payload artifact binding changed")
+        expected = _authorization_index(authorization, payload, artifacts[0].artifact_id)
+        if record != expected:
             raise ReviewedAuthorizationError("authorization index and payload do not match")
         job = self._store.get_job(record.job_id)
         if (
@@ -232,6 +451,7 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization job binding is stale")
         if record.expires_at is not None and self._now() >= record.expires_at:
             raise ReviewedAuthorizationError("authorization destination rights have expired")
+        self._validate_review_binding(authorization)
         return authorization
 
     def _validate(
@@ -263,7 +483,31 @@ class ReviewedExecutionRegistry:
             or destination_references.correction_request.request_id != authorization.job_id
         ):
             raise ReviewedAuthorizationError("authorization job/request/actor binding changed")
-        review_binding = self._stored_review_binding(authorization.job_id)
+        self._validate_review_binding(authorization)
+        support = authorization.support_request
+        plan = support.reviewed_plan.plan
+        visual = authorization.visual_context
+        audit_context = authorization.audit_context
+        expected_reference_requirements = _validate_reference_requirement_scope(
+            plan,
+            destination_references,
+            audit_context,
+        )
+        reference_ids = frozenset(expected_reference_requirements)
+        if (
+            audit_context.original_prompt != visual.original_prompt
+            or audit_context.policy != support.policy
+            or audit_context.reference_ids != reference_ids
+            or set(audit_context.reference_requirement_allowlist) != reference_ids
+        ):
+            raise ReviewedAuthorizationError("authorization audit context binding changed")
+        _validate_destination_references(support, destination_references)
+
+    def _validate_review_binding(self, authorization: ReviewedExecutionAuthorization) -> None:
+        """Check persisted authority on every load, independently of destination transport."""
+        review_binding = self._stored_review_binding(
+            authorization.job_id, authorization.audit_context
+        )
         if review_binding["sha256"] != authorization.review_bundle_sha256:
             raise ReviewedAuthorizationError("authorization review bundle hash changed")
         support = authorization.support_request
@@ -272,8 +516,16 @@ class ReviewedExecutionRegistry:
         capabilities = support.capabilities
         if capabilities is None:
             raise ReviewedAuthorizationError("authorization requires an editor capability")
+        receipt = review_binding["qwen_live_receipt"]
+        if receipt is not None and (
+            provenance.planner_model_id != receipt.model_id
+            or provenance.evidence_source is not PlannerEvidenceSource.QWEN_LIVE
+        ):
+            raise ReviewedAuthorizationError("authorization audit receipt binding changed")
         if (
             support.job_id != authorization.job_id
+            or hashlib.sha256(support.source_bytes).hexdigest() != review_binding["source_sha256"]
+            or support.source_image_id != review_binding["source_image_id"]
             or capabilities.capability_id != authorization.capability_id
             or provenance.plan_sha256 != review_binding["audit_plan_sha256"]
             or provenance.source_sha256 != review_binding["source_sha256"]
@@ -284,6 +536,15 @@ class ReviewedExecutionRegistry:
             raise ReviewedAuthorizationError("authorization support binding changed")
         visual = authorization.visual_context
         plan = replay.plan
+        expected_kinds = tuple((item.id, item.kind) for item in plan.requirements)
+        if (
+            visual.requirement_kinds != expected_kinds
+            or visual.reviewed_requirement_kinds != expected_kinds
+            or review_binding["requirement_kinds"] != expected_kinds
+        ):
+            raise ReviewedAuthorizationError(
+                "authorization requirement kinds differ from reviewed plan or ledger"
+            )
         expected_inapplicable = tuple(
             item.id for item in plan.requirements if item.status is RequirementStatus.NOT_APPLICABLE
         )
@@ -308,23 +569,170 @@ class ReviewedExecutionRegistry:
             or deep_thaw(visual.applicable_knowledge) != expected_knowledge
         ):
             raise ReviewedAuthorizationError("authorization visual binding changed")
-        audit_context = authorization.audit_context
-        expected_reference_requirements = _validate_reference_requirement_scope(
-            plan,
-            destination_references,
-            audit_context,
-        )
-        reference_ids = frozenset(expected_reference_requirements)
-        if (
-            audit_context.original_prompt != visual.original_prompt
-            or audit_context.policy != support.policy
-            or audit_context.reference_ids != reference_ids
-            or set(audit_context.reference_requirement_allowlist) != reference_ids
-        ):
-            raise ReviewedAuthorizationError("authorization audit context binding changed")
-        _validate_destination_references(support, destination_references)
+        self._validate_support_evidence(authorization, review_binding)
 
-    def _stored_review_binding(self, job_id: str) -> dict[str, str]:
+    def _validate_support_evidence(
+        self, authorization: ReviewedExecutionAuthorization, binding: dict[str, Any]
+    ) -> None:
+        support = authorization.support_request
+        provenance = support.reviewed_plan.provenance
+        plan = support.reviewed_plan.plan
+        evidence = support.evidence
+        if evidence is not None:
+            if (
+                evidence.plan_sha256 != binding["audit_plan_sha256"]
+                or evidence.source_image_id != support.source_image_id
+                or evidence.source_sha256 != binding["source_sha256"]
+                or evidence.config_sha256 != authorization.config_sha256
+                or evidence.policy_sha256 != binding["policy_sha256"]
+                or evidence.reviewed_by != provenance.reviewed_by
+            ):
+                raise ReviewedAuthorizationError("authorization support evidence binding changed")
+            placement = {item.id for item in plan.regions if item.kind is RegionKind.PLACEMENT}
+            global_regions = {item.id for item in plan.regions if item.kind is RegionKind.GLOBAL}
+            candidate_regions = {
+                item.id
+                for item in plan.regions
+                if item.kind is RegionKind.EXISTING
+                and item.selection in {RegionSelection.ONE, RegionSelection.ROI}
+            }
+            if (
+                evidence.approved_placement_region_ids != placement
+                or evidence.approved_global_region_ids != global_regions
+                or not set(evidence.accepted_candidates).issubset(candidate_regions)
+            ):
+                raise ReviewedAuthorizationError("authorization support region binding changed")
+        request = binding["request"]
+        try:
+            header = read_encoded_image_header(
+                support.source_bytes, max_image_pixels=support.max_image_pixels
+            )
+            if (header.width, header.height, header.media_type) != (
+                request.source_size.width,
+                request.source_size.height,
+                binding["source_media_type"],
+            ):
+                raise ValueError("support source dimensions/media type changed")
+            # Resolution establishes local destination rights. Cloud-specific rights
+            # are checked again by validate_destination_now at the actual route.
+            destination = (
+                bind_schema_06_request(
+                    request,
+                    binding["reference_bundle"],
+                    cloud_editor=False,
+                    evaluated_at=self._now(),
+                )
+                if isinstance(request, CorrectionRequestV06)
+                else bind_schema_05_request(request)
+            )
+        except ValueError as error:
+            raise ReviewedAuthorizationError(
+                "authorization request assets binding changed"
+            ) from error
+        if destination.expires_at is not None and (
+            authorization.expires_at is None or authorization.expires_at > destination.expires_at
+        ):
+            raise ReviewedAuthorizationError("authorization exceeds stored destination expiry")
+        expected = _validate_reference_requirement_scope(
+            plan, destination, authorization.audit_context
+        )
+        if authorization.audit_context.reference_ids != frozenset(expected):
+            raise ReviewedAuthorizationError("authorization reference identities changed")
+        _validate_destination_references(support, destination)
+
+    def _artifact_bytes(
+        self, job_id: str, kind: CorrectionArtifactKind, *, required: bool = True
+    ) -> tuple[bytes, str]:
+        records = [item for item in self._store.artifacts_for_job(job_id) if item.kind is kind]
+        if not records and not required:
+            return b"", ""
+        if len(records) != 1:
+            raise ReviewedAuthorizationError("stored request artifacts are missing or ambiguous")
+        record = records[0]
+        data = self._store.read_artifact(record.artifact_id)
+        if (
+            record.job_id != job_id
+            or record.sha256 != hashlib.sha256(data).hexdigest()
+            or record.size_bytes != len(data)
+        ):
+            raise ReviewedAuthorizationError("stored request artifact integrity changed")
+        return data, record.media_type
+
+    def _bind_stored_request(self, job_id: str, binding: dict[str, Any]) -> None:
+        request_bytes, _ = self._artifact_bytes(job_id, CorrectionArtifactKind.REQUEST)
+        source_bytes, source_media_type = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.SOURCE_IMAGE
+        )
+        reference_bytes, _ = self._artifact_bytes(
+            job_id, CorrectionArtifactKind.REFERENCE_BUNDLE, required=False
+        )
+        # The original submission protocol hashes exact bytes, not reserialized JSON.
+        request_sha256 = hashlib.sha256(
+            b"correction-request-v1\0"
+            + request_bytes
+            + b"\0"
+            + hashlib.sha256(source_bytes).digest()
+            + b"\0"
+            + hashlib.sha256(reference_bytes).digest()
+        ).hexdigest()
+        job = self._store.get_job(job_id)
+        if job is None or job.request_sha256 != request_sha256:
+            raise ReviewedAuthorizationError("stored request digest binding changed")
+        try:
+            raw = _strict_json(request_bytes)
+            request_type = (
+                CorrectionRequestV06 if raw.get("schema_version") == "0.6" else CorrectionRequest
+            )
+            request = request_type.model_validate_json(request_bytes, strict=True, extra="forbid")
+            if reference_bytes:
+                _strict_json(reference_bytes)
+            reference_bundle = (
+                FrozenReferenceBundle.model_validate_json(
+                    reference_bytes, strict=True, extra="forbid"
+                )
+                if reference_bytes
+                else None
+            )
+            if (
+                request.request_id != job_id
+                or request.source_image_id != binding["source_image_id"]
+                or request.source_sha256 != binding["source_sha256"]
+                or hashlib.sha256(request.original_prompt.encode()).hexdigest()
+                != binding["original_prompt_sha256"]
+                or policy_sha256(request.policy) != binding["policy_sha256"]
+            ):
+                raise ValueError("request and review differ")
+            validate_encoded_image_header(
+                source_bytes,
+                expected_sha256=request.source_sha256,
+                expected_width=request.source_size.width,
+                expected_height=request.source_size.height,
+                expected_media_type=source_media_type,
+                max_image_pixels=request.source_size.width * request.source_size.height,
+            )
+            if isinstance(request, CorrectionRequest):
+                if reference_bundle is not None or request.explicit_reference_ids:
+                    raise ValueError("legacy request lacks durable reference rights")
+            else:
+                if request.prompt_evidence.original.prompt_id != binding["original_prompt_id"]:
+                    raise ValueError("original prompt identity changed")
+                if reference_bundle is not None and (
+                    reference_bundle.ledger_id != binding["ledger_id"]
+                    or reference_bundle.ledger_sha256 != binding["reference_ledger_sha256"]
+                ):
+                    raise ValueError("reference bundle reviewed ledger changed")
+                bind_schema_06_request(
+                    request, reference_bundle, cloud_editor=False, evaluated_at=self._now()
+                )
+        except (TypeError, ValueError) as error:
+            raise ReviewedAuthorizationError("stored request/review binding changed") from error
+        binding.update(
+            request=request, reference_bundle=reference_bundle, source_media_type=source_media_type
+        )
+
+    def _stored_review_binding(
+        self, job_id: str, audit_context: AuditPlanValidationContext
+    ) -> dict[str, Any]:
         records = [
             item
             for item in self._store.artifacts_for_job(job_id)
@@ -352,19 +760,86 @@ class ReviewedExecutionRegistry:
             )
             if not isinstance(payload, dict):
                 raise ValueError("review bundle is not an object")
-            result = {
+            # Durable bytes are untrusted, including fields marked SkipValidation by
+            # the in-process bundle. Decode each before running the gate validator.
+            ledger = RequirementLedger.model_validate(payload["ledger"])
+            if ledger.upgraded_from_version is not None or ledger.contract_version != "2":
+                raise ReviewedAuthorizationError(
+                    "stored review ledger version requires needs_review"
+                )
+            if ledger.coverage_verdict is not CoverageVerdict.TRUSTED:
+                raise ReviewedAuthorizationError(
+                    "stored review coverage verdict requires needs_review"
+                )
+            if (
+                hashlib.sha256(audit_context.original_prompt.encode()).hexdigest()
+                != payload["original_prompt_sha256"]
+                or policy_sha256(audit_context.policy) != payload["policy_sha256"]
+            ):
+                raise ReviewedAuthorizationError("stored review audit context binding changed")
+            plan = AuditPlan.validate_payload(payload["audit_plan"], context=audit_context)
+            plan_sha256 = canonical_plan_sha256(plan)
+            if plan_sha256 != payload["audit_plan_sha256"]:
+                raise ReviewedAuthorizationError("stored review audit plan canonical hash mismatch")
+            bundle = CorrectionReviewBundle.model_validate(
+                {
+                    **payload,
+                    "ledger": ledger,
+                    "audit_plan": plan,
+                    "reconciliation": ObservationReconciliation.model_validate(
+                        payload["reconciliation"]
+                    ),
+                }
+            )
+            result: dict[str, Any] = {
                 "sha256": record.sha256,
-                "request_id": str(payload["request_id"]),
-                "original_prompt_sha256": str(payload["original_prompt_sha256"]),
-                "source_sha256": str(payload["source_sha256"]),
-                "policy_sha256": str(payload["policy_sha256"]),
-                "audit_plan_sha256": str(payload["audit_plan_sha256"]),
+                "request_id": bundle.request_id,
+                "original_prompt_id": bundle.original_prompt_id,
+                "original_prompt_sha256": bundle.original_prompt_sha256,
+                "source_sha256": bundle.source_sha256,
+                "source_image_id": bundle.source_image_id,
+                "policy_sha256": bundle.policy_sha256,
+                "audit_plan_sha256": plan_sha256,
+                "ledger_id": bundle.ledger.ledger_id,
+                "ledger_sha256": bundle.ledger.sha256,
+                # reference_bundle_v1 hashes the complete ledger, including attempts;
+                # the review ledger's own sha256 deliberately excludes attempts.
+                "reference_ledger_sha256": reference_bundle_digest(
+                    bundle.ledger.model_dump(mode="python")
+                ),
+                "requirement_kinds": tuple(
+                    (item.id, item.kind) for item in bundle.ledger.requirements
+                ),
             }
             if result["request_id"] != job_id:
                 raise ValueError("review bundle job changed")
             for key, value in result.items():
-                if key != "request_id":
+                if key not in {
+                    "request_id",
+                    "source_image_id",
+                    "requirement_kinds",
+                    "original_prompt_id",
+                    "ledger_id",
+                }:
                     _validate_sha256(value, key)
+            self._bind_stored_request(job_id, result)
+            request = result["request"]
+            destination = (
+                bind_schema_06_request(
+                    request,
+                    result["reference_bundle"],
+                    cloud_editor=False,
+                    evaluated_at=self._now(),
+                )
+                if isinstance(request, CorrectionRequestV06)
+                else bind_schema_05_request(request)
+            )
+            expected_references = _validate_reference_requirement_scope(
+                plan, destination, audit_context
+            )
+            if audit_context.reference_ids != frozenset(expected_references):
+                raise ReviewedAuthorizationError("authorization reference identities changed")
+            result["qwen_live_receipt"] = bundle.qwen_live_receipt
             return result
         except (KeyError, TypeError, ValueError) as error:
             raise ReviewedAuthorizationError("planning review evidence is invalid") from error
@@ -406,7 +881,13 @@ def _validate_destination_references(
         for item in destination_references.destination_bindings
     }
     actual_by_key = {(item.binding_id, item.requirement_id): item for item in actual_bindings}
-    if set(actual_by_key) != set(expected_entries) or set(actual_by_key) != set(expected_full):
+    if (
+        len(actual_by_key) != len(actual_bindings)
+        or set(actual_by_key) != set(expected_entries)
+        or set(actual_by_key) != set(expected_full)
+        or (set() if evidence is None else set(evidence.reference_images))
+        != {item.reference_asset_id for item in destination_references.editor_references}
+    ):
         raise ReviewedAuthorizationError(
             "authorization references do not match destination transfer rights"
         )
@@ -468,7 +949,8 @@ def _encode_authorization(authorization: ReviewedExecutionAuthorization) -> byte
         warnings=False,
     )
     payload = {
-        "schema_version": "reviewed-execution-authorization-v1",
+        "schema_version": "reviewed-execution-authorization-v2",
+        "upgraded_from_version": authorization.upgraded_from_version,
         "authorization_id": authorization.authorization_id,
         "actor_id": authorization.actor_id,
         "job_id": authorization.job_id,
@@ -478,16 +960,16 @@ def _encode_authorization(authorization: ReviewedExecutionAuthorization) -> byte
         "service_id": authorization.service_id,
         "capability_id": authorization.capability_id,
         "expires_at": (
-            None
-            if authorization.expires_at is None
-            else authorization.expires_at.astimezone(UTC).isoformat()
+            None if authorization.expires_at is None else authorization.expires_at.isoformat()
         ),
         "support_request": _encode_bytes(support),
         "visual_context": authorization.visual_context.model_dump(mode="json"),
         "audit_context": authorization.audit_context.model_dump(mode="json"),
-        "created_at": authorization.created_at.astimezone(UTC).isoformat(),
+        "created_at": authorization.created_at.isoformat(),
     }
-    return _canonical_json(payload)
+    encoded = _canonical_json(payload)
+    _decode_authorization(encoded)
+    return encoded
 
 
 def _decode_authorization(payload: bytes) -> ReviewedExecutionAuthorization:
@@ -508,71 +990,79 @@ def _decode_authorization(payload: bytes) -> ReviewedExecutionAuthorization:
             parse_constant=reject_constant,
             object_pairs_hook=unique_object,
         )
-        if not isinstance(raw, dict) or raw.get("schema_version") != (
-            "reviewed-execution-authorization-v1"
-        ):
-            raise ValueError("authorization schema is invalid")
-        if set(raw) != {
-            "schema_version",
-            "authorization_id",
-            "actor_id",
-            "job_id",
-            "request_sha256",
-            "review_bundle_sha256",
-            "config_sha256",
-            "service_id",
-            "capability_id",
-            "expires_at",
-            "support_request",
-            "visual_context",
-            "audit_context",
-            "created_at",
-        }:
-            raise ValueError("authorization fields are invalid")
-        audit_context = AuditPlanValidationContext.model_validate(raw["audit_context"])
-        support_raw = _decode_bytes(raw["support_request"])
-        if not isinstance(support_raw, dict):
-            raise ValueError("support request is invalid")
-        replay_raw = support_raw.get("reviewed_plan")
-        if not isinstance(replay_raw, dict):
-            raise ValueError("reviewed plan is invalid")
-        provenance = ReviewedPlanProvenance.model_validate(replay_raw.get("provenance"))
-        expected = ReplayExpectations(
-            evidence_source=provenance.evidence_source,
-            planner_provider_id=provenance.planner_provider_id,
-            planner_model_id=provenance.planner_model_id,
-            reviewed_by=provenance.reviewed_by,
-            prompt_revision=provenance.prompt_revision,
-            prompt_sha256=provenance.prompt_sha256,
-            source_sha256=provenance.source_sha256,
-            config_sha256=provenance.config_sha256,
+        wire = _AuthorizationWire.model_validate_json(_canonical_json(raw), strict=True)
+        legacy = wire.schema_version == "reviewed-execution-authorization-v1"
+        audit_context = AuditPlanValidationContext.model_validate_json(
+            _canonical_json(wire.audit_context), strict=True, extra="forbid"
         )
-        replay = import_reviewed_plan_replay(
-            replay_raw,
+        support_wire = _SupportWire.model_validate_json(
+            _canonical_json(wire.support_request),
+            strict=True,
+            extra="forbid",
             context=audit_context,
-            expected=expected,
         )
-        support_raw["reviewed_plan"] = replay
-        support = _SUPPORT_ADAPTER.validate_python(support_raw)
-        return ReviewedExecutionAuthorization(
-            authorization_id=str(raw["authorization_id"]),
-            actor_id=str(raw["actor_id"]),
-            job_id=str(raw["job_id"]),
-            request_sha256=str(raw["request_sha256"]),
-            review_bundle_sha256=str(raw["review_bundle_sha256"]),
-            config_sha256=str(raw["config_sha256"]),
-            service_id=str(raw["service_id"]),
-            capability_id=str(raw["capability_id"]),
-            expires_at=(
-                None
-                if raw["expires_at"] is None
-                else datetime.fromisoformat(str(raw["expires_at"])).astimezone(UTC)
-            ),
+        support_values = _wire_values(support_wire)
+        replay_wire = support_values["reviewed_plan"]
+        replay = ReviewedPlanReplay(**_wire_values(replay_wire))
+        if (
+            hashlib.sha256(audit_context.original_prompt.encode()).hexdigest()
+            != replay.provenance.prompt_sha256
+        ):
+            raise ValueError("trusted prompt text does not match the expected prompt hash")
+        support_values["reviewed_plan"] = replay
+        evidence_wire = support_values["evidence"]
+        if evidence_wire is not None:
+            evidence_values = _wire_values(evidence_wire)
+            evidence_values["reference_images"] = {
+                key: ReferenceImageEvidence(**_wire_values(value))
+                for key, value in evidence_values["reference_images"].items()
+            }
+            support_values["evidence"] = SupportAssemblyEvidence(**evidence_values)
+        support = SupportAssemblyRequest(**support_values)
+        visual_raw = raw["visual_context"]
+        if not isinstance(visual_raw, dict):
+            raise ValueError("visual context is invalid")
+        if legacy:
+            v1_visual_fields = set(ReviewedVisualContext.model_fields) - {
+                "reviewed_requirement_kinds"
+            }
+            if set(visual_raw) - v1_visual_fields:
+                raise ValueError("v1 visual context contains fields outside the v1 schema")
+            expected_kinds = [[item.id, item.kind.value] for item in replay.plan.requirements]
+            if (
+                "requirement_kinds" in visual_raw
+                and visual_raw["requirement_kinds"] != expected_kinds
+            ):
+                raise ValueError("legacy authorization requirement kinds changed")
+            visual_raw = {
+                **visual_raw,
+                "requirement_kinds": expected_kinds,
+                "reviewed_requirement_kinds": expected_kinds,
+            }
+        # Parsing validates data only; it cannot produce registry authority.
+        parsed_visual = _ParsedVisualContext.model_validate_json(
+            _canonical_json(visual_raw), strict=True, extra="forbid", context=replay
+        )
+        authorization = ReviewedExecutionAuthorization(
+            **{
+                field.name: getattr(wire, field.name)
+                for field in fields(ReviewedExecutionAuthorization)
+                if field.name
+                not in {
+                    "support_request",
+                    "visual_context",
+                    "audit_context",
+                    "upgraded_from_version",
+                }
+            },
             support_request=support,
-            visual_context=ReviewedVisualContext.model_validate(raw["visual_context"]),
+            visual_context=ReviewedVisualContext.model_construct(
+                **parsed_visual.model_dump(mode="python")
+            ),
             audit_context=audit_context,
-            created_at=datetime.fromisoformat(str(raw["created_at"])).astimezone(UTC),
+            upgraded_from_version="1" if legacy else wire.upgraded_from_version,
         )
+        return authorization
     except (KeyError, TypeError, ValueError) as error:
         raise ReviewedAuthorizationError("authorization payload is invalid") from error
 
@@ -580,6 +1070,8 @@ def _decode_authorization(payload: bytes) -> ReviewedExecutionAuthorization:
 def _encode_bytes(value: Any) -> Any:
     if isinstance(value, bytes):
         return {_BYTES_MARKER: base64.b64encode(value).decode("ascii")}
+    if isinstance(value, ReferenceImageEvidence):
+        return {field.name: _encode_bytes(getattr(value, field.name)) for field in fields(value)}
     if isinstance(value, CandidateApproval):
         return {
             "candidate_id": value.candidate_id,
@@ -594,16 +1086,6 @@ def _encode_bytes(value: Any) -> Any:
     return value
 
 
-def _decode_bytes(value: Any) -> Any:
-    if isinstance(value, dict):
-        if set(value) == {_BYTES_MARKER} and isinstance(value[_BYTES_MARKER], str):
-            return base64.b64decode(value[_BYTES_MARKER], validate=True)
-        return {key: _decode_bytes(item) for key, item in value.items()}
-    if isinstance(value, list):
-        return [_decode_bytes(item) for item in value]
-    return value
-
-
 def _canonical_json(value: Any) -> bytes:
     return json.dumps(
         value,
@@ -612,6 +1094,24 @@ def _canonical_json(value: Any) -> bytes:
         separators=(",", ":"),
         allow_nan=False,
     ).encode()
+
+
+def _strict_json(payload: bytes) -> dict[str, Any]:
+    def unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("duplicate stored request key")
+            result[key] = value
+        return result
+
+    def reject_constant(_: str) -> None:
+        raise ValueError("non-finite stored request value")
+
+    value = json.loads(payload, object_pairs_hook=unique, parse_constant=reject_constant)
+    if not isinstance(value, dict):
+        raise ValueError("stored request is not an object")
+    return value
 
 
 def _validate_sha256(value: str, label: str) -> None:

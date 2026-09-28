@@ -2,21 +2,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from test_support_assembly import PROMPT, _policy, _reference_binding, _request
 
-from image_correction.audit_plan import AuditPlanValidationContext
+from image_correction.audit_plan import AuditPlan, AuditPlanValidationContext
 from image_correction.contracts import CorrectionRequest, ImageSize
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
+    CorrectionArtifactRecord,
+    CorrectionAuthorizationRecord,
     CorrectionJobConflictError,
     CorrectionJobStore,
     CorrectionStoreLimits,
 )
+from image_correction.evaluation_replay import canonical_plan_sha256
 from image_correction.reference_pipeline import bind_schema_05_request
 from image_correction.references import BindingDecision
 from image_correction.reviewed_authorizations import (
@@ -27,8 +32,266 @@ from image_correction.reviewed_authorizations import (
     decode_reviewed_execution_authorization,
     encode_reviewed_execution_authorization,
 )
-from image_correction.support_assembly import policy_sha256
 from image_correction.visual_composition import ReviewedVisualContext
+from tests.registry_authority_fixtures import (
+    request_artifacts,
+    request_digest,
+    review_bundle,
+    review_context,
+)
+
+
+class StoredReviewProbe(CorrectionJobStore):
+    """In-memory test-owned bytes with matching artifact digests and index fields."""
+
+    def __init__(self, bundle):
+        self.payloads = {}
+        self.records = {}
+        self.authorization = None
+        self.job = SimpleNamespace(job_id="job-1", actor_id="actor-1", request_sha256="d" * 64)
+        self.put("review", CorrectionArtifactKind.PLAN_REVIEW_BUNDLE, bundle)
+        request, source = request_artifacts(_request().reviewed_plan, review_context())
+        self.put("request", CorrectionArtifactKind.REQUEST, request.model_dump_json().encode())
+        self.put("source", CorrectionArtifactKind.SOURCE_IMAGE, source)
+        self.records["source"] = replace(self.records["source"], media_type="image/png")
+        self.refresh_request_digest()
+
+    def refresh_request_digest(self):
+        self.job.request_sha256 = request_digest(
+            self.payloads["request"], self.payloads["source"], self.payloads.get("references", b"")
+        )
+
+    def put(self, key, kind, payload):
+        self.payloads[key] = payload
+        record = CorrectionArtifactRecord(
+            artifact_id=key,
+            job_id=self.job.job_id,
+            kind=kind,
+            media_type="application/json",
+            sha256=hashlib.sha256(payload).hexdigest(),
+            size_bytes=len(payload),
+            relative_path=f"test-only/{key}",
+            created_at=datetime.now(UTC),
+        )
+        self.records[key] = record
+        return record
+
+    def get_job(self, job_id):
+        assert job_id == self.job.job_id
+        return self.job
+
+    def artifacts_for_job(self, job_id):
+        assert job_id == self.job.job_id
+        return tuple(self.records.values())
+
+    def read_artifact(self, artifact_id):
+        payload = self.payloads[artifact_id]
+        assert hashlib.sha256(payload).hexdigest() == self.records[artifact_id].sha256
+        return payload
+
+    def get_authorization(self, authorization_id):
+        assert authorization_id == self.authorization.authorization_id
+        return self.authorization
+
+    def bind(self, authorization, raw_bundle):
+        review = self.put("review", CorrectionArtifactKind.PLAN_REVIEW_BUNDLE, raw_bundle)
+        authorization = replace(authorization, review_bundle_sha256=review.sha256)
+        artifact = self.put(
+            "authorization",
+            CorrectionArtifactKind.REVIEWED_AUTHORIZATION,
+            encode_reviewed_execution_authorization(authorization),
+        )
+        self.authorization = CorrectionAuthorizationRecord(
+            authorization_id=authorization.authorization_id,
+            actor_id=authorization.actor_id,
+            job_id=authorization.job_id,
+            request_sha256=authorization.request_sha256,
+            review_bundle_sha256=review.sha256,
+            config_sha256=authorization.config_sha256,
+            service_id=authorization.service_id,
+            capability_id=authorization.capability_id,
+            expires_at=authorization.expires_at,
+            created_at=authorization.created_at,
+            payload_artifact_id=artifact.artifact_id,
+            etag=hashlib.sha256(
+                b"reviewed-authorization-v2\0"
+                + hashlib.sha256(self.payloads["authorization"]).digest()
+            ).hexdigest(),
+        )
+        assert (
+            decode_reviewed_execution_authorization(self.payloads["authorization"]) == authorization
+        )
+        return authorization
+
+
+def _stored_review_probe(support=None, *, frozen_references=None):
+    support = support or _request()
+    scope = {}
+    for edit in support.reviewed_plan.plan.edits:
+        for reference_id in edit.reference_ids:
+            scope.setdefault(reference_id, set()).update(edit.requirement_ids)
+    context = AuditPlanValidationContext(
+        original_prompt=PROMPT,
+        policy=support.policy,
+        reference_ids=frozenset(scope),
+        reference_requirement_allowlist=scope,
+    )
+    raw_bundle = review_bundle(support.reviewed_plan, context).model_dump_json().encode()
+    store = StoredReviewProbe(raw_bundle)
+    request, source = request_artifacts(support.reviewed_plan, context, support.source_bytes)
+    if frozen_references is not None:
+        from test_reference_pipeline import _request as reference_request
+
+        from image_correction.contracts import CorrectionRequestV06
+
+        extras = reference_request(schema="0.6", bundle=frozen_references)
+        extras["prompt_evidence"]["original"].update(
+            prompt_id="original_prompt", sha256=support.reviewed_plan.provenance.prompt_sha256
+        )
+        request = CorrectionRequestV06.model_validate(
+            {
+                **request.model_dump(),
+                "schema_version": "0.6",
+                "prompt_evidence": extras["prompt_evidence"],
+                "reference_bundle": extras["reference_bundle"],
+                "explicit_reference_ids": tuple(scope),
+            }
+        )
+        store.put(
+            "references",
+            CorrectionArtifactKind.REFERENCE_BUNDLE,
+            frozen_references.model_dump_json().encode(),
+        )
+    store.put("request", CorrectionArtifactKind.REQUEST, request.model_dump_json().encode())
+    store.put("source", CorrectionArtifactKind.SOURCE_IMAGE, source)
+    store.records["source"] = replace(store.records["source"], media_type="image/png")
+    store.refresh_request_digest()
+    registry = ReviewedExecutionRegistry(
+        store, config_sha256=support.reviewed_plan.provenance.config_sha256
+    )
+    authority = registry.resolve_review_bundle(
+        "job-1",
+        actor_id="actor-1",
+        expected_bundle_sha256=store.records["review"].sha256,
+        audit_context=context,
+    )
+    authorization = ReviewedExecutionAuthorization(
+        authorization_id="test-authorization",
+        actor_id="actor-1",
+        job_id="job-1",
+        request_sha256=store.job.request_sha256,
+        review_bundle_sha256=authority.review_bundle_sha256,
+        config_sha256=support.reviewed_plan.provenance.config_sha256,
+        service_id="sdxl",
+        capability_id=support.capabilities.capability_id,
+        expires_at=None if frozen_references is None else frozen_references.expires_at,
+        support_request=support,
+        visual_context=ReviewedVisualContext.from_reviewed_plan(
+            support.reviewed_plan,
+            authority=authority,
+            original_prompt=PROMPT,
+        ),
+        audit_context=context,
+        created_at=datetime.now(UTC),
+    )
+    return store, registry, store.bind(authorization, raw_bundle), json.loads(raw_bundle)
+
+
+def test_stored_review_current_bundle_resolves_authority() -> None:
+    store, registry, authorization, _ = _stored_review_probe()
+    authority = registry.resolve_authority(authorization)
+    assert authority.audit_plan_sha256 == canonical_plan_sha256(
+        authorization.support_request.reviewed_plan.plan
+    )
+    assert authority.review_bundle_sha256 == store.records["review"].sha256
+    assert registry.resolve_manifest(store.payloads["authorization"]) == authorization
+
+
+def test_stored_review_qa5_negative_plan_recomputes_hash() -> None:
+    store, registry, authorization, raw = _stored_review_probe()
+    raw["audit_plan"]["requirements"][0]["kind"] = "negative"
+    alternate = AuditPlan.validate_payload(raw["audit_plan"], context=authorization.audit_context)
+    assert canonical_plan_sha256(alternate) != raw["audit_plan_sha256"]
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(
+        ReviewedAuthorizationError, match=r"^stored review audit plan canonical hash mismatch$"
+    ):
+        registry.resolve_authority(authorization)
+
+
+@pytest.mark.parametrize("ledger_version", ["v1", "upgraded"])
+def test_stored_review_legacy_version_never_resolves(ledger_version) -> None:
+    store, registry, authorization, raw = _stored_review_probe()
+    if ledger_version == "v1":
+        raw["ledger"]["contract_version"] = "1"
+        raw["ledger"].pop("coverage_verdict")
+        raw["ledger"].pop("upgraded_from_version")
+    else:
+        raw["ledger"]["upgraded_from_version"] = "1"
+        raw["ledger"]["coverage_verdict"] = "needs_review"
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(
+        ReviewedAuthorizationError, match=r"^stored review ledger version requires needs_review$"
+    ):
+        registry.resolve_authority(authorization)
+
+
+def test_stored_review_coverage_never_resolves() -> None:
+    store, registry, authorization, raw = _stored_review_probe()
+    raw["ledger"]["coverage_verdict"] = "needs_review"
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(
+        ReviewedAuthorizationError, match=r"^stored review coverage verdict requires needs_review$"
+    ):
+        registry.resolve_authority(authorization)
+
+
+@pytest.mark.parametrize("field", ["ledger", "audit_plan", "reconciliation", "bundle"])
+def test_stored_review_nested_models_and_bundle_are_strict(field) -> None:
+    store, registry, authorization, raw = _stored_review_probe()
+    target = raw if field == "bundle" else raw[field]
+    target["untrusted_extra"] = True
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+        registry.resolve_authority(authorization)
+
+
+@pytest.mark.parametrize("change", ["same_kinds", "negative_kind"])
+def test_stored_review_changed_plan_with_matching_declarations_is_refused(change) -> None:
+    store, registry, authorization, raw = _stored_review_probe()
+    raw["audit_plan"]["coverage_notes"] = "A different valid plan with the same requirement kinds."
+    if change == "negative_kind":
+        raw["audit_plan"]["requirements"][0]["kind"] = "negative"
+    plan = AuditPlan.validate_payload(raw["audit_plan"], context=authorization.audit_context)
+    replay = authorization.support_request.reviewed_plan.model_copy(
+        update={
+            "plan": plan,
+            "provenance": authorization.support_request.reviewed_plan.provenance.model_copy(
+                update={"plan_sha256": canonical_plan_sha256(plan)}
+            ),
+        }
+    )
+    valid_bundle = review_bundle(replay)
+    authorization = store.bind(authorization, valid_bundle.model_dump_json().encode())
+    with pytest.raises(ReviewedAuthorizationError, match="authorization support binding changed"):
+        registry.resolve_authority(authorization)
+
+
+@pytest.mark.parametrize("change", ["ledger_hash", "ledger_kind", "reconciliation"])
+def test_stored_review_gate_integrity_is_revalidated(change) -> None:
+    from image_correction.requirement_ledger import RequirementLedger
+
+    store, registry, authorization, raw = _stored_review_probe()
+    if change == "ledger_hash":
+        raw["ledger_sha256"] = "0" * 64
+    elif change == "ledger_kind":
+        raw["ledger"]["requirements"][0]["kind"] = "negative"
+        raw["ledger_sha256"] = RequirementLedger.model_validate(raw["ledger"]).sha256
+    else:
+        raw["reconciliation"]["reason_codes"] = ["forged_but_well_typed"]
+    authorization = store.bind(authorization, json.dumps(raw).encode())
+    with pytest.raises(ReviewedAuthorizationError, match="planning review evidence is invalid"):
+        registry.resolve_authority(authorization)
 
 
 def test_reference_scope_requires_every_edit_requirement_right() -> None:
@@ -80,7 +343,9 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
     )
     support = _request()
     provenance = support.reviewed_plan.provenance
-    request_sha256 = "d" * 64
+    stored_request, source_bytes = request_artifacts(support.reviewed_plan, review_context())
+    request_bytes = stored_request.model_dump_json().encode()
+    request_sha256 = request_digest(request_bytes, source_bytes)
     job, _ = store.create_job(
         "job-1",
         actor_id="actor-1",
@@ -88,17 +353,9 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
         request_sha256=request_sha256,
         deadline_at=datetime.now(UTC) + timedelta(minutes=5),
     )
-    review_payload = json.dumps(
-        {
-            "request_id": job.job_id,
-            "original_prompt_sha256": provenance.prompt_sha256,
-            "source_sha256": provenance.source_sha256,
-            "policy_sha256": policy_sha256(support.policy),
-            "audit_plan_sha256": provenance.plan_sha256,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    ).encode()
+    review_payload = review_bundle(support.reviewed_plan).model_dump_json().encode()
+    store.add_artifact("job-1", CorrectionArtifactKind.REQUEST, "application/json", request_bytes)
+    store.add_artifact("job-1", CorrectionArtifactKind.SOURCE_IMAGE, "image/png", source_bytes)
     review, _ = store.add_artifact(
         job.job_id,
         CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
@@ -118,6 +375,19 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
         output_dir="runs/job-1",
         upstream_metadata={"fixture": "authorization"},
     )
+    clock = [datetime(2028, 1, 1, tzinfo=UTC)]
+    registry = ReviewedExecutionRegistry(
+        store,
+        config_sha256=provenance.config_sha256,
+        now=lambda: clock[0],
+    )
+
+    authority = registry.resolve_review_bundle(
+        job.job_id,
+        actor_id="actor-1",
+        expected_bundle_sha256=review.sha256,
+        audit_context=review_context(),
+    )
     authorization = ReviewedExecutionAuthorization(
         authorization_id="authorization-1",
         actor_id="actor-1",
@@ -131,6 +401,7 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
         support_request=support,
         visual_context=ReviewedVisualContext.from_reviewed_plan(
             support.reviewed_plan,
+            authority=authority,
             original_prompt=PROMPT,
         ),
         audit_context=AuditPlanValidationContext(
@@ -141,15 +412,63 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
         ),
         created_at=datetime.now(UTC),
     )
-    clock = [datetime(2028, 1, 1, tzinfo=UTC)]
-    registry = ReviewedExecutionRegistry(
-        store,
-        config_sha256=provenance.config_sha256,
-        now=lambda: clock[0],
-    )
 
     encoded = encode_reviewed_execution_authorization(authorization)
     assert decode_reviewed_execution_authorization(encoded) == authorization
+    assert json.loads(encoded)["schema_version"] == "reviewed-execution-authorization-v2"
+    legacy = json.loads(encoded)
+    legacy["schema_version"] = "reviewed-execution-authorization-v1"
+    legacy.pop("upgraded_from_version")
+    legacy["visual_context"].pop("requirement_kinds")
+    legacy["visual_context"].pop("reviewed_requirement_kinds")
+    upgraded = decode_reviewed_execution_authorization(json.dumps(legacy).encode())
+    assert upgraded.upgraded_from_version == "1"
+    assert (
+        upgraded.visual_context.requirement_kinds == authorization.visual_context.requirement_kinds
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="invalid"):
+        decode_reviewed_execution_authorization(
+            json.dumps({**legacy, "schema_version": "reviewed-execution-authorization-v3"}).encode()
+        )
+    tampered_context = authorization.visual_context.model_dump(mode="json")
+    tampered_context["requirement_kinds"][0][1] = "negative"
+    with pytest.raises(ValueError, match="differ from reviewed plan"):
+        ReviewedVisualContext.model_validate(
+            tampered_context, context=(support.reviewed_plan, authority)
+        )
+    tampered_manifest = json.loads(encoded)
+    tampered_manifest["visual_context"]["requirement_kinds"][0][1] = "negative"
+    tampered_manifest["visual_context"]["reviewed_requirement_kinds"][0][1] = "negative"
+    with pytest.raises(ReviewedAuthorizationError, match="invalid"):
+        decode_reviewed_execution_authorization(json.dumps(tampered_manifest).encode())
+    relabelled = json.loads(encoded)
+    relabelled["schema_version"] = "reviewed-execution-authorization-v1"
+    relabelled.pop("upgraded_from_version")
+    with pytest.raises(ReviewedAuthorizationError, match="invalid"):
+        decode_reviewed_execution_authorization(json.dumps(relabelled).encode())
+    relabelled["visual_context"].pop("reviewed_requirement_kinds")
+    relabelled["visual_context"]["requirement_kinds"][0][1] = "negative"
+    with pytest.raises(ReviewedAuthorizationError, match="invalid"):
+        decode_reviewed_execution_authorization(json.dumps(relabelled).encode())
+    with pytest.raises(ReviewedAuthorizationError, match="requirement kinds"):
+        registry.register(
+            replace(
+                authorization,
+                visual_context=authorization.visual_context.model_copy(
+                    update={
+                        "requirement_kinds": (
+                            ("q1", "negative"),
+                            *authorization.visual_context.requirement_kinds[1:],
+                        )
+                    }
+                ),
+            ),
+            idempotency_key="register-kind-tamper",
+            destination_references=replace(
+                bind_schema_05_request(request),
+                expires_at=authorization.expires_at,
+            ),
+        )
     with pytest.raises(ReviewedAuthorizationError, match="invalid"):
         decode_reviewed_execution_authorization(encoded[:-1] + b',"actor_id":"actor-2"}')
     with pytest.raises(ReviewedAuthorizationError, match="invalid"):
@@ -248,6 +567,75 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
         == artifacts_before_conflict
     )
     assert registry.resolve(record.authorization_id, actor_id="actor-1") == authorization
+    assert registry.resolve_manifest(encoded) == authorization
+    resolved_authority = registry.resolve_authority(authorization)
+    assert resolved_authority.review_bundle_sha256 == review.sha256
+    assert resolved_authority.audit_plan_sha256 == provenance.plan_sha256
+    assert (
+        ReviewedVisualContext.model_validate(
+            authorization.visual_context.model_dump(mode="python"),
+            context=(support.reviewed_plan, resolved_authority),
+        )
+        == authorization.visual_context
+    )
+    with pytest.raises(ValueError, match="registry-resolved"):
+        ReviewedVisualContext.model_validate(
+            authorization.visual_context.model_dump(mode="python"),
+            context=(support.reviewed_plan, decode_reviewed_execution_authorization(encoded)),
+        )
+
+    # QA4: the alternate manifest is internally valid but was never reviewed here.
+    from image_correction.audit_plan import AuditPlan
+    from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
+
+    changed_plan = support.reviewed_plan.plan.model_dump(mode="json")
+    changed_plan["requirements"][0]["kind"] = "negative"
+    alternate_plan = AuditPlan.validate_payload(changed_plan, context=authorization.audit_context)
+    alternate = ReviewedPlanReplay(
+        plan=alternate_plan,
+        provenance=provenance.model_copy(
+            update={"plan_sha256": canonical_plan_sha256(alternate_plan)}
+        ),
+    )
+    alternate_kinds = tuple((item.id, item.kind) for item in alternate_plan.requirements)
+    forged = replace(
+        authorization,
+        support_request=replace(support, reviewed_plan=alternate),
+        visual_context=authorization.visual_context.model_copy(
+            update={
+                "plan_sha256": alternate.provenance.plan_sha256,
+                "requirement_kinds": alternate_kinds,
+                "reviewed_requirement_kinds": alternate_kinds,
+            }
+        ),
+    )
+    forged_bytes = encode_reviewed_execution_authorization(forged)
+    assert decode_reviewed_execution_authorization(forged_bytes) == forged
+    with pytest.raises(ReviewedAuthorizationError, match="differs from registry"):
+        registry.resolve_manifest(forged_bytes)
+
+    # A test-owned indexed, hash-valid payload must still revalidate its review.
+    forged = replace(forged, authorization_id="forged-authorization", service_id="forged-route")
+    forged_bytes = encode_reviewed_execution_authorization(forged)
+    forged_artifact, _ = store.add_artifact(
+        job.job_id, CorrectionArtifactKind.REVIEWED_AUTHORIZATION, "application/json", forged_bytes
+    )
+    store.register_authorization(
+        replace(
+            record,
+            authorization_id=forged.authorization_id,
+            service_id=forged.service_id,
+            payload_artifact_id=forged_artifact.artifact_id,
+            etag=hashlib.sha256(
+                b"reviewed-authorization-v2\0" + hashlib.sha256(forged_bytes).digest()
+            ).hexdigest(),
+        ),
+        idempotency_key="test-owned-forged-index",
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="support binding changed"):
+        registry.resolve_manifest(forged_bytes)
+    with pytest.raises(ReviewedAuthorizationError, match="support binding changed"):
+        registry.resolve(forged.authorization_id, actor_id="actor-1")
     with pytest.raises(ReviewedAuthorizationError, match="another actor"):
         registry.resolve(record.authorization_id, actor_id="actor-2")
     stale = ReviewedExecutionRegistry(store, config_sha256="e" * 64)
@@ -256,3 +644,254 @@ def test_registry_round_trip_binds_actor_route_config_and_review(project_tmp) ->
     clock[0] = datetime(2030, 1, 1, tzinfo=UTC)
     with pytest.raises(ReviewedAuthorizationError, match="expired"):
         registry.resolve(record.authorization_id, actor_id="actor-1")
+
+
+# Exhaustive root-field cases; the inventory assertion fails if a contract grows.
+_INDEX_MUTATIONS = {
+    "authorization_id": "changed-authorization",
+    "job_id": "changed-job",
+    "actor_id": "changed-actor",
+    "service_id": "changed-service",
+    "capability_id": "changed-capability",
+    "request_sha256": "0" * 64,
+    "review_bundle_sha256": "0" * 64,
+    "config_sha256": "0" * 64,
+    "payload_artifact_id": "review",
+    "etag": "0" * 64,
+    "expires_at": datetime(2099, 1, 1, tzinfo=UTC),
+    "created_at": datetime(2020, 1, 1, tzinfo=UTC),
+}
+_PAYLOAD_MUTATIONS = {
+    "schema_version": "bogus",
+    "authorization_id": "x" * 129,
+    "job_id": 7,
+    "actor_id": False,
+    "service_id": "invalid/route",
+    "capability_id": "",
+    "request_sha256": "A" * 64,
+    "review_bundle_sha256": "0" * 63,
+    "config_sha256": 0,
+    "expires_at": "2099-01-01T00:00:00",
+    "created_at": "2026-01-01T00:00:00",
+    "support_request": [],
+    "visual_context": [],
+    "audit_context": [],
+    "upgraded_from_version": "bogus",
+}
+
+
+def _replace_probe_payload(store, raw):
+    payload = json.dumps(raw).encode()
+    store.put("authorization", CorrectionArtifactKind.REVIEWED_AUTHORIZATION, payload)
+    store.authorization = replace(
+        store.authorization,
+        etag=hashlib.sha256(
+            b"reviewed-authorization-v2\0" + hashlib.sha256(payload).digest()
+        ).hexdigest(),
+    )
+    return payload
+
+
+def test_authorization_field_inventory_is_exhaustive():
+    from dataclasses import fields
+
+    from image_correction import reviewed_authorizations as module
+    from image_correction.support_assembly import ReferenceImageEvidence, SupportAssemblyEvidence
+
+    assert set(_INDEX_MUTATIONS) == {field.name for field in fields(CorrectionAuthorizationRecord)}
+    assert set(_PAYLOAD_MUTATIONS) == {
+        field.name for field in fields(ReviewedExecutionAuthorization)
+    } | {"schema_version"}
+    assert set(module._AuthorizationWire.model_fields) == set(_PAYLOAD_MUTATIONS)
+    for wire, record in (
+        (module._SupportWire, type(_request())),
+        (module._EvidenceWire, SupportAssemblyEvidence),
+        (module._ReferenceImageWire, ReferenceImageEvidence),
+    ):
+        assert set(wire.model_fields) == {field.name for field in fields(record)}
+
+
+@pytest.mark.parametrize("field", _INDEX_MUTATIONS)
+def test_each_authorization_index_field_mutation_is_refused(field):
+    store, registry, authorization, _ = _stored_review_probe()
+    assert registry.resolve_authority(authorization)
+    original = store.authorization
+    store.authorization = replace(original, **{field: _INDEX_MUTATIONS[field]})
+    # Query the mutated key/owner so lookup filtering cannot hide a corrupt record.
+    with pytest.raises(ReviewedAuthorizationError):
+        registry.resolve(
+            store.authorization.authorization_id, actor_id=store.authorization.actor_id
+        )
+
+
+@pytest.mark.parametrize("field", _PAYLOAD_MUTATIONS)
+def test_each_authorization_payload_field_mutation_is_refused(field):
+    store, registry, authorization, _ = _stored_review_probe()
+    raw = json.loads(store.payloads["authorization"])
+    raw[field] = _PAYLOAD_MUTATIONS[field]
+    _replace_probe_payload(store, raw)
+    # Artifact digest and ETag follow the mutant, so neither hides a decoder defect.
+    with pytest.raises(ReviewedAuthorizationError, match=r"^authorization payload is invalid$"):
+        registry.resolve_authority(authorization)
+
+
+def test_qa6_index_etag_only_probe_is_refused():
+    store, registry, authorization, _ = _stored_review_probe()
+    store.authorization = replace(store.authorization, etag="0" * 64)
+    with pytest.raises(ReviewedAuthorizationError, match="index and payload do not match"):
+        registry.resolve_authority(authorization)
+
+
+def test_qa6_index_created_at_only_probe_is_refused():
+    store, registry, authorization, _ = _stored_review_probe()
+    store.authorization = replace(
+        store.authorization, created_at=store.authorization.created_at + timedelta(days=1)
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="index and payload do not match"):
+        registry.resolve_authority(authorization)
+
+
+def test_qa6_bogus_upgrade_marker_probe_is_refused():
+    store, registry, authorization, _ = _stored_review_probe()
+    raw = json.loads(store.payloads["authorization"])
+    raw["upgraded_from_version"] = "bogus"
+    payload = _replace_probe_payload(store, raw)
+    # Include QA6's bare decoder and real resolver probes independently.
+    with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
+        decode_reviewed_execution_authorization(payload)
+    with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
+        registry.resolve_authority(replace(authorization, upgraded_from_version="bogus"))
+
+
+@pytest.mark.parametrize(
+    ("path", "value"),
+    [
+        (("unknown",), True),
+        (("created_at",), 0),
+        (("created_at",), "not-a-date"),
+        (("created_at",), "10000-01-01T00:00:00Z"),
+        (("expires_at",), False),
+        (("expires_at",), "1900-01-01T00:00:00Z"),
+        (("upgraded_from_version",), 1),
+        (("support_request", "unknown"), True),
+        (("support_request", "source_bytes"), "not-a-byte-marker"),
+        (("support_request", "source_bytes", "$correction_bytes_v1"), "%%%"),
+        (("support_request", "max_image_pixels"), "64"),
+        (("support_request", "sam_timeout_seconds"), "2"),
+        (("support_request", "job_id"), "x" * 129),
+        (("support_request", "reviewed_plan", "unknown"), True),
+        (("support_request", "reviewed_plan", "provenance", "evidence_source"), "bogus"),
+        (("support_request", "reviewed_plan", "provenance", "reviewed"), 1),
+        (("support_request", "reviewed_plan", "provenance", "source_sha256"), "A" * 64),
+        (("support_request", "reviewed_plan", "plan", "requirements", 0, "kind"), "bogus"),
+        (("support_request", "capabilities", "unknown"), True),
+        (("support_request", "evidence", "unknown"), True),
+        (("support_request", "evidence", "reviewed"), "true"),
+        (("support_request", "evidence", "protected_masks"), {}),
+        (("audit_context", "unknown"), True),
+        (("audit_context", "original_prompt"), "Fix item plus an unreviewed addition"),
+        (("audit_context", "reference_ids"), {}),
+        (("audit_context", "policy", "unknown"), True),
+        (("visual_context", "unknown"), True),
+        (("visual_context", "reviewed"), 1),
+        (("visual_context", "requirement_kinds"), {}),
+    ],
+)
+def test_authorization_nested_wire_validation_is_strict(path, value):
+    store, registry, authorization, _ = _stored_review_probe()
+    raw = json.loads(store.payloads["authorization"])
+    target = raw
+    for part in path[:-1]:
+        target = target[part]
+    target[path[-1]] = value
+    _replace_probe_payload(store, raw)
+    with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
+        registry.resolve_authority(authorization)
+
+
+@pytest.mark.parametrize("field", ["upgraded_from_version", "created_at", "request_sha256"])
+def test_encoder_uses_the_same_strict_wire_validation(field):
+    _, _, authorization, _ = _stored_review_probe()
+    value = {
+        "upgraded_from_version": "bogus",
+        "created_at": datetime(2026, 1, 1),
+        "request_sha256": "A" * 64,
+    }[field]
+    with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
+        encode_reviewed_execution_authorization(replace(authorization, **{field: value}))
+
+
+@pytest.mark.parametrize("marker", [None, "1", "absent"])
+def test_valid_upgrade_marker_and_timezone_offset_resolve(marker):
+    store, registry, authorization, _ = _stored_review_probe()
+    original_authority = registry.resolve_authority(authorization)
+    raw = json.loads(store.payloads["authorization"])
+    from datetime import timezone
+
+    raw["created_at"] = authorization.created_at.astimezone(
+        timezone(timedelta(hours=7))
+    ).isoformat()
+    if marker == "absent":
+        raw.pop("upgraded_from_version")
+    else:
+        raw["upgraded_from_version"] = marker
+    payload = _replace_probe_payload(store, raw)
+    parsed = decode_reviewed_execution_authorization(payload)
+    authority = registry.resolve_authority(parsed)
+    for field in type(authority).__slots__:
+        assert getattr(authority, field) == getattr(original_authority, field)
+    assert (
+        authority.audit_plan_sha256
+        == authorization.support_request.reviewed_plan.provenance.plan_sha256
+    )
+    assert parsed.created_at == authorization.created_at
+    assert parsed.upgraded_from_version == ("1" if marker == "1" else None)
+
+
+@pytest.mark.parametrize("field", _INDEX_MUTATIONS)
+def test_each_index_field_rejects_invalid_type(field):
+    store, registry, _, _ = _stored_review_probe()
+    store.authorization = replace(store.authorization, **{field: False})
+    with pytest.raises(ReviewedAuthorizationError, match="index is invalid"):
+        registry.resolve(
+            store.authorization.authorization_id, actor_id=store.authorization.actor_id
+        )
+
+
+@pytest.mark.parametrize("field", ["job_id", "kind", "size_bytes"])
+def test_authorization_artifact_metadata_is_verified(field):
+    store, registry, authorization, _ = _stored_review_probe()
+    store.records["authorization"] = replace(
+        store.records["authorization"],
+        **{
+            field: {
+                "job_id": "other-job",
+                "kind": CorrectionArtifactKind.PLAN_REVIEW_BUNDLE,
+                "size_bytes": 0,
+            }[field]
+        },
+    )
+    with pytest.raises(ReviewedAuthorizationError, match="artifact binding changed"):
+        registry.resolve_authority(authorization)
+
+
+def test_v1_exact_byte_etag_and_version_specific_fields():
+    store, registry, authorization, _ = _stored_review_probe()
+    raw = json.loads(store.payloads["authorization"])
+    raw["schema_version"] = "reviewed-execution-authorization-v1"
+    raw.pop("upgraded_from_version")
+    raw["visual_context"].pop("reviewed_requirement_kinds")
+    payload = _replace_probe_payload(store, raw)
+    upgraded = decode_reviewed_execution_authorization(payload)
+    store.authorization = replace(
+        store.authorization,
+        etag=hashlib.sha256(
+            b"reviewed-authorization-v1\0" + hashlib.sha256(payload).digest()
+        ).hexdigest(),
+    )
+    assert registry.resolve_authority(upgraded).audit_plan_sha256 == (
+        authorization.support_request.reviewed_plan.provenance.plan_sha256
+    )
+    raw["upgraded_from_version"] = None
+    with pytest.raises(ReviewedAuthorizationError, match="payload is invalid"):
+        decode_reviewed_execution_authorization(json.dumps(raw).encode())

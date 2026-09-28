@@ -46,6 +46,7 @@ from image_correction.qwen_service import (
 from image_correction.requirement_ledger import (
     MAX_LEDGER_REQUIREMENTS,
     MAX_LEDGER_TEXT,
+    CoverageVerdict,
     LedgerStatus,
     RequirementKind,
 )
@@ -798,9 +799,14 @@ def test_gateway_example_caps_admit_the_real_client_worst_case(project_root: Pat
         SimpleNamespace(kind=RequirementKind.NEGATIVE, text="\U0001f600" * MAX_LEDGER_TEXT)
         for _ in range(MAX_LEDGER_REQUIREMENTS)
     ]
-    ledger = SimpleNamespace(status=LedgerStatus.COMPLETE, requirements=requirements)
+    ledger = SimpleNamespace(
+        status=LedgerStatus.COMPLETE,
+        coverage_verdict=CoverageVerdict.TRUSTED,
+        upgraded_from_version=None,
+        requirements=requirements,
+    )
     largest = verification_schema(
-        tuple((item.text, True) for item in requirements), (requirements[0].text,) * 64
+        tuple((item.text, True, item.kind) for item in requirements), (requirements[0].text,) * 64
     )
     policy = request_policy(
         max_json_schema_bytes=service.max_json_schema_bytes,

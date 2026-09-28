@@ -301,13 +301,16 @@ def _stored_edit_request(verifier_dir: Path) -> Any:
 
 
 def _verification_inputs(
-    authorization_path: Path, verifier_dir: Path, run_token: str
-) -> tuple[Any, Any, Any, Any, Any, str, str]:
+    authorization_path: Path, verifier_dir: Path, run_token: str, *, registry: Any
+) -> tuple[Any, Any, Any, Any, Any, str, str, Any]:
     from image_correction.editor_contracts import EditorResult, EditRequest, ImagePayload
-    from image_correction.reviewed_authorizations import decode_reviewed_execution_authorization
+    from image_correction.reviewed_authorizations import ReviewedAuthorizationError
     from image_correction.technical_verifier import TechnicalVerificationReport
 
-    authorization = decode_reviewed_execution_authorization(authorization_path.read_bytes())
+    try:
+        authorization = registry.resolve_manifest(authorization_path.read_bytes())
+    except ReviewedAuthorizationError as error:
+        raise RequalificationError(f"stored WP10 authorization refused: {error}") from error
     stored_edit = _stored_edit_request(verifier_dir)
     stored = json.loads((verifier_dir / "pipeline_result.json").read_text(encoding="utf-8"))
     raw = (verifier_dir / "raw.png").read_bytes()
@@ -334,6 +337,7 @@ def _verification_inputs(
         final_payload,
         stored_edit_id,
         run_edit_id,
+        authorization,
     )
 
 
@@ -398,12 +402,28 @@ def command_stages(args: argparse.Namespace) -> int:
     vision = resolved.settings.require_vision()
     if vision.deployment_mode != "managed_local":
         raise RequalificationError("stages requires a managed_local vision profile")
+    from image_correction.correction_runtime import correction_store_from_runtime
+    from image_correction.reviewed_authorizations import (
+        ReviewedExecutionRegistry,
+        runtime_config_sha256,
+    )
+
+    registry = ReviewedExecutionRegistry(
+        correction_store_from_runtime(resolved), config_sha256=runtime_config_sha256(resolved)
+    )
     evidence_root = resolved.component_paths["vision_reasoning_evidence"]
     run_token = uuid4().hex[:12]
     invocation, stored_request_id, run_request_id = _gate_invocation(job_dir, run_token)
-    context, edit_request, editor_result, technical, final_payload, stored_edit, run_edit = (
-        _verification_inputs(authorization_path, verifier_dir, run_token)
-    )
+    (
+        context,
+        edit_request,
+        editor_result,
+        technical,
+        final_payload,
+        stored_edit,
+        run_edit,
+        authorization,
+    ) = _verification_inputs(authorization_path, verifier_dir, run_token, registry=registry)
     summary: dict[str, Any] = {
         "schema": "r2-wp10-stage-requalification-v2",
         "evidence_class": "gpu_live (managed llama.cpp; production stage seams)",
@@ -444,7 +464,11 @@ def command_stages(args: argparse.Namespace) -> int:
     runtime = requirement_audit_runtime_from_settings(resolved)
     # The verifier shares the runtime's managed pool so one server serves every stage.
     visual = visual_pipeline_verifier_from_settings(
-        resolved, context=context, managed_clients=runtime.managed_clients
+        resolved,
+        context=context,
+        reviewed_plan=authorization.support_request.reviewed_plan,
+        authority=registry.resolve_authority(authorization),
+        managed_clients=runtime.managed_clients,
     )
     wall = time.monotonic()
     with GpuSampler(args.gpu_sample_seconds) as sampler:

@@ -21,7 +21,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from image_correction.audit_plan import RequirementStatus
+from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.observation_audit import EVIDENCE_PATTERN, MAX_EVIDENCE_CHARACTERS
 from image_correction.verification_contracts import (
     NewIssueSeverity,
@@ -29,7 +29,7 @@ from image_correction.verification_contracts import (
     VerificationRecommendation,
 )
 
-OBSERVATION_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V01"] = "OBSERVATION_VERIFY_V01"
+OBSERVATION_VERIFY_REVISION: Literal["OBSERVATION_VERIFY_V02"] = "OBSERVATION_VERIFY_V02"
 OTHER_KEY = "other"
 
 _REQUIREMENT_ANSWERS: dict[str, RequirementStatus] = {
@@ -38,6 +38,17 @@ _REQUIREMENT_ANSWERS: dict[str, RequirementStatus] = {
     "no - missing": RequirementStatus.VIOLATED,
     "cannot tell - hidden or unclear": RequirementStatus.UNVERIFIABLE,
 }
+_NEGATIVE_ANSWERS: dict[str, RequirementStatus] = {
+    "yes - forbidden item absent": RequirementStatus.SATISFIED,
+    "no - forbidden item present": RequirementStatus.VIOLATED,
+    "cannot tell - hidden or unclear": RequirementStatus.UNVERIFIABLE,
+}
+
+
+def _answers_for(kind: RequirementKind) -> Mapping[str, RequirementStatus]:
+    return _NEGATIVE_ANSWERS if kind is RequirementKind.NEGATIVE else _REQUIREMENT_ANSWERS
+
+
 _PRESERVATION_ANSWERS: dict[str, PreservationStatus] = {
     "yes - still the same": PreservationStatus.PASSED,
     "no - changed or removed": PreservationStatus.FAILED,
@@ -53,7 +64,10 @@ VERIFY_SYSTEM_TEXT = (
     "CANDIDATE actually looks with respect to it), then answer whether CANDIDATE "
     "satisfies that exact requirement. If it asks for a color, lighting, time of day, "
     "season, weather, style, number or action and CANDIDATE shows something else, the "
-    'answer is "no - shown but different". For every pN item: copy it, then write '
+    'answer is "no - shown but different". '
+    "For a negative requirement such as 'no spoon', absence of the forbidden item "
+    "satisfies it and presence violates it; use the explicit absent/present answers. "
+    "For every pN item: copy it, then write "
     "evidence comparing CANDIDATE with SOURCE, then answer whether CANDIDATE still shows "
     "the same thing in the same place; a lighting or color change that a requirement "
     "asks for does not count as a change. For other: write evidence about anything "
@@ -94,21 +108,21 @@ def _item(label: str, answers: Mapping[str, object]) -> dict[str, Any]:
 
 
 def verification_schema(
-    requirements: tuple[tuple[str, bool], ...],
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
     preservation_goals: tuple[str, ...],
 ) -> dict[str, Any]:
     """Return the grammar-ready schema.
 
-    ``requirements`` holds ``(text, applicable)`` pairs in registry order;
+    ``requirements`` holds ``(text, applicable, kind)`` rows in registry order;
     inapplicable requirements are not asked and are recorded as not applicable.
     """
 
     if not requirements:
         raise ObservationVerifyError("verification requires at least one requirement")
     properties: dict[str, Any] = {}
-    for index, (text, applicable) in enumerate(requirements):
+    for index, (text, applicable, kind) in enumerate(requirements):
         if applicable:
-            properties[_requirement_key(index)] = _item(text, _REQUIREMENT_ANSWERS)
+            properties[_requirement_key(index)] = _item(text, _answers_for(kind))
     for index, text in enumerate(preservation_goals):
         properties[_preservation_key(index)] = _item(
             _preservation_label(text), _PRESERVATION_ANSWERS
@@ -133,7 +147,7 @@ def verification_schema(
 def render_verification_user_text(
     *,
     original_prompt: str,
-    requirements: tuple[tuple[str, bool], ...],
+    requirements: tuple[tuple[str, bool, RequirementKind], ...],
     preservation_goals: tuple[str, ...],
     change_scope: Mapping[str, Any],
     image_manifest: list[dict[str, Any]],
@@ -146,7 +160,7 @@ def render_verification_user_text(
         "original_prompt": original_prompt,
         "requirements": [
             {"key": _requirement_key(index), "requirement": text}
-            for index, (text, applicable) in enumerate(requirements)
+            for index, (text, applicable, _kind) in enumerate(requirements)
             if applicable
         ],
         "keep_from_source": [
@@ -189,17 +203,17 @@ def _answered(
 def assemble_verification_payload(
     payload: Mapping[str, Any],
     *,
-    requirements: tuple[tuple[str, str, bool, bool], ...],
+    requirements: tuple[tuple[str, str, bool, bool, RequirementKind], ...],
     preservation_goals: tuple[tuple[str, str, bool], ...],
 ) -> dict[str, Any]:
     """Map one reply to the unchanged ``VerificationPayload`` wire shape.
 
-    ``requirements`` holds ``(requirement_id, text, mandatory, applicable)`` and
+    ``requirements`` holds ``(requirement_id, text, mandatory, applicable, kind)`` and
     ``preservation_goals`` holds ``(preservation_id, text, mandatory)``.
     """
 
     schema = verification_schema(
-        tuple((text, applicable) for _, text, _, applicable in requirements),
+        tuple((text, applicable, kind) for _, text, _, applicable, kind in requirements),
         tuple(text for _, text, _ in preservation_goals),
     )
     if not isinstance(payload, Mapping) or set(payload) != set(schema["properties"]):
@@ -208,7 +222,7 @@ def assemble_verification_payload(
     uncertainties: list[str] = []
     blocking = False
     complete = True
-    for index, (requirement_id, text, mandatory, applicable) in enumerate(requirements):
+    for index, (requirement_id, text, mandatory, applicable, kind) in enumerate(requirements):
         if not applicable:
             checks.append(
                 {
@@ -218,7 +232,7 @@ def assemble_verification_payload(
                 }
             )
             continue
-        status, evidence = _answered(payload, _requirement_key(index), text, _REQUIREMENT_ANSWERS)
+        status, evidence = _answered(payload, _requirement_key(index), text, _answers_for(kind))
         checks.append(
             {"requirement_id": requirement_id, "status": status.value, "evidence": evidence}
         )

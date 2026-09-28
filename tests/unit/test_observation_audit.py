@@ -70,13 +70,15 @@ def ledger(raw: str = PROMPT) -> RequirementLedger:
             "stage": "requirement_planning",
             "requirements": [
                 {"segment": 0, "kind": "entity", "excerpt": "fox"},
-                {"segment": 0, "kind": "attribute", "excerpt": "red fox"},
+                {"segment": 0, "kind": "attribute", "excerpt": "a red fox"},
                 {"segment": 0, "kind": "negative", "excerpt": "no hat"},
                 {"segment": 0, "kind": "global", "excerpt": "twilight"},
             ],
         }
     )
     result = ledger_from_planner_payload(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
         original=original,
         enhanced=None,
         payload=payload,
@@ -85,7 +87,7 @@ def ledger(raw: str = PROMPT) -> RequirementLedger:
         attempts=(),
         max_atomic_excerpt_units=4,
     )
-    assert [item.text for item in result.requirements] == ["red fox", "fox", "no hat", "twilight"]
+    assert [item.text for item in result.requirements] == ["a red fox", "fox", "no hat", "twilight"]
     return result
 
 
@@ -118,7 +120,7 @@ def test_observation_schema_restates_each_requirement_and_enumerates_legal_answe
     assert schema["required"] == ["r0", "r1", "r2", "r3"]
     first = schema["properties"]["r0"]
     assert first["required"] == ["requirement", "evidence", "answer"]
-    assert first["properties"]["requirement"]["const"] == "red fox"
+    assert first["properties"]["requirement"]["const"] == "a red fox"
     assert "no - shown but different" in first["properties"]["answer"]["enum"]
     negative = schema["properties"]["r2"]["properties"]
     assert negative["requirement"]["const"] == "must NOT appear: no hat"
@@ -146,12 +148,14 @@ def test_action_kinds_keep_the_inferred_relation_answers() -> None:
             "contract_version": "2",
             "stage": "requirement_planning",
             "requirements": [
-                {"segment": 0, "kind": "entity", "excerpt": "fox"},
+                {"segment": 0, "kind": "entity", "excerpt": "a fox"},
                 {"segment": 0, "kind": "event", "excerpt": "fox jumping"},
             ],
         }
     )
     trusted = ledger_from_planner_payload(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
         original=original,
         enhanced=None,
         payload=payload,
@@ -163,7 +167,7 @@ def test_action_kinds_keep_the_inferred_relation_answers() -> None:
     kinds = {item.text: index for index, item in enumerate(trusted.requirements)}
     schema = observation_schema(trusted)["properties"]
     event_answers = schema[f"r{kinds['fox jumping']}"]["properties"]["answer"]["enum"]
-    entity_answers = schema[f"r{kinds['fox']}"]["properties"]["answer"]["enum"]
+    entity_answers = schema[f"r{kinds['a fox']}"]["properties"]["answer"]["enum"]
     for answer in ("no - not happening", "yes - implied by the scene"):
         assert answer in event_answers
         assert answer not in entity_answers
@@ -473,3 +477,14 @@ def test_observation_protocol_requires_a_trusted_ledger_and_known_protocol(
     assert transport.calls == []
     with pytest.raises(ValueError, match="protocol"):
         _service(project_tmp, transport, "free_form")
+
+
+def test_deployed_threshold_refuses_uncovered_prompt_unit() -> None:
+    from image_correction.requirement_ledger import CoverageVerdict
+
+    complete = ledger()
+    assert complete.coverage_verdict is CoverageVerdict.TRUSTED
+    omitted = ledger(PROMPT + ", spoon")
+    assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    with pytest.raises(ObservationAuditError):
+        observation_schema(omitted)

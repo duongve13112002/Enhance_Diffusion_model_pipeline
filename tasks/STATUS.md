@@ -367,6 +367,20 @@ These are user-confirmed requirements, answered in chat.
     - The existing crash-safe provider ledger still enforces the ceiling: no automatic retry, and `allow_cloud` stays false outside explicitly budgeted Gemini steps.
     - The approval covers only the current plan.
 92. **Push without CI (user, 2026-09-27).** When the Windows CPU suite, QA and GPU evidence gates pass, the PM pushes to origin/main. The report records the Windows and Linux CI suites as not_run (Actions quota exhausted, decision 84), and CI is re-run after the user reports the reset.
+93. **A01 coverage threshold 1 approved (user, 2026-09-28).** `min_blocking_uncovered_run_units: 1`. Any uncovered content unit blocks automatic no-op or authorization and routes the case to review. Punctuation and structured-format syntax do not count as content.
+94. **Trust boundary approved (user, 2026-09-28).** In-process Python callers are trusted code. Every durable or external input (file, blob, stored job, network) must be resolved and revalidated through the reviewed-authorization registry before use.
+95. **WP13 follow-up: a Gemini planner comparison (user, 2026-09-28).** Before choosing a direction for the planner granularity limit, run the Gemini planner on the same tuning cases and score it the same way. The result shows whether the limit comes from the model or from the workflow and contract.
+    - PM plan: first re-score the existing WP9 Gemini ledgers, which costs no calls.
+    - Then run one live Gemini arm with the V09 prompt on the 5 tuning cases, with at most one repair per case and no automatic retry.
+    - The calls count against decision 91's budget. The held-out set stays unused.
+96. **WP12-B3 test TLS material moves out of `.secrets/` (user, 2026-09-28; supersedes the `.secrets/` part of decision 24).** The smoke driver creates its dummy certificates, keys and service keys under a project-local `.tmp/` directory and deletes them afterwards. The Codex sandbox, which is ACL-denied on `.secrets/`, can then run B3.
+97. **The decision-95 live Gemini arm is not run (user, 2026-09-28).** The user accepted the PM proposal: the identical-prompt replay ([N045](../docs/note/N045-wp13-gemini-planner-replay.md)) answers the model-versus-workflow question, so no Gemini calls are spent. The R2 Gemini budget is unchanged: 0 of 50 used, 25 by the PM reading.
+98. **The WP10 re-review is delegated to an agent (user, 2026-09-28).** The user is away from the machine and authorised the PM or an agent to run a fresh `tags-mug` correction job under the current profile, review its plan and SAM support, and register the reviewed authorization.
+    - The review uses the existing operator path (`correction review-register` with a `correction-operator-review-v1` decision file).
+    - `reviewer_id` names the agent truthfully, never the user. Every report labels the authorization "agent-reviewed under user delegation", not user-reviewed.
+    - The PM performs the review personally from the packet that Codex prepares; Codex never approves its own output.
+    - Any doubt about the plan or the masks ends in rejection or `needs_review`, not approval.
+99. **Two extra Astra attempts for the decision-76/78 WP (user, 2026-09-28; one-off exception to decision 88).** After Astra attempts 1-3 and QA6 (NOT READY: one P2 and one P3), the user granted Astra attempts 4 and 5. If both fail, the WP is BLOCKED again and goes back to the user. This does not change the ladder for other tasks.
 
 ## 2026-09-27 R2 WP13 phase A done: diagnosis, frozen held-out set, scorer, Qwen-only runner, candidate patches
 
@@ -1839,3 +1853,50 @@ Each update must include status, date, changed files, actual evidence and blocke
   - P3: the read-only sandbox blocked Torch temp files, so QA re-checked bindings in memory, and the PM's own composition run passed.
 - **CI:** Windows and Linux CI CPU suite not_run (Actions quota exhausted, decision 84).
 - **Open items:** the VLM concurrency smokes for the new WP10 manifest; the wire contract cannot carry `depends_on` (from WP13); SDXL and FLUX quality.
+
+## 2026-09-28 R2 WP13 Gemini comparison (decision 95), replay step
+
+- **What ran:** the free replay step of decision 95. The five stored WP9 Gemini V09 planner replies were passed through the current ledger builder and scored with the WP13 scorer.
+  - Model: `gemini-3.1-flash-lite`, thinking `minimal`, no image, one normal call and no repair.
+  - The stored prompt SHA-256 equals the current V09 render on all five cases.
+  - No new Gemini call was made: 0 of the 50-call cap used, 25 of the PM-read budget remain.
+- **Result:**
+  - Gemini: 1/5 effective and strict complete (`tags-mug`), 15/31 gold items matched.
+  - Qwen V09 (WP13 Phase B): 0/5 complete, 4/31 gold items matched.
+  - Gemini's remaining misses are compound head-noun entities (`bàn gỗ`, `木桌`, `white house`) and relation spans that include the subject.
+  - The workflow marked all five Gemini ledgers `complete`; the A01 `coverage_verdict` flagged only two of them.
+- **Conclusion:** mostly a Qwen model limit, plus a residual workflow and contract limit that also affects the stronger model: no compound-noun rule, single-span relation gold, a status check that is only mechanical, and no `depends_on` on the wire. See [N045](../docs/note/N045-wp13-gemini-planner-replay.md).
+- **Live arm:** the live Gemini arm allowed by decision 95 (at most 10 calls, adding the source image and repair) is not run. The user accepted this on 2026-09-28 (decision 97).
+
+## 2026-09-28 R2 decision-76/78 WP: BLOCKED after Astra x3 (decision 88)
+
+- **Attempts:** Sol attempts 1-3 and Astra attempts 1-3 are all used. Six independent read-only Sol QA rounds ran. QA6 (`.tmp/codex-reviews/d76-qa6.txt`) is NOT READY.
+  - **P2:** `ReviewedExecutionRegistry._load` (`reviewed_authorizations.py:284-323`) does not compare the index record's `etag` or `created_at`, so an index with a changed ETag or creation time still resolves.
+  - **P3:** the decoder accepts an arbitrary `upgraded_from_version` value, which is false upgrade provenance; the plan binding still holds.
+- **Confirmed by QA6:**
+  - every QA1-QA5 fix;
+  - no path constructs `RegistryResolvedReview` other than the resolver;
+  - production callers use the resolver;
+  - the WP10 refusal is correct: the stale config hash comes from the local profile's historical threshold 2;
+  - the stale inventory is exact.
+- **PM full suite:** 4819 passed, 28 skipped; ruff, format and mypy are clean.
+- **Nothing is committed.** The next step (a fix path for the two findings) needs a user decision, because decision 88's ladder is exhausted.
+
+## 2026-09-28 R2 decision-76/78 WP accepted (A01, A03, A08, registry trust boundary)
+
+- **Path:** Sol attempts 1-3, Astra attempts 1-3, then Astra attempts 4-5 under decision 99. Eight independent read-only Sol QA rounds ran; QA8 was READY with no findings (`.tmp/codex-reviews/d76-qa8.txt`).
+- **Delivered:**
+  - A01: a separate `coverage_verdict` with threshold 1 (decision 93).
+  - A03: plural SAM candidates route to review.
+  - A08: the kind-aware `OBSERVATION_VERIFY_V02`.
+  - Ledger and authorization v2, with a marked, review-only v1 upgrade.
+  - `RegistryResolvedReview` is required at both visual entry points (decision 94).
+  - Registry resolution validates the full stored bundle, recomputes the plan hash, compares every index field, decodes strictly and binds every cross-artifact counterpart from actual bytes.
+- **Evidence:** PM full suite 5019 passed, 28 skipped; ruff, format and mypy are clean. Details are in `tasks/R2_D76_AUDIT_FIXES_TASK.md`, Attempts 1-8.
+- **Stale:**
+  - 10 editor qualification reports;
+  - the WP10 manifest (7 implementation and 1 profile mismatch);
+  - 36/15/15 historical correction blobs.
+  - The stored WP10 authorization refuses as stale, which is correct: its local profile keeps threshold 2. The re-run follows decision 98.
+- **Known limitation:** a capacity-one test failed once during Attempt 6, then passed on repeats and in every later suite. It is recorded as a possible timing race, not fixed.
+- **CI:** Windows and Linux CI not_run (Actions quota, decision 84).

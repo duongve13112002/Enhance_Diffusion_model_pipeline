@@ -2,6 +2,8 @@
 
 Status: implemented and live-probed on 2026-09-24 (Windows, RTX 5070 Laptop 8 GB, Qwen3.5-2B UD-Q2_K_XL through llama.cpp b10883, SAM 3 through Transformers 5.17.0, SDXL-inpaint 0.1 through Diffusers 0.40.0). Supersedes the planner coverage and wire-shape decisions in [N022](N022-wire05-atomic-tag-coverage.md) and [N025](N025-qwen-planner-wire-schema-projection.md). Owner: Claude (agent review under user delegation; this is not human review).
 
+2026-09-28 addendum: The V01 verification description below is historical. The active prompt revision is `OBSERVATION_VERIFY_V02`, with requirement kinds bound to the reviewed plan. Decision-76/78 Attempt 2 sets the required uncovered-run profile value to 1; any uncovered content unit now routes automatic action to review. Punctuation and structured wrapper syntax remain excluded by segmentation. The persisted requirement ledger is v2, with explicit safe upgrade of v1 to `needs_review`; see [the Attempt 2 task](../../tasks/R2_D76_AUDIT_FIXES_TASK.md). No new live model result is claimed by this addendum.
+
 ## Question and purpose
 
 The R1 C06 correction case (`lakeside_house, mountains, lake, twilight_lighting`) never produced an edit plan, and the previous agent kept changing planner schemas without a confirmed root cause. The user asked for a verified root cause, a fix that works for any prompt language and format (tags, JSON, XML, prose), a live end-to-end run through the durable service, and honest reporting of what still fails.

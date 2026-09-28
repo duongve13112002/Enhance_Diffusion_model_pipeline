@@ -174,6 +174,23 @@ def test_stored_edit_request_rejects_changed_or_unstored_images(
         driver._stored_edit_request(directory)
 
 
+def test_wp10_refuses_unregistered_manifest_before_loading_images(driver, project_tmp) -> None:
+    from test_visual_composition import _authorization, _editor_inputs
+
+    from image_correction.reviewed_authorizations import encode_reviewed_execution_authorization
+    from tests.registry_authority_fixtures import review_registry
+
+    context, request, _, _, plan = _editor_inputs()
+    registry, _ = review_registry(ROOT, plan, source_bytes=request.source.data)
+    path = project_tmp / "unregistered.blob"
+    path.write_bytes(encode_reviewed_execution_authorization(_authorization(plan, context)))
+    with pytest.raises(
+        driver.RequalificationError,
+        match=r"^stored WP10 authorization refused: authorization is not registered$",
+    ):
+        driver._verification_inputs(path, project_tmp / "missing-images", "test", registry=registry)
+
+
 def test_call_records_bind_each_record_and_reasoning_file(
     driver: ModuleType, project_tmp: Path
 ) -> None:

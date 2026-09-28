@@ -33,6 +33,7 @@ from image_correction.evaluation_replay import (
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.requirement_ledger import (
+    CoverageVerdict,
     LedgerStatus,
     PlannerAttemptEvidence,
     PlannerAttemptKind,
@@ -224,6 +225,16 @@ class MismatchedLedgerPlanner(RequirementPlannerService):
         )
 
 
+class UntrustedCoveragePlanner(RequirementPlannerService):
+    async def plan(self, invocation: RequirementPlanningInvocation) -> RequirementPlanningResult:
+        ledger = build_structured_requirement_ledger(
+            invocation.original_prompt, max_atomic_excerpt_units=4
+        ).model_copy(update={"coverage_verdict": CoverageVerdict.NEEDS_REVIEW})
+        return RequirementPlanningResult(
+            ledger=ledger, decision=PlannerServiceDecision.COMPLETE, fallback_used=False
+        )
+
+
 class RecordingComposer(ReviewedCorrectionComposer):
     def __init__(self) -> None:
         super().__init__(route_resolver=lambda _capability: None)
@@ -298,7 +309,11 @@ def _gate_invocation(tmp_path: Path) -> CorrectionGateInvocation:
 def _coordinator(auditor: ScriptedAuditor) -> RequirementAuditCoordinator:
     return RequirementAuditCoordinator(
         planner=RequirementPlannerService(
-            include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
+            include_source_image=False,
+            max_atomic_excerpt_units=4,
+            qwen=UnusedQwenProvider(),
         ),
         auditor=auditor,
     )
@@ -313,6 +328,25 @@ async def test_no_op_is_terminal_before_sam_or_editor_construction(tmp_path: Pat
     assert outcome.status is PreEditorStatus.NO_OP
     assert outcome.review_bundle is None
     assert auditor.calls == 1
+
+
+@pytest.mark.asyncio
+async def test_structurally_complete_untrusted_coverage_blocks_no_op(tmp_path: Path) -> None:
+    auditor = ScriptedAuditor(mode="no_op")
+    coordinator = RequirementAuditCoordinator(
+        planner=UntrustedCoveragePlanner(
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            max_atomic_excerpt_units=4,
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
+        ),
+        auditor=auditor,
+    )
+    result = await coordinator.run(_gate_invocation(tmp_path))
+    assert result.status is PreEditorStatus.NEEDS_REVIEW
+    assert result.reason_codes == ("planner_incomplete",)
+    assert auditor.calls == 0
 
 
 @pytest.mark.asyncio
@@ -331,7 +365,11 @@ async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) 
 
     incomplete = RequirementAuditCoordinator(
         planner=IncompletePlanner(
-            qwen=UnusedQwenProvider(), include_source_image=False, max_atomic_excerpt_units=4
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            max_atomic_excerpt_units=4,
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
         ),
         auditor=ScriptedAuditor(mode="edit"),
     )
@@ -367,7 +405,11 @@ async def test_mismatched_complete_ledger_is_rejected_before_audit(tmp_path: Pat
     auditor = ScriptedAuditor(mode="edit")
     coordinator = RequirementAuditCoordinator(
         planner=MismatchedLedgerPlanner(
-            qwen=UnusedQwenProvider(), include_source_image=False, max_atomic_excerpt_units=4
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            max_atomic_excerpt_units=4,
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
         ),
         auditor=auditor,
     )
@@ -550,13 +592,21 @@ async def test_gate_maps_unexpected_planner_and_auditor_failures_to_review(
     invocation = _gate_invocation(tmp_path)
     planner_failure = RequirementAuditCoordinator(
         planner=FailingPlanner(
-            qwen=UnusedQwenProvider(), include_source_image=False, max_atomic_excerpt_units=4
+            qwen=UnusedQwenProvider(),
+            include_source_image=False,
+            max_atomic_excerpt_units=4,
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
         ),
         auditor=ScriptedAuditor(),
     )
     audit_failure = RequirementAuditCoordinator(
         planner=RequirementPlannerService(
-            include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+            min_blocking_uncovered_run_units=1,
+            max_uncovered_unit_fraction=0.34,
+            include_source_image=False,
+            max_atomic_excerpt_units=4,
+            qwen=UnusedQwenProvider(),
         ),
         auditor=FailingAuditor(),
     )
@@ -678,7 +728,11 @@ def test_gate_type_guards_reject_non_contract_objects() -> None:
     with pytest.raises(TypeError, match="auditor"):
         RequirementAuditCoordinator(
             planner=RequirementPlannerService(
-                include_source_image=False, max_atomic_excerpt_units=4, qwen=UnusedQwenProvider()
+                min_blocking_uncovered_run_units=1,
+                max_uncovered_unit_fraction=0.34,
+                include_source_image=False,
+                max_atomic_excerpt_units=4,
+                qwen=UnusedQwenProvider(),
             ),
             auditor=cast(ScriptedAuditor, object()),
         )

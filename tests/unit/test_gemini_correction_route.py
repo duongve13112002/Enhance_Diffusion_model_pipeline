@@ -274,6 +274,17 @@ def _executor(monkeypatch, *, rights_ok: bool = True):  # type: ignore[no-untype
             assert (job_id, service_id) == ("job-1", "gemini-c06")
             return authorization
 
+        def resolve_authority(self, value):  # type: ignore[no-untyped-def]
+            from tests.registry_authority_fixtures import review_registry
+
+            assert value is authorization
+            return review_registry(
+                Path(__file__).resolve().parents[2],
+                value.support_request.reviewed_plan,
+                policy=value.support_request.policy,
+                source_bytes=value.support_request.source_bytes,
+            )[1]
+
         def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:
             self.validations += 1
             if not rights_ok:

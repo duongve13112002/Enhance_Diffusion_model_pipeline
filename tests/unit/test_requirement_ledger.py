@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pytest
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.prompts import PromptEnvelope as Envelope
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.requirement_ledger import (
@@ -13,7 +16,6 @@ from image_correction.requirement_ledger import (
     PlannerAttemptKind,
     PlannerAttemptOutcome,
     PlannerQwenFailureCode,
-    RequirementKind,
     RequirementLedger,
     RequirementPlannerPayload,
     build_structured_requirement_ledger,
@@ -41,6 +43,35 @@ def test_old_ledger_attempt_without_qwen_failure_code_remains_readable() -> None
     restored = RequirementLedger.model_validate(legacy)
     assert restored.planner_attempts[0].qwen_failure_code is None
     assert restored.model_dump(mode="json")["planner_attempts"][0]["qwen_failure_code"] is None
+
+
+def test_v1_ledger_is_explicitly_upgraded_to_review() -> None:
+    legacy = structured(envelope("entity:cat", PromptFormat.TAGS)).model_dump(mode="json")
+    legacy["contract_version"] = "1"
+    legacy.pop("coverage_verdict")
+    legacy.pop("upgraded_from_version")
+    restored = RequirementLedger.model_validate(legacy)
+    assert restored.contract_version == "2"
+    assert restored.upgraded_from_version == "1"
+    assert restored.coverage_verdict.value == "needs_review"
+    with pytest.raises(ValueError, match="upgraded ledger coverage requires review"):
+        RequirementLedger.model_validate(
+            restored.model_dump(mode="json") | {"coverage_verdict": "trusted"}
+        )
+    for field, value in (
+        ("coverage_verdict", "trusted"),
+        ("upgraded_from_version", "1"),
+    ):
+        with pytest.raises(ValueError, match="outside the v1 schema"):
+            RequirementLedger.model_validate(legacy | {field: value})
+    with pytest.raises(ValueError, match="coverage_verdict"):
+        RequirementLedger.model_validate(
+            {k: v for k, v in legacy.items() if k != "contract_version"} | {"contract_version": "2"}
+        )
+    with pytest.raises(ValueError, match="contract_version"):
+        RequirementLedger.model_validate(
+            {k: v for k, v in legacy.items() if k != "contract_version"}
+        )
 
 
 @pytest.mark.parametrize(
@@ -121,8 +152,12 @@ def reply(*items: tuple[int, str, str], non_visual: tuple[tuple[int, str], ...] 
 Payload = RequirementPlannerPayload
 
 
-def provider_ledger(original: Envelope, payload: Payload, *, units: int = ATOMIC_UNITS):
+def provider_ledger(
+    original: Envelope, payload: Payload, *, units: int = ATOMIC_UNITS
+) -> RequirementLedger:
     return ledger_from_planner_payload(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
         original=original,
         enhanced=None,
         payload=payload,
@@ -355,6 +390,91 @@ def test_unmatched_excerpts_and_function_words_are_advisory_not_bound() -> None:
     assert "blue car" not in {item.text for item in ledger.requirements}
 
 
+def test_substantive_omission_blocks_trusted_coverage_without_changing_structural_status() -> None:
+    original = envelope(
+        "A red mug beside two blue plates, with no spoon", PromptFormat.NATURAL_LANGUAGE
+    )
+    ledger = provider_ledger(original, reply((0, "entity", "mug")))
+    assert ledger.status is LedgerStatus.COMPLETE
+    assert ledger.coverage_verdict.value == "needs_review"
+
+
+def test_punctuation_only_gap_does_not_block_trusted_coverage() -> None:
+    original = envelope("red mug, blue plate", PromptFormat.NATURAL_LANGUAGE)
+    ledger = provider_ledger(
+        original,
+        reply(
+            (0, "entity", "red mug"),
+            (0, "entity", "blue plate"),
+        ),
+    )
+    assert ledger.status is LedgerStatus.COMPLETE
+    assert ledger.coverage_verdict.value == "trusted"
+
+
+def test_single_uncovered_spoon_blocks_automatic_action() -> None:
+    original = envelope("red mug, blue plate, spoon", PromptFormat.NATURAL_LANGUAGE)
+    ledger = provider_ledger(original, reply((0, "entity", "red mug"), (0, "entity", "blue plate")))
+    assert ledger.status is LedgerStatus.COMPLETE
+    assert ledger.coverage_verdict.value == "needs_review"
+
+
+@pytest.mark.parametrize(
+    ("raw", "prompt_format"),
+    [
+        ('{"entity":"mug"}', PromptFormat.JSON),
+        ("<entity>mug</entity>", PromptFormat.XML),
+        ("entity:mug", PromptFormat.TAGS),
+    ],
+)
+def test_structured_wrapper_syntax_is_not_content(raw: str, prompt_format: PromptFormat) -> None:
+    ledger = structured(envelope(raw, prompt_format))
+    assert ledger.status is LedgerStatus.COMPLETE
+    assert ledger.coverage_verdict.value == "trusted"
+
+
+def test_non_default_coverage_threshold_changes_only_the_authorization_verdict() -> None:
+    original = envelope("red mug beside two plates", PromptFormat.NATURAL_LANGUAGE)
+    payload = reply((0, "attribute", "red mug"), (0, "entity", "plates"))
+    strict = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="qwen-primary",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=2,
+        max_uncovered_unit_fraction=0.9,
+    )
+    relaxed = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="qwen-primary",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=3,
+        max_uncovered_unit_fraction=0.9,
+    )
+    assert strict.status is relaxed.status is LedgerStatus.COMPLETE
+    assert strict.coverage_verdict.value == "needs_review"
+    assert relaxed.coverage_verdict.value == "trusted"
+    fraction_blocked = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=payload,
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="qwen-primary",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=3,
+        max_uncovered_unit_fraction=0.2,
+    )
+    assert fraction_blocked.coverage_verdict.value == "needs_review"
+
+
 def test_excerpt_matching_tolerates_case_and_separators_but_keeps_raw_source() -> None:
     raw = "lakeside_house, twilight_lighting"
     original = envelope(raw, PromptFormat.TAGS)
@@ -390,5 +510,5 @@ def test_resolve_rejects_an_invalid_unit_limit() -> None:
     for units in (0, -1, True, 1.5):
         with pytest.raises(ValueError):
             resolve_planner_payload(
-                original, reply((0, "entity", "cat")), max_atomic_excerpt_units=units
-            )  # type: ignore[arg-type]
+                original, reply((0, "entity", "cat")), max_atomic_excerpt_units=cast(int, units)
+            )

@@ -38,6 +38,7 @@ from image_correction.qwen_client import (
     parse_single_json_object,
 )
 from image_correction.requirement_ledger import (
+    LEDGER_CONTRACT_VERSION,
     ExtractionMethod,
     LedgerDiagnostic,
     LedgerStatus,
@@ -300,6 +301,8 @@ class RequirementPlannerService:
         max_response_bytes: int = MAX_PLANNER_RESPONSE_BYTES,
         include_source_image: bool,
         max_atomic_excerpt_units: int,
+        min_blocking_uncovered_run_units: int,
+        max_uncovered_unit_fraction: float,
     ) -> None:
         if qwen.descriptor.provider_kind is not PlannerProviderKind.QWEN:
             raise ValueError("the primary requirement planner must be Qwen")
@@ -342,8 +345,20 @@ class RequirementPlannerService:
             raise TypeError("planner source-image inclusion must be boolean")
         if type(max_atomic_excerpt_units) is not int or not 1 <= max_atomic_excerpt_units <= 64:
             raise ValueError("planner atomic excerpt unit limit must be in [1, 64]")
+        if (
+            type(min_blocking_uncovered_run_units) is not int
+            or not 1 <= min_blocking_uncovered_run_units <= 64
+        ):
+            raise ValueError("planner minimum blocking uncovered run must be in [1, 64]")
+        if (
+            type(max_uncovered_unit_fraction) is not float
+            or not 0 <= max_uncovered_unit_fraction < 1
+        ):
+            raise ValueError("planner maximum uncovered fraction must be a float in [0, 1)")
         self._include_source_image = include_source_image
         self._max_atomic_excerpt_units = max_atomic_excerpt_units
+        self._min_blocking_uncovered_run_units = min_blocking_uncovered_run_units
+        self._max_uncovered_unit_fraction = max_uncovered_unit_fraction
         self._qwen = qwen
         self._fallback = fallback
         self._fallback_enabled = fallback_enabled
@@ -718,6 +733,8 @@ class RequirementPlannerService:
                 provider_id=provider.descriptor.provider_id,
                 attempts=prospective_attempts,
                 max_atomic_excerpt_units=self._max_atomic_excerpt_units,
+                min_blocking_uncovered_run_units=self._min_blocking_uncovered_run_units,
+                max_uncovered_unit_fraction=self._max_uncovered_unit_fraction,
             )
         except (ValueError, ValidationError):
             outcome = PlannerAttemptOutcome.DOMAIN_FAILURE
@@ -894,12 +911,14 @@ def _review_ledger(
     diagnostics = {item.code: item for item in base.diagnostics}
     diagnostics[code] = LedgerDiagnostic(code=code, message=message)
     return RequirementLedger(
+        contract_version=LEDGER_CONTRACT_VERSION,
         ledger_id=base.ledger_id,
         original_prompt_id=base.original_prompt_id,
         original_prompt_sha256=base.original_prompt_sha256,
         enhanced_prompt_id=base.enhanced_prompt_id,
         enhanced_prompt_sha256=base.enhanced_prompt_sha256,
         status=LedgerStatus.NEEDS_REVIEW,
+        coverage_verdict=base.coverage_verdict,
         requirements=base.requirements,
         diagnostics=tuple(diagnostics.values()),
         planner_attempts=attempts,

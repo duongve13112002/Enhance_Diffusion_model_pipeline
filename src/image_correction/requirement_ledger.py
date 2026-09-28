@@ -8,7 +8,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
-from typing import Annotated, Literal, Self
+from typing import Annotated, Any, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -30,7 +30,7 @@ from image_correction.prompt_segments import (
 )
 from image_correction.prompts import ParseStatus, PromptEnvelope, PromptFormat, PromptRole
 
-LEDGER_CONTRACT_VERSION: Literal["1"] = "1"
+LEDGER_CONTRACT_VERSION: Literal["2"] = "2"
 MAX_LEDGER_REQUIREMENTS = 512
 MAX_LEDGER_TEXT = 4_096
 # Fixed schema-failure labels. The wire-v1 labels remain valid so that durable
@@ -64,6 +64,11 @@ class LedgerModel(BaseModel):
 
 class LedgerStatus(StrEnum):
     COMPLETE = "complete"
+    NEEDS_REVIEW = "needs_review"
+
+
+class CoverageVerdict(StrEnum):
+    TRUSTED = "trusted"
     NEEDS_REVIEW = "needs_review"
 
 
@@ -225,7 +230,7 @@ class LedgerRequirement(LedgerModel):
 class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
-    contract_version: Literal["1"] = LEDGER_CONTRACT_VERSION
+    contract_version: Literal["2"]
     stage: Literal["requirement_ledger"] = "requirement_ledger"
     ledger_id: RegistryId
     original_prompt_id: RegistryId
@@ -233,6 +238,8 @@ class RequirementLedger(LedgerModel):
     enhanced_prompt_id: RegistryId | None = None
     enhanced_prompt_sha256: Sha256Digest | None = None
     status: LedgerStatus
+    coverage_verdict: CoverageVerdict
+    upgraded_from_version: Literal["1"] | None = None
     requirements: Annotated[
         tuple[LedgerRequirement, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
     ]
@@ -241,8 +248,28 @@ class RequirementLedger(LedgerModel):
     ]
     planner_attempts: Annotated[tuple[PlannerAttemptEvidence, ...], Field(default=(), max_length=3)]
 
+    @model_validator(mode="before")
+    @classmethod
+    def upgrade_v1_for_review(cls, value: Any) -> Any:
+        if isinstance(value, dict) and value.get("contract_version") == "1":
+            v1_fields = set(cls.model_fields) - {"coverage_verdict", "upgraded_from_version"}
+            if set(value) - v1_fields:
+                raise ValueError("v1 ledger contains fields outside the v1 schema")
+            return {
+                **value,
+                "contract_version": "2",
+                "coverage_verdict": CoverageVerdict.NEEDS_REVIEW,
+                "upgraded_from_version": "1",
+            }
+        return value
+
     @model_validator(mode="after")
     def validate_complete_graph(self) -> Self:
+        if (
+            self.upgraded_from_version is not None
+            and self.coverage_verdict is not CoverageVerdict.NEEDS_REVIEW
+        ):
+            raise ValueError("upgraded ledger coverage requires review")
         if (self.enhanced_prompt_id is None) != (self.enhanced_prompt_sha256 is None):
             raise ValueError("enhanced prompt identity and digest must be supplied together")
         if self.enhanced_prompt_id == self.original_prompt_id:
@@ -446,6 +473,9 @@ def build_structured_requirement_ledger(
         attempts=(),
         provider_id=None,
         extraction_method=ExtractionMethod.STRUCTURED,
+        coverage_verdict=CoverageVerdict.TRUSTED
+        if not diagnostics
+        else CoverageVerdict.NEEDS_REVIEW,
     )
 
 
@@ -561,6 +591,8 @@ def ledger_from_planner_payload(
     provider_id: str,
     attempts: tuple[PlannerAttemptEvidence, ...],
     max_atomic_excerpt_units: int,
+    min_blocking_uncovered_run_units: int,
+    max_uncovered_unit_fraction: float,
 ) -> RequirementLedger:
     """Bind a provider reply to exact source spans and mint stable application IDs."""
 
@@ -569,6 +601,12 @@ def ledger_from_planner_payload(
         raise ValueError("provider payloads require a provider extraction method")
     requirements, issues = resolve_planner_payload(
         original, payload, max_atomic_excerpt_units=max_atomic_excerpt_units
+    )
+    coverage_verdict = assess_coverage(
+        original,
+        requirements,
+        min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
+        max_uncovered_unit_fraction=max_uncovered_unit_fraction,
     )
     diagnostics = [
         LedgerDiagnostic(
@@ -592,7 +630,50 @@ def ledger_from_planner_payload(
         attempts=attempts,
         provider_id=provider_id,
         extraction_method=extraction_method,
+        coverage_verdict=coverage_verdict,
     )
+
+
+def assess_coverage(
+    original: PromptEnvelope,
+    requirements: tuple[BoundRequirement, ...],
+    *,
+    min_blocking_uncovered_run_units: int,
+    max_uncovered_unit_fraction: float,
+) -> CoverageVerdict:
+    """Measure source spans without a language-specific vocabulary."""
+
+    if type(min_blocking_uncovered_run_units) is not int or min_blocking_uncovered_run_units < 1:
+        raise ValueError("minimum blocking uncovered run must be a positive integer")
+    if type(max_uncovered_unit_fraction) is not float or not 0 <= max_uncovered_unit_fraction < 1:
+        raise ValueError("maximum uncovered fraction must be a float in [0, 1)")
+    total = 0
+    uncovered = 0
+    longest = 0
+    raw = original.raw_content
+    for segment in segment_prompt(original):
+        total += excerpt_units(segment.text)
+        cursor = segment.start
+        spans = sorted(
+            (item.start, item.end) for item in requirements if item.segment.index == segment.index
+        )
+        for start, end in spans:
+            if start > cursor:
+                units = excerpt_units(raw[cursor:start])
+                uncovered += units
+                longest = max(longest, units)
+            cursor = max(cursor, end)
+        if cursor < segment.end:
+            units = excerpt_units(raw[cursor : segment.end])
+            uncovered += units
+            longest = max(longest, units)
+    if (
+        total == 0
+        or longest >= min_blocking_uncovered_run_units
+        or uncovered / total > max_uncovered_unit_fraction
+    ):
+        return CoverageVerdict.NEEDS_REVIEW
+    return CoverageVerdict.TRUSTED
 
 
 # Kinds that state a property of, relation between or fact about entities.
@@ -617,6 +698,7 @@ def _ledger(
     attempts: tuple[PlannerAttemptEvidence, ...],
     provider_id: str | None,
     extraction_method: ExtractionMethod,
+    coverage_verdict: CoverageVerdict,
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -660,12 +742,14 @@ def _ledger(
         )
     complete = bool(ledger_requirements) and not diagnostics
     return RequirementLedger(
+        contract_version=LEDGER_CONTRACT_VERSION,
         ledger_id=_ledger_id(original.sha256),
         original_prompt_id=original.prompt_id,
         original_prompt_sha256=original.sha256,
         enhanced_prompt_id=None if enhanced is None else enhanced.prompt_id,
         enhanced_prompt_sha256=None if enhanced is None else enhanced.sha256,
         status=LedgerStatus.COMPLETE if complete else LedgerStatus.NEEDS_REVIEW,
+        coverage_verdict=coverage_verdict if complete else CoverageVerdict.NEEDS_REVIEW,
         requirements=tuple(ledger_requirements),
         diagnostics=tuple(diagnostics),
         planner_attempts=attempts,

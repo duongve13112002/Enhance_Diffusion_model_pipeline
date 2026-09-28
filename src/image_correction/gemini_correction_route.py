@@ -270,7 +270,10 @@ class GeminiCorrectionRouteExecutor:
             sam = self._sam_client_factory()
             owned.own_cleanup(sam.close)
             visual = visual_pipeline_verifier_from_settings(
-                self._resolved, context=authorization.visual_context
+                self._resolved,
+                context=authorization.visual_context,
+                reviewed_plan=authorization.support_request.reviewed_plan,
+                authority=self._registry.resolve_authority(authorization),
             )
             owned.own_cleanup(visual.close)
 

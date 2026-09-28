@@ -244,6 +244,26 @@ class Registry:
             )
         return self.authorizations[job_id]
 
+    def resolve_authority(self, authorization: Any) -> Any:
+        from tests.registry_authority_fixtures import review_registry
+
+        assert self.authorizations[authorization.job_id] is authorization
+        reference_scope: dict[str, set[str]] = {}
+        evidence = authorization.support_request.evidence
+        if evidence is not None:
+            for binding in evidence.reference_bindings:
+                reference_scope.setdefault(binding.reference_asset_id, set()).add(
+                    binding.requirement_id
+                )
+        return review_registry(
+            Path(__file__).resolve().parents[2],
+            authorization.support_request.reviewed_plan,
+            policy=authorization.support_request.policy,
+            reference_requirement_allowlist=reference_scope,
+            source_bytes=authorization.support_request.source_bytes,
+            reference_bindings=() if evidence is None else evidence.reference_bindings,
+        )[1]
+
     def validate_destination_now(self, *_args: object, **_kwargs: object) -> None:
         self.validations += 1
 

@@ -17,7 +17,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.contracts import RegistryId, Sha256Digest
-from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 
 
 class ReconciliationModel(BaseModel):
@@ -118,7 +118,11 @@ def reconcile_qwen_observations(
 ) -> ObservationReconciliation:
     """Fail to review on schema, identity, coverage, conflict, or invention problems."""
 
-    if ledger.status is not LedgerStatus.COMPLETE:
+    if (
+        ledger.status is not LedgerStatus.COMPLETE
+        or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        or ledger.upgraded_from_version is not None
+    ):
         return _review(("trusted_ledger_incomplete",))
     try:
         report = QwenObservationReport.model_validate(payload)

@@ -29,7 +29,13 @@ from image_correction.gemini_call_ledger import (
     GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM as CAP,
 )
 from image_correction.gemini_call_ledger import GeminiCallLedger, GeminiCallRole
+from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import QwenClient
+from image_correction.requirement_ledger import (
+    ExtractionMethod,
+    RequirementPlannerPayload,
+    ledger_from_planner_payload,
+)
 from tests.config_factories import TestQwenClientConfig as QwenConfig
 from tests.unit.test_requirement_planner import valid_payload
 from tests.unit.test_vlm_diagnostic import (
@@ -42,8 +48,32 @@ from tests.unit.test_vlm_diagnostic import (
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "wp9_gemini_diagnostic.py"
-FOX_PROMPT = "A red fox with exactly two tails and no hat."
+ORIGINAL_FOX_PROMPT = "A red fox with exactly two tails and no hat."
+# Scripted full-run doubles need all text covered to reach the downstream audit stage.
+FOX_PROMPT = "red fox, exactly two tails, no hat"
 LEDGER = ".tmp/gemini-diagnostic-call-ledger.sqlite3"
+
+
+def test_original_natural_language_prompt_requires_review_for_uncovered_connectives() -> None:
+    original = build_prompt_envelope(
+        prompt_id="original_prompt",
+        role=PromptRole.ORIGINAL,
+        raw_content=ORIGINAL_FOX_PROMPT,
+        declared_format=PromptFormat.NATURAL_LANGUAGE,
+    )
+    ledger = ledger_from_planner_payload(
+        original=original,
+        enhanced=None,
+        payload=RequirementPlannerPayload.model_validate(json.loads(valid_payload())),
+        extraction_method=ExtractionMethod.QWEN,
+        provider_id="qwen-test",
+        attempts=(),
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+    )
+    assert ledger.status.value == "complete"
+    assert ledger.coverage_verdict.value == "needs_review"
 
 
 def load_script() -> ModuleType:

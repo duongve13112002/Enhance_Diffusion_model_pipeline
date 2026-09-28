@@ -3059,6 +3059,8 @@ class RequirementPlannerSettings(FrozenConfigModel):
     include_source_image: StrictBool
     # Longest excerpt, in script-neutral units, that counts toward segment coverage.
     max_atomic_excerpt_units: StrictInt = Field(ge=1, le=64)
+    min_blocking_uncovered_run_units: StrictInt = Field(ge=1, le=64)
+    max_uncovered_unit_fraction: StrictFloat = Field(ge=0, lt=1)
     # Qwen audit protocol used after a complete ledger.
     audit_protocol: Literal["observation_first_v1", "full_audit_plan_v06"]
     gemini_call_ledger_path: str = "./.tmp/gemini-call-ledger.sqlite3"

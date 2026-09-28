@@ -8,7 +8,8 @@ import io
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier, Lock
 from types import SimpleNamespace
@@ -16,8 +17,16 @@ from typing import Any
 
 import pytest
 from PIL import Image
+from test_support_assembly import _policy, _request, _reviewed_plan
 
 import image_correction.visual_composition as composition_module
+from image_correction.audit_plan import (
+    AuditPlan,
+    AuditPlanValidationContext,
+    ObservationType,
+    RequirementKind,
+    RequirementStatus,
+)
 from image_correction.config import load_runtime_settings
 from image_correction.contracts import ImageSize
 from image_correction.editor_contracts import (
@@ -46,6 +55,7 @@ from image_correction.editor_contracts import (
     RequirementBinding,
     RequirementDisposition,
 )
+from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.immutables import deep_thaw
 from image_correction.qwen_client import (
     ManagedQwenClientPool,
@@ -53,6 +63,10 @@ from image_correction.qwen_client import (
     QwenClientError,
 )
 from image_correction.references import ReferenceRole
+from image_correction.reviewed_authorizations import (
+    RegistryResolvedReview,
+    ReviewedExecutionAuthorization,
+)
 from image_correction.technical_verifier import (
     TechnicalCheck,
     TechnicalCheckId,
@@ -79,6 +93,7 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
 )
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+from tests.registry_authority_fixtures import review_registry
 
 
 def _png(color: str) -> bytes:
@@ -134,6 +149,7 @@ def _visual_request(*, request_id: str = "verify-1") -> VisualVerificationReques
         requirements=(
             VerificationRequirementInput(
                 requirement_id="requirement-1",
+                kind=RequirementKind.ENTITY,
                 text="The cap has the approved emblem.",
                 mandatory=True,
             ),
@@ -301,17 +317,53 @@ def _data_url(data: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(data).decode("ascii")
 
 
+def _review_bundle(plan: ReviewedPlanReplay) -> RegistryResolvedReview:
+    return review_registry(Path(__file__).resolve().parents[2], plan, source_bytes=_png("black"))[1]
+
+
+def _authorization(
+    plan: ReviewedPlanReplay, context: ReviewedVisualContext
+) -> ReviewedExecutionAuthorization:
+    return ReviewedExecutionAuthorization(
+        authorization_id="visual-authorization",
+        actor_id="reviewer",
+        job_id="job-1",
+        request_sha256="d" * 64,
+        review_bundle_sha256="e" * 64,
+        config_sha256=plan.provenance.config_sha256,
+        service_id="sdxl",
+        capability_id="capability-1",
+        expires_at=None,
+        support_request=replace(_request(), reviewed_plan=plan),
+        visual_context=context,
+        audit_context=AuditPlanValidationContext(
+            original_prompt=context.original_prompt, policy=_policy("visible")
+        ),
+        created_at=datetime(2026, 9, 28, tzinfo=UTC),
+    )
+
+
 def _editor_inputs() -> tuple[
     ReviewedVisualContext,
     EditRequest,
     EditorResult,
     TechnicalVerificationReport,
+    ReviewedPlanReplay,
 ]:
     source = _image("editor-source", ImageRole.SOURCE, "black")
     candidate = _image("editor-candidate", ImageRole.CANDIDATE, "red")
     reference = _image("editor-reference", ImageRole.REFERENCE, "blue")
-    plan_sha256 = "a" * 64
-    prompt = "portrait, approved emblem, outdoors"
+    base_plan = _reviewed_plan()
+    reviewed_plan = ReviewedPlanReplay.model_validate(
+        {
+            "plan": base_plan.plan,
+            "provenance": base_plan.provenance.model_copy(
+                update={"source_sha256": source.descriptor.sha256}
+            ),
+        }
+    )
+    plan_sha256 = reviewed_plan.provenance.plan_sha256
+    prompt = "Fix item"
     capabilities = EditorCapabilities(
         capability_id="capability-1",
         backend_id="backend-1",
@@ -336,7 +388,7 @@ def _editor_inputs() -> tuple[
         source=source,
         requirements=(
             RequirementBinding(
-                requirement_id="requirement-1",
+                requirement_id="q1",
                 text="The cap has the approved emblem.",
                 disposition=RequirementDisposition.REPAIR,
                 mandatory=True,
@@ -353,7 +405,7 @@ def _editor_inputs() -> tuple[
             RegionBinding(
                 region_id="region-1",
                 support_kind=RegionSupportKind.VISIBLE,
-                requirement_ids=("requirement-1",),
+                requirement_ids=("q1",),
                 edit_ids=("edit-1",),
                 source_sha256=source.descriptor.sha256,
                 description="Visible cap region.",
@@ -362,7 +414,7 @@ def _editor_inputs() -> tuple[
         edits=(
             EditBinding(
                 edit_id="edit-1",
-                requirement_ids=("requirement-1",),
+                requirement_ids=("q1",),
                 region_ids=("region-1",),
                 reference_ids=("reference-1",),
                 preservation_ids=("preserve-1",),
@@ -375,7 +427,7 @@ def _editor_inputs() -> tuple[
                 image=reference,
                 role=ReferenceRole.IDENTITY_REFERENCE,
                 role_description="Approved emblem identity only.",
-                requirement_ids=("requirement-1",),
+                requirement_ids=("q1",),
                 edit_ids=("edit-1",),
                 region_ids=("region-1",),
                 allowed_transfers=("emblem geometry",),
@@ -415,35 +467,52 @@ def _editor_inputs() -> tuple[
             for check_id in TechnicalCheckId
         ),
     )
-    context = ReviewedVisualContext(
-        plan_id=request.plan_id,
-        plan_sha256=plan_sha256,
+    context = ReviewedVisualContext.from_reviewed_plan(
+        reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
         original_prompt=prompt,
-        original_prompt_sha256=hashlib.sha256(prompt.encode()).hexdigest(),
-        source_sha256=source.descriptor.sha256,
-        config_sha256="b" * 64,
-        planner_provider_id="qwen",
-        planner_model_id="qwen-model",
         applicable_knowledge={"emblem": "approved geometry"},
-        reviewed=True,
-        frozen=True,
     )
-    return context, request, result, technical
+    return context, request, result, technical, reviewed_plan
 
 
 def test_builder_preserves_reviewed_bindings_and_default_deny_reference_role() -> None:
-    context, request, result, technical = _editor_inputs()
+    context, request, result, technical, reviewed_plan = _editor_inputs()
 
-    built = build_visual_verification_request(context, request, result, technical)
+    built = build_visual_verification_request(
+        context,
+        request,
+        result,
+        technical,
+        reviewed_plan=reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
+    )
+    changed_kind = context.model_copy(
+        update={
+            "requirement_kinds": (
+                (request.requirements[0].requirement_id, RequirementKind.NEGATIVE),
+            )
+        }
+    )
+    with pytest.raises(VisualCompositionError) as kind_error:
+        build_visual_verification_request(
+            changed_kind,
+            request,
+            result,
+            technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+        )
+    assert kind_error.value.code == "visual_requirement_kind_mismatch"
 
     assert built.original_prompt == context.original_prompt
     assert built.source.data is request.source.data
     assert built.candidate.data is result.candidate.data  # type: ignore[union-attr]
-    assert [item.requirement_id for item in built.requirements] == ["requirement-1"]
+    assert [item.requirement_id for item in built.requirements] == ["q1"]
     assert built.region_scope_summary["region-1"] == {
         "support_kind": "visible",
         "description": "Visible cap region.",
-        "requirement_ids": ("requirement-1",),
+        "requirement_ids": ("q1",),
         "edit_ids": ("edit-1",),
     }
     role = json.loads(built.references[0].role_description)
@@ -453,74 +522,156 @@ def test_builder_preserves_reviewed_bindings_and_default_deny_reference_role() -
         "do_not_transfer": ["person identity", "background"],
         "role": "identity_reference",
     }
-    assert built.references[0].requirement_ids == ("requirement-1",)
+    assert built.references[0].requirement_ids == ("q1",)
     assert built.references[0].preservation_ids == ()
 
     stale_result = result.model_copy(update={"request_id": "other-request"})
     with pytest.raises(VisualCompositionError) as error:
-        build_visual_verification_request(context, request, stale_result, technical)
+        build_visual_verification_request(
+            context,
+            request,
+            stale_result,
+            technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+        )
     assert error.value.code == "visual_input_binding_mismatch"
 
     stale_context = context.model_copy(update={"source_sha256": "f" * 64})
     with pytest.raises(VisualCompositionError) as source_error:
-        build_visual_verification_request(stale_context, request, result, technical)
+        build_visual_verification_request(
+            stale_context,
+            request,
+            result,
+            technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+        )
     assert source_error.value.code == "visual_input_binding_mismatch"
 
 
+def test_both_kind_maps_require_external_reviewed_plan() -> None:
+    context, request, result, technical, reviewed_plan = _editor_inputs()
+    raw = context.model_dump(mode="python")
+    tampered = (("q1", RequirementKind.NEGATIVE),)
+    raw["requirement_kinds"] = tampered
+    raw["reviewed_requirement_kinds"] = tampered
+    with pytest.raises(ValueError, match="bound reviewed plan"):
+        ReviewedVisualContext.model_validate(raw)
+    with pytest.raises(ValueError, match="kinds differ from reviewed plan"):
+        ReviewedVisualContext.model_validate(
+            raw, context=(reviewed_plan, _review_bundle(reviewed_plan))
+        )
+    forged = context.model_copy(
+        update={"requirement_kinds": tampered, "reviewed_requirement_kinds": tampered}
+    )
+    with pytest.raises(VisualCompositionError, match="bound reviewed plan"):
+        build_visual_verification_request(
+            forged,
+            request,
+            result,
+            technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+        )
+    with pytest.raises(TypeError, match="reviewed_plan"):
+        build_visual_verification_request(forged, request, result, technical)
+
+
 def test_builder_judges_a_composite_final_bound_by_the_technical_report() -> None:
-    context, request, result, technical = _editor_inputs()
+    context, request, result, technical, reviewed_plan = _editor_inputs()
     final = _image("editor-candidate.composite", ImageRole.CANDIDATE, "green")
     final_technical = technical.model_copy(update={"candidate_sha256": final.descriptor.sha256})
 
     built = build_visual_verification_request(
-        context, request, result, final_technical, final_candidate=final
+        context,
+        request,
+        result,
+        final_technical,
+        reviewed_plan=reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
+        final_candidate=final,
     )
 
     assert built.candidate.data is final.data
     # The raw candidate's digest no longer matches the report, so the raw is rejected.
     with pytest.raises(VisualCompositionError):
-        build_visual_verification_request(context, request, result, final_technical)
+        build_visual_verification_request(
+            context,
+            request,
+            result,
+            final_technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+        )
     wrong_role = _image("final-source-role", ImageRole.SOURCE, "green")
     with pytest.raises(VisualCompositionError) as error:
         build_visual_verification_request(
-            context, request, result, final_technical, final_candidate=wrong_role
+            context,
+            request,
+            result,
+            final_technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+            final_candidate=wrong_role,
         )
     assert error.value.code == "visual_input_binding_mismatch"
     no_raw = result.model_copy(update={"candidate": None})
     with pytest.raises(VisualCompositionError):
         build_visual_verification_request(
-            context, request, no_raw, final_technical, final_candidate=final
+            context,
+            request,
+            no_raw,
+            final_technical,
+            reviewed_plan=reviewed_plan,
+            authority=_review_bundle(reviewed_plan),
+            final_candidate=final,
         )
 
 
-def test_builder_preserves_reviewed_requirement_applicability() -> None:
-    context, request, result, technical = _editor_inputs()
+def test_unresolved_applicability_cannot_gain_registry_authority() -> None:
+    context, request, result, technical, reviewed_plan = _editor_inputs()
+    original_plan = reviewed_plan
     protected = RequirementBinding(
         requirement_id="requirement-not-applicable",
         text="An explicitly inapplicable alternative requirement.",
         disposition=RequirementDisposition.PROTECT,
         mandatory=True,
     )
-    request_with_inapplicable = EditRequest.model_validate(
-        request.model_dump(mode="python") | {"requirements": (*request.requirements, protected)}
+    alternative = reviewed_plan.plan.requirements[0].model_copy(
+        update={
+            "id": protected.requirement_id,
+            "status": RequirementStatus.NOT_APPLICABLE,
+            "observation_type": ObservationType.NOT_APPLICABLE,
+        }
     )
-    reviewed_context = context.model_copy(
-        update={"inapplicable_requirement_ids": (protected.requirement_id,)}
+    extended_plan = reviewed_plan.plan.model_copy(
+        update={"requirements": (*reviewed_plan.plan.requirements, alternative)}
     )
-
-    built = build_visual_verification_request(
-        reviewed_context,
-        request_with_inapplicable,
-        result,
-        technical,
+    reviewed_plan = ReviewedPlanReplay.model_validate(
+        {
+            "plan": extended_plan,
+            "provenance": reviewed_plan.provenance.model_copy(
+                update={"plan_sha256": canonical_plan_sha256(extended_plan)}
+            ),
+        }
     )
-
-    assert [item.applicable for item in built.requirements] == [True, False]
+    # The full gate has always required unresolved applicability to be reviewed.
+    # A partial persisted bundle must no longer bypass that gate in this fixture.
+    with pytest.raises(ValueError, match="authorized edit reconciliation"):
+        _review_bundle(reviewed_plan)
     unknown_context = context.model_copy(
         update={"inapplicable_requirement_ids": ("unknown-requirement",)}
     )
     with pytest.raises(VisualCompositionError) as error:
-        build_visual_verification_request(unknown_context, request, result, technical)
+        build_visual_verification_request(
+            unknown_context,
+            request,
+            result,
+            technical,
+            reviewed_plan=original_plan,
+            authority=_review_bundle(original_plan),
+        )
     assert error.value.code == "visual_input_binding_mismatch"
 
 
@@ -528,14 +679,18 @@ def test_builder_preserves_reviewed_requirement_applicability() -> None:
 async def test_sync_adapter_runs_in_worker_and_rejects_nested_event_loop(
     project_root: Path,
 ) -> None:
-    context, request, result, technical = _editor_inputs()
-    completion = CapturingCompletionTransport()
+    context, request, result, technical, reviewed_plan = _editor_inputs()
+    output = _valid_output()
+    output["checks"][0]["requirement_id"] = "q1"  # type: ignore[index]
+    completion = CapturingCompletionTransport(json.dumps(output))
     transport = QwenVisualVerifierTransport(
         client_context=_client_context(project_root, completion),
         expected_model_id="qwen-model",
     )
     adapter = PipelineVisualVerifier(
         context=context,
+        reviewed_plan=reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
         verifier=VisualVerifier(
             project_root,
             VisualVerifierSettings(protocol="full_payload_v06", verifier_model_id="qwen-model"),
@@ -652,7 +807,7 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     resolved = load_runtime_settings("configs/external-qwen.example.yaml", project_root)
-    context, request, result, technical = _editor_inputs()
+    context, request, result, technical, reviewed_plan = _editor_inputs()
     completion = ObservationCompletionTransport()
     opened: list[str] = []
 
@@ -668,13 +823,18 @@ def test_external_factory_uses_https_client_context_without_managed_pool(
         )()
 
     monkeypatch.setattr(composition_module, "qwen_client_from_settings", open_external)
-    adapter = visual_pipeline_verifier_from_settings(resolved, context=context)
+    adapter = visual_pipeline_verifier_from_settings(
+        resolved,
+        context=context,
+        reviewed_plan=reviewed_plan,
+        authority=_review_bundle(reviewed_plan),
+    )
 
     report = adapter(request, result, technical)
 
     # Tracked profiles select the observation-first protocol; the app builds the report.
     assert resolved.settings.vision.verification_protocol == "observation_first_v1"
-    assert report.provenance.prompt_revision == "OBSERVATION_VERIFY_V01"
+    assert report.provenance.prompt_revision == "OBSERVATION_VERIFY_V02"
     assert report.payload.recommendation == "accept"
     assert opened == ["https://qwen.internal.example:8443/v1"]
     adapter.close()
@@ -792,3 +952,155 @@ async def test_cancelled_transport_releases_lease_after_inflight_call_drains(
     assert not exited.is_set()
     release.set()
     await asyncio.wait_for(exited.wait(), timeout=1)
+
+
+@pytest.mark.parametrize("entry", ["context", "builder"])
+def test_self_consistent_negative_plan_cannot_replace_review_authority(entry) -> None:
+    context, request, result, technical, reviewed_plan = _editor_inputs()
+    authority = _review_bundle(reviewed_plan)
+    # Positive control: the authority permits its actual reviewed plan.
+    build_visual_verification_request(
+        context, request, result, technical, reviewed_plan=reviewed_plan, authority=authority
+    )
+    raw_plan = reviewed_plan.plan.model_dump(mode="json")
+    raw_plan["requirements"][0]["kind"] = "negative"
+    changed = AuditPlan.validate_payload(
+        raw_plan,
+        context=AuditPlanValidationContext(
+            original_prompt=context.original_prompt, policy=_policy("visible")
+        ),
+    )
+    changed_hash = canonical_plan_sha256(changed)
+    assert changed_hash != reviewed_plan.provenance.plan_sha256
+    alternate = ReviewedPlanReplay.model_validate(
+        {
+            "plan": changed,
+            "provenance": reviewed_plan.provenance.model_copy(update={"plan_sha256": changed_hash}),
+        }
+    )
+    kinds = tuple((item.id, item.kind) for item in changed.requirements)
+    forged = context.model_copy(
+        update={
+            "plan_sha256": changed_hash,
+            "requirement_kinds": kinds,
+            "reviewed_requirement_kinds": kinds,
+        }
+    )
+    changed_request = EditRequest.model_validate(
+        request.model_dump(mode="python") | {"plan_sha256": changed_hash}
+    )
+    if entry == "context":
+        with pytest.raises(ValueError, match="review authority binding"):
+            ReviewedVisualContext.model_validate(
+                forged.model_dump(mode="python"), context=(alternate, authority)
+            )
+    else:
+        with pytest.raises(VisualCompositionError, match="bound reviewed plan"):
+            build_visual_verification_request(
+                forged,
+                changed_request,
+                result,
+                technical,
+                reviewed_plan=alternate,
+                authority=authority,
+            )
+
+
+@pytest.mark.parametrize("authority", [None, "untrusted-hash"])
+def test_visual_entry_points_refuse_missing_or_untyped_authority(authority) -> None:
+    context, request, result, technical, plan = _editor_inputs()
+    with pytest.raises(ValueError, match="registry-resolved"):
+        ReviewedVisualContext.model_validate(
+            context.model_dump(mode="python"), context=(plan, authority)
+        )
+    with pytest.raises(ValueError, match="registry-resolved"):
+        ReviewedVisualContext.model_validate(context, context=(plan, authority))
+    with pytest.raises(VisualCompositionError):
+        build_visual_verification_request(
+            context, request, result, technical, reviewed_plan=plan, authority=authority
+        )
+    with pytest.raises(TypeError, match="authority"):
+        build_visual_verification_request(context, request, result, technical, reviewed_plan=plan)
+    with pytest.raises(ValueError, match="review authority"):
+        ReviewedVisualContext.model_validate(context.model_dump(mode="python"), context=plan)
+
+
+@pytest.mark.parametrize("entry", ["context", "builder"])
+@pytest.mark.parametrize("authority_kind", ["authorization", "bundle"])
+def test_qa4_self_made_alternate_authority_is_refused(entry, authority_kind, project_tmp) -> None:
+    from test_correction_gate import ScriptedAuditor, _coordinator, _gate_invocation
+
+    from image_correction.reviewed_authorizations import (
+        decode_reviewed_execution_authorization,
+        encode_reviewed_execution_authorization,
+    )
+
+    context, request, result, technical, plan = _editor_inputs()
+    raw = plan.plan.model_dump(mode="json")
+    raw["requirements"][0]["kind"] = "negative"
+    alternate_plan = AuditPlan.validate_payload(
+        raw,
+        context=AuditPlanValidationContext(
+            original_prompt=context.original_prompt, policy=_policy("visible")
+        ),
+    )
+    alternate_hash = canonical_plan_sha256(alternate_plan)
+    alternate = ReviewedPlanReplay(
+        plan=alternate_plan,
+        provenance=plan.provenance.model_copy(update={"plan_sha256": alternate_hash}),
+    )
+    kinds = tuple((item.id, item.kind) for item in alternate_plan.requirements)
+    forged_context = context.model_copy(
+        update={
+            "plan_sha256": alternate_hash,
+            "requirement_kinds": kinds,
+            "reviewed_requirement_kinds": kinds,
+        }
+    )
+    if authority_kind == "authorization":
+        # A strict codec round trip proves this forgery is self-consistent data.
+        authority = decode_reviewed_execution_authorization(
+            encode_reviewed_execution_authorization(_authorization(alternate, forged_context))
+        )
+    else:
+        outcome = asyncio.run(_coordinator(ScriptedAuditor()).run(_gate_invocation(project_tmp)))
+        assert outcome.review_bundle is not None
+        authority = outcome.review_bundle.model_copy(
+            update={
+                "audit_plan": alternate_plan,
+                "audit_plan_sha256": alternate_hash,
+            }
+        )
+    if entry == "context":
+        with pytest.raises(ValueError, match="registry-resolved"):
+            ReviewedVisualContext.model_validate(
+                forged_context.model_dump(mode="python"), context=(alternate, authority)
+            )
+    else:
+        with pytest.raises(VisualCompositionError, match="bound reviewed plan"):
+            build_visual_verification_request(
+                forged_context,
+                request.model_copy(update={"plan_sha256": alternate_hash}),
+                result,
+                technical,
+                reviewed_plan=alternate,
+                authority=authority,
+            )
+
+
+def test_registry_authority_cannot_be_constructed_by_normal_validation() -> None:
+    from pydantic import ConfigDict, TypeAdapter, ValidationError
+
+    fields = {
+        "job_id": "job-1",
+        "actor_id": "reviewer",
+        "config_sha256": "a" * 64,
+        "review_bundle_sha256": "b" * 64,
+        "audit_plan_sha256": "c" * 64,
+    }
+    with pytest.raises(TypeError, match="registry resolution"):
+        RegistryResolvedReview(**fields)
+    with pytest.raises(ValidationError, match="instance of RegistryResolvedReview"):
+        TypeAdapter(
+            RegistryResolvedReview, config=ConfigDict(arbitrary_types_allowed=True)
+        ).validate_python(fields)

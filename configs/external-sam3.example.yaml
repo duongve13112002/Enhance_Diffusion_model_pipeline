@@ -99,6 +99,8 @@ requirement_planner:
   max_response_bytes: 1048576
   include_source_image: false
   max_atomic_excerpt_units: 4
+  min_blocking_uncovered_run_units: 1
+  max_uncovered_unit_fraction: 0.34
   audit_protocol: observation_first_v1
   gemini_call_ledger_path: ./.tmp/gemini-call-ledger.sqlite3
   gemini_ledger_busy_timeout_ms: 5000

@@ -21,6 +21,7 @@ from pydantic import (
     model_validator,
 )
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import ImagePayload, ImageRole
 from image_correction.image_headers import read_encoded_image_header
@@ -63,6 +64,7 @@ class VerificationRequirementInput(VerificationModel):
     """Frozen requirement text and application-owned acceptance attributes."""
 
     requirement_id: RegistryId
+    kind: RequirementKind
     text: str = Field(min_length=1, max_length=4_096)
     mandatory: StrictBool
     applicable: StrictBool = True
@@ -408,7 +410,9 @@ class VisualVerifier:
         images = self._checked_attachments(request)
         manifest = [_manifest_value(item) for item in images]
         manifest_json = _canonical_json(manifest)
-        requirements = tuple((item.text, item.applicable) for item in request.requirements)
+        requirements = tuple(
+            (item.text, item.applicable, item.kind) for item in request.requirements
+        )
         preservation = tuple(item.text for item in request.preservation_goals)
         try:
             response_schema = verification_schema(requirements, preservation)
@@ -589,7 +593,7 @@ def _validate_observation_output(
         assembled = assemble_verification_payload(
             value,
             requirements=tuple(
-                (item.requirement_id, item.text, item.mandatory, item.applicable)
+                (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
                 for item in request.requirements
             ),
             preservation_goals=tuple(

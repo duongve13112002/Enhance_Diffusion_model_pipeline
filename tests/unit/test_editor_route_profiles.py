@@ -29,7 +29,11 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
 )
-from image_correction.images_edit_served_evidence import REPORT_NAME, SERVED_REPORT_KINDS
+from image_correction.images_edit_served_evidence import (
+    REPORT_NAME,
+    SERVED_REPORT_KINDS,
+    implementation_files_sha256,
+)
 from image_correction.openai_images_editor import OpenAIImagesEditConfig
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -147,6 +151,19 @@ def _compose_bound_route_or_verify_old_report(
         )
         if not current:
             with pytest.raises(ExternalServiceConfigurationError, match="report kind or schema"):
+                openai_images_config_from_settings(resolved, route_id)
+            return None
+        kind = next(
+            item
+            for item in SERVED_REPORT_KINDS
+            if identity == (item.schema_version, item.test, item.listener_mode)
+        )
+        recorded = report.get("implementation_files")
+        if recorded != implementation_files_sha256(kind.implementation_files):
+            with pytest.raises(
+                ExternalServiceConfigurationError,
+                match=r"implementation files changed|hash scope",
+            ):
                 openai_images_config_from_settings(resolved, route_id)
             return None
     return openai_images_config_from_settings(resolved, route_id)

@@ -919,6 +919,8 @@ async def test_prompt_only_response_keeps_strict_planner_review_gate(
     )
     ledger = GeminiCallLedger(project_tmp, ".tmp/gemini-prompt-only-review.sqlite3")
     service = RequirementPlannerService(
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
         include_source_image=False,
         max_atomic_excerpt_units=4,
         qwen=qwen,

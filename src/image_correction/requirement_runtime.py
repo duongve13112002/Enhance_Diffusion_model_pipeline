@@ -261,6 +261,8 @@ def requirement_audit_runtime_from_settings(
         max_response_bytes=planner_settings.max_response_bytes,
         include_source_image=planner_settings.include_source_image,
         max_atomic_excerpt_units=planner_settings.max_atomic_excerpt_units,
+        min_blocking_uncovered_run_units=planner_settings.min_blocking_uncovered_run_units,
+        max_uncovered_unit_fraction=planner_settings.max_uncovered_unit_fraction,
     )
     auditor = QwenAuditService(
         paths=resolved.project_paths,

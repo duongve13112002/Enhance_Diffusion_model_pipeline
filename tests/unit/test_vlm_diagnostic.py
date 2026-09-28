@@ -25,6 +25,7 @@ from google.genai import types
 from PIL import Image
 
 import image_correction.vlm_diagnostic as diagnostic_module
+from image_correction.audit_plan import RequirementKind
 from image_correction.config import (
     GEMINI_INLINE_REQUEST_BYTE_LIMIT,
     VlmDiagnosticSettings,
@@ -70,7 +71,8 @@ from image_correction.vlm_diagnostic import (
     verification_stage,
 )
 from tests.config_factories import TestQwenClientConfig as QwenConfig
-from tests.unit.test_requirement_planner import invocation, valid_payload
+from tests.unit.test_requirement_planner import invocation
+from tests.unit.test_requirement_planner import valid_payload as incomplete_coverage_payload
 
 ROOT = Path(__file__).resolve().parents[2]
 DUMMY_KEY = "unit-test-diagnostic-key-never-sent"
@@ -173,9 +175,25 @@ def reply(body: dict[str, Any], status: int = 200) -> Callable[[httpx.Request], 
     return lambda request: httpx.Response(status, json=body, request=request)
 
 
+def valid_payload(*, complete: bool = True, bad_source: bool = False) -> str:
+    """Cover all original source units with their requirements for downstream audit tests."""
+    raw = json.loads(incomplete_coverage_payload(complete=complete, bad_source=bad_source))
+    if complete and not bad_source:
+        raw["requirements"][1]["excerpt"] = "A red fox"
+        raw["requirements"][2]["excerpt"] = "with exactly two tails"
+        raw["requirements"][3]["excerpt"] = "and no hat"
+    return json.dumps(raw)
+
+
 def planner_request() -> tuple[VlmStageRequest, Callable[[str], Any]]:
     work = invocation("diag-fox")
-    return planner_stage(work, include_source_image=True, max_atomic_excerpt_units=4)
+    return planner_stage(
+        work,
+        include_source_image=True,
+        max_atomic_excerpt_units=4,
+        min_blocking_uncovered_run_units=1,
+        max_uncovered_unit_fraction=0.34,
+    )
 
 
 def make_client(
@@ -257,7 +275,9 @@ def test_real_stage_schemas_project_into_the_documented_subset() -> None:
     assert "const" in projected.converted_keywords
     text = json.dumps(projected.schema)
     assert '"pattern"' not in text and '"const"' not in text
-    verify = project_gemini_response_schema(verification_schema((("red mug", True),), ("table",)))
+    verify = project_gemini_response_schema(
+        verification_schema((("red mug", True, RequirementKind.ENTITY),), ("table",))
+    )
     item = verify.schema["properties"]["r0"]["properties"]["requirement"]
     assert item == {"type": "string", "enum": ["red mug"]}
     assert verify.schema["additionalProperties"] is False
@@ -1049,7 +1069,9 @@ def test_planner_audit_and_verification_validators_share_one_contract() -> None:
     assert incomplete.complete is False and incomplete.blocking_issue_codes
 
     source = attachment("SOURCE", "fox-source", (200, 10, 10))
-    audit, audit_validator = audit_stage(value.ledger, original_prompt="A red fox", source=source)
+    audit, audit_validator = audit_stage(
+        value.ledger, original_prompt=invocation().original_prompt.raw_content, source=source
+    )
     assert audit.stage_role == "audit" and audit.images == (source,)
     assert audit.response_schema() == observation_schema(value.ledger)
     answers = {
@@ -1256,7 +1278,9 @@ def audit_fixture() -> tuple[VlmStageRequest, Callable[[Any], Any], dict[str, An
     _request, validator_for = planner_request()
     ledger = validator_for("qwen_thinking_off")(json.loads(valid_payload())).ledger
     source = attachment("SOURCE", "fox-source", (200, 10, 10))
-    audit, audit_validator = audit_stage(ledger, original_prompt="A red fox", source=source)
+    audit, audit_validator = audit_stage(
+        ledger, original_prompt=invocation().original_prompt.raw_content, source=source
+    )
     answers = {
         key: {
             "requirement": item["properties"]["requirement"]["const"],
@@ -1504,3 +1528,18 @@ async def test_dispatch_flag_is_false_when_nothing_reached_the_network(tmp_path:
         request, case_id="fox", validator=validator_for("gemini_diagnostic")
     )
     assert (result.failure_code, result.paid_call_dispatched) == ("local_transport_error", True)
+
+
+def test_deployed_diagnostic_coverage_requires_all_source_units() -> None:
+    from image_correction.observation_audit import ObservationAuditError
+    from image_correction.requirement_ledger import CoverageVerdict
+
+    _, validator_for = planner_request()
+    validator = validator_for("qwen_thinking_off")
+    omitted = validator(json.loads(incomplete_coverage_payload())).ledger
+    covered = validator(json.loads(valid_payload())).ledger
+    assert omitted.coverage_verdict is CoverageVerdict.NEEDS_REVIEW
+    assert covered.coverage_verdict is CoverageVerdict.TRUSTED
+    with pytest.raises(ObservationAuditError):
+        observation_schema(omitted)
+    observation_schema(covered)

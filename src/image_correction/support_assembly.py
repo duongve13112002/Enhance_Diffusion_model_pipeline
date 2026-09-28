@@ -525,6 +525,10 @@ def _resolve_regions(
             selection: Literal["one", "all"] = (
                 "all" if region.selection is RegionSelection.ALL else "one"
             )
+            if selection == "all" and len(candidates) > 1:
+                # The audit wire does not carry a source-bound plural authorization.
+                # Candidate count is known here; avoid expanding a singular target.
+                return _SupportFailure(SupportStatus.NEEDS_REVIEW, "all_instances_not_authorized")
             try:
                 selected = select_candidate_masks(
                     tuple(candidates), selection=selection, width=size.width, height=size.height

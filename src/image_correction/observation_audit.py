@@ -30,7 +30,7 @@ from image_correction.audit_plan import (
     RequirementStatus,
 )
 from image_correction.contracts import CorrectionPolicy
-from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.vlm_prompts import ImageManifestEntry, RenderedVlmPrompt
 
 OBSERVATION_AUDIT_REVISION: Literal["OBSERVATION_AUDIT_V01"] = "OBSERVATION_AUDIT_V01"
@@ -176,7 +176,12 @@ def _requirement_label(kind: RequirementKind, text: str) -> str:
 
 
 def _require_complete(ledger: RequirementLedger) -> None:
-    if ledger.status is not LedgerStatus.COMPLETE or not ledger.requirements:
+    if (
+        ledger.status is not LedgerStatus.COMPLETE
+        or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+        or ledger.upgraded_from_version is not None
+        or not ledger.requirements
+    ):
         raise ObservationAuditError("observation-first audit requires a complete ledger")
 
 

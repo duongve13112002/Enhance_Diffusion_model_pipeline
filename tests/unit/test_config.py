@@ -1473,7 +1473,14 @@ def test_managed_service_runner_rejects_identity_evidence_and_bind_mismatch() ->
 
 
 @pytest.mark.parametrize(
-    "field", ["include_source_image", "max_atomic_excerpt_units", "audit_protocol"]
+    "field",
+    [
+        "include_source_image",
+        "max_atomic_excerpt_units",
+        "min_blocking_uncovered_run_units",
+        "max_uncovered_unit_fraction",
+        "audit_protocol",
+    ],
 )
 def test_language_neutral_planner_settings_are_explicit_and_validated(field: str) -> None:
     payload = _profile_payload("configs/dev.yaml")
@@ -1487,6 +1494,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
     invalid_values: dict[str, tuple[object, ...]] = {
         "include_source_image": ("false", 0, None),
         "max_atomic_excerpt_units": (0, 65, True, 4.0),
+        "min_blocking_uncovered_run_units": (0, 65, True, 2.0),
+        "max_uncovered_unit_fraction": (-0.1, 1.0, True, "0.34"),
         "audit_protocol": ("free_form", "", None),
     }
     for invalid in invalid_values[field]:
@@ -1498,6 +1507,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
     overrides: dict[str, object] = {
         "include_source_image": True,
         "max_atomic_excerpt_units": 7,
+        "min_blocking_uncovered_run_units": 3,
+        "max_uncovered_unit_fraction": 0.5,
         "audit_protocol": "full_audit_plan_v06",
     }
     payload = _profile_payload("configs/dev.yaml")
@@ -1518,6 +1529,8 @@ def test_every_tracked_planner_profile_declares_the_language_neutral_settings() 
             continue
         assert planner["include_source_image"] is False, path
         assert planner["max_atomic_excerpt_units"] == 4, path
+        assert planner["min_blocking_uncovered_run_units"] == 1, path
+        assert planner["max_uncovered_unit_fraction"] == 0.34, path
         assert planner["audit_protocol"] == "observation_first_v1", path
 
 

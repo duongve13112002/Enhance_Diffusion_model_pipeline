@@ -1,5 +1,17 @@
 # Lessons Learned
 
+## 2026-09-28: A context cannot attest its own reviewed kinds
+
+- **Symptom:** QA2 changed both visual kind maps and standalone validation and verification input construction accepted them. Relabelling v2 fields as v1 and an upgraded ledger verdict also bypassed separate review-only expectations.
+- **Root cause:** The visual checks compared two fields inside one mutable context; v1 upgrade code silently overwrote a present newer field; the upgraded ledger had no cross-field trust invariant.
+- **Prevention:** Require the separately bound reviewed plan at every visual entry point, default-deny fields outside each legacy schema, and enforce review-only upgrade state in both validation and downstream auto-action guards. Prove each repair with a copied-source mutation.
+
+## 2026-09-28: Exercise the smallest omitted obligation in coverage gates
+
+- **Symptom:** A two-unit uncovered-run rule passed `red mug, blue plate, spoon` to no-op because `spoon` was a single unit; a larger-omission test did not catch it.
+- **Root cause:** The acceptance fixture sampled only long substantive gaps, while the safety claim covered every omitted obligation.
+- **Prevention:** Test the one-unit boundary and punctuation/structured-wrapper negative controls. Kill a copied-source mutation that restores the two-unit comparison, and remeasure the saved ledger rows before choosing a threshold.
+
 ## Do not build import-time-safety exemptions from AST pattern checks; restructure imports instead
 
 - **Symptom:** QA3 found that an accepted local `A.__init_subclass__` executes when `class B(A)` is defined, the third bypass family after blacklist and allowlist gaps.
@@ -483,3 +495,42 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Before launching a GPU handoff, dry-run the first command's config load on CPU, for example with `load_runtime_settings` on the staged path.
   - List the generated files that earlier attempts left behind.
   - Stage profiles as git-ignored `configs/evaluation/*.local.yaml` files.
+
+### Sequence every change inside the evidence hash scopes before a GPU re-qualification
+
+- **Symptom:** on 2026-09-28 the WP12-B2f GPU re-run (13 reports, about 3 hours) was rebound and pushed. The next planned WP (decision 76: A01, A03 and A08) edits `requirement_ledger`, `observation_audit`, `observation_verify` and `correction_gate`. All of them are inside the editor hash scopes, so the fresh evidence went stale again straight away.
+- **Root cause:** the PM ordered the GPU run after WP13, because the planner is in scope, but did not check the other queued WPs against the scope lists.
+- **Prevention:**
+  - Before scheduling a GPU re-qualification, list every queued WP that edits runtime source.
+  - Check those files against `IMPLEMENTATION_FILES`, `HTTP_IMPLEMENTATION_FILES`, `MICRO_BATCH_IMPLEMENTATION_FILES` and the WP10 manifest sources.
+  - Finish all in-scope code changes first, then run one GPU re-qualification.
+
+## 2026-09-28: A self-consistent plan is not independent review authority
+
+- **Symptom:** QA3 replaced the reviewed plan with a validated negative-kind plan and updated context/request hashes; the standalone visual builder still accepted it after the previous kind-map repair.
+- **Root cause:** The plan supplied as validation context attested only its own canonical hash. It was never compared with the existing authorization or stored review-bundle binding.
+- **Prevention:** Carry the existing review authority into both context validation and builder revalidation. Test a fully validated alternate plan with every caller-controlled hash updated while keeping the authority fixed. Mutation-test both the hash comparison and the builder's validation call. Search the entire test tree for deployed policy settings; fixing selected test constructors is not evidence that all deployed fixtures use the policy. Non-visual declarations do not replace requirement source-span coverage: include actual source units in relevant excerpts or assert review.
+
+## 2026-09-28: Registry authority must not be a normally validated data object
+
+- **Symptom:** QA4 supplied a self-made typed authority with a self-consistent alternate plan. Attempt 4 accepted its hash. During Attempt 5 testing, Pydantic TypeAdapter also reconstructed a guarded-init dataclass without invoking that initializer.
+- **Root cause:** A parsed schema or dataclass proves shape, not registry provenance. Constructor guards on dataclasses are insufficient when a validation library can populate fields directly.
+- **Prevention:** Keep parsing separate from registry resolution. Require a plain immutable in-process authority type, created only by the registry after durable binding checks; test ordinary construction and normal validation refusal. Check the persisted review on every authorization resolution, not just registration/transport. Test self-consistent external manifests and both entry points, then remove each guard in copied source and assert import origin. Do not weaken stale-config refusal to preserve a historical runbook.
+
+## 2026-09-28: Digest consistency does not validate stored review content
+
+- **Symptom:** QA5 obtained authority with a different valid stored plan or a legacy ledger while artifact digests and authorization-index fields matched their bytes.
+- **Root cause:** The registry read declared hashes and ledger kinds without decoding the full stored bundle. The gate's nested fields use SkipValidation, so validating only the outer shape would also be insufficient.
+- **Prevention:** Decode every nested model explicitly, validate the audit plan against the existing request context, apply the gate's full bundle integrity validator and derive bindings from validated content. Exercise the real resolver using test-owned bytes with consistent metadata. Test precise version/coverage/hash refusal reasons and report when a mutation fails only the diagnostic assertion because another validation layer still refuses. Use complete bundle fixtures, including their actual policy and accepted reference scope; search fixture importers because downstream geometry tests can add references later. Partial fixtures can hide gate violations such as unresolved applicability. Mutation harnesses must inspect the installed pytest's actual assertion format rather than assume a particular regex-error phrase.
+
+## 2026-09-28: Enumerate durable fields instead of repairing the next omitted field
+
+- **Symptom:** QA6 found that index ETag/creation time and payload upgrade provenance escaped earlier successful authority tests.
+- **Root cause:** A hand-picked index tuple and raw decoder assignments were not checked against the complete dataclass contracts. Tests covered known exploits rather than the field inventory.
+- **Prevention:** Share registration/index reconstruction, compare the complete record, and validate encode/decode through strict wire models. Derive nested projections from dataclass fields and assert inventory equality in table-driven per-field resolver tests. Verify original ETag semantics rather than inventing a digest formula. Include valid metadata invariance controls, and remove the full comparison and strict decoder in copied-source proofs. When replacing a helper, preserve its semantic checks as well as its types: self-review of Attempt 7 restored the exact audit-prompt/provenance hash check from the former replay importer and added a regression. See Attempt 7 in `R2_D76_AUDIT_FIXES_TASK.md`.
+
+## 2026-09-28: Inventory cross-artifact counterparts before granting authority
+
+- **Symptom:** QA7 refreshed a mutated authorization's artifact digest and ETag; different valid source bytes or a different bundle source ID still resolved before support refused them.
+- **Root cause:** Exhaustive index/payload integrity did not compare actual source bytes or all independently stored request/review/support/reference counterparts. Hash declarations attested only themselves.
+- **Prevention:** Tabulate every cross-artifact counterpart and recompute hashes from actual bytes before the resolver constructs authority. Test through a complete test-owned store with refreshed outer metadata, including the job submission digest when mutating stored request counterparts. For genuinely absent future artifacts (SAM responses), document the boundary and prove no edit request emerges on mismatch. Test unchanged token slots without reserializing unchanged bundle bytes. Preserve the original hash formula for each protocol: reference bundles hash the whole ledger, while the review ledger hash excludes planner attempts. Exercise nonempty reference evidence through encode/decode; empty dictionaries concealed an unhandled nested dataclass in the encoder. See Attempt 8 in R2_D76_AUDIT_FIXES_TASK.md.

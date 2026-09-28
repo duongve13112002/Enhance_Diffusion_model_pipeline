@@ -399,6 +399,8 @@ def _plan_document(
                 item.invocation,
                 include_source_image=context.planner.include_source_image,
                 max_atomic_excerpt_units=context.planner.max_atomic_excerpt_units,
+                min_blocking_uncovered_run_units=context.planner.min_blocking_uncovered_run_units,
+                max_uncovered_unit_fraction=context.planner.max_uncovered_unit_fraction,
             )
             entry["planner"] = {
                 "prompt_revision": request.prompt_revision,
@@ -776,6 +778,8 @@ def _run_case(
             item.invocation,
             include_source_image=context.planner.include_source_image,
             max_atomic_excerpt_units=context.planner.max_atomic_excerpt_units,
+            min_blocking_uncovered_run_units=context.planner.min_blocking_uncovered_run_units,
+            max_uncovered_unit_fraction=context.planner.max_uncovered_unit_fraction,
         )
         planner_results = run_arms("planner", request, validator_for)
         record["stages"]["planner"] = _summaries(root, planner_results)

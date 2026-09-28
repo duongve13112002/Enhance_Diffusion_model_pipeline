@@ -236,7 +236,7 @@ class VerificationProvenance(VerificationModel):
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
     evidence_source: VerificationEvidenceSource
-    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V01"]
+    prompt_revision: Literal["V06", "OBSERVATION_VERIFY_V01", "OBSERVATION_VERIFY_V02"]
     prompt_sha256: Sha256Digest
     source_sha256: Sha256Digest
     candidate_sha256: Sha256Digest

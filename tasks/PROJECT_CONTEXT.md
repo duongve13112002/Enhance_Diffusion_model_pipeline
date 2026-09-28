@@ -3,25 +3,43 @@
 ## 2026-09-28 START HERE (authoritative over every older section below)
 
 - **State:** `IMPLEMENTING` R2.
+- **Decision-76/78 WP accepted:** A01, A03, A08 and the registry trust boundary (decisions 93-94) passed after Attempt 8 (Astra 5), the last attempt granted by decision 99.
+  - QA8 was READY with no findings (`.tmp/codex-reviews/d76-qa8.txt`).
+  - PM full suite: 5019 passed, 28 skipped; ruff, format and mypy are clean.
+  - The attempt history, field and cross-artifact tables, and handoffs are in [R2_D76_AUDIT_FIXES_TASK.md](R2_D76_AUDIT_FIXES_TASK.md).
+  - A capacity-one test failed once and has not recurred. It stays visible as a possible timing race.
+- **Stale after decision 76:**
+  - 10 editor qualification reports;
+  - the WP10 manifest (7 implementation and 1 profile mismatch);
+  - 36/15/15 historical correction blobs.
+  - The stored WP10 authorization correctly refuses as stale, because its local profile keeps the historical threshold 2. Under decision 98, an agent re-reviews a fresh tags-mug job under a threshold-1 profile.
+- **Decisions 95 and 97:** the WP13 Gemini replay (N045) shows mostly a Qwen model limit, plus a residual contract limit. No live Gemini arm is run.
 - **Done:**
   - Decision 62: commit `c757b98`.
   - WP13: phases A, B and C. No planner candidate qualified on tuning (V09, C, X and D all scored 0/5 effective), so V09 stays. The held-out set is unused. See N044 and STATUS.
-  - New WP10 `gpu_live` manifest `3e09fcbd…`. It covers the stage calls only, so VLM concurrency smokes are not yet bound to current sources.
-  - WP12-B2f: CPU guards; wide evidence scopes (decision 89); 13 fresh GPU reports under `runs/r2-wp12b2f/`; tracked profiles rebound. QA verdict: READY TO RELEASE.
+  - WP10 `gpu_live` manifest `3e09fcbd…` covered the stage calls at its recorded source revision; the current decision-76/78 edits intentionally stale its implementation hashes. VLM concurrency smokes are not yet bound to current sources.
+  - WP12-B2f: CPU guards, wide evidence scopes (decision 89), and 13 bound GPU artifacts under `runs/r2-wp12b2f/`. Current source edits stale 10 qualification reports; two Qwen base reports and one Qwen service report remain current under their narrower scopes. All 35 checked profile bindings still match retained artifacts. One GPU re-run of the affected routes is planned after this WP and before WP12-B3/WP8.
 - **Working mode (decisions 85, 88, 90-92):**
   - Codex does all implementation, GPU runs and QA. A fresh read-only Sol thread reviews high-risk work.
-  - Escalation per task: Sol x3, then Astra x3, then `BLOCKED`.
+  - Default escalation per task: Sol x3, then Astra x3, then `BLOCKED`. Decision 99 granted two extra Astra attempts for decision-76/78; both were used.
   - Every Codex job gets a background waiter.
   - The PM verifies, commits and pushes (CI is not_run until the Actions quota resets).
   - Gemini: at most 50 calls for R2 in total, 25 of them still unused.
 - **Next, in order:**
-  1. The decision-76/78 WP: A01, A03, A08, and the A12 docs cleanup.
+  1. WP10 re-authorization (decision 98):
+     - Codex prepares a fresh tags-mug job and a review packet (`.tmp/codex-prompts/wp10-reauth-packet.md`).
+     - The PM reviews it and registers it with an agent `reviewer_id`.
+     - One GPU session then re-runs the WP10 stages, the 10 stale editor reports and the VLM concurrency smokes, followed by rebinding and QA.
   2. WP12-B3.
   3. WP8: Codex writes the plan, Sol reviews it, then the PM starts (decision 90). Carry the known quality limits: the SDXL served mug stays white, FLUX repaints only partly, and planner items are compound with no verified attribute binding.
   4. Astra audit 2.
   5. The final Vietnamese report, including the pending PM decisions from `.tmp/pm_pending_status_updates.md`.
 
-## 2026-09-27 snapshot (superseded by the 2026-09-28 section above)
+## History (2026-09-27 and earlier; superseded)
+
+The sections below preserve earlier decisions and evidence. Their active-task, licensing, release, and quality statements are historical; use the 2026-09-28 snapshot and tasks/STATUS.md for current state.
+
+### 2026-09-27 snapshot (superseded by the 2026-09-28 section above)
 
 - **State:** `IMPLEMENTING` R2.
 - **Done/current:** WP12-B2, B2b and B2c (commits `4985ae7`, `357c045`, `e9ff47f`), and WP12-B2d with B2e. QA3 rejected B2f Attempt 3's allowlist for a class-creation-hook P1. **PM decision pending user review:** Attempt 4 (Astra 2, final decision-87 escalation) retires all definitions-only exemptions and requires full entry-root closure equality. P1 **FIXED**, CPU acceptance complete; `REVIEWING` pending independent QA. Only tests and B2f docs changed. Four ordered scope lists/digests remain identical (134/134/136/137 files), preserving the exact **13-report** stale inventory and GPU ordering. All 16 historical exclusions stay hashed; 8/8 copied-manifest mutations are rejected. Focused: **47 passed in 44.80s**. Full suite: **4766 passed, 28 skipped, 1 warning in 420.49s (0:07:00)**. Ruff/format/mypy and scoped diff checks pass. The task's Attempt 4 contains the audit and handoff. Obsolete ignored mutation cleanup was blocked by automatic approval review; artifacts remain labelled historical. No runtime/evidence/WP13 edits, install, network, GPU, commit, push or stash occurred. Independent QA and live qualification remain separate gates.
@@ -40,7 +58,7 @@
   7. The final report.
 - **Stale:** the VLM manifest `af347642…` (WP13), plus the **13** WP12-B2f reports listed in `R2_WP12_B2F_TASK.md` Attempt 3. Requalify the two Qwen base geometries and Qwen service before Qwen HTTP/served evidence. SDXL and FLUX base/service are not newly invalidated by Attempt 3. Old evidence bytes and profile bindings remain unchanged.
 
-## 2026-09-25 START HERE: R2 implementation in progress (authoritative over the plan snapshot below)
+### 2026-09-25: R2 implementation in progress (historical)
 
 - **State:** `IMPLEMENTING`. The user started all of R2 on 2026-09-25 and does not monitor progress.
 - **Done:**
@@ -169,7 +187,7 @@
   - The FLUX.2 Klein external route needs vLLM-Omni `v0.30.0rc1` (at most four images).
   - Read `tasks/LESSONS_LEARNED.md` before each task.
 
-## 2026-09-25 Approved R2 plan snapshot (authoritative over older "Next" text below)
+### 2026-09-25 Approved R2 plan snapshot (authoritative over older "Next" text below)
 
 - **State:** `PLANNING` complete; implementation not started. It begins only on the user's explicit command.
 - **Plan:** [R2 task](R2_CONFIGURABLE_EDITOR_BACKENDS_TASK.md), work packages WP0-WP11, order WP0 → WP1 → WP2 → (WP3, WP5) → WP4 → WP6 → WP7 → (WP10, WP11) → WP9 → WP8.
@@ -188,7 +206,7 @@
 - **Latest code:** `9c95c71` (CI green). Later commits change documentation only.
 
 
-## 2026-09-24 language-neutral redesign and first live post-review E2E (authoritative over all earlier planner/wire text)
+### 2026-09-24 language-neutral redesign and first live post-review E2E (historical)
 
 - **Objective/state:** One genuinely reviewed, accepted C06 edit. Sprint 5/6 remain `TESTING`. The planner, audit, review registration, SAM 3, SDXL, technical and visual verification now run end to end through the durable service, but no candidate has been accepted: both live SDXL candidates were correctly rejected.
 - **Done (Claude PM/implementer by user delegation; agent reviews are under user delegation, not human review):** replaced the English keyword coverage gate and model-computed offsets with application-owned segmentation and planner wire v3 (`segment → excerpt → kind`, segment enum, segment character-class excerpts); observation-first audit and verification assembled by the application; owner-bound audit artifact IDs; SAM detector-box consumer fix; redacted failure-detail reason codes; SDXL native prompt projection with a tokenizer limit check and freshly regenerated SDXL capability and concurrency evidence. New explicit settings: `requirement_planner.include_source_image`, `max_atomic_excerpt_units`, `audit_protocol` and `vision.verification_protocol`. Windows 2,673/17 at 85.26% plus all static gates. See [N026](../docs/note/N026-language-neutral-planner-observation-audit.md) and [the handoff](R1_LANGUAGE_NEUTRAL_PLANNER_AUDIT_TASK.md).
@@ -196,35 +214,35 @@
 - **Next:** (1) with explicit user permission, qualify an instruction-capable editor route (Gemini editing, or a future Qwen-Image-Edit/FLUX adapter) for global relighting and local recoloring; (2) start the queued pixel-exact `deterministic_composite`/`native_only` task so SDXL's VAE round trip cannot fail outside-mask preservation; (3) decide the SAM cold-start deadline; (4) run Linux CI; (5) broaden multilingual planner/audit evaluation.
 - **Do not repeat:** prompt-only or sampling-only C06 retries; English lexical gates; asking the 2B model for offsets, IDs, geometry or complete plans/reports; treating SDXL whole-image inpainting as a relighting editor; reusing SDXL evidence produced for an older adapter implementation.
 
-## 2026-09-24 V07 latest result (supersedes earlier active rerun text)
+### 2026-09-24 V07 latest result (supersedes earlier active rerun text)
 
 - **Objective/state:** Genuine reviewed full Qwen-first C06 edit still absent; Sprint 5/6 `TESTING`, zero candidate. User asked PM to investigate project integration, not assume Qwen2-bit incapacity.
 - **Done:** V07 dependency wording passed independent QA, 162 focused tests and Windows 2,649/17 at 85.21% plus static. Exact C06 V07 cloud-denied job stopped before editor: Qwen normal/repair both `schema_failure/payload_validation`, fixed `requirements.item/source_offset_pair`; no Gemini, audit, review or candidate. Store/ledger `ok`, Gemini planner 12/12/image 4/5, ports free/GPU baseline14 MiB.
 - **Active:** Sol/high read-only design for pair-safe `source_start`/`source_end` wire representation versus strict local validator, including pinned C++ grammar and 8,192-token slot constraints. No more prompt-only live retries. A runtime solution needs new Configuration impact, offline QA and one bounded live qualification before C06.
 - **Risks/handoff:** Do not infer V07's general dependency success from one changed failure code; no edited E2E or naturalness result. Preserve real failed jobs; do not loosen provenance, manually freeze a plan or spend Gemini. Keep Linux/H200, Qwen Image/FLUX, pixel_exact and Sprint 6 corpus gates separately open.
 
-## 2026-09-24 latest C06 V06 result and V07 corrective slice
+### 2026-09-24 latest C06 V06 result and V07 corrective slice
 
 - **Objective/state:** One genuine full Qwen-first C06 edit with reviewed raw candidate remains the goal. Sprint 5/6 `TESTING`, zero candidates. User asked PM to investigate project-side Qwen/Gemini integration instead of assuming 2-bit model failure.
 - **Done:** Explicit Qwen response-format mode, two-branch wire schema and independent QA; Windows 2,648 pass/17 skip at 85.21% plus static. Actual pinned b10883 server logged effective two-branch grammar and returned a locally valid synthetic payload; it and GPU were released. Exact registered C06 V06 cloud-denied durable job returned `needs_review/planning_requires_review` after Qwen normal+repair both hit fixed local `self_dependency`; no Gemini, editor or candidate.
 - **Active:** PM added a versioned V07 dependency-index instruction under [scoped Configuration impact](R1_QWEN_DEPENDENCY_PROMPT_CONTRACT_TASK.md); focused tests pass and independent QA/final full gate remain. `depends_on_indices` semantics were not in V06 prompt; do not blame model from that mismatch. If V07 is accepted, run at most one separately labelled same-case full request after preflight; preserve failed evidence.
 - **Risks/handoff:** Dynamic self-index exclusion remains a local validator, not a grammar property. A valid planner still needs accurate image audit, real review authorization, SDXL candidate and automated/human verification. Gemini planner 12/12 and image-edit 4/5; no paid calls. Keep Linux CI, FLUX/Qwen Image, pixel_exact and corpus gates distinct; no Sprint DONE/push from these checks alone.
 
-## 2026-09-24 active wire-contract repair (supersedes earlier next-task text)
+### 2026-09-24 active wire-contract repair (supersedes earlier next-task text)
 
 - **Objective/state:** Full Qwen-first C06 edit, reviewed raw candidate and verification; Sprint 5/6 remain `TESTING`, zero C06 candidates. User asked PM to investigate independently and rejected model-blame inference.
 - **Done:** Exact pinned schema converter/source were acquired only under ignored project-local `.cache/research/`; offline grammar shows the old wire permits empty reasons. PM repaired the ignored `vision.structured_output` claim into real `json_schema`/`json_object` modes, migrated 10 tracked + 2 local evaluation profiles, blocked silent repair downgrade, and passed 176 focused tests plus independent QA. No model/GPU/cloud call in this repair.
 - **Active:** Sol/high is implementing the versioned two-branch planner wire schema from N025, with Qwen prompt/wire identity and Gemini compatibility tests. PM will review, run final Windows/static gates and independently qualify pinned server grammar on synthetic data before any new C06 request. Final-tree full suite and live E2E remain pending.
 - **Decisions/risks/handoff:** Keep Pydantic semantic validators strict. The old local `incomplete_without_reason` classification does not prove Qwen violated the transmitted schema. The new projection is not yet runtime code or live capability evidence; its grammar nearly doubles in bytes and must fit the existing per-slot context without changing model/output budgets. No automatic JSON-object/cloud fallback. Gemini planner 12/12 and image-edit 4/5 remain unchanged. Do not push or mark Sprint 5/6 DONE from offline tests.
 
-## 2026-09-24 current corrective finding (authoritative over older model-quality inferences)
+### 2026-09-24 current corrective finding (historical)
 
 - **Objective/state:** Achieve one genuinely reviewed C06 edit; Sprint 5/6 remain `TESTING`, zero candidate. The user says their Qwen3.5-2B 2-bit can follow schemas in llama.cpp and challenged attributing local validation failures to model incapacity.
 - **Evidence/decision:** Exact V04 C06 normal+repair produced fixed `root/incomplete_without_reason`. The Pydantic-generated schema sent to llama.cpp permits `coverage_complete=false` with empty `unresolved_reasons`, but the local after-validator rejects it. This is a project wire-vs-local contract gap; it does not prove Qwen violated the schema. The `vision.structured_output: capability_checked` profile field appears unused at runtime. The planned V05 service was stopped **before any request** pending a read-only independent wire/schema audit; no V05 live result, paid call, candidate or edit exists.
 - **Done/active:** V04 safe item/root diagnostics, prompt V05 wording, independent QA and Windows 2,620-pass/17-skip/85.19%-coverage gate passed. Sol/high is auditing installed SDK wire, pinned llama.cpp behavior and other non-projected validator predicates; PM is reviewing contract consistency. No runtime edit in this audit. Owned services/ports/GPU were released.
 - **Risks/handoff:** Do not blame GGUF quantization from these results, claim formal schema enforcement without an effective grammar test, or rerun C06/prompt tuning blindly. Repair the false capability claim and align wire/prompt/local validation through a scoped task with Configuration impact and tests; preserve fail-closed semantic checks. Gemini planner 12/12 and image-edit 4/5 unchanged. User may supply a successful sanitized llama.cpp request for comparison.
 
-## 2026-09-24 active next tasks (supersedes older assignment text)
+### 2026-09-24 active next tasks (supersedes older assignment text)
 
 - **Latest C06 result (supersedes older live outcome bullets):** A separately labelled local job with 5,120 output tokens and Qwen's official VL sampling still failed normal and repair at fixed `unresolved_reasons.item` / `field_invalid`; zero trusted requirements/candidates and no editor. The prior 5,120-only job had the same schema gate; both avoided length finish. No paid call, ledger/store `ok`, planner 12/12, image-edit 4/5, owned ports/GPU idle. Stop arbitrary hyperparameter search. Next: privacy-safe contract diagnosis and a user-qualified stronger Qwen/provider decision, while keeping Qwen first and the full reviewed edit gate open. [Exact task](R1_QWEN_OFFICIAL_VL_SAMPLING_C06_LIVE_TASK.md).
 - **Newest live outcome:** One fresh exact C06 Qwen-first job under an ignored validated 5,120-output-token profile avoided the prior length finish but failed both normal and one repair at `unresolved_reasons.item` / `field_invalid`; terminal `needs_review/planning_requires_review`, zero trusted requirements/candidates, no paid call/editor/review. Store/ledger `ok`, planner 12/12 and image-edit 4/5 unchanged, owned service/ports/GPU idle. Final-tree Windows 2,603/17 and 85.16% coverage plus static gates passed. This is a negative E2E attempt; do not infer the 2-bit model is accurate or that a larger cap solves planning. [Live task](R1_QWEN_5120_C06_LIVE_TASK.md).
@@ -236,14 +254,14 @@
 - **Completed assignments:** GPT-6 Sol/high added fixed redacted Qwen planner failure taxonomy with configuration audit; GPT-6 Luna/medium independently confirmed visual/no-op and ID/coverage failures read-only. PM review and full Windows 2,594-pass/17-skip/85.14%-coverage plus static gates passed; old live ledger identity remains valid. PM owns a bounded future Qwen-only run and integration. Detailed plan/task briefs are linked in `tasks/IMPLEMENTATION_PLAN.md`.
 - **Decision/risk:** The approved R1 plan calls for Gemini fallback to provide both ledger and `AuditPlan`, but runtime currently uses it only for ledger and then requires Qwen audit. User was asked whether a separately bounded paid Gemini Flash-Lite audit fallback (max one call) is authorized; no such call until explicit reply. Qwen 2-bit may be semantically inadequate, so do not treat syntax repair as visual correctness. No manual plan, ID rewrite or old-job promotion.
 
-## 2026-09-24 latest C06 handoff (authoritative over older checkpoints below)
+### 2026-09-24 latest C06 handoff (authoritative over older checkpoints below)
 
 - **Objective/state:** One full Qwen-first C06 edit with reviewed authorization, raw SDXL candidate, automated checks and human naturalness review. Sprint 5/6 `TESTING`; no edited candidate exists for this attempt.
 - **Latest evidence:** After the tag fix, independent QA and full Windows 2,582-pass/17-skip/85.14%-coverage gate, one fresh real correction job ran. Qwen normal/reevaluation returned `response_failure`; Gemini planner slot twelve produced a complete five-requirement ledger and the live tag coverage gate passed. Qwen audit then failed before review bundle. Trusted validation of its retained JSON identified a global ID collision across audit object classes. Read-only semantic inspection additionally found false `twilight_lighting=satisfied`/`unchanged` against a visibly daytime SOURCE; ID repair alone is not viable. Exact job outcome: `needs_review/planning_requires_review`, zero candidates.
 - **Budgets/resources:** Real ledger integrity `ok`, Gemini planner **12/12** exhausted, image-edit **4/5**; store integrity `ok`. Owned service/Qwen stopped, project ports free, no project GPU process. Source/prompt remain the registered C06 pair; no old job was promoted.
 - **Next/risk:** Offline diagnose Qwen planner response failures and audit ID collision; do not relax ID uniqueness, rewrite raw output, use a manual plan or call Gemini again without fresh authorization. A Qwen-only bounded full retry would require QA/preflight and still cannot count as pass unless review/editor/verification/human gates complete. Linux CI and later Sprint 6/7 gates remain open. [Live handoff](R1_GEMINI12_C06_FULL_QWEN_FIRST_TASK.md).
 
-## 2026-09-24 latest C06 handoff (supersedes older budget/status text below)
+### 2026-09-24 latest C06 handoff (supersedes older budget/status text below)
 
 - **Objective/state:** Honest full Qwen-first C06 planning → reviewed authorization → SDXL candidate → automated verification → human naturalness review. Sprint 5/6 `TESTING`; no candidate has passed.
 - **Latest live evidence:** Slot-eleven R1 `prompt_only` full job eliminated Gemini HTTP 400. Qwen normal/repair failed schema; Gemini fallback returned a locally parsed five-requirement payload but `incomplete_coverage`. Job stopped `needs_review/planning_requires_review`, with no bundle/SAM/editor/candidate. Store/ledger integrity `ok`; processes/ports/GPU released.
@@ -251,7 +269,7 @@
 - **User decision/accounting:** User chose auto-detection of clear untyped tag lists in 0.5 and authorized at most one additional paid Flash-Lite planner call **after** repair/QA, cumulative twelve. Real ledger currently planner 11 used, image-edit 4/5; code/profile cap-twelve work is underway, not a spent call. Same ledger only, no retry or image-role reassignment.
 - **Active assignments/next:** GPT-6 Sol/high repairs format-aware tag coverage with hard negatives; GPT-6 Luna/medium implements cap twelve. PM obtains independent QA/full Windows/static/coverage, exact preflight and then one new full Qwen-first job. No manual-plan shortcut or old-plan promotion. Linux CI and full edit-quality gates remain open.
 
-## 2026-09-24 current handoff (supersedes older ledger checkpoints below)
+### 2026-09-24 current handoff (supersedes older ledger checkpoints below)
 
 - **Objective/state:** Obtain one honest full Qwen-first C06 edit through planner, reviewed authorization, SDXL, automated verification and human review. Sprint 5/6 remain `TESTING`, not `DONE`.
 - **Latest live result:** The V03 full correction-service C06 rerun stopped `needs_review/planning_requires_review`: Qwen normal `response_failure`, one reevaluation `payload_validation` at `unresolved_reasons.item` / `field_invalid`; no plan bundle, SAM, editor or candidate. The source/prompt match remains registered and unmodified. Owned compute/GPU was released.
@@ -283,13 +301,13 @@ Latest deterministic gate: after source stability, full Windows Python suite pas
 
 This is the compact continuity record for agents. Update it after every completed task or milestone. It does not replace requirements, research notes, plans or test evidence.
 
-## Current objective
+### Current objective
 
 Build a production correction stage after an existing prompt-enhancement and image-generation service. The correction stage audits the generated image against the original request, resolves applicable references, plans minimal changes, edits through Gemini or a validated local backend and verifies correctness, naturalness and preservation.
 
 The active Sprint 6 objective is a production-oriented knowledge/reference platform: immutable source/provenance/rights records, managed and external embedding service modes, requirement-level hybrid retrieval, frozen reference bundles, a versioned knowledge API, a React curator SPA and a controlled 400-record pilot spanning Vietnamese police/army/navy uniforms, Hanoi and other landmarks, and diverse foods. The user expanded the earlier two-domain proposal; source rights and human review still gate activation.
 
-## Latest checkpoint (supersedes historical handoffs below)
+### Latest checkpoint (supersedes historical handoffs below)
 
 - Immediate priority: one genuine new durable correction E2E, not another component-only smoke. Two matched prompt/generated blue-handle mug cases ran Qwen-first and safely stopped at planning; a separate white-handle source with a distinct blue-handle correction target is labelled a constructed mismatch diagnostic, pending the user's preference. The executable CLI is `python -m image_correction`. The trusted operator-review CLI is implemented and independently QA-checked against fabricated Qwen provenance, but cannot create a plan or support evidence when the real planner has safely stopped.
 - The first matched case stopped after two Qwen3.5-2B attempts because production dispatched opaque prompt formats. A Sol agent fixed conservative schema-0.5 format classification and schema-0.6 declared-format binding; independent QA also caught and closed duplicate JSON-key elision. A second labelled matched case then stopped `needs_review/planning_requires_review` after two genuine Qwen attempts with `unstructured_prompt_requires_planner` and `trusted_ledger_incomplete`, not the opaque-parser defect. Neither run produced a bundle, SAM call or editor candidate. Both services stopped and GPU returned to 0 MiB. Full Windows Python/static gates after the fix: 2,434 passed/17 skipped/85.13% coverage.
@@ -318,7 +336,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Qwen-Image-2.1 remains at package preflight only, and `pixel_exact` remains planning only; Qwen's weight components are not acquired and the installed Diffusers lacks its classes. The mandatory Qwen full-workflow live test remains a future gate. Sprint 5/C06 naturalness and Sprint 6 400-record curator activation also remain open; do not infer completion from CPU/CI.
 - Next: run narrower-mask preservation trials and refresh private base/service/HTTP evidence before claiming a usable service capability. Three extras and Linux GPU live remain untested. Qwen-Image-2.1 full-flow and `pixel_exact` work remain queued; do not repeat source audit, use the prompt-confounded first trial, or use old mask-only reports as reference proof. Keep all artifacts/credentials project-local and opaque.
 
-## Historical handoffs (superseded where the latest checkpoint differs)
+### Historical handoffs (superseded where the latest checkpoint differs)
 
 - The user explicitly resumed implementation on 2026-09-23 and requested real pipeline end-to-end testing. Deterministic R1 Python/frontend gates are green; repair the audited editor-route reachability gap before real-image C06 qualification or the separately queued Qwen-Image-2.1 and `pixel_exact` runtime work. PM owns integration and evidence review.
 - New agent assignments use GPT-6 Luna for easy/medium work and GPT-6 Sol for hard work, with reasoning effort chosen and justified per task. GPT-6 Astra requires a documented unsuccessful Sol attempt on the specific task. The PM still handles small low-risk updates directly; historical GPT-5.6 outputs and already-running agents without an explicit effort override are not relabelled. See the current implementation plan and synchronized agent rules.
@@ -347,7 +365,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Frontend typecheck, lint, 42 Vitest tests, build and five Playwright mocked-route workflows pass in the resumed Windows local gate. Playwright's Node installer stalled while extracting official build 1161; the archive was manually extracted under `frontend/.cache` and E2E used explicit `PLAYWRIGHT_EXECUTABLE_PATH` to the project-local binary. PM follow-up adds two automated tests rejecting empty/missing/outside executable overrides; default startup without the override remains setup-incomplete. No system Chrome or live Python/API/model flow was used. The pnpm wrapper fix in `frontend/scripts/pnpm-local.mjs` remains under the final audit.
 - Remaining R1 gates are: exact SDXL -> private FLUX -> evaluation-only Gemini reachability with truthful capability/rights/cost/provenance semantics; row-by-row configuration audit; new regression/concurrency/lifecycle tests; fresh cross-platform CI; real C06 local candidate and human naturalness review. Sprint 6 additionally needs 400 source-bound records, curator activation and retrieval-quality evidence. Five local Playwright mocked workflows pass through an explicit project-local binary; the default Windows browser installer remains a setup limitation.
 
-## Confirmed context
+### Confirmed context
 
 - Mandatory upstream inputs: `original_prompt` and generated image.
 - Optional upstream input: `enhanced_prompt`; it may help retrieval but cannot add mandatory requirements.
@@ -378,7 +396,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Managed editor resource-envelope profile defaults are approved at 1 GiB physical VRAM, 4 GiB physical RAM and an 85% detected-capacity ceiling, all configurable. Host capacity or a requested budget below its configured minimum fails before model load; only an above-ceiling request may clamp downward with structured evidence.
 - External OpenAI-compatible services use task-specific protocols: Chat Completions for VLM, Embeddings for embedding models and Images Edit for diffusion editing. External endpoints own their model/resource lifecycle and must prove requested capabilities rather than relying on a successful response alone.
 
-## Completed work
+### Completed work
 
 - Repository inspection confirmed a documentation-only starting point with no application package, runtime dependencies or model artifacts.
 - Project-local environment/artifact rules were synchronized in AGENTS.md and CLAUDE.md and delivered in commit `2d800b3601c4e44045b6d3ed63b5514689417225` on `main`.
@@ -395,7 +413,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Cross-platform typing commit `38cedcd7c45bd5c1ddb0ccaf6ed4a53b6a21eb25` was pushed normally. Actions run `34690562687` passed mypy on Windows and Ubuntu, then failed two test-only seams: Windows returned 422 in a recovery request using a 0.05-second fixture deadline, while Ubuntu could not monkeypatch a nonexistent Windows-only attribute without `raising=False`. The bounded fix was subsequently delivered in `ce576bf9484c18397e85b8cda1055f7b6c371300`.
 - CI-test stabilization commit `ce576bf9484c18397e85b8cda1055f7b6c371300` was pushed normally. Actions run `34691018333` passed every Windows and Ubuntu install, lint, format, mypy, CPU/coverage, compile and synchronized-rule step. Node 24 and NumPy warning checks were clean.
 
-## Current work state
+### Historical work state
 
 - Sprint 6 component implementation is integrated and has moved from `IMPLEMENTING` to `TESTING`. Immutable knowledge/store/import, managed and external embedding boundaries, hybrid retrieval/index projection, frozen bundles, schema 0.6 binding, `knowledge-v1`, the store-backed curator service and the React curator SPA are present. Public index/retrieval/bundle, asset-region and conflict mutation flags remain disabled until their durable adapters and data gates are satisfied.
 - The managed embedding backend verifies the exact Qwen3-Embedding-0.6B snapshot, separates query/document instruction semantics, uses last-token pooling plus Matryoshka truncation/L2 normalization and runs behind lazy per-device workers with bounded micro-batching and unload-on-idle. Current Windows/RTX 5070 live evidence binds the exact implementation hash and passes a two-request microbatch, four bounded multilingual/multi-format semantic pairs, GPU activity, driver/runtime recording and measured RAM/VRAM release. It does not certify corpus-level Vietnamese retrieval quality, Linux/H200 or physical multi-GPU.
@@ -427,7 +445,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Import-check commit `9381416ac20a7715b39837286b66913084bdef92` passed 1,020 Windows tests at 85.01% and 1,016 Ubuntu tests, but Ubuntu's report was 84.95%. The action appeared green because pytest-cov lacked an explicit CLI failure threshold. The local hotfix adds meaningful cross-candidate/final-decision/error/identity tests and explicit `--cov-fail-under=85`; a fresh enforced matrix must pass before `DONE`.
 - Coverage-enforcement commit `afce027740763d68d9672816480311abcde92fbd` passed every step in Actions run `34706328867`. The explicit threshold accepted Windows at 85.08% with 1,022 passes/one skip and Ubuntu at 85.02% with 1,018 passes/five skips. Install, Flake8, Ruff, strict mypy, compileall and rule synchronization also passed.
 
-## Confirmed decisions and research direction
+### Confirmed decisions and research direction
 
 - Confirmed: every pipeline stage may call a project-managed or arbitrary explicitly configured compatible external service. Self-deployment and localhost are optional, not required. The invariant is a shared versioned wire/capability/concurrency contract with no shared-path assumption or silent provider fallback; client-side artifacts remain project-local and remote infrastructure is not claimed as project-owned.
 - Confirmed: services and all project-managed artifacts stay inside the project root; `pixel_exact` is an explicit user-selectable policy.
@@ -440,7 +458,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Proposed: do not standardize all services on vLLM. Current baseline direction is llama.cpp for Qwen GGUF, Transformers for SAM 3, evaluated TEI/vLLM for embeddings and an evaluated dedicated editor runtime.
 - Confirmed for Sprint 3: gated `facebook/sam3` Transformers safetensors at immutable revision `3c879f39826c281e95690f02c7821c4de09afae7`, shared `.venv`, 1008-pixel eager SDPA, BF16 Windows GPU execution, configurable job-scoped vision-feature reuse and transient compute-process ownership.
 
-## Open risks and decisions
+### Open risks and decisions
 
 - Linux/H200 llama.cpp source build and live inference are not yet run; the current Windows result cannot certify them.
 - Qwen extended quality failed the production planner gate: the 2-bit model omitted negation/missing-object obligations, collapsed multi-obligation prompts and looped to truncation. A trusted requirement-ledger stage or higher-quantization evaluation requires user decision; no silent substitution is allowed.
@@ -459,7 +477,7 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - Current Sprint 5 release blockers are concrete: no reviewed real edit has passed the final gate; Qwen3.5-2B audit quality remains insufficient on the live structured case; WeeLLM licensing is unresolved; Linux/H200 and physical multi-GPU live tests are not run.
 - S5-13 resource-envelope and S5-14 OpenAI-compatible embedding/editor transports are implemented, configuration-audited and independently CPU-reviewed. Managed CUDA visibility remapping fails closed until explicit physical/logical identity mapping exists. No remote provider was called, so compatibility and external resource ownership remain unclaimed.
 
-## Relevant files
+### Relevant files
 
 - `docs/note/N003-reference-knowledge-architecture.md`
 - `docs/note/N004-service-runtime-and-quality-gates.md`
@@ -496,17 +514,17 @@ The active Sprint 6 objective is a production-oriented knowledge/reference platf
 - `frontend/`
 - `implementation-notes.md`
 
-## Current task
+### Historical task
 
 Close the resumed R1 production-reachability remediation. Then implement the separately reviewed Qwen-Image-2.1/WeeLLM and `pixel_exact` additions without mixing them into the R1 baseline. Sprint 5 and Sprint 6 remain `TESTING` until their original acceptance gates pass.
 
-## Handoff note
+### Handoff note
 
 - **Current status:** Sprint 1-4 are delivered. Sprint 5 and Sprint 6 are `TESTING`; R1 has resumed in `TESTING`; Qwen-Image-2.1 and `pixel_exact` additions are approved and queued in `PLANNING`.
 - **What was already done:** Component adapters, knowledge contracts/store/index/bundles, correction gates and negative C06 evidence exist. The reachability audit identified missing production composition, durable jobs/candidate coordination, service commands, concrete knowledge injection and ignored/duplicated configuration.
 - **What the next agent must do:** Close R1's Python/coverage/configuration and frontend E2E gates; PM reviews and delivers that baseline, then issues Qwen/pixel-exact configuration-impact briefs before runtime edits or acquisition.
 - **What must not be repeated:** Do not inspect secrets, start/download Qwen-Image-2.1 early, claim 15 references, spend cloud calls before gates are ready, rerun completed stages after review rejection, claim mocks as live evidence, activate unreviewed corpus records, or mark either sprint complete from component-only success.
-# R2 WP13 phase A Attempt 2 snapshot (2026-09-27)
+### R2 WP13 phase A Attempt 2 snapshot (2026-09-27)
 
 - **Objective/state:** Fix independent QA findings before the GPU prompt comparison; state `REVIEWING` locally after 114 focused CPU tests and Ruff/diff checks. V09 stays active; C/X remain ignored, unapplied patch artifacts.
 - **Completed:** All 12 held-out cases were annotated once with exact spans, segment indexes and semantic bindings; frozen SHA `dbbc0ba1364a33adedc5e3fcb55c1a7e0ff187e09f2187677181dcebc6fa435b`. Five WP9 tuning cases have separate trusted gold. Scorer checks spans/bindings and honest unscorable outcomes. Qwen-only managed runner, fresh-profile gate, WP10 source binding and executable runbook are implemented. C/X each passed 81 CPU planner tests and were reversed.

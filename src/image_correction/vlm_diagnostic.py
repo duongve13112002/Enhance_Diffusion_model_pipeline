@@ -1518,6 +1518,8 @@ def planner_stage(
     *,
     include_source_image: bool,
     max_atomic_excerpt_units: int,
+    min_blocking_uncovered_run_units: int,
+    max_uncovered_unit_fraction: float,
 ) -> tuple[VlmStageRequest, Callable[[DiagnosticArm], StageValidator]]:
     """Render the production planner prompt (normal attempt) and its shared validator."""
 
@@ -1572,6 +1574,8 @@ def planner_stage(
                 provider_id=provider_id,
                 attempts=(),
                 max_atomic_excerpt_units=max_atomic_excerpt_units,
+                min_blocking_uncovered_run_units=min_blocking_uncovered_run_units,
+                max_uncovered_unit_fraction=max_uncovered_unit_fraction,
             )
             return PlannerStageValue(
                 ledger=ledger,
@@ -1640,13 +1644,16 @@ def verification_stage(
     preservation_goals: Sequence[str],
     change_scope: Mapping[str, Any],
 ) -> tuple[VlmStageRequest, StageValidator]:
-    """Render the observation-first verification call (OBSERVATION_VERIFY_V01)."""
+    """Render the observation-first verification call with kind-aware answers."""
 
     if source.label != "SOURCE" or candidate.label != "CANDIDATE":
         raise ValueError("verification images must be labelled SOURCE and CANDIDATE")
     requirements = verification_requirements(ledger)
+    kinds = {item.id: item.kind for item in ledger.requirements}
     goals = tuple(preservation_goals)
-    schema = verification_schema(tuple((text, True) for _, text in requirements), goals)
+    schema = verification_schema(
+        tuple((text, True, kinds[identifier]) for identifier, text in requirements), goals
+    )
     manifest = [
         {
             "order": order,
@@ -1660,7 +1667,7 @@ def verification_stage(
     ]
     user_text = render_verification_user_text(
         original_prompt=original_prompt,
-        requirements=tuple((text, True) for _, text in requirements),
+        requirements=tuple((text, True, kinds[identifier]) for identifier, text in requirements),
         preservation_goals=goals,
         change_scope=dict(change_scope),
         image_manifest=manifest,
@@ -1690,7 +1697,10 @@ def verification_stage(
     def validate(payload: Mapping[str, Any]) -> VerificationPayload:
         assembled = assemble_verification_payload(
             payload,
-            requirements=tuple((identifier, text, True, True) for identifier, text in requirements),
+            requirements=tuple(
+                (identifier, text, True, True, kinds[identifier])
+                for identifier, text in requirements
+            ),
             preservation_goals=tuple((identifier, text, True) for identifier, text in preservation),
         )
         return VerificationPayload.validate_payload(assembled, context=context)

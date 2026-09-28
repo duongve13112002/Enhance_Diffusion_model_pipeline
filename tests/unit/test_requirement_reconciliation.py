@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import hashlib
 
+import pytest
+
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
-from image_correction.requirement_ledger import build_structured_requirement_ledger
+from image_correction.requirement_ledger import (
+    CoverageVerdict,
+    RequirementLedger,
+    build_structured_requirement_ledger,
+)
 from image_correction.requirement_reconciliation import (
     ReconciliationOutcome,
     reconcile_qwen_observations,
@@ -59,6 +65,29 @@ def test_complete_satisfied_bindings_produce_no_op_without_edit_authorization() 
     assert result.outcome is ReconciliationOutcome.NO_OP
     assert result.edit_authorized is False
     assert len(result.covered_requirement_ids) == 2
+
+
+def test_upgraded_ledger_stays_at_review_even_with_new_hash_observations() -> None:
+    old = ledger().model_dump(mode="json")
+    old["contract_version"] = "1"
+    old.pop("coverage_verdict")
+    old.pop("upgraded_from_version")
+    upgraded = RequirementLedger.model_validate(old)
+    observation = payload()
+    observation["ledger_sha256"] = upgraded.sha256
+    result = reconcile_qwen_observations(upgraded, observation)
+    assert result.outcome is ReconciliationOutcome.NEEDS_REVIEW
+    assert result.edit_authorized is False
+    forged = upgraded.model_copy(update={"coverage_verdict": CoverageVerdict.TRUSTED})
+    observation["ledger_sha256"] = forged.sha256
+    assert (
+        reconcile_qwen_observations(forged, observation).outcome
+        is ReconciliationOutcome.NEEDS_REVIEW
+    )
+    with pytest.raises(ValueError, match="upgraded ledger coverage requires review"):
+        RequirementLedger.model_validate(
+            upgraded.model_dump(mode="json") | {"coverage_verdict": "trusted"}
+        )
 
 
 def test_complete_violated_binding_authorizes_only_exact_edit_coverage() -> None:

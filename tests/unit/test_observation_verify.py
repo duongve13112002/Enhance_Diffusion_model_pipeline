@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
+from image_correction.audit_plan import RequirementKind
 from image_correction.config import load_runtime_settings
 from image_correction.observation_verify import (
     OBSERVATION_VERIFY_REVISION,
@@ -27,9 +28,9 @@ from tests.config_factories import managed_vision_settings
 from tests.unit.test_visual_verifier import RecordingTransport, verification_request, verifier
 
 REQUIREMENTS = (
-    ("req-1", "twilight lighting", True, True),
-    ("req-2", "red umbrella", False, True),
-    ("req-3", "hidden detail", True, False),
+    ("req-1", "twilight lighting", True, True, "global"),
+    ("req-2", "red umbrella", False, True, "attribute"),
+    ("req-3", "hidden detail", True, False, "entity"),
 )
 PRESERVATION = (("keep-1", "lakeside house", True),)
 
@@ -59,7 +60,7 @@ def assemble(value: dict[str, Any]) -> dict[str, Any]:
 
 def test_schema_asks_only_applicable_items_with_fixed_text_and_legal_answers() -> None:
     schema = verification_schema(
-        tuple((text, applicable) for _, text, _, applicable in REQUIREMENTS),
+        tuple((text, applicable, kind) for _, text, _, applicable, kind in REQUIREMENTS),
         tuple(text for _, text, _ in PRESERVATION),
     )
 
@@ -135,7 +136,7 @@ def test_assembled_payload_passes_the_unchanged_verification_contract() -> None:
     payload = assemble_verification_payload(
         value,
         requirements=tuple(
-            (item.requirement_id, item.text, item.mandatory, item.applicable)
+            (item.requirement_id, item.text, item.mandatory, item.applicable, item.kind)
             for item in request.requirements
         ),
         preservation_goals=tuple(
@@ -167,6 +168,35 @@ def test_drifted_missing_or_invented_answers_are_rejected() -> None:
     damage = reply(*base, damage="maybe")
     with pytest.raises(ObservationVerifyError, match="damage"):
         assemble(damage)
+
+
+@pytest.mark.parametrize(
+    ("answer", "status", "recommendation"),
+    [
+        ("yes - forbidden item absent", "satisfied", "accept"),
+        ("no - forbidden item present", "violated", "reject"),
+    ],
+)
+def test_no_spoon_maps_absence_to_satisfied_and_presence_to_violated(
+    answer: str, status: str, recommendation: str
+) -> None:
+    requirements = (("no-spoon", "no spoon", True, True, RequirementKind.NEGATIVE),)
+    schema = verification_schema((("no spoon", True, RequirementKind.NEGATIVE),), ())
+    assert "no - missing" not in schema["properties"]["r0"]["properties"]["answer"]["enum"]
+    payload = assemble_verification_payload(
+        {
+            "r0": {
+                "requirement": "no spoon",
+                "evidence": "The image was inspected for a spoon.",
+                "answer": answer,
+            },
+            OTHER_KEY: {"evidence": "Nothing else changed.", "answer": "no other damage"},
+        },
+        requirements=requirements,
+        preservation_goals=(),
+    )
+    assert payload["checks"][0]["status"] == status
+    assert payload["recommendation"] == recommendation
 
 
 def _observation_settings(**changes: Any) -> VisualVerifierSettings:

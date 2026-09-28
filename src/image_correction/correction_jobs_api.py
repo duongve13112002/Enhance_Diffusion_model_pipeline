@@ -781,9 +781,10 @@ def create_correction_jobs_app(
             if job is None:
                 return _error(404, "correction_job_not_found", limits)
             content_type = request.headers.get("content-type", "").strip().casefold()
-            if content_type != (
-                "application/vnd.image-correction.reviewed-authorization+json;version=1"
-            ):
+            if content_type not in {
+                "application/vnd.image-correction.reviewed-authorization+json;version=1",
+                "application/vnd.image-correction.reviewed-authorization+json;version=2",
+            }:
                 raise ValueError("reviewed authorization media type is invalid")
             idempotency_key = request.headers.get("idempotency-key", "")
             if not idempotency_key:

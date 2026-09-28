@@ -335,6 +335,12 @@ def register_human_reviewed_plan(
         support_request=support,
         visual_context=ReviewedVisualContext.from_reviewed_plan(
             replay,
+            authority=composition.registry.resolve_review_bundle(
+                decision.job_id,
+                actor_id=decision.actor_id,
+                expected_bundle_sha256=record.sha256,
+                audit_context=context,
+            ),
             original_prompt=request.original_prompt,
             applicable_knowledge=cast(dict[str, JsonValue], applied),
         ),

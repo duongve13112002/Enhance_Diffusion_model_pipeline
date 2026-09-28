@@ -62,11 +62,13 @@ def verification_request(*, planner_model: str = "qwen-model") -> VisualVerifica
         requirements=(
             VerificationRequirementInput(
                 requirement_id="requirement-1",
+                kind="entity",
                 text="The cap has the approved emblem.",
                 mandatory=True,
             ),
             VerificationRequirementInput(
                 requirement_id="requirement-2",
+                kind="entity",
                 text="An optional hidden detail is out of scope.",
                 mandatory=False,
                 applicable=False,

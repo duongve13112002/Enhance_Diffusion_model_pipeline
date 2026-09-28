@@ -9,11 +9,19 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from threading import RLock
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 
-from pydantic import Field, JsonValue, StrictBool, field_validator, model_validator
+from pydantic import (
+    Field,
+    JsonValue,
+    ModelWrapValidatorHandler,
+    StrictBool,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
-from image_correction.audit_plan import RequirementStatus
+from image_correction.audit_plan import RequirementKind, RequirementStatus
 from image_correction.config import ResolvedRuntimeSettings
 from image_correction.contracts import FrozenJsonMapping, RegistryId, Sha256Digest
 from image_correction.editor_contracts import (
@@ -24,7 +32,7 @@ from image_correction.editor_contracts import (
     ImagePayload,
     ImageRole,
 )
-from image_correction.evaluation_replay import ReviewedPlanReplay
+from image_correction.evaluation_replay import ReviewedPlanReplay, canonical_plan_sha256
 from image_correction.qwen_client import (
     InlineImageAttachment,
     ManagedQwenClientPool,
@@ -46,6 +54,9 @@ from image_correction.visual_verifier import (
     VisualVerifierSettings,
 )
 
+if TYPE_CHECKING:
+    from image_correction.reviewed_authorizations import RegistryResolvedReview
+
 
 class VisualCompositionError(RuntimeError):
     """A fixed composition failure that never includes provider payload data."""
@@ -55,7 +66,7 @@ class VisualCompositionError(RuntimeError):
         self.code = code
 
 
-class ReviewedVisualContext(VerificationModel):
+class _ParsedVisualContext(VerificationModel):
     """Reviewed planner facts absent from the provider-neutral EditRequest."""
 
     plan_id: RegistryId
@@ -67,6 +78,8 @@ class ReviewedVisualContext(VerificationModel):
     config_sha256: Sha256Digest
     planner_provider_id: RegistryId
     planner_model_id: RegistryId
+    requirement_kinds: tuple[tuple[RegistryId, RequirementKind], ...]
+    reviewed_requirement_kinds: tuple[tuple[RegistryId, RequirementKind], ...]
     inapplicable_requirement_ids: tuple[RegistryId, ...] = ()
     applicable_knowledge: FrozenJsonMapping = Field(default_factory=dict)
     reviewed: StrictBool
@@ -80,7 +93,30 @@ class ReviewedVisualContext(VerificationModel):
         return value
 
     @model_validator(mode="after")
-    def context_is_reviewed_and_hash_bound(self) -> Self:
+    def context_is_reviewed_and_hash_bound(self, info: ValidationInfo) -> Self:
+        reviewed_plan = info.context
+        if isinstance(reviewed_plan, tuple) and len(reviewed_plan) == 2:
+            reviewed_plan = reviewed_plan[0]
+        if not isinstance(reviewed_plan, ReviewedPlanReplay):
+            raise ValueError("visual context requires the bound reviewed plan")
+        provenance = reviewed_plan.provenance
+        if (
+            not provenance.reviewed
+            or not provenance.frozen
+            or canonical_plan_sha256(reviewed_plan.plan) != provenance.plan_sha256
+        ):
+            raise ValueError("reviewed plan hash or review state changed")
+        if (
+            self.plan_id != provenance.plan_id
+            or self.plan_sha256 != provenance.plan_sha256
+            or self.original_prompt_sha256 != provenance.prompt_sha256
+            or self.source_sha256 != provenance.source_sha256
+            or self.config_sha256 != provenance.config_sha256
+            or self.planner_provider_id != provenance.planner_provider_id
+            or self.planner_model_id != provenance.planner_model_id
+            or self.prompt_revision != provenance.prompt_revision
+        ):
+            raise ValueError("visual context differs from bound reviewed plan")
         if not self.reviewed or not self.frozen:
             raise ValueError("visual context must be reviewed and frozen")
         if hashlib.sha256(self.original_prompt.encode("utf-8")).hexdigest() != (
@@ -89,13 +125,48 @@ class ReviewedVisualContext(VerificationModel):
             raise ValueError("reviewed visual prompt hash changed")
         if len(self.inapplicable_requirement_ids) != len(set(self.inapplicable_requirement_ids)):
             raise ValueError("inapplicable visual requirement IDs must be unique")
+        if len({item[0] for item in self.requirement_kinds}) != len(self.requirement_kinds):
+            raise ValueError("visual requirement kind bindings must be unique")
+        plan_kinds = tuple((item.id, item.kind) for item in reviewed_plan.plan.requirements)
+        if self.requirement_kinds != plan_kinds or self.reviewed_requirement_kinds != plan_kinds:
+            raise ValueError("visual requirement kinds differ from reviewed plan")
+        plan_inapplicable = tuple(
+            item.id
+            for item in reviewed_plan.plan.requirements
+            if item.status is RequirementStatus.NOT_APPLICABLE
+        )
+        if self.inapplicable_requirement_ids != plan_inapplicable:
+            raise ValueError("visual applicability differs from reviewed plan")
         return self
+
+
+class ReviewedVisualContext(_ParsedVisualContext):
+    """Visual facts validated against registry-resolved review authority."""
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def require_registry_authority(
+        cls, value: object, handler: ModelWrapValidatorHandler[Self], info: ValidationInfo
+    ) -> Self:
+        from image_correction.reviewed_authorizations import RegistryResolvedReview
+
+        if not isinstance(info.context, tuple) or len(info.context) != 2:
+            raise ValueError("visual context requires the bound reviewed plan and review authority")
+        reviewed_plan, authority = info.context
+        if not isinstance(authority, RegistryResolvedReview):
+            raise ValueError("visual context requires registry-resolved review authority")
+        if not isinstance(reviewed_plan, ReviewedPlanReplay):
+            raise ValueError("visual context requires the bound reviewed plan")
+        if reviewed_plan.provenance.plan_sha256 != authority.audit_plan_sha256:
+            raise ValueError("reviewed plan differs from review authority binding")
+        return handler(value)
 
     @classmethod
     def from_reviewed_plan(
         cls,
         reviewed_plan: ReviewedPlanReplay,
         *,
+        authority: RegistryResolvedReview,
         original_prompt: str,
         applicable_knowledge: FrozenJsonMapping | None = None,
     ) -> ReviewedVisualContext:
@@ -104,24 +175,33 @@ class ReviewedVisualContext(VerificationModel):
         if not isinstance(reviewed_plan, ReviewedPlanReplay):
             raise TypeError("reviewed_plan must be an imported ReviewedPlanReplay")
         provenance = reviewed_plan.provenance
-        return cls(
-            plan_id=provenance.plan_id,
-            plan_sha256=provenance.plan_sha256,
-            prompt_revision=provenance.prompt_revision,
-            original_prompt=original_prompt,
-            original_prompt_sha256=provenance.prompt_sha256,
-            source_sha256=provenance.source_sha256,
-            config_sha256=provenance.config_sha256,
-            planner_provider_id=provenance.planner_provider_id,
-            planner_model_id=provenance.planner_model_id,
-            inapplicable_requirement_ids=tuple(
-                item.id
-                for item in reviewed_plan.plan.requirements
-                if item.status is RequirementStatus.NOT_APPLICABLE
-            ),
-            applicable_knowledge=applicable_knowledge or {},
-            reviewed=provenance.reviewed,
-            frozen=provenance.frozen,
+        return cls.model_validate(
+            {
+                "plan_id": provenance.plan_id,
+                "plan_sha256": provenance.plan_sha256,
+                "prompt_revision": provenance.prompt_revision,
+                "original_prompt": original_prompt,
+                "original_prompt_sha256": provenance.prompt_sha256,
+                "source_sha256": provenance.source_sha256,
+                "config_sha256": provenance.config_sha256,
+                "planner_provider_id": provenance.planner_provider_id,
+                "planner_model_id": provenance.planner_model_id,
+                "requirement_kinds": tuple(
+                    (item.id, item.kind) for item in reviewed_plan.plan.requirements
+                ),
+                "reviewed_requirement_kinds": tuple(
+                    (item.id, item.kind) for item in reviewed_plan.plan.requirements
+                ),
+                "inapplicable_requirement_ids": tuple(
+                    item.id
+                    for item in reviewed_plan.plan.requirements
+                    if item.status is RequirementStatus.NOT_APPLICABLE
+                ),
+                "applicable_knowledge": applicable_knowledge or {},
+                "reviewed": provenance.reviewed,
+                "frozen": provenance.frozen,
+            },
+            context=(reviewed_plan, authority),
         )
 
 
@@ -271,10 +351,14 @@ class PipelineVisualVerifier:
         self,
         *,
         context: ReviewedVisualContext,
+        reviewed_plan: ReviewedPlanReplay,
+        authority: RegistryResolvedReview,
         verifier: VisualVerifier,
         transport: QwenVisualVerifierTransport,
     ) -> None:
         self._context = context
+        self._reviewed_plan = reviewed_plan
+        self._authority = authority
         self._verifier = verifier
         self._transport = transport
 
@@ -295,6 +379,8 @@ class PipelineVisualVerifier:
             request,
             result,
             technical,
+            reviewed_plan=self._reviewed_plan,
+            authority=self._authority,
             final_candidate=final_candidate,
         )
         try:
@@ -316,6 +402,8 @@ def build_visual_verification_request(
     result: EditorResult,
     technical: TechnicalVerificationReport,
     *,
+    reviewed_plan: ReviewedPlanReplay,
+    authority: RegistryResolvedReview,
     final_candidate: ImagePayload | None = None,
 ) -> VisualVerificationRequest:
     """Build exact verification inputs without adding planning or transfer permissions.
@@ -326,6 +414,21 @@ def build_visual_verification_request(
 
     if not isinstance(context, ReviewedVisualContext):
         raise TypeError("context must be ReviewedVisualContext")
+    if not isinstance(reviewed_plan, ReviewedPlanReplay):
+        raise TypeError("reviewed_plan must be the bound ReviewedPlanReplay")
+    try:
+        ReviewedVisualContext.model_validate(
+            context.model_dump(mode="python"), context=(reviewed_plan, authority)
+        )
+    except ValueError as error:
+        mismatch_code = (
+            "visual_requirement_kind_mismatch"
+            if "requirement kinds" in str(error)
+            else "visual_input_binding_mismatch"
+        )
+        raise VisualCompositionError(
+            mismatch_code, "Visual context differs from the bound reviewed plan."
+        ) from error
     if not isinstance(request, EditRequest) or not isinstance(result, EditorResult):
         raise TypeError("visual composition requires editor request and result contracts")
     if not isinstance(technical, TechnicalVerificationReport):
@@ -384,12 +487,24 @@ def build_visual_verification_request(
         }
         for region in request.regions
     }
+    kinds = dict(context.requirement_kinds)
+    if context.requirement_kinds != context.reviewed_requirement_kinds:
+        raise VisualCompositionError(
+            "visual_requirement_kind_mismatch",
+            "Visual requirement kinds differ from the reviewed plan.",
+        )
+    if set(kinds) != {item.requirement_id for item in request.requirements}:
+        raise VisualCompositionError(
+            "visual_requirement_kind_mismatch",
+            "Reviewed requirement kinds do not match editor bindings.",
+        )
     return VisualVerificationRequest(
         request_id=request.request_id,
         original_prompt=context.original_prompt,
         requirements=tuple(
             VerificationRequirementInput(
                 requirement_id=item.requirement_id,
+                kind=kinds[item.requirement_id],
                 text=item.text,
                 mandatory=item.mandatory,
                 applicable=item.requirement_id not in context.inapplicable_requirement_ids,
@@ -418,6 +533,8 @@ def visual_pipeline_verifier_from_settings(
     resolved: ResolvedRuntimeSettings,
     *,
     context: ReviewedVisualContext,
+    reviewed_plan: ReviewedPlanReplay,
+    authority: RegistryResolvedReview,
     managed_clients: ManagedQwenClientPool | None = None,
     evidence_store: VisualEvidenceStore | None = None,
 ) -> PipelineVisualVerifier:
@@ -456,7 +573,13 @@ def visual_pipeline_verifier_from_settings(
         ),
         transport,
     )
-    return PipelineVisualVerifier(context=context, verifier=verifier, transport=transport)
+    return PipelineVisualVerifier(
+        context=context,
+        reviewed_plan=reviewed_plan,
+        authority=authority,
+        verifier=verifier,
+        transport=transport,
+    )
 
 
 def _reference_role(reference: EditorReferenceBinding) -> str:

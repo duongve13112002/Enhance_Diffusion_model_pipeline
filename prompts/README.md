@@ -1,6 +1,6 @@
 # Runtime Prompt Registry
 
-Prompt revision: **V06**. Wire schema: **0.5**. Audit and schema-repair rendering are implemented in Sprint 2; other stage templates remain specifications for later adapters. One minimal live audit passed, but that does not certify broad prompt quality. The instructions to the coding agent are in [AGENTS.md](../AGENTS.md), not in these runtime prompts.
+Prompt revision: **V06**. Wire schema: **0.5**. Audit, schema-repair, retrieval, instance resolution, editing and verification stages have runtime implementations; the registry documents their contracts. A minimal live audit and later bounded stage evidence do not certify broad prompt quality. The instructions to the coding agent are in [AGENTS.md](../AGENTS.md), not in these runtime prompts.
 
 Write runtime instructions and ordinary generated explanations in English. Original prompt spans, required image text, proper names and intentional multilingual fixtures retain the language needed by the task. The user's conversational language is independent of repository language.
 
@@ -19,11 +19,13 @@ Write runtime instructions and ordinary generated explanations in English. Origi
 | `SCHEMA_REPAIR_V06` | Unambiguous structural repair | [schema-repair](vlm/schema-repair.md) | Bounded structural-error retry. |
 | `REQUIREMENT_LEDGER_V09` | Segment-indexed requirement extraction (wire `requirement-planner-wire-v3`) | Code: `requirement_planner.py`, `planner_wire_schema.py` | Every planner call for a segment the application cannot type itself. |
 | `OBSERVATION_AUDIT_V01` | Per-requirement observations, then edit proposals for violated items | Code: `observation_audit.py` | When `requirement_planner.audit_protocol: observation_first_v1`. |
-| `OBSERVATION_VERIFY_V01` | Per-requirement, per-preservation and damage observations of CANDIDATE | Code: `observation_verify.py` | When `vision.verification_protocol: observation_first_v1`. |
+| `OBSERVATION_VERIFY_V02` | Kind-bound per-requirement, per-preservation and damage observations of CANDIDATE | Code: `observation_verify.py` | When `vision.verification_protocol: observation_first_v1`. |
 
 Optional query, resolve, placement and schema-repair calls share `max_extra_vlm_calls`. A per-stage upper bound does not add another independent budget. Audit and normal verify are separate ordinary calls.
 
 ## Code-owned protocol prompts
+
+`OBSERVATION_VERIFY_V01` remains historical provenance only.
 
 The three code-owned revisions above are short grammar-bound protocols for the local 2B model. The application segments the prompt and owns every ID, span, dependency, region and recommendation; the model only quotes segment text, picks enumerated labels and writes short evidence or instructions. Each item restates a fixed `const` text right before its answer, the grammar emits the free-text field before the label, and evidence excludes quote, backslash and control characters so a grammar converter cannot let the model end the JSON string early. `full_audit_plan_v06` and `full_payload_v06` keep the V06 templates for explicit comparison and reviewed Luna replay. The local SDXL adapter does not receive `EDIT_INSTRUCTION_V06` text: it receives a deterministic projection (repaired requirement texts, then reviewed change instructions) and fails with `prompt_too_long` instead of letting CLIP truncate it; the compiled V06 instruction remains the bound provenance record. See [N026](../docs/note/N026-language-neutral-planner-observation-audit.md).
 

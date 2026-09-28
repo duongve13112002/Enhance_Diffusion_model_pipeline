@@ -43,7 +43,7 @@ from image_correction.qwen_client import (
     QwenClient,
     QwenClientError,
 )
-from image_correction.requirement_ledger import LedgerStatus, RequirementLedger
+from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_reconciliation import (
     ObservationReconciliation,
     reconcile_audit_plan,
@@ -133,7 +133,11 @@ class AuditInvocation:
             raise ValueError("knowledge candidate records do not match their trusted ID set")
         if self.trusted_requirement_ledger is not None:
             ledger = self.trusted_requirement_ledger
-            if ledger.status is not LedgerStatus.COMPLETE:
+            if (
+                ledger.status is not LedgerStatus.COMPLETE
+                or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+                or ledger.upgraded_from_version is not None
+            ):
                 raise ValueError("Qwen observation requires a complete trusted requirement ledger")
             if (
                 ledger.original_prompt_sha256
@@ -287,7 +291,12 @@ class QwenAuditService:
         """Run the verdict call, then the edit call only if something is violated."""
 
         ledger = invocation.trusted_requirement_ledger
-        if ledger is None or ledger.status is not LedgerStatus.COMPLETE:
+        if (
+            ledger is None
+            or ledger.status is not LedgerStatus.COMPLETE
+            or ledger.coverage_verdict is not CoverageVerdict.TRUSTED
+            or ledger.upgraded_from_version is not None
+        ):
             raise AuditExecutionError("observation-audit-requires-ledger")
         request = invocation.request
         context = invocation.validation_context()

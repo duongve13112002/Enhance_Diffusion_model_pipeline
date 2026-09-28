@@ -198,7 +198,12 @@ def _write_verify_manifest(
             "request_id": request_id,
             "original_prompt": prompt,
             "requirements": [
-                {"requirement_id": "req-1", "text": "A red cap is present.", "mandatory": True}
+                {
+                    "requirement_id": "req-1",
+                    "kind": "entity",
+                    "text": "A red cap is present.",
+                    "mandatory": True,
+                }
             ],
             "preservation_goals": [
                 {
@@ -258,7 +263,12 @@ def _write_verify_manifest(
             "request_id": request_id,
             "original_prompt": prompt,
             "requirements": [
-                {"requirement_id": "req-1", "text": "A red cap is present.", "mandatory": True}
+                {
+                    "requirement_id": "req-1",
+                    "kind": "entity",
+                    "text": "A red cap is present.",
+                    "mandatory": True,
+                }
             ],
             "preservation_goals": [
                 {
