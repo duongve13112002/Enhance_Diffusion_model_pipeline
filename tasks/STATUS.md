@@ -1,6 +1,12 @@
 # Implementation Status
 
+## 2026-09-29 authoritative P3 checkpoint
+
+Read [the continuity handoff](HANDOFF_20260929_P3_CHECKPOINT.md) before every older status below. R2 remains `IMPLEMENTING`; P3 is `REVIEWING`. Qwen independent QA completed READY for CPU/source integration only (40-file frozen candidate); B3 author completed its 750-pass focused validation, but independent security QA is pending. Both candidates remain unmerged in their own worktrees. Main/origin baseline is `444aa4a`; its 5,055-pass full suite applies to the delivered FLUX code, not the future combined patch. Next: B3 independent QA and Qwen integration, then accepted B3 integration, canonical combined gates, complete stale inventory/TLS qualifier prerequisites, and only then fresh GPU/workflow qualification. No new E2E/visual success or CI pass is claimed. Current agents have completed; preserve local candidate/report files and pending PM briefs.
+
 ## 2026-09-28 continuation started by the user
+
+**Qwen `REVIEWING`:** Sol Attempt 1 froze 40 files; PM independently checked author/core hashes, copied the candidate to `codex/qwen21-preflight-qa` at base `490978c`, and verified all 40 hashes match. Fresh GPT-6 Sol/high is performing independent QA under the dedicated brief. Author reports 245 targeted/closure tests passed plus one Windows symlink skip, six killed mutants in eight tests, 143 post-edit FLUX regressions and static checks clean; these are not integrated/live acceptance. B3 remains a separate implementation lane with selective security-context hash binding. No main runtime merge or new inference occurred.
 
 **Latest user choice / second P3 implementation lane:** The user selected explicit B3 loopback-only temporary credential mode with independent security QA, then clarified that project Python may load/use real secrets normally without exposing their contents. [The task](R2_B3_LOOPBACK_SECURITY_TASK.md) and [N048](../docs/note/N048-b3-loopback-test-credentials.md) preserve the ordinary strict loader and normal credential root, scope dummy mappings to an explicit standalone test context, and forbid cloud/acquisition/non-loopback use. Sol/high owns `codex/b3-loopback-security` at `c552c5a` in its own worktree. Qwen proceeds separately. No live B3/GPU/paid call or real key inspection occurred; both candidates require independent QA before integration/source freeze.
 

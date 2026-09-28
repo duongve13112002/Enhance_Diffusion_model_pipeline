@@ -1,5 +1,9 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-29: quota-conscious durable P3 handoff
+
+The user requested a checkpoint for the next agent/model. PM created `tasks/HANDOFF_20260929_P3_CHECKPOINT.md` and linked it from the authoritative snapshot, status and plan. Freshly inspected Qwen QA report and B3 author-task hashes match the final documentation-only corrections. Qwen is READY only for CPU/source integration; B3 has author evidence but no independent security verdict. Both runtime candidates remain uncommitted in separate worktrees; main/origin at inspection was `444aa4a`. The handoff preserves local recovery paths, pending PM briefs, reference/TLS/evidence limitations, the shared read-only environment, opaque credential use and the exact next work order. No runtime settings changed and no inference, dependency installation or tests were repeated for this documentation task.
+
 ## 2026-09-28: durable environment/secret clarification and skill discovery
 
 AGENTS.md and CLAUDE.md now explicitly preserve the user's shared read-only project environment choice and distinguish opaque runtime credential use from agent inspection. Dummy loopback-test credentials are not real provider credentials or extra call authorization. Both rule files remain identical. PM also corrected a discovery mistake: the repository's `config-audit` and `handoff-report` skills exist on disk even though they are not in the host catalog. Both were read completely and active implementers were directed to read them before further edits; briefs record this timing honestly. Existing pre-edit Configuration impact was already completed, but final audits must still satisfy the skill checklist. This PM change is documentation-only with no runtime configuration impact.

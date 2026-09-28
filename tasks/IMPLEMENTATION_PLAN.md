@@ -1,5 +1,9 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-09-29 continuation checkpoint (no scope change)
+
+Use [HANDOFF_20260929_P3_CHECKPOINT.md](HANDOFF_20260929_P3_CHECKPOINT.md) for the latest state and the ordered recovery steps. Qwen is independently CPU/source-reviewed but unmerged; B3 author is complete and awaits independent security QA. Retain the approved delivery order and finish all hash-affecting source changes, including any necessary TLS-aware B3 qualifier, before combined GPU qualification. This update records handoff state only; it does not implement or authorize a new runtime capability.
+
 ## R2 P3 addition: user-approved loopback-test credential mode
 
 Before the common GPU freeze, implement [R2_B3_LOOPBACK_SECURITY_TASK.md](R2_B3_LOOPBACK_SECURITY_TASK.md) in a separate Sol/high worktree and obtain fresh security QA. Keep normal `.secrets` behavior, use an explicit standalone test context for dummy credentials under `.tmp`, enforce loopback/TLS/provider/path constraints and exercise all service consumers. Model/artifact roots and inference settings remain unchanged. PM integrates Qwen first, reconciles credential/configuration overlaps, and runs combined canonical gates; P4 cannot begin with either reviewed source patch pending. No B3 launcher or live run is included in this boundary task.

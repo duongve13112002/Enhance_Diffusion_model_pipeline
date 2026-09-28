@@ -1,6 +1,18 @@
 # Project Context Snapshot
 
+## 2026-09-29 START HERE — latest authoritative checkpoint
+
+- Read [HANDOFF_20260929_P3_CHECKPOINT.md](HANDOFF_20260929_P3_CHECKPOINT.md) first. It supersedes older active-state statements below and contains worktree locations, report hashes, exact next steps and non-repeat rules.
+- **State:** R2 `IMPLEMENTING`, P3 `REVIEWING`. FLUX is integrated/pushed and its canonical suite passed. Qwen independent QA is now READY for CPU/source integration; B3 author is finished but independent security QA has not started. Neither runtime candidate is merged into main.
+- **Next:** freeze B3 and dispatch independent security QA; PM integrate accepted Qwen, then accepted B3 and run combined canonical gates. Resolve TLS-aware B3 qualification and complete stale-evidence inventory before P4 GPU qualification, then WP10/B3/WP8.
+- **Limits:** no new GPU/image E2E pass, no new paid call or real-key use. Qwen correction references remain unqualified; CI is `not_run` due to quota. All current agents completed; preserve their uncommitted worktrees. This user-requested checkpoint is documentation-only.
+
 ## 2026-09-28 user started the continuation plan
+
+- **Active independent Qwen QA:** Author froze 40 files at base `490978c`; PM matched all author/copy SHA-256 values and started fresh Sol/high in the prepared QA worktree. See `.tmp/pm-continuation/qwen-p3-candidate.json` and `R2_QWEN21_PREFLIGHT_QA_TASK.md`. Author's final targeted evidence is 245 passed/1 skip, 8 mutation/composition tests (six mutants killed), 143 post-edit FLUX regressions and mypy/Ruff clean. Main runtime is not merged; independent review and combined canonical gates remain. QA explicitly checks early authorization and whether reference handling is a legitimate capability limit rather than a hidden restriction.
+
+- **P3 checkpoint (not acceptance):** Qwen author reports 191 affected tests passed, one Windows symlink skip, and 47 import-closure tests passed; mutation/audit and independent QA remain. PM prepared `codex/qwen21-preflight-qa` in `.tmp/worktrees/qwen21-preflight-qa-20260928`, base `490978c`, but has not applied/frozen the author candidate or started QA. Its 25 tokenizer/metadata files (31,878,248 bytes) match canonical files; no weights/environment were copied. Shared interpreter/source/temp origins were verified. B3 author is separately testing all service credential/TLS paths. These are author checkpoints, not integrated or live evidence.
+- **Rules delivered:** `444aa4a` is pushed to `origin/main`; AGENTS.md/CLAUDE.md match at SHA-256 `55f2725bf2a13ae8f7d3a9953bca7f2f3ea0a4fced955582d6158a878deb640a`. They explicitly require compatible worktrees to reuse the canonical read-only `.venv` and permit opaque Python runtime key use. PM/implementers corrected late discovery of checked-in `config-audit` and `handoff-report`; do not retroactively claim they were preloaded.
 
 - **Latest P3 decision:** User selected explicit loopback-only B3 temporary credentials with independent security QA; real credentials may still be loaded/used by project Python without agent inspection. GPT-6 Sol/high implements [the bounded task](R2_B3_LOOPBACK_SECURITY_TASK.md) in `codex/b3-loopback-security`, `.tmp/worktrees/b3-loopback-security-20260928`, base `c552c5a`. No real secrets, GPU or cloud in this task. PM reconciles shared configuration/composition files after separate reviews; Qwen and B3 must both clear source gates before P4.
 
