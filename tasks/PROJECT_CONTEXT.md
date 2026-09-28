@@ -2,6 +2,8 @@
 
 ## 2026-09-28 user started the continuation plan
 
+- **Delivered P2:** `ec1e31c08841fbed0fccd9d377f4ced824669415` committed on `main` and pushed successfully to the confirmed GitHub `origin/main`. Working tree was clean after the commit; CI remains unavailable, not passed. P3 is now the next task, guided by [the Qwen brief](R2_QWEN21_PREFLIGHT_TASK.md) and N047. No Qwen runtime edit has started at this checkpoint.
+
 - **State:** `IMPLEMENTING` R2; the user explicitly authorized execution of `R2_PM_WORKTREE_DELIVERY_PLAN.md` in order. The older paused entries below are historical.
 - **Current task:** P1 complete; P2 local gates passed. Accepted FLUX source plus PM's reviewed no-mask test: **5,055 passed, 28 skipped, one upstream deprecation warning; coverage 87.64%**. Repo Ruff/format/Flake8/mypy and synchronized-rule checks pass. See [PM integration report](R2_PM_FLUX_INTEGRATION_REPORT.md). Git delivery is the current PM action, not inferred from test results; no GPU or paid call in this continuation.
 - **Environment (latest user choice):** Reuse the canonical project `.venv` read-only; do not create more duplicate environments or acquire packages. Every worktree still owns source/temp/cache, sets explicit `PYTHONPATH`, disables user packages/dependency bytecode writes and asserts import origin. PM verified that the shared interpreter imports `correction_production` from Attempt 3's source and uses its temp directory; pinned tokenizers/Gemini SDK are available. Earlier missing-wheel blocks are superseded by this user-approved environment choice, not by network permission. The two initially created worktree `.venv` directories are unused but retained: the cleanup command was rejected by tool policy before execution; do not bypass that refusal.

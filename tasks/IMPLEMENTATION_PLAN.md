@@ -1,5 +1,9 @@
 # Implementation Roadmap and Planning Contract
 
+## R2 P3: Qwen early exact preflight (prepared after FLUX delivery)
+
+FLUX baseline `ec1e31c` passed independent QA and canonical full gates and was pushed to `origin/main`. The user-approved next task is [R2_QWEN21_PREFLIGHT_TASK.md](R2_QWEN21_PREFLIGHT_TASK.md): factor the exact existing Qwen tokenizer/position algorithm, bind explicit route/listener/evidence settings, count real sent-image geometry before review and selected authorization, repeat before transport, preserve external capability boundaries, and update profiles/closure inventory before any GPU rerun. [N047](../docs/note/N047-qwen21-preauthorization-prompt-budget.md) records the source evidence. This is a prepared runtime assignment, not an inference or qualification claim.
+
 ## R2 FLUX prompt-budget Attempt 3: accepted source integration
 
 - **Acceptance and interfaces:** Keep existing FLUX projection identifiers. Render reference edits' validated requirement text and optional markers beside their change, region and ordered-reference image numbers; keep global preservation and V06 reference preflight. Check A and final transport share exact compilation.
