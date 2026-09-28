@@ -1,5 +1,9 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-28: user selects explicit B3 test-credential mode
+
+Luna's prerequisite inventory confirmed that temporary B3 keys cannot use the ordinary direct canonical `.secrets` path, while moving the whole service project root can invalidate managed-path qualification hashes. PM verified those source boundaries and asked the user; the user selected a narrowly scoped loopback test mode with security QA. The detailed task preserves logical direct-child names and strict loading, adds an explicit isolated credential context for dummy test material, and leaves production credentials/model roots unchanged. A separate user clarification confirms real credentials remain usable by project Python without exposing contents; it grants no extra paid-call budget. Qwen continues independently; PM integrates and verifies both before GPU source freeze. N048 and its index distinguish this approved design from pending implementation/tests.
+
 ## 2026-09-28: shared dependencies and parallel prerequisite inventory
 
 The user explicitly chose reuse of the canonical project `.venv` to avoid duplicate installations. Worktrees retain isolated code/temp/cache and assert selected-source imports; the shared environment is read-only. This grants no package download or external-network permission. Sol/high implements the approved Qwen early preflight in its own branch while Luna/medium maps B3/WP8 prerequisites, without runtime edits. In particular, decision 96 requires temporary B3 credentials while the current secret loader validates direct `.secrets` children; the inventory must resolve that boundary before any live run, not bypass it. This PM update changes no runtime setting; Configuration impact/audit: none (orchestration documentation only).

@@ -28,3 +28,14 @@ None implemented: documentation/read-only inspection only. Inventory potential c
 - **What must not be repeated:** No implicit implementation, safety bypass, private data exposure or live evidence claims.
 
 Completion must include work/result/important findings/reasons/risks/remaining work, a Configuration audit stating no settings changed and listing proposed impacts separately, and the four exact handoff labels above.
+
+## Completion
+
+Read-only inventory delivered in [R2_B3_WP8_PREREQUISITES.md](R2_B3_WP8_PREREQUISITES.md). The B3 mismatch is confirmed: config validation and `SecretLoader` accept only direct `.secrets` children, while decision 96 requires smoke-owned material in project-local `.tmp`. A `.tmp` project root with verified hard-linked model files is a feasibility option, but its different absolute managed paths are part of editor HTTP evidence hashes; it may require another full editor qualification. An explicit B3-scoped temporary credential contract avoids the root move but changes security/runtime policy and needs PM/user decision. WP8 source is the existing 14-case Sprint 4 manifest; C01/C13 reference flags remain false in this checkout despite decision 71, and its current evaluator is Qwen planner evaluation rather than editor comparison. Accepted A01/A03/A08 and Decision 76/78 work remain closed and are not reopened here. No source/profile/hash changes, tests, live service, GPU, network, secrets or private images were accessed. No implementation, approval, qualification or evidence rebinding is claimed.
+
+**Configuration audit:** None changed. Potential credential-root/TLS, project-root/model/lease, route/reference variant, budget, timeout, output and scoring settings are enumerated in the report; no override/failure tests run because this task is read-only.
+
+- **Current status:** Read-only planning lane complete; B3 and WP8 execution not run.
+- **What was already done:** PM supplied the decision-96 question and current workstream state; the report traces the credential constraint, service startup/lease/cleanup, WP8 cases and evidence requirements.
+- **What the next agent must do:** PM selects the B3 root/security approach, records the required implementation brief, and completes WP8 freeze decisions before GPU qualification.
+- **What must not be repeated:** No `.secrets` access, runtime/config changes, unapproved path bypass, private-image inspection, live calls or historical evidence rebinding.

@@ -1,5 +1,9 @@
 # Implementation Roadmap and Planning Contract
 
+## R2 P3 addition: user-approved loopback-test credential mode
+
+Before the common GPU freeze, implement [R2_B3_LOOPBACK_SECURITY_TASK.md](R2_B3_LOOPBACK_SECURITY_TASK.md) in a separate Sol/high worktree and obtain fresh security QA. Keep normal `.secrets` behavior, use an explicit standalone test context for dummy credentials under `.tmp`, enforce loopback/TLS/provider/path constraints and exercise all service consumers. Model/artifact roots and inference settings remain unchanged. PM integrates Qwen first, reconciles credential/configuration overlaps, and runs combined canonical gates; P4 cannot begin with either reviewed source patch pending. No B3 launcher or live run is included in this boundary task.
+
 ## R2 P3: Qwen early exact preflight (prepared after FLUX delivery)
 
 FLUX baseline `ec1e31c` passed independent QA and canonical full gates and was pushed to `origin/main`. The user-approved next task is [R2_QWEN21_PREFLIGHT_TASK.md](R2_QWEN21_PREFLIGHT_TASK.md): factor the exact existing Qwen tokenizer/position algorithm, bind explicit route/listener/evidence settings, count real sent-image geometry before review and selected authorization, repeat before transport, preserve external capability boundaries, and update profiles/closure inventory before any GPU rerun. [N047](../docs/note/N047-qwen21-preauthorization-prompt-budget.md) records the source evidence. This is a prepared runtime assignment, not an inference or qualification claim.

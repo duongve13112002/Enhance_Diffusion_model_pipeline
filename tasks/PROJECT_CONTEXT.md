@@ -2,9 +2,11 @@
 
 ## 2026-09-28 user started the continuation plan
 
+- **Latest P3 decision:** User selected explicit loopback-only B3 temporary credentials with independent security QA; real credentials may still be loaded/used by project Python without agent inspection. GPT-6 Sol/high implements [the bounded task](R2_B3_LOOPBACK_SECURITY_TASK.md) in `codex/b3-loopback-security`, `.tmp/worktrees/b3-loopback-security-20260928`, base `c552c5a`. No real secrets, GPU or cloud in this task. PM reconciles shared configuration/composition files after separate reviews; Qwen and B3 must both clear source gates before P4.
+
 - **Active P3:** GPT-6 Sol/high is implementing the approved Qwen preflight in `.tmp/worktrees/qwen21-preflight-20260928`, branch `codex/qwen21-preflight`, base `490978c170a146ec1d374744c8fa7145a095c3b6` (planning docs atop delivered FLUX). Main is PM-owned. Shared read-only `.venv` imports were verified; only 18 approved Qwen metadata/processor files and seven FLUX tokenizer files were copied, no weights or network. Independent QA and canonical full verification follow the frozen candidate; no GPU until source freeze.
 
-- **Parallel P3 planning:** GPT-6 Luna/medium inventories B3/WP8 prerequisites in `.tmp/worktrees/b3-wp8-prereqs-20260928`, branch `codex/b3-wp8-prerequisites`, base `58925cd`. Documentation only: confirm the temporary-credential boundary and identify hash-affecting gaps before GPU qualification. No security-policy change is approved by this assignment.
+- **Completed P3 inventory:** GPT-6 Luna/medium delivered [B3/WP8 prerequisites](R2_B3_WP8_PREREQUISITES.md) from `codex/b3-wp8-prerequisites` at `58925cd`; PM verified the credential/hash issue and obtained the choice above. WP8 still needs its editor-comparison harness and approved C01/C13 reference variants; its existing evaluator covers planning, not image comparison. Accepted Decision 76/78 fixes stay closed.
 
 - **Delivered P2:** `ec1e31c08841fbed0fccd9d377f4ced824669415` committed on `main` and pushed successfully to the confirmed GitHub `origin/main`. Subsequent planning/assignment documents were pushed through `58925cd0aed2860c27078170ab137cf3664c84c6`. CI remains unavailable, not passed. Qwen implementation is now active as described above.
 
