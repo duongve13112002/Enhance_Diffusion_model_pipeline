@@ -26,6 +26,10 @@
 6. Support managed and external route composition through the same preflight interface, but only for a budget algorithm/runtime/model mapping actually implemented and qualified. An external endpoint without matching evidence fails clearly; do not claim SGLang/vLLM equivalence or require an undocumented private endpoint. No external live deployment is available in this task. This task does not grant new reference capability or change WP8's existing Qwen-reference restriction.
 7. Keep all earlier FLUX character/token and authorization guards. Generic helper factoring is allowed only when it reduces duplication without widening public authority or changing failure semantics; no large service rewrite. Report any extra source/settings impact to PM before implementing it.
 
+### Implementation clarification: unqualified external example
+
+PM confirmed during Attempt 1 that `configs/external-sglang-qwen-image-2-1.example.yaml` must remain explicitly noncomposable when the external runtime's exact prompt/position algorithm is unverified. Declare the absent contract explicitly and explain the setup requirement; add a precise expected-refusal test and update the example inventory. Do not assert the managed WeeLLM algorithm for SGLang or weaken Qwen validation merely to load the template. The existing short runtime-revision placeholder and `production_qualification: none` were already unqualified. This implements design decisions 5–6, not a new external capability or live qualification.
+
 ### Configuration impact
 
 | Affected value/behavior | Source of truth / validation | Profiles and required non-default/failure evidence |

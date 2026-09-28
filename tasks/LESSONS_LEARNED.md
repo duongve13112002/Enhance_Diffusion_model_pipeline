@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-09-28: Discover exact paths before bounded searches
+
+- **Symptom:** PM searches used plausible but nonexistent module/task filenames and later traversed the entire accumulated `.tmp` tree, producing avoidable missing-path and access-denied noise.
+- **Root cause:** File discovery was skipped, and a historical-artifact lookup was widened beyond the directory actually needed.
+- **Prevention:** Use `rg --files` within the smallest relevant tracked directory first, then search returned paths. For ignored evidence, use the exact path recorded in its handoff/manifest; never enumerate all `.tmp` or credential directories to locate one report. Stop an accidentally broad owned search and narrow it instead of retrying permission failures.
+
 ## 2026-09-28: A context cannot attest its own reviewed kinds
 
 - **Symptom:** QA2 changed both visual kind maps and standalone validation and verification input construction accepted them. Relabelling v2 fields as v1 and an upgraded ledger verdict also bypassed separate review-only expectations.

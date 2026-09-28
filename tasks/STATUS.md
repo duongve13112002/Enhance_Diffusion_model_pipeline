@@ -2,6 +2,8 @@
 
 ## 2026-09-28 continuation started by the user
 
+**Current parallel inventory:** GPT-6 Luna/medium owns documentation-only B3/WP8 prerequisite mapping in `codex/b3-wp8-prerequisites` at `58925cd`. The [task brief](R2_B3_WP8_PREREQUISITES_TASK.md) requires exact credential/TLS/host-lease and fourteen-case evidence, with potential hash-affecting changes surfaced before P4. No runtime/security change or live execution is authorized by that assignment. Qwen implementation continues independently; PM remains the integration owner. Planning/assignment documents are pushed through `58925cd`.
+
 **P3 IMPLEMENTING:** GPT-6 Sol/high received the completed Qwen task/config-impact brief and current pinned-source research. Isolated branch `codex/qwen21-preflight` starts from `490978c` in `.tmp/worktrees/qwen21-preflight-20260928`; shared dependencies are read-only, imports/temp verified. Only approved tokenizer/metadata inputs were copied (no weights). PM owns central status and integration; the agent may not commit, merge, push, install, call cloud/GPU or rewrite evidence. Source/test freeze and fresh independent QA precede canonical verification and live requalification.
 
 **Git delivery confirmed / P3 prepared:** Commit `ec1e31c08841fbed0fccd9d377f4ced824669415` (`Enforce exact FLUX prompt budgets before reviewed authorization`) was pushed successfully to the existing `origin/main`; no attribution trailer, force-push, secret/model/temp/run file staging or CI-green claim. PM prepared [the approved Qwen preflight task](R2_QWEN21_PREFLIGHT_TASK.md) and [N047](../docs/note/N047-qwen21-preauthorization-prompt-budget.md) from current source/pin inspection. P3 must finish before combined GPU qualification.

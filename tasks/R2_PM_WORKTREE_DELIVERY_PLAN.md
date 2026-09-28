@@ -4,7 +4,7 @@
 
 - Date: 2026-09-28. The user started this continuation after reviewing the plan. P1 is accepted after Sol Attempt 3 and fresh independent QA3; P2 local integration gates passed (5,055 tests, 28 skips, 87.64% coverage). Git delivery precedes the approved P3 Qwen work; GPU work remains gated by final source freeze.
 - User-confirmed: Codex is the PM for this continuation; the PM understands the design, sets task boundaries, guides agents and integrates their work. Every delegated agent works in its own checkout. GitHub Actions quota is exhausted.
-- Current baseline: `main` / locally recorded `origin/main` at `efc7026`, with the uncommitted FLUX prompt-budget Attempt 2 and PM handoff documents. Do not discard, stash, overwrite or publish that unreviewed diff.
+- Historical start baseline: `main` / locally recorded `origin/main` at `efc7026`, with uncommitted FLUX Attempt 2. P0 preserved it; P1 repaired and independently reviewed it; P2 delivered accepted commit `ec1e31c`. Planning/assignment documents are pushed through `58925cd`. Do not restore the old unreviewed diff or repeat the completed baseline task.
 - Start from `HANDOFF_20260928_USER_REVIEW.md` and `R2_FLUX_PROMPT_BUDGET_TASK.md`, not historical V07 planner work. Existing product decisions remain binding unless the user explicitly changes them.
 - The user has confirmed both continuation choices: include Qwen-Image pre-authorization token checks before combined qualification, and allow Codex PM to review an independently prepared WP10 packet after independent QA with truthful agent-review attribution. The older handoff pause is superseded by the explicit start command.
 

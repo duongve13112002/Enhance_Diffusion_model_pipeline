@@ -1,5 +1,9 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-28: shared dependencies and parallel prerequisite inventory
+
+The user explicitly chose reuse of the canonical project `.venv` to avoid duplicate installations. Worktrees retain isolated code/temp/cache and assert selected-source imports; the shared environment is read-only. This grants no package download or external-network permission. Sol/high implements the approved Qwen early preflight in its own branch while Luna/medium maps B3/WP8 prerequisites, without runtime edits. In particular, decision 96 requires temporary B3 credentials while the current secret loader validates direct `.secrets` children; the inventory must resolve that boundary before any live run, not bypass it. This PM update changes no runtime setting; Configuration impact/audit: none (orchestration documentation only).
+
 ## 2026-09-28: R2 FLUX Attempt 3 integrated after independent QA
 
 Final PM local gate: **5,055 passed, 28 skipped, one upstream Starlette/AnyIO deprecation warning in 619.94 s; coverage 87.64%**. The separate 85% coverage threshold check and synchronized-rule check also passed; no Python process remained. `tasks/R2_PM_FLUX_INTEGRATION_REPORT.md` records exact commands, source identities, skip categories and unrun gates. The "running" statement below records the earlier checkpoint.
