@@ -1913,3 +1913,30 @@ Each update must include status, date, changed files, actual evidence and blocke
 - **WP10 re-authorization, step 1 (earlier the same day):** BLOCKED before job submission. `correction-serve` correctly refused the stale editor evidence; no job, packet or authorization was created. A copy of `configs/evaluation/wp10-reauth.local.yaml` with 14 listed replacements passes both startup route checks on CPU, so the re-authorization can resume.
 - **Still stale:** the WP10 manifest, which needs the re-reviewed authorization (decision 98), and the historical correction blobs.
 - **CI:** Windows and Linux CI not_run (decision 84).
+
+## 2026-09-28 WP10 re-authorization, agent-reviewed under user delegation (decision 98)
+
+- **Job.** `r2-tags-mug-reauth-20260928-e` was planned on GPU by Codex under `configs/evaluation/wp10-reauth.local.yaml` (SHA-256 `20356839…`). The profile is threshold 1 and differs from `configs/dev.yaml` only in local paths; cloud was disabled.
+  - It reuses the same source bytes and prompt as `r2-tags-mug-20260925044605`.
+  - `allow_global_edit` is narrowed to the current policy (`false`).
+  - GPU memory was 0 MiB before and after.
+- **Review.** The PM reviewed the packet itself: the plan, the audit, the SAM overlay and the policy.
+  - The plan is correct: 4 ledger rows covering every word; only `red handle` is violated. The edit is to recolor the handle red and preserve the rest.
+  - The single SAM mask covers exactly the handle.
+  - The known compound-item planner limit (N044/N045) is accepted and noted.
+- **Registration.** Registered via `correction-review-register` at 04:34Z, before the 05:04Z job deadline. The authorization is `auth-r2-tags-mug-reauth-20260928-e` and the reviewer is `agent-pm-claude-opus-5-5-user-delegated-20260928`. The record is `runs/wp10-reauth/tags-mug-20260928-reauth-e/packet/PM_REVIEW.md`.
+  - The first registration attempt was refused because the PM had listed the `all`-selector candidate in `accepted_candidates`. The operator path accepts only `one`/`roi` regions there, so the map was restored to empty.
+  - Label: agent-reviewed under user delegation, not user-reviewed.
+- **Next.** Codex (`task-mukr7bmu-8yee7o`) runs the WP10 `stages`, the VLM concurrency smokes and a fresh manifest, then rebinds.
+
+## 2026-09-28 WP10 re-qualification: BLOCKED by a real FLUX prompt-length defect
+
+- **Job `-e`:** its reviewed authorization was consumed by a plan-review POST without `sam3-serve`. The job ended terminal with `sam_execution_failed`; that was a process mistake, now in LESSONS_LEARNED.
+- **Job `-f`:** re-planned with the identical plan and mask, PM-reviewed under decision 98, and registered at 05:02:48Z.
+  - Services were started editor-first: the configured 16 GiB free-RAM admission was only met that way. The PM declined to close user applications.
+  - The plan-review POST was accepted at 05:13:59Z.
+  - The FLUX listener then refused the edit with HTTP 422 `prompt_too_long`: the chat-templated prompt exceeds `FLUX2_MAX_SEQUENCE_LENGTH = 512`, and the client-side guard exempts the managed FLUX listener.
+  - No candidate was produced. Verifier input, stages and a complete manifest are not_run, and nothing was rebound.
+- **What passed:** the Qwen concurrency smoke (overlap 4.35 s); binding and composition checks (35 and 14 OK); full suite 5019 passed, 28 skipped. GPU memory was 0 MiB afterwards.
+- **Finding:** a correction-route-to-FLUX integration defect. The editor instruction is not budgeted for the listener's token limit, and nothing checks the length before the single-use authorization is consumed. The FLUX qualification prompts were short, which hid it.
+- **Next:** a CPU diagnosis, Codex `task-mukt4jse-6efrjz`, then a scoped fix task. Any source fix re-stales the editor evidence, so one combined GPU re-run (editor reports plus WP10) follows the fix.

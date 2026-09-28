@@ -544,3 +544,12 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - If a project step driver is still inside its own deadline, wait for it with a bounded waiter instead of starting a duplicate or killing it.
   - Then verify its report, and that the GPU is back at baseline, before handing the recording work to a fresh session.
   - Never stop a process until its command line shows it belongs to this project and to a step we started.
+
+## 2026-09-28: Preflight every dependency before a single-shot reviewed authorization
+
+- **Symptom:** a registered, agent-reviewed authorization (`auth-r2-tags-mug-reauth-20260928-e`) was consumed by a `plan-review` POST while `sam3-serve` was not running. Support failed with `sam_execution_failed`, and the job became terminal (`candidate_outcome_not_retry_safe`). A fresh job and a fresh review were then required. Separately, the PM's first registration listed an `all`-selector SAM candidate in `accepted_candidates`, and registration refused it.
+- **Root cause:** the step assumed the correction service would start its dependencies, but SAM and the editor listeners are separate services. The review file semantics for `all` regions were not checked against `register_human_reviewed_plan`, which requires `accepted_candidates` to equal exactly the `one`/`roi` regions.
+- **Prevention:**
+  - Before spending a single-use authorization, start and health-check every service the flow needs: VLM, `sam3-serve`, `correction-serve` and the selected editor listener. Record the checks.
+  - Keep `accepted_candidates` empty for `all` regions, and validate a decision file against the operator code before the job deadline.
+  - Never retry by reusing a terminal job; prepare a new one.
