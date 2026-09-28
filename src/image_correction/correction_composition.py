@@ -12,6 +12,7 @@ from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_pipeline import (
     CorrectionPipeline,
     EditorExecutor,
+    InstructionCompiler,
     SourceGeometryBounds,
     SupportStatus,
     TechnicalVerifier,
@@ -293,6 +294,7 @@ class CorrectionEditorRoute:
     verify_with_diagnostic_support: bool = False
     # R2 WP12-B2b decision 55: the route's per-reference pixel cap, or None.
     reference_cap: ReferenceCap | None = None
+    compiler: InstructionCompiler = compile_edit_instruction
 
     def __post_init__(self) -> None:
         if not isinstance(self.capabilities, EditorCapabilities):
@@ -307,6 +309,8 @@ class CorrectionEditorRoute:
             raise TypeError("route source geometry is invalid")
         if not callable(self.editor):
             raise TypeError("route editor must be callable")
+        if not callable(self.compiler):
+            raise TypeError("route compiler must be callable")
         if not isinstance(self.technical_profile, TechnicalVerificationProfile):
             raise TypeError("route technical profile is invalid")
         if not callable(self.visual_verifier):
@@ -462,6 +466,7 @@ class ReviewedCorrectionComposer:
 
         pipeline = CorrectionPipeline(
             editor=route.editor,
+            compiler=route.compiler,
             technical_verifier=PipelineTechnicalVerifier(
                 route.technical_profile,
                 diagnostic_support_mask_png=(

@@ -131,7 +131,7 @@ class ImagesEditEndpointConfig:
     def advertisement(self, capabilities: EditorCapabilities) -> dict[str, Any]:
         """Return the non-sensitive endpoint description exposed in ``service-info``."""
 
-        return {
+        advertised = {
             "path": IMAGES_EDIT_PATH,
             "model": capabilities.model_id,
             "mask_encoding": self.mask_encoding,
@@ -140,6 +140,12 @@ class ImagesEditEndpointConfig:
             "response_format": "b64_json",
             "output_format": "png",
         }
+        if capabilities.flux_prompt_contract is not None:
+            advertised["flux_prompt_contract"] = capabilities.flux_prompt_contract.model_dump(
+                mode="json"
+            )
+            advertised["flux_prompt_projections"] = list(capabilities.flux_prompt_projections)
+        return advertised
 
 
 @dataclass(frozen=True, slots=True)

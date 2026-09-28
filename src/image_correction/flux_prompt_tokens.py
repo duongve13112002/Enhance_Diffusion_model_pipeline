@@ -60,10 +60,9 @@ from .model_artifacts import (
 from .paths import ProjectPathError, ProjectPaths
 from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
 
-# Artifact-bound: the pinned FLUX.2 Klein pipelines (Diffusers and vLLM-Omni v0.30.0rc1)
-# encode at most this many Qwen3 tokens (``max_sequence_length`` default). It equals
-# ``flux2_editor.FLUX2_MAX_SEQUENCE_LENGTH``, which a test keeps in step.
-FLUX2_PROMPT_TOKEN_LIMIT: Final = 512
+# The currently qualified project ceiling matches the pinned Diffusers Klein default
+# ``max_sequence_length``. Raising it requires separate GPU qualification.
+FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS: Final = 512
 # Stable refusal and setup codes (protocol-bound).
 PROMPT_TOO_LONG_CODE: Final = "prompt_too_long"
 PROMPT_TOKENIZER_SETUP_CODE: Final = "prompt_tokenizer_setup_required"
@@ -129,12 +128,12 @@ class FluxPromptTokenCounter:
         model_variant: str,
         manifest_sha256: str,
         tokenizer: Any,
-        limit: int = FLUX2_PROMPT_TOKEN_LIMIT,
+        limit: int = FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     ) -> None:
         template = getattr(tokenizer, "apply_chat_template", None)
         if not callable(tokenizer) or not callable(template):
             raise FluxPromptTokenizerError("FLUX prompt tokenizer is unavailable")
-        if type(limit) is not int or limit < 1:
+        if type(limit) is not int or not 1 <= limit <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
             raise FluxPromptTokenizerError("FLUX prompt token limit is invalid")
         self.model_variant = model_variant
         self.manifest_sha256 = manifest_sha256
@@ -306,6 +305,7 @@ def load_flux_prompt_token_counter(
     *,
     model_variant: str,
     tokenizer_path: str | Path,
+    limit: int = FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     tokenizer_loader: Callable[[Path], Any] | None = None,
 ) -> FluxPromptTokenCounter:
     """Verify the approved tokenizer files in ``tokenizer_path`` and load a counter.
@@ -374,6 +374,7 @@ def load_flux_prompt_token_counter(
         model_variant=model_variant,
         manifest_sha256=manifest_sha256,
         tokenizer=tokenizer,
+        limit=limit,
     )
 
 
@@ -431,7 +432,7 @@ def _verify_tokenizer_files(
 
 
 __all__ = [
-    "FLUX2_PROMPT_TOKEN_LIMIT",
+    "FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS",
     "PROMPT_TOKENIZER_SETUP_CODE",
     "PROMPT_TOO_LONG_CODE",
     "FluxPromptTokenCounter",

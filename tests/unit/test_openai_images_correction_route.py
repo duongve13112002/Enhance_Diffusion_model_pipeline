@@ -24,7 +24,7 @@ from typing import Any
 import pytest
 import yaml
 from PIL import Image
-from prompt_token_fakes import counter_for, fake_counter
+from prompt_token_fakes import counter_for, fake_contract, fake_counter
 from test_candidate_coordinator import job_store, queue_candidate, settings
 from test_openai_images_editor import expected_reference_projection
 from test_support_assembly import SOURCE, _request
@@ -96,7 +96,7 @@ def evidence_document(
     **overrides: Any,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v4",
+        "evidence_revision": "openai_images_edit_probe_v5",
         "report_sha256": "d" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -140,6 +140,20 @@ def evidence_document(
         "reference_prompt_projection",
         expected_reference_projection(document["model_variant"], document["max_reference_images"]),
     )
+    document.setdefault(
+        "prompt_projection",
+        (
+            "flux_reference_compact_v1"
+            if document["max_reference_images"]
+            else "flux_correction_compact_v1"
+        ),
+    )
+    document.setdefault(
+        "flux_prompt_contract",
+        fake_contract().model_dump(mode="json")
+        if str(document["model_variant"]).startswith("flux2-klein-")
+        else None,
+    )
     return document
 
 
@@ -160,6 +174,7 @@ def resolved_for(
     reference_max_pixels: int | None = None,
     max_raw_reference_pixels: int | None = None,
     reference_free: bool = False,
+    max_prompt_characters: int | None = None,
 ) -> Any:
     """Resolve the vLLM-Omni example against a mock; ``reference_free`` drops references.
 
@@ -194,6 +209,8 @@ def resolved_for(
     images["production_qualification"] = "live_endpoint" if production_qualified else "none"
     images["model_variant"] = model_variant
     images["model_license_acknowledgement"] = model_license_acknowledgement
+    if max_prompt_characters is not None:
+        images["max_prompt_characters"] = max_prompt_characters
     if max_input_pixels is not None:
         images["max_input_pixels"] = max_input_pixels
     if reference_max_pixels is not None:
@@ -207,7 +224,7 @@ def resolved_for(
             max_reference_images=0,
             reference_max_pixels=None,
             max_raw_reference_pixels=None,
-            prompt_projection="edit_instruction_v06",
+            prompt_projection="flux_correction_compact_v1",
         )
     route = payload["editor"]["services"][ROUTE]
     route["production_eligible"] = production_eligible
@@ -445,6 +462,33 @@ async def test_verified_candidate_awaits_review_and_seed_reaches_the_server(
     assert [part.filename for part in received.image_parts()] == ["000-source.png"]
     assert set(runtime.cloud_flags) == {False}
     assert registry.validations >= 2
+    assert executor._calls == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reference_free", [False, True])
+async def test_flux_character_cap_refuses_before_images_edit_transport(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, reference_free: bool
+) -> None:
+    with running_mock(
+        VLLM_OMNI_FLUX2_KLEIN, served_model=MODEL, expected_api_key=DUMMY_KEY
+    ) as mock:
+        executor, _, _, capabilities = build_executor(
+            project_tmp,
+            mock,
+            monkeypatch,
+            reference_free=reference_free,
+            max_prompt_characters=1,
+        )
+        store = job_store(project_tmp)
+        job = queue_candidate(store, "low-character-cap", ROUTE)
+        outcome = await run_job(coordinator_for(store, executor, capabilities), job)
+
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_outcome_not_retry_safe"
+    (candidate,) = store.candidates_for_job(job.job_id)
+    assert candidate.reason_codes == ("editor_unsupported", "flux_prompt_budget_unsupported")
+    assert mock.requests == []
     assert executor._calls == {}
 
 
@@ -710,7 +754,7 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
 ) -> None:
     import image_correction.correction_production as production_module
 
-    resolved = resolved_for(project_tmp, "http://127.0.0.1:9/v1")
+    resolved = resolved_for(project_tmp, "http://127.0.0.1:9/v1", max_prompt_characters=271)
     built: list[Any] = []
     original = production_module.OpenAIImagesCorrectionRouteExecutor
 
@@ -730,7 +774,7 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
-        lambda _resolved: SimpleNamespace(),
+        lambda _resolved, **_kwargs: SimpleNamespace(),
     )
     monkeypatch.setattr(
         production_module,
@@ -746,6 +790,7 @@ def test_production_composition_builds_the_executor_from_bound_evidence(
     assert composition.route_capability_ids == {ROUTE: f"{ROUTE}-capability"}
     assert len(built) == 1 and built[0]._cloud_editor is False
     assert built[0]._prompt_token_counter is counter
+    assert composition.flux_budget_routes[ROUTE][3] == 271
     # Decision 63: references decode up to the raw ceiling and are sent under the cap.
     assert (built[0]._reference_cap.max_pixels, built[0]._reference_cap.max_decode_pixels) == (
         1_048_576,
@@ -782,6 +827,8 @@ def test_executor_refuses_identity_drift_and_changed_controls(
         # Decision 64: a guarded FLUX route needs its own variant's approved counter.
         {"prompt_token_counter": None},
         {"prompt_token_counter": fake_counter("flux2-klein-9b")},
+        {"prompt_token_counter": fake_counter(limit=384)},
+        {"prompt_token_counter": fake_counter(manifest_sha256="0" * 64)},
         {"prompt_token_counter": object()},
     ):
         with pytest.raises(OpenAIImagesCorrectionRouteError):

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from prompt_token_fakes import fake_contract
 
 import image_correction.flux2_smoke as smoke
 from image_correction.flux2_artifacts import Flux2ArtifactBundle
@@ -40,6 +41,7 @@ def _backend(
         else:
             target.mkdir(exist_ok=True)
     return Flux2BackendConfig(
+        prompt_max_tokens=512,
         project_root=root,
         component_snapshot_path=root / "models/components",
         transformer_gguf_path=root / "models/transformer.gguf",
@@ -791,6 +793,7 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
 ) -> None:
     backend = _backend(project_tmp)
     settings = SimpleNamespace(
+        flux_prompt_contract=fake_contract(384),
         device="cuda",
         dtype="bfloat16",
         gpu_ids=(0,),
@@ -829,6 +832,7 @@ def test_flux_backend_and_process_settings_are_complete_and_project_bound(
     process = smoke._process_config(backend.project_root, configured, settings)
 
     assert configured.reference_evaluation_enabled is False
+    assert configured.prompt_max_tokens == 384
     assert configured.max_prompt_characters == 1_024
     assert process.max_process_rss_bytes == int(4.0 * (1 << 30))
     assert process.startup_timeout_seconds == 7.0

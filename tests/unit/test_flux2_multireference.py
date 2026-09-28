@@ -508,7 +508,14 @@ def test_reference_mode_requires_exact_route_and_validated_profile(
         with pytest.raises(ValueError, match=message):
             LocalEditorSettings.model_validate({**payload, **update})
     with pytest.raises(ValueError, match="managed FLUX"):
-        LocalEditorSettings.model_validate({**payload, "backend": "sdxl_inpainting"})
+        LocalEditorSettings.model_validate(
+            {
+                **payload,
+                "backend": "sdxl_inpainting",
+                "flux_prompt_contract": None,
+                "flux_prompt_projections": (),
+            }
+        )
     with pytest.raises(ValueError, match="HTTP qualification"):
         EditorServiceSelectionSettings.model_validate(
             {**route.model_dump(mode="python"), "http_qualification": None}

@@ -40,7 +40,11 @@ from image_correction.config import (
     WEELLM_RUNTIME_LABEL_PREFIX,
 )
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
-from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
+from image_correction.edit_compiler import (
+    CompiledEditorInstruction,
+    compile_edit_instruction,
+    compile_flux_correction_edit_instruction,
+)
 from image_correction.editor_contracts import (
     MAX_CANDIDATE_IMAGE_BYTES,
     MAX_SOURCE_IMAGE_BYTES,
@@ -64,6 +68,7 @@ from image_correction.editor_contracts import (
     RawCandidateProvenance,
     ReferenceSupport,
 )
+from image_correction.flux_prompt_contract import FluxPromptContract
 from image_correction.flux_prompt_tokens import (
     PROMPT_TOKENIZER_SETUP_CODE,
     PROMPT_TOO_LONG_CODE,
@@ -91,8 +96,8 @@ OPENAI_IMAGES_EDIT_ROUTE: Literal["/images/edits"] = "/images/edits"
 # v3 (R2 WP12-B2) added ``managed_listener_budget``. v4 (R2 WP12-B2b) adds the
 # capacity-one form (``capacity_rejection_observed``) and the projection the reference
 # edit exercised (``reference_prompt_projection``); a v3 document fails closed.
-OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v4"] = (
-    "openai_images_edit_probe_v4"
+OPENAI_IMAGES_EDIT_EVIDENCE_REVISION: Literal["openai_images_edit_probe_v5"] = (
+    "openai_images_edit_probe_v5"
 )
 # Human-readable mask conventions recorded in native-mask capability evidence.
 _MASK_CONVENTIONS = MappingProxyType(
@@ -112,7 +117,12 @@ DataBoundary = Literal["self_hosted", "third_party"]
 ModelVariant = Literal[
     "flux2-klein-4b", "flux2-klein-9b", "qwen-image-2.1", "sdxl-inpaint-0.1", "operator-declared"
 ]
-PromptProjection = Literal["edit_instruction_v06", "sdxl_clip_v1", "flux_reference_compact_v1"]
+PromptProjection = Literal[
+    "edit_instruction_v06",
+    "sdxl_clip_v1",
+    "flux_reference_compact_v1",
+    "flux_correction_compact_v1",
+]
 ExtensionValue = int | float
 ProductionQualification = Literal["none", "live_endpoint"]
 # ``contract_probe`` records a reviewed request-shape probe; ``live_endpoint`` records a
@@ -198,7 +208,7 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
-    evidence_revision: Literal["openai_images_edit_probe_v4"]
+    evidence_revision: Literal["openai_images_edit_probe_v4", "openai_images_edit_probe_v5"]
     report_sha256: Sha256Digest
     protocol: Literal["openai_images_edit"]
     protocol_revision: Literal["openai-3.13.0"]
@@ -240,6 +250,8 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     # The projection that compiled the exercised reference edit's prompt; null when the
     # endpoint advertises no references (decision 54).
     reference_prompt_projection: PromptProjection | None
+    prompt_projection: PromptProjection | None = None
+    flux_prompt_contract: FluxPromptContract | None = None
     # Required key: the budgets of a managed WeeLLM listener, null for any other runtime.
     managed_listener_budget: ManagedListenerBudget | None
 
@@ -250,6 +262,15 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
 
     @model_validator(mode="after")
     def validate_listener_budget(self) -> OpenAIImagesEditCapabilityEvidence:
+        if self.evidence_revision == "openai_images_edit_probe_v5":
+            if self.prompt_projection is None:
+                raise ValueError("v5 Images Edit evidence must name the exercised projection")
+            if (self.model_variant in FLUX_IMAGES_MODEL_VARIANTS) != (
+                self.flux_prompt_contract is not None
+            ):
+                raise ValueError("v5 FLUX evidence requires its exact prompt contract")
+        elif self.prompt_projection is not None or self.flux_prompt_contract is not None:
+            raise ValueError("v4 Images Edit evidence cannot claim the new prompt contract")
         prefix, separator, _ = self.runtime_revision.partition(":")
         weellm = bool(separator) and prefix.casefold() == WEELLM_RUNTIME_LABEL_PREFIX
         budget = self.managed_listener_budget
@@ -348,6 +369,7 @@ class OpenAIImagesEditConfig(BaseModel):
     extension_fields: frozenset[ExtensionField]
     # How the reviewed request becomes the ``prompt`` field (R2 WP12-A2).
     prompt_projection: PromptProjection
+    flux_prompt_contract: FluxPromptContract | None = None
     source_size_multiple: StrictInt
     production_qualification: ProductionQualification
     output_format: OutputFormat
@@ -435,6 +457,17 @@ class OpenAIImagesEditConfig(BaseModel):
         flux_reference_route = (
             self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
         )
+        flux = self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+        if flux != (self.flux_prompt_contract is not None):
+            raise ValueError("FLUX Images Edit route requires its prompt contract")
+        if (
+            flux
+            and not flux_reference_route
+            and self.prompt_projection != "flux_correction_compact_v1"
+        ):
+            raise ValueError("reference-free FLUX requires the compact correction projection")
+        if not flux and self.prompt_projection == "flux_correction_compact_v1":
+            raise ValueError("compact FLUX correction projection belongs only to FLUX")
         if (self.prompt_projection == "flux_reference_compact_v1") != flux_reference_route:
             raise ValueError("Images Edit prompt projection does not fit the model variant")
         # Exactly a FLUX.2 Klein reference route carries a cap (WP12-B2c, QA P3-3), and
@@ -489,6 +522,12 @@ class OpenAIImagesEditConfig(BaseModel):
         expected_projection = None if self.max_reference_images == 0 else self.prompt_projection
         if evidence.reference_prompt_projection != expected_projection:
             raise ValueError("configured prompt projection lacks capability evidence")
+        if flux and (
+            evidence.evidence_revision != OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
+            or evidence.prompt_projection != self.prompt_projection
+            or evidence.flux_prompt_contract != self.flux_prompt_contract
+        ):
+            raise ValueError("FLUX prompt contract differs from listener capability evidence")
         if self.served_by_managed_flux_listener and (
             self.model_variant not in FLUX_IMAGES_MODEL_VARIANTS
             or self.runtime_id != PROJECT_EDITOR_RUNTIME_ID
@@ -499,16 +538,9 @@ class OpenAIImagesEditConfig(BaseModel):
 
     @property
     def requires_prompt_token_guard(self) -> bool:
-        """Decision 64: every FLUX.2 Klein route is guarded but the managed listener's.
+        """Every FLUX route counts before transport, including managed listeners."""
 
-        R2 WP12-B2d (QA P3-2): the exemption follows the model identity and the listener
-        composition found, not the ``runtime_id`` label.
-        """
-
-        return (
-            self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-            and not self.served_by_managed_flux_listener
-        )
+        return self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
 
 
 def _validated_token_counter(
@@ -524,6 +556,11 @@ def _validated_token_counter(
         raise FluxPromptTokenizerError("this FLUX.2 Klein route requires its prompt token counter")
     if counter.model_variant != config.model_variant:
         raise FluxPromptTokenizerError("the prompt token counter belongs to another FLUX variant")
+    contract = config.flux_prompt_contract
+    if contract is None or (
+        counter.limit != contract.max_tokens or counter.manifest_sha256 != contract.manifest_sha256
+    ):
+        raise FluxPromptTokenizerError("the prompt token counter differs from route capability")
     return counter
 
 
@@ -965,6 +1002,8 @@ class AsyncOpenAIImagesEditorAdapter:
                 prompt = compile_flux_reference_instruction(request)
             except (TypeError, ValueError):
                 return "openai_images_instruction_invalid"
+        elif self._config.prompt_projection == "flux_correction_compact_v1":
+            prompt = instruction.text
         else:
             prompt = instruction.text
         if len(prompt) > self._config.max_prompt_characters:
@@ -981,7 +1020,12 @@ class AsyncOpenAIImagesEditorAdapter:
             except FluxPromptTokenizerError:
                 return "openai_images_" + PROMPT_TOKENIZER_SETUP_CODE
         try:
-            if compile_edit_instruction(request) != instruction:
+            expected = (
+                compile_flux_correction_edit_instruction(request)
+                if self._config.prompt_projection == "flux_correction_compact_v1"
+                else compile_edit_instruction(request)
+            )
+            if expected != instruction:
                 return "openai_images_instruction_invalid"
         except (TypeError, ValueError):
             return "openai_images_instruction_invalid"
@@ -1390,6 +1434,12 @@ def openai_images_capabilities_from_config(config: OpenAIImagesEditConfig) -> Ed
         concurrency_mode=evidence.concurrency_mode,
         max_concurrent_requests=config.max_concurrent_requests,
         raw_candidate_output=True,
+        flux_prompt_contract=evidence.flux_prompt_contract,
+        flux_prompt_projections=(
+            ()
+            if evidence.flux_prompt_contract is None or evidence.prompt_projection is None
+            else (evidence.prompt_projection,)
+        ),
         mask_execution_evidence=mask_evidence,
         # A capacity-one endpoint advertises no concurrency evidence (decision 56).
         concurrency_evidence=(
@@ -1560,12 +1610,13 @@ def _http_status_code(error: Exception) -> int | None:
 
 
 def _rejection_status(reason: str) -> EditorResultStatus:
+    if reason.endswith(PROMPT_TOO_LONG_CODE):
+        return EditorResultStatus.UNSUPPORTED
     if (
         reason.endswith("instruction_invalid")
         or reason.endswith("input_invalid")
         or reason.endswith("too_large")
         # Decision 64: refused like the managed listener's ``prompt_too_long``.
-        or reason.endswith(PROMPT_TOO_LONG_CODE)
         or reason.endswith(PROMPT_TOKENIZER_SETUP_CODE)
     ):
         return EditorResultStatus.FAILED

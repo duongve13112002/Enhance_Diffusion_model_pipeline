@@ -39,7 +39,7 @@ R1_PRIVATE = "configs/r1-private-flux-evaluation.example.yaml"
 VLLM_OMNI = "configs/external-vllm-omni-flux2-klein.example.yaml"
 FLUX_ROUTE = "flux2-klein-images-edit"
 FOUR_B_TOKENIZER = "./models/editors/flux2-klein-native-mask/components/tokenizer"
-GUARD_MESSAGE = "prompt_tokenizer_path is required on a FLUX.2 Klein binding unless it targets"
+GUARD_MESSAGE = "FLUX Images Edit routes require a project-local prompt tokenizer"
 
 
 def _raw(profile: str) -> dict[str, Any]:
@@ -92,7 +92,9 @@ def test_a_flux_binding_to_a_managed_listener_of_another_backend_needs_its_token
     payload = _raw(DEV)
     qwen_url = payload["editor"]["local_services"]["qwen-image"]["base_url"]
     payload["editor"]["openai_images_routes"][FLUX_ROUTE]["base_url"] = qwen_url
-    with pytest.raises(ValidationError, match=GUARD_MESSAGE):
+    with pytest.raises(
+        ValidationError, match="Images Edit binding differs from its managed editor endpoint"
+    ):
         _validate(payload)
 
 
@@ -125,14 +127,18 @@ def test_the_runtime_guard_repeats_the_configuration_rule(project_root: Path) ->
         )
         return resolve_runtime_settings(settings, project_root)
 
-    assert openai_images_prompt_token_counter(dev, FLUX_ROUTE) is None
-    with pytest.raises(ExternalServiceConfigurationError, match="counts no client-side tokens"):
+    assert openai_images_prompt_token_counter(dev, FLUX_ROUTE) is not None
+    assert (
         openai_images_prompt_token_counter(
             with_binding(prompt_tokenizer_path=FOUR_B_TOKENIZER), FLUX_ROUTE
         )
-    unserved = with_binding(base_url="http://127.0.0.1:8199/v1")
+        is not None
+    )
     with pytest.raises(ExternalServiceConfigurationError, match="requires prompt_tokenizer_path"):
-        openai_images_prompt_token_counter(unserved, FLUX_ROUTE)
+        openai_images_prompt_token_counter(
+            with_binding(base_url="http://127.0.0.1:8199/v1", prompt_tokenizer_path=None),
+            FLUX_ROUTE,
+        )
     # A non-FLUX binding never loads a counter.
     assert openai_images_prompt_token_counter(dev, "qwen-image-images-edit") is None
 

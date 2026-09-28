@@ -148,6 +148,7 @@ def _child_launch(project_tmp: Path) -> tuple[Path, Path]:
     transformer.write_bytes(b"test-owned transformer")
     encoder.write_bytes(b"test-owned encoder")
     backend = Flux2BackendConfig(
+        prompt_max_tokens=512,
         project_root=root,
         component_snapshot_path=components,
         transformer_gguf_path=transformer,

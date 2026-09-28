@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from prompt_token_fakes import fake_contract
 from pydantic import ValidationError
 from test_openai_images_editor import expected_reference_projection
 
@@ -35,7 +36,7 @@ from image_correction.openai_images_editor import (
 
 def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload: dict[str, Any] = {
-        "evidence_revision": "openai_images_edit_probe_v4",
+        "evidence_revision": "openai_images_edit_probe_v5",
         "report_sha256": "a" * 64,
         "protocol": "openai_images_edit",
         "protocol_revision": "openai-3.13.0",
@@ -78,6 +79,20 @@ def evidence_payload(**overrides: Any) -> dict[str, Any]:
     payload.setdefault(
         "reference_prompt_projection",
         expected_reference_projection(payload["model_variant"], payload["max_reference_images"]),
+    )
+    flux = str(payload["model_variant"]).startswith("flux2-klein-")
+    payload.setdefault(
+        "prompt_projection",
+        (
+            "flux_reference_compact_v1"
+            if flux and payload["max_reference_images"]
+            else "flux_correction_compact_v1"
+            if flux
+            else "edit_instruction_v06"
+        ),
+    )
+    payload.setdefault(
+        "flux_prompt_contract", fake_contract().model_dump(mode="json") if flux else None
     )
     return payload
 
@@ -129,6 +144,10 @@ def image_settings(**overrides: Any) -> OpenAIImagesEditorSettings:
     # the profile runs the managed FLUX listener it targets, which only the profile knows.
     flux = str(values["model_variant"]).startswith("flux2-klein-")
     values.setdefault("prompt_tokenizer_path", FLUX_TOKENIZER if flux else None)
+    values.setdefault(
+        "prompt_projection", "flux_correction_compact_v1" if flux else "edit_instruction_v06"
+    )
+    values.setdefault("flux_prompt_contract", fake_contract() if flux else None)
     return OpenAIImagesEditorSettings.model_validate(values)
 
 
@@ -145,8 +164,9 @@ def test_prompt_tokenizer_path_is_a_required_key_valid_only_on_flux() -> None:
 
     assert image_settings().prompt_tokenizer_path == FLUX_TOKENIZER
     for runtime_id in ("editor-serve", "reviewed-runtime"):
-        assert image_settings(runtime_id=runtime_id, prompt_tokenizer_path=None)
-    with pytest.raises(ValidationError, match=r"valid only for a FLUX\.2 Klein route"):
+        with pytest.raises(ValidationError, match="project-local prompt tokenizer"):
+            image_settings(runtime_id=runtime_id, prompt_tokenizer_path=None)
+    with pytest.raises(ValidationError, match="project-local prompt tokenizer"):
         image_settings(
             data_boundary="third_party",
             model_variant="operator-declared",

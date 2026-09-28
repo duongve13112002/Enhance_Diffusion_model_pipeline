@@ -30,7 +30,7 @@ from image_correction.editor_contracts import (
     RequirementDisposition,
 )
 from image_correction.flux2_editor import (
-    FLUX2_MAX_SEQUENCE_LENGTH,
+    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     require_prompts_within_encoder_limit,
 )
 from image_correction.flux_reference_prompt import (
@@ -107,8 +107,15 @@ def test_projection_renders_every_binding_in_reference_order() -> None:
         assert item.text in text
     for item in request.preservation:
         assert item.text in text
-    for edit in request.edits:
+    for number, edit in enumerate(request.edits, start=1):
         assert edit.change_instruction in text
+        change_line = next(line for line in lines if line.startswith(f"{number}. "))
+        for requirement_id in edit.requirement_ids:
+            requirement = next(
+                item for item in request.requirements if item.requirement_id == requirement_id
+            )
+            suffix = "" if requirement.mandatory else " (optional)"
+            assert f"For: {requirement.text}{suffix}" in change_line
     for region in request.regions:
         assert region.description in text
     # References follow the SOURCE as images 2, 3 and 4, in request order.
@@ -149,6 +156,7 @@ def test_projection_marks_optional_items_and_region_support() -> None:
     optional = EditRequest.model_validate(payload)
     text = compile_flux_reference_instruction(optional)
     assert f"- {optional.requirements[0].text} (optional)" in text
+    assert f"For: {optional.requirements[0].text} (optional)" in text
     assert f"- {optional.requirements[1].text}" in text
     assert f"{optional.requirements[1].text} (optional)" not in text
     # A visible region is an "Area"; other support kinds are named.
@@ -194,9 +202,9 @@ def test_a_long_compact_prompt_fails_closed_instead_of_truncating() -> None:
     request = _http_reference_request()
     compact = compile_flux_reference_instruction(request)
     words = len(compact.split()) + FAKE_TEMPLATE_WORDS
-    assert words <= FLUX2_MAX_SEQUENCE_LENGTH
+    assert words <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
     require_prompts_within_encoder_limit(pipeline, [compact])
-    long_text = " ".join(["cobalt"] * FLUX2_MAX_SEQUENCE_LENGTH)
+    long_text = " ".join(["cobalt"] * FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
     inflated = compile_flux_reference_instruction(_with_requirement_text(request, long_text))
     # The whole reviewed text is kept; the projection never cuts it.
     assert long_text in inflated
@@ -241,21 +249,21 @@ def test_three_reference_compact_prompt_fits_the_pinned_encoder() -> None:
             "compact": _templated_count(tokenizer, compact),
             "v06": _templated_count(tokenizer, v06),
         }
-        assert counts[name]["compact"] <= FLUX2_MAX_SEQUENCE_LENGTH, counts
+        assert counts[name]["compact"] <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS, counts
         require_prompts_within_encoder_limit(pipeline, [compact])
     # The V06 text of the exact private HTTP request is what WP12-B2 refused (622 tokens).
-    assert counts["private_http"]["v06"] > FLUX2_MAX_SEQUENCE_LENGTH, counts
+    assert counts["private_http"]["v06"] > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS, counts
     with pytest.raises(LocalEditorError) as caught:
         require_prompts_within_encoder_limit(
             pipeline, [compile_edit_instruction(_http_reference_request(3)).text]
         )
     assert caught.value.code == "prompt_too_long"
     # A reviewed text too long for the encoder fails closed with the exact count.
-    long_text = " ".join(["cobalt"] * FLUX2_MAX_SEQUENCE_LENGTH)
+    long_text = " ".join(["cobalt"] * FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
     inflated = compile_flux_reference_instruction(
         _with_requirement_text(_http_reference_request(3), long_text)
     )
-    assert _templated_count(tokenizer, inflated) > FLUX2_MAX_SEQUENCE_LENGTH
+    assert _templated_count(tokenizer, inflated) > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
     with pytest.raises(LocalEditorError) as caught:
         require_prompts_within_encoder_limit(pipeline, [inflated])
     assert caught.value.code == "prompt_too_long"

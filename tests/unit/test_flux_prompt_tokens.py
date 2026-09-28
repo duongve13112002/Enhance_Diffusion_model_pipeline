@@ -30,9 +30,11 @@ from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_prompt_token_counter,
 )
-from image_correction.flux2_editor import FLUX2_MAX_SEQUENCE_LENGTH
+from image_correction.flux2_editor import (
+    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS as LISTENER_QUALIFIED_PROMPT_CEILING_TOKENS,
+)
 from image_correction.flux_prompt_tokens import (
-    FLUX2_PROMPT_TOKEN_LIMIT,
+    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     PROMPT_TOKENIZER_SETUP_CODE,
     FluxPromptTokenCounter,
     FluxPromptTokenizerError,
@@ -113,7 +115,7 @@ def _refused(paths: ProjectPaths, message: str, **overrides: Any) -> None:
 
 
 def test_the_limit_is_the_pinned_encoder_sequence_length() -> None:
-    assert FLUX2_PROMPT_TOKEN_LIMIT == FLUX2_MAX_SEQUENCE_LENGTH == 512
+    assert FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS == LISTENER_QUALIFIED_PROMPT_CEILING_TOKENS == 512
 
 
 def test_verified_files_load_a_counter_that_counts_the_chat_template(
@@ -129,9 +131,9 @@ def test_verified_files_load_a_counter_that_counts_the_chat_template(
     counter = _load(paths, loader)
     assert seen == [paths.root / "models" / "test-tokenizer" / "tokenizer"]
     assert counter.model_variant == "flux2-klein-4b"
-    assert counter.limit == FLUX2_PROMPT_TOKEN_LIMIT
+    assert counter.limit == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
     assert counter.count("paint the mug blue") == 4 + WRAPPER_TOKENS
-    words = " ".join(["word"] * (FLUX2_PROMPT_TOKEN_LIMIT - WRAPPER_TOKENS))
+    words = " ".join(["word"] * (FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS - WRAPPER_TOKENS))
     assert counter.fits(words)
     assert not counter.fits(words + " more")
 
@@ -520,11 +522,18 @@ def test_the_guard_never_imports_torch_or_transformers(
     assert completed.stdout.split() == ["_PinnedChatTokenizer", "9", "False", "False"]
 
 
-def test_an_editor_serve_binding_needs_no_counter(project_root: Path) -> None:
+def test_an_editor_serve_binding_counts_before_transport(project_root: Path) -> None:
     resolved = load_runtime_settings(
         "configs/r1-private-flux-evaluation.example.yaml", project_root
     )
-    assert openai_images_prompt_token_counter(resolved, "flux2-klein-images-edit") is None
+    counter = openai_images_prompt_token_counter(resolved, "flux2-klein-images-edit")
+    assert counter is not None
+    assert (
+        counter.limit
+        == resolved.settings.editor.openai_images_routes[
+            "flux2-klein-images-edit"
+        ].flux_prompt_contract.max_tokens
+    )
 
 
 def test_an_external_flux_binding_without_its_tokenizer_is_a_setup_error(
@@ -563,8 +572,8 @@ def test_the_real_approved_tokenizer_counts_a_prompt(project_root: Path) -> None
     assert counter.manifest_sha256 == FLUX2_KLEIN_COMPONENT_MANIFEST_SHA256
     short = counter.count("Paint the mug cobalt blue.")
     assert 5 < short < 64
-    long = " ".join(["cobalt"] * FLUX2_PROMPT_TOKEN_LIMIT)
-    assert counter.count(long) > FLUX2_PROMPT_TOKEN_LIMIT and not counter.fits(long)
+    long = " ".join(["cobalt"] * FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
+    assert counter.count(long) > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS and not counter.fits(long)
 
 
 def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: Path) -> None:
@@ -601,7 +610,7 @@ def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: 
             text,
             padding="max_length",
             truncation=True,
-            max_length=FLUX2_PROMPT_TOKEN_LIMIT,
+            max_length=FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
         )
         return sum(inputs["attention_mask"])
 
@@ -621,16 +630,16 @@ def test_the_real_tokenizer_count_matches_the_pinned_encoder_call(project_root: 
     while over_limit is None:
         text += alphabet[len(text) % len(alphabet)]
         count = counter.count(text)
-        if count == FLUX2_PROMPT_TOKEN_LIMIT and at_limit is None:
+        if count == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS and at_limit is None:
             at_limit = text
-        elif count > FLUX2_PROMPT_TOKEN_LIMIT:
+        elif count > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
             over_limit = text
     assert at_limit is not None
     prompts.extend([at_limit, over_limit])
     for prompt in prompts:
         count = counter.count(prompt)
-        assert kept_by_encoder_call(prompt) == min(count, FLUX2_PROMPT_TOKEN_LIMIT)
-        assert counter.fits(prompt) is (count <= FLUX2_PROMPT_TOKEN_LIMIT)
+        assert kept_by_encoder_call(prompt) == min(count, FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
+        assert counter.fits(prompt) is (count <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS)
     assert counter.fits(at_limit) and not counter.fits(over_limit)
     # R2 WP12-B2d: the torch-free counter renders the same text and encodes the same IDs
     # as the pinned Qwen2TokenizerFast, not merely the same count.

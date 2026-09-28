@@ -276,11 +276,11 @@ def test_reference_example_is_local_and_evaluation_only(
     images = settings.editor.openai_images_routes["flux2-klein-images-edit"]
     local = settings.editor.local_services["flux2-klein"]
     # Decisions 59 and 63: the binding downscales to the listener's refusal cap and
-    # admits raw references up to its whole input budget; the managed route needs no
-    # client-side token counter (decision 64).
+    # admits raw references up to its whole input budget; decision 100 also requires
+    # a client-side prompt counter on the managed route.
     assert images.reference_max_pixels == local.max_pixels_per_reference == 1_048_576
     assert images.max_raw_reference_pixels == images.max_input_pixels == 16_777_216
-    assert images.runtime_id == "editor-serve" and images.prompt_tokenizer_path is None
+    assert images.runtime_id == "editor-serve" and images.prompt_tokenizer_path is not None
     assert settings.editor.services["flux2-klein"].reference_evaluation_enabled
     assert settings.editor.services["flux2-klein"].evaluation_only
     assert not settings.editor.services["flux2-klein"].production_eligible
@@ -330,6 +330,10 @@ def test_direct_named_route_validates_selected_flux_without_rebinding_evidence_p
     )
     binding = load_flux_route_binding(resolved, "flux2-klein")
     assert binding.route_id == "flux2-klein"
+    local = resolved.settings.editor.local_for_route("flux2-klein")
+    assert local is not None
+    assert binding.capabilities.flux_prompt_contract == local.flux_prompt_contract
+    assert binding.capabilities.flux_prompt_projections == local.flux_prompt_projections
     assert verified_from == [resolved, resolved]
     assert len(validated_from) == 2 and validated_from[0] is validated_from[1]
 

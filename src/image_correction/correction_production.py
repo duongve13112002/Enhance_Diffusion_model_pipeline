@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -15,6 +15,7 @@ import uvicorn
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict
 
+from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import AuditInvocation
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
@@ -60,7 +61,8 @@ from image_correction.external_openai_services import (
     openai_images_prompt_token_counter,
 )
 from image_correction.flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
-from image_correction.flux_prompt_tokens import FluxPromptTokenCounter
+from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
+from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
 from image_correction.managed_service_server import (
@@ -84,6 +86,7 @@ from image_correction.production_prompt_formats import build_verified_prompt_env
 from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID, QWEN21_MODEL_ID
 from image_correction.qwen_client import LocalImageAttachment
+from image_correction.reference_pipeline import BoundReferenceContext
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.reviewed_authorizations import (
@@ -133,6 +136,9 @@ class CorrectionProductionComposition:
     registry: ReviewedExecutionRegistry
     resolved: object
     route_capability_ids: dict[str, str]
+    flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]] = field(
+        default_factory=dict
+    )
 
     def register_reviewed_authorization(
         self,
@@ -153,6 +159,15 @@ class CorrectionProductionComposition:
             cloud_editor=settings.editor.route_uses_cloud_boundary(authorization.service_id),
             evaluated_at=evaluated_at,
         )
+        if authorization.service_id in self.flux_budget_routes and not _flux_route_budget_fits(
+            authorization.support_request.reviewed_plan.plan,
+            authorization.service_id,
+            assets.references,
+            self.flux_budget_routes,
+        ):
+            raise CorrectionProductionError(
+                "FLUX prompt budget is unsupported before authorization"
+            )
         return self.registry.register(
             authorization,
             idempotency_key=idempotency_key,
@@ -176,6 +191,7 @@ class CorrectionProductionComposition:
             self.registry,
             self.route_capability_ids,
             payload,
+            flux_budget_routes=self.flux_budget_routes,
             idempotency_key=idempotency_key,
             actor_id=actor_id,
             job_id=job_id,
@@ -222,6 +238,7 @@ def correction_production_from_settings(
     technical = technical_profiles_from_runtime(resolved)
     callbacks: dict[str, CandidateRouteCallbacks] = {}
     capability_ids: dict[str, str] = {}
+    flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]] = {}
     for service_id in correction.candidate_policy.ordered_service_ids:
         selected = settings.editor.services[service_id]
         capabilities = _load_route_capabilities(resolved, service_id)
@@ -231,17 +248,33 @@ def correction_production_from_settings(
             images = settings.editor.openai_images_for_route(service_id)
             if images is None:
                 raise CorrectionProductionError("OpenAI Images route lacks its endpoint settings")
+            route_config = _openai_images_route_config(resolved, service_id)
+            token_counter = _openai_images_token_counter(resolved, service_id)
+            if route_config.prompt_projection in {
+                "flux_correction_compact_v1",
+                "flux_reference_compact_v1",
+            }:
+                if token_counter is None:
+                    raise CorrectionProductionError("FLUX pre-review token counter is missing")
+                flux_budget_routes[service_id] = (
+                    token_counter,
+                    route_config.prompt_projection,
+                    MaskTransport.NATIVE_MASK
+                    if route_config.mask_encoding != "none"
+                    else MaskTransport.NONE,
+                    route_config.max_prompt_characters,
+                )
             executor = OpenAIImagesCorrectionRouteExecutor(
                 resolved=resolved,
                 service_id=service_id,
                 capabilities=capabilities,
-                config=_openai_images_route_config(resolved, service_id),
+                config=route_config,
                 registry=registry,
                 runtime_loader=lambda: runtime,
                 technical_profile=technical[service_id],
                 sam_client_factory=lambda: _sam_client(resolved),
                 credential_provider=openai_images_credential_provider(resolved, images),
-                prompt_token_counter=_openai_images_token_counter(resolved, service_id),
+                prompt_token_counter=token_counter,
             )
         else:
             # The refusal above admits only the two protocols this loop builds.
@@ -266,9 +299,27 @@ def correction_production_from_settings(
         routes=candidate_routes_from_runtime(resolved, callbacks),
         settings=candidate_settings_from_runtime(resolved),
     )
+
+    def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool:
+        return _candidate_flux_budget_fits(
+            plan,
+            correction.candidate_policy.ordered_service_ids,
+            lambda service_id: (
+                runtime.load_request_assets(
+                    invocation.request.request_id,
+                    cloud_editor=settings.editor.route_uses_cloud_boundary(service_id),
+                    evaluated_at=datetime.now(UTC),
+                ).references
+            ),
+            flux_budget_routes,
+        )
+
     runtime = DurableCorrectionRuntime(
         store=store,
-        requirement_runtime=requirement_audit_runtime_from_settings(resolved),
+        requirement_runtime=requirement_audit_runtime_from_settings(
+            resolved,
+            pre_review_check=pre_review_check if flux_budget_routes else None,
+        ),
         candidates=candidates,
         settings=runtime_settings,
     )
@@ -293,6 +344,7 @@ def correction_production_from_settings(
             registry,
             capability_ids,
             payload,
+            flux_budget_routes=flux_budget_routes,
             idempotency_key=idempotency_key,
             actor_id=actor_id,
             job_id=job_id,
@@ -318,6 +370,7 @@ def correction_production_from_settings(
         registry=registry,
         resolved=resolved,
         route_capability_ids=capability_ids,
+        flux_budget_routes=flux_budget_routes,
     )
 
 
@@ -328,6 +381,8 @@ def _import_reviewed_authorization(
     route_capability_ids: dict[str, str],
     payload: bytes,
     *,
+    flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]]
+    | None = None,
     idempotency_key: str,
     actor_id: str,
     job_id: str,
@@ -348,11 +403,65 @@ def _import_reviewed_authorization(
         cloud_editor=settings.editor.route_uses_cloud_boundary(authorization.service_id),
         evaluated_at=evaluated_at,
     )
+    if (
+        flux_budget_routes
+        and authorization.service_id in flux_budget_routes
+        and not _flux_route_budget_fits(
+            authorization.support_request.reviewed_plan.plan,
+            authorization.service_id,
+            assets.references,
+            flux_budget_routes,
+        )
+    ):
+        raise CorrectionProductionError("FLUX prompt budget is unsupported before authorization")
     return registry.import_manifest(
         payload,
         idempotency_key=idempotency_key,
         destination_references=assets.references,
     )
+
+
+def _flux_route_budget_fits(
+    plan: AuditPlan,
+    service_id: str,
+    references: BoundReferenceContext,
+    routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
+) -> bool:
+    route = routes.get(service_id)
+    if route is None:
+        return True
+    counter, projection, mask_transport, max_prompt_characters = route
+    try:
+        prompt = compile_flux_plan_prompt(
+            plan,
+            projection=projection,
+            mask_transport=mask_transport,
+            references=references,
+        )
+        return len(prompt) <= max_prompt_characters and counter.fits(prompt)
+    except (TypeError, ValueError, FluxPromptTokenizerError):
+        return False
+
+
+def _candidate_flux_budget_fits(
+    plan: AuditPlan,
+    service_ids: tuple[str, ...],
+    references_for_service: Callable[[str], BoundReferenceContext],
+    routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]],
+) -> bool:
+    """Allow review when one candidate can fit; registration checks its chosen route."""
+
+    for service_id in service_ids:
+        if service_id not in routes:
+            return True
+        try:
+            if _flux_route_budget_fits(
+                plan, service_id, references_for_service(service_id), routes
+            ):
+                return True
+        except Exception:
+            continue
+    return False
 
 
 def serve_correction_jobs(

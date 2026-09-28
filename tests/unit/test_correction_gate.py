@@ -433,6 +433,26 @@ async def test_edit_can_only_produce_non_executable_review_bundle(tmp_path: Path
     assert auditor.bound_ledgers[0].status.value == "complete"
 
 
+@pytest.mark.asyncio
+async def test_flux_prompt_budget_refuses_before_a_review_bundle_exists(tmp_path: Path) -> None:
+    from prompt_token_fakes import fake_counter
+
+    from image_correction.flux_correction_prompt import compile_flux_correction_plan
+
+    auditor = ScriptedAuditor(mode="edit")
+    base = _coordinator(auditor)
+    counter = fake_counter(limit=4)
+    coordinator = RequirementAuditCoordinator(
+        planner=base._planner,
+        auditor=auditor,
+        pre_review_check=lambda plan, _invocation: counter.fits(compile_flux_correction_plan(plan)),
+    )
+    outcome = await coordinator.run(_gate_invocation(tmp_path))
+    assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+    assert outcome.reason_codes == ("flux_prompt_budget_unsupported",)
+    assert outcome.review_bundle is None
+
+
 def _reviewed_request(bundle) -> SupportAssemblyRequest:  # type: ignore[no-untyped-def]
     plan = bundle.audit_plan
     replay = ReviewedPlanReplay(

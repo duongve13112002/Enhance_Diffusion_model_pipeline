@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Annotated, Protocol
@@ -151,6 +152,7 @@ class RequirementAuditCoordinator:
         *,
         planner: RequirementPlannerService,
         auditor: AuditExecutor,
+        pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool] | None = None,
     ) -> None:
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
@@ -158,6 +160,7 @@ class RequirementAuditCoordinator:
             raise TypeError("gate auditor must expose a callable audit method")
         self._planner = planner
         self._auditor = auditor
+        self._pre_review_check = pre_review_check
 
     async def run(self, invocation: CorrectionGateInvocation) -> PreEditorOutcome:
         """Return a review bundle only after complete planning and EDIT reconciliation."""
@@ -252,6 +255,18 @@ class RequirementAuditCoordinator:
                 ledger=ledger,
                 audit_plan_sha256=plan_sha256,
             )
+        if self._pre_review_check is not None:
+            try:
+                fits = self._pre_review_check(execution.plan, invocation)
+            except Exception:
+                fits = False
+            if fits is not True:
+                return _blocked(
+                    invocation.request.request_id,
+                    "flux_prompt_budget_unsupported",
+                    ledger=ledger,
+                    audit_plan_sha256=plan_sha256,
+                )
         bundle = CorrectionReviewBundle(
             request_id=invocation.request.request_id,
             original_prompt_sha256=hashlib.sha256(

@@ -26,6 +26,7 @@ import httpx
 import pytest
 import uvicorn
 from PIL import Image
+from prompt_token_fakes import fake_contract
 from test_images_edit_endpoint import (
     BEARER,
     KEY,
@@ -218,6 +219,8 @@ def _flux_capabilities(max_references: int = 2) -> EditorCapabilities:
         runtime_revision=FLUX2_RUNTIME_REVISION,
         reference_support=ReferenceSupport.MULTIPLE,
         max_reference_images=max_references,
+        flux_prompt_contract=fake_contract(),
+        flux_prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v1"),
     )
     return EditorCapabilities.model_validate(payload)
 
@@ -474,6 +477,7 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         mask_encoding=binding.mask_encoding,
         extension_fields=frozenset(binding.extension_fields),
         prompt_projection=binding.prompt_projection,
+        flux_prompt_contract=binding.flux_prompt_contract,
         source_size_multiple=binding.source_size_multiple,
         production_qualification=binding.production_qualification,
         output_format=binding.output_format,
@@ -721,7 +725,7 @@ def test_native_mask_route_sends_ordered_references_with_its_mask(tmp_path: Path
     assert evidence.managed_listener_budget == budget and budget is not None
     assert evidence.reference_prompt_projection == "flux_reference_compact_v1"
     _load_with_binding(tmp_path, binding, evidence)
-    with pytest.raises(ImagesEditQualificationError, match="projection differs"):
+    with pytest.raises(ImagesEditQualificationError, match="prompt capability differs"):
         build_capability_evidence(
             binding.model_copy(update={"prompt_projection": "edit_instruction_v06"}),
             capabilities,

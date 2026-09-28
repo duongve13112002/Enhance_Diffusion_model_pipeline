@@ -128,7 +128,7 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
         (
             FLUX_ROUTE,
             {"prompt_projection": "flux_reference_compact_v1"},
-            "compact FLUX reference projection is required by",
+            "reference-free FLUX correction requires the compact projection",
         ),
         (FLUX_ROUTE, {"reference_max_pixels": 262_144}, "applies only to a FLUX.2 Klein route"),
         ("sdxl-images-edit", {"reference_max_pixels": 262_144}, "applies only to a FLUX.2"),

@@ -686,6 +686,11 @@ def editor_service_from_settings(
         raise LocalEditorError(
             "capability_mismatch", "Configured editor backend and capability identity differ."
         )
+    if settings.backend == "flux2_klein_native_mask" and (
+        capabilities.flux_prompt_contract != settings.flux_prompt_contract
+        or capabilities.flux_prompt_projections != settings.flux_prompt_projections
+    ):
+        raise LocalEditorError("capability_mismatch", "FLUX prompt capability differs")
     if expected_backend in _WEELLM_SERVICE_BACKENDS and (
         capabilities.concurrency_mode.value == "capacity_one"
         or capabilities.concurrency_evidence is None
@@ -966,12 +971,14 @@ def _registry_factory_from_settings(
                 effective_ram_budget_gb=effective_ram_budget_gb,
             )
         elif settings.backend == "flux2_klein_native_mask":
+            assert settings.flux_prompt_contract is not None
             assert settings.weellm_prefetch is not None
             assert settings.weellm_cache_to_ram is not None
             assert settings.weellm_vram_budget_gb is not None
             assert settings.weellm_vram_reserve_gb is not None
             assert settings.weellm_ram_budget_gb is not None
             backend_config = Flux2BackendConfig(
+                prompt_max_tokens=settings.flux_prompt_contract.max_tokens,
                 project_root=paths.root,
                 component_snapshot_path=bundle.component_snapshot,
                 transformer_gguf_path=bundle.transformer_gguf,

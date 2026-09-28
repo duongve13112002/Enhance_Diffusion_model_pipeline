@@ -32,6 +32,7 @@ from .deterministic_composite import (
     MAX_ROUTE_RESOLUTION,
     MIN_ROUTE_RESOLUTION,
 )
+from .flux_prompt_contract import FluxPromptContract
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import validate_ca_bundle_setting
 from .paths import ProjectPathError, ProjectPaths
@@ -1608,11 +1609,17 @@ class ManagedImagesEditSettings(FrozenConfigModel):
 # endpoint), so the ignored local evaluation profiles keep loading. Tracked profiles
 # declare them (``tests/unit/test_wp12_a2_profiles.py``). ``concurrency_mode`` (R2
 # WP12-B2b) is optional in the same way: its absence keeps the micro-batch listener.
-_LOCAL_EDITOR_OPTIONAL_KEYS = frozenset({"images_edit", "concurrency_mode"})
+_LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
+    {"images_edit", "concurrency_mode", "flux_prompt_contract", "flux_prompt_projections"}
+)
 
 
 class LocalEditorSettings(FrozenConfigModel):
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
+    flux_prompt_contract: FluxPromptContract | None = None
+    flux_prompt_projections: tuple[
+        Literal["flux_correction_compact_v1", "flux_reference_compact_v1"], ...
+    ] = ()
     model_package_id: (
         Literal[
             "flux2-klein-4b-distilled-native-mask-gguf-v1", "qwen-image-2.1-weellm-components-v1"
@@ -1898,6 +1905,20 @@ class LocalEditorSettings(FrozenConfigModel):
         validate_ca_bundle_setting(
             self.tls_ca_bundle_file, base_url=self.base_url, label="local editor"
         )
+        return self
+
+    @model_validator(mode="after")
+    def validate_flux_prompt_contract(self) -> LocalEditorSettings:
+        flux = self.backend == "flux2_klein_native_mask"
+        if flux != (self.flux_prompt_contract is not None):
+            raise ValueError("FLUX listener requires its explicit prompt contract")
+        if flux:
+            if not self.flux_prompt_projections or len(set(self.flux_prompt_projections)) != len(
+                self.flux_prompt_projections
+            ):
+                raise ValueError("FLUX listener projections must be explicit and unique")
+        elif self.flux_prompt_projections:
+            raise ValueError("only FLUX listeners have prompt projections")
         return self
 
     @model_validator(mode="after")
@@ -2266,13 +2287,16 @@ OpenAIImagesModelVariant = Literal[
 # R2 WP12-B2b decision 54 adds the compact FLUX reference projection
 # (``flux_reference_prompt``), which a FLUX.2 Klein reference route must use.
 ImagesEditPromptProjection = Literal[
-    "edit_instruction_v06", "sdxl_clip_v1", "flux_reference_compact_v1"
+    "edit_instruction_v06",
+    "sdxl_clip_v1",
+    "flux_reference_compact_v1",
+    "flux_correction_compact_v1",
 ]
 # Key added by WP12-A2 whose omission keeps the earlier V06 prompt, so the ignored local
 # evaluation profiles keep loading. Tracked profiles declare it, and a FLUX.2 Klein
 # reference route must. ``reference_max_pixels`` (WP12-B2b) is required on every binding
 # since WP12-B2c (QA P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
-_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection"})
+_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection", "flux_prompt_contract"})
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
 # Protocol-bound ``runtime_id`` of the project's own served ``editor-serve`` endpoint; a
@@ -2334,6 +2358,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     extension_fields: tuple[ImagesEditExtensionField, ...] = Field(max_length=8)
     # Optional key (``_OPENAI_IMAGES_OPTIONAL_KEYS``); the SDXL variant requires sdxl_clip_v1.
     prompt_projection: ImagesEditPromptProjection = "edit_instruction_v06"
+    flux_prompt_contract: FluxPromptContract | None = None
     # Source width and height must both be multiples of this value; a violating source
     # is refused before transport and never resized.
     source_size_multiple: StrictInt = Field(ge=1, le=256)
@@ -2445,6 +2470,17 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
         flux_reference_route = (
             self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
         )
+        flux = self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+        if flux != (self.flux_prompt_contract is not None):
+            raise ValueError("FLUX Images Edit route requires its explicit prompt contract")
+        if (
+            flux
+            and not flux_reference_route
+            and self.prompt_projection != "flux_correction_compact_v1"
+        ):
+            raise ValueError("reference-free FLUX correction requires the compact projection")
+        if not flux and self.prompt_projection == "flux_correction_compact_v1":
+            raise ValueError("FLUX correction projection belongs only to FLUX")
         if (self.prompt_projection == "flux_reference_compact_v1") != flux_reference_route:
             # Decision 54: the V06 text with FLUX references exceeds the 512-token encoder
             # and a FLUX runtime would truncate it; the compact text fits nothing else.
@@ -2487,14 +2523,8 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             # Parser/decode-safety bound (the editor source parser limit): a reference is
             # decoded once, to be downscaled, so the ceiling stays finite.
             raise ValueError("max_raw_reference_pixels is outside its supported range")
-        if (
-            self.prompt_tokenizer_path is not None
-            and self.model_variant not in FLUX_IMAGES_MODEL_VARIANTS
-        ):
-            # Decision 64: only a FLUX.2 Klein prompt is counted. Whether a FLUX.2 Klein
-            # binding needs the path depends on the listener it targets, which the editor
-            # settings check (WP12-B2d, QA P3-2).
-            raise ValueError("prompt_tokenizer_path is valid only for a FLUX.2 Klein route")
+        if (self.prompt_tokenizer_path is not None) != flux:
+            raise ValueError("FLUX Images Edit routes require a project-local prompt tokenizer")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
@@ -2909,17 +2939,15 @@ class EditorSettings(FrozenConfigModel):
                 raise ValueError("two different managed editors share one listener URL")
         for images in self.openai_images_bindings():
             local = managed.get(validate_base_url(images.base_url, allow_remote_endpoint=True))
-            if images.model_variant in FLUX_IMAGES_MODEL_VARIANTS and (
-                images.prompt_tokenizer_path is None
-            ) != managed_flux_listener_serves(images, local):
-                # Decision 64 and R2 WP12-B2d (QA P3-2): a FLUX.2 Klein runtime may truncate
-                # silently, so every FLUX.2 Klein prompt is counted unless the binding
-                # targets this profile's managed FLUX listener, which counts its own. A
-                # relabelled ``runtime_id`` exempts nothing.
-                raise ValueError(
-                    "prompt_tokenizer_path is required on a FLUX.2 Klein binding unless it "
-                    "targets this profile's managed FLUX.2 Klein listener, and invalid there"
+            if (
+                local is not None
+                and managed_flux_listener_serves(images, local)
+                and (
+                    images.flux_prompt_contract != local.flux_prompt_contract
+                    or images.prompt_projection not in local.flux_prompt_projections
                 )
+            ):
+                raise ValueError("FLUX route prompt identity differs from its managed listener")
             if local is None:
                 continue
             served = local.images_edit

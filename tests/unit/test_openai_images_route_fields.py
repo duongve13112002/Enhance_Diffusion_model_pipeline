@@ -351,7 +351,7 @@ def test_prompt_projection_is_bound_to_the_model_variant() -> None:
         max_reference_images=0,
         observed_reference_images=0,
     )
-    with pytest.raises(ValidationError, match="prompt projection does not fit"):
+    with pytest.raises(ValidationError, match="requires the compact correction projection"):
         config(
             capability_evidence=flux_without_references,
             max_reference_images=0,

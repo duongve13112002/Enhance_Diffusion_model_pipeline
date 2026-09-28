@@ -35,6 +35,8 @@ Each call receives only its base/stage template, the necessary schema and releva
 
 The application renders `{{VARIABLES}}` from validated data. Serialize JSON safely; never eval template values. Images must be transmitted through actual multimodal input and labeled `SOURCE`, `CANDIDATE`, `REFERENCE:<id>`, or `REGION_PREVIEW:<id>` with a manifest of order, dimensions, crop mapping and hashes. Do not let the VLM infer anonymous image indices.
 
+For reference-free FLUX correction, `flux_correction_compact_v1` compiles the validated plan into one short instruction. Each edit keeps its requirement text and area binding, with one shared preservation list and no editor-inert IDs. The final compiler binds the exact text and template SHA-256 in `CompiledEditorInstruction`; literal `{{...}}` in reviewed text remains literal. Reference plans retain `flux_reference_compact_v1` and its ordered image transfer rules. Check A runs each route's final text compiler before review and again at trusted authorization registration/import; check B counts the selected final projection before dispatch. Both use the exact chat template and the configured limit, no higher than the currently qualified project ceiling of 512. Overflow refuses without truncation. See [N046](../docs/note/N046-flux-correction-prompt-budget.md).
+
 Deterministically compile the editor instruction from validated changes rather than adding a mandatory prompt-writing agent. Provider-specific appendices must match actual capabilities. No keys, local secrets or unnecessary paths belong in prompts.
 
 ## Versioning and evaluation

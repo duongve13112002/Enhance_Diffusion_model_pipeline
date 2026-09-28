@@ -1,15 +1,16 @@
 """Compact, deterministic FLUX.2 Klein prompt projection for reference routes (decision 54).
 
 The shared ``EDIT_INSTRUCTION_V06`` text spends most of its tokens on opaque plan
-identifiers and fixed prose. With three ordered references it no longer fits the pinned
-FLUX.2 Klein text encoder (512 tokens), and a FLUX runtime would truncate it. This
+identifiers and fixed prose. With three ordered references it can exceed the currently
+qualified project ceiling of 512 tokens, and the FLUX runtime would truncate it. This
 projection renders the same validated bindings without identifiers and with shorter fixed
-prose. It keeps every required outcome, change, kept item, the optional markers, and the
-ordered reference roles with their allowed and forbidden cues.
+prose. It keeps every required outcome, each change's linked requirements, kept items,
+optional markers, and ordered reference roles with their allowed and forbidden cues.
 
 It never truncates and never rewrites the reviewed text. A request that is still too long
-is refused by the serving runtime's exact token check (``prompt_too_long``). The V06
-compiler is not used or changed here, so every other route's prompt bytes are unchanged.
+is refused by the correction-side character and token checks before review and dispatch,
+with a serving-runtime token check as the final boundary. The V06 compiler is not changed;
+other routes keep their own projection contracts.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ def compile_flux_reference_instruction(request: EditRequest) -> str:
         reference.reference_id: index + 2 for index, reference in enumerate(request.references)
     }
     regions = {region.region_id: region for region in request.regions}
+    requirements = {item.requirement_id: item for item in request.requirements}
     lines = [_TASK]
     if request.selected_mask_transport is MaskTransport.NATIVE_MASK:
         lines.append(_NATIVE_MASK)
@@ -75,6 +77,9 @@ def compile_flux_reference_instruction(request: EditRequest) -> str:
     lines.append("Changes:")
     for number, edit in enumerate(request.edits, start=1):
         parts = [f"{number}. {edit.change_instruction}"]
+        for requirement_id in edit.requirement_ids:
+            requirement = requirements[requirement_id]
+            parts.append(f"For: {requirement.text}{_optional(requirement.mandatory)}")
         for region_id in edit.region_ids:
             region = regions[region_id]
             parts.append(f"{_area_label(region.support_kind)}: {region.description}")

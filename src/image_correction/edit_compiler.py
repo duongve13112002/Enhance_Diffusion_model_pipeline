@@ -12,6 +12,10 @@ from image_correction.editor_contracts import (
     MaskTransport,
     RequirementDisposition,
 )
+from image_correction.flux_correction_prompt import (
+    compile_flux_correction_instruction,
+    flux_correction_template,
+)
 
 EDIT_INSTRUCTION_V06 = """TASK
 Edit the supplied SOURCE image to satisfy the requirements below. Modify
@@ -134,6 +138,25 @@ def compile_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
         appendix_id=appendix_id,
         text=text,
         template_sha256=hashlib.sha256(template_bytes).hexdigest(),
+        sha256=hashlib.sha256(encoded).hexdigest(),
+        utf8_bytes=len(encoded),
+        images=_ordered_images(request),
+    )
+
+
+def compile_flux_correction_edit_instruction(request: EditRequest) -> CompiledEditorInstruction:
+    """Bind the exact compact FLUX transport text in normal compiler evidence."""
+
+    text = compile_flux_correction_instruction(request)
+    encoded = text.encode("utf-8")
+    return CompiledEditorInstruction(
+        prompt_id="FLUX_CORRECTION_COMPACT_V1",
+        revision=request.prompt_revision,
+        appendix_id=EditorAppendixId.NONE,
+        text=text,
+        template_sha256=hashlib.sha256(
+            flux_correction_template(request.selected_mask_transport).encode("utf-8")
+        ).hexdigest(),
         sha256=hashlib.sha256(encoded).hexdigest(),
         utf8_bytes=len(encoded),
         images=_ordered_images(request),

@@ -1524,7 +1524,7 @@ def _compiled_instruction_problem(
         return "compiled_instruction_type_invalid"
     encoded = compiled.text.encode("utf-8")
     if (
-        compiled.prompt_id != "EDIT_INSTRUCTION_V06"
+        compiled.prompt_id not in {"EDIT_INSTRUCTION_V06", "FLUX_CORRECTION_COMPACT_V1"}
         or compiled.revision != request.prompt_revision
         or compiled.utf8_bytes != len(encoded)
         or compiled.sha256 != hashlib.sha256(encoded).hexdigest()

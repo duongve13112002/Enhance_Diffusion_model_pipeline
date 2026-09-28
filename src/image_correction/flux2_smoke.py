@@ -791,7 +791,11 @@ def _backend_config(
     values = {name: getattr(settings, name, None) for name in names}
     if any(value is None for value in values.values()) or not values["gpu_ids"]:
         raise Flux2QualificationError("managed FLUX settings are incomplete")
+    prompt_contract = getattr(settings, "flux_prompt_contract", None)
+    if prompt_contract is None:
+        raise Flux2QualificationError("FLUX prompt contract is unavailable")
     return Flux2BackendConfig(
+        prompt_max_tokens=prompt_contract.max_tokens,
         project_root=root,
         component_snapshot_path=bundle.component_snapshot,
         transformer_gguf_path=bundle.transformer_gguf,

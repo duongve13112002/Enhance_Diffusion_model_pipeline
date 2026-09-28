@@ -553,3 +553,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Before spending a single-use authorization, start and health-check every service the flow needs: VLM, `sam3-serve`, `correction-serve` and the selected editor listener. Record the checks.
   - Keep `accepted_candidates` empty for `all` regions, and validate a decision file against the operator code before the job deadline.
   - Never retry by reusing a terminal job; prepare a new one.
+
+## 2026-09-28: Check every projection binding and interacting prompt limit
+
+- **Symptom:** A validated two-edit FLUX reference plan produced the same transport prompt after its two requirement associations were swapped. A token-fitting prompt could also pass review and trusted registration under a valid low `max_prompt_characters`, then fail at the Images Edit adapter after authorization.
+- **Root cause:** The reference projection rendered requirement texts globally but never read each edit's `requirement_ids`. The early fit gates checked the token ceiling alone, while the adapter separately enforced the configured character ceiling.
+- **Prevention:** For each enabled projection, test a validated association swap at the final transport text, not only presence of every string. Inventory every configured limit enforced downstream; compare the exact compiled text against each limit before a single-use authorization and again before transport. Include equality and one-over boundary tests, both trusted registration paths, and copied-source mutations. Keep adapter checks as a final defense.

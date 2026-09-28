@@ -20,7 +20,7 @@ from typing import Any
 import pytest
 import yaml
 from PIL import Image
-from prompt_token_fakes import counter_for, fake_counter
+from prompt_token_fakes import counter_for, fake_contract, fake_counter
 from pydantic import ValidationError
 from test_candidate_coordinator import job_store, passed_result, queue_candidate
 from test_candidate_coordinator import route as coordinator_route
@@ -70,6 +70,11 @@ from image_correction.correction_production import (
     _load_route_capabilities,
     _openai_images_route_config,
 )
+from image_correction.edit_compiler import (
+    compile_edit_instruction,
+    compile_flux_correction_edit_instruction,
+)
+from image_correction.editor_contracts import EditRequest, MaskTransport
 from image_correction.openai_images_correction_route import (
     OpenAIImagesCorrectionRouteError,
     OpenAIImagesCorrectionRouteExecutor,
@@ -181,6 +186,7 @@ def test_evidence_production_flag_needs_a_live_self_hosted_qualification() -> No
         document = evidence_document(LOOPBACK, model_variant="operator-declared", **overrides)
         if overrides.get("data_boundary") is None:
             document["model_variant"] = "flux2-klein-4b"
+            document["flux_prompt_contract"] = fake_contract().model_dump(mode="json")
         with pytest.raises(ValidationError, match="production qualification requires"):
             OpenAIImagesEditCapabilityEvidence.model_validate(document)
 
@@ -267,7 +273,9 @@ def test_live_qualified_self_hosted_route_is_production_eligible_at_every_layer(
     assert executor._source_geometry.size_multiple == 8
 
     monkeypatch.setattr(
-        production_module, "requirement_audit_runtime_from_settings", lambda _r: SimpleNamespace()
+        production_module,
+        "requirement_audit_runtime_from_settings",
+        lambda _r, **_kwargs: SimpleNamespace(),
     )
     monkeypatch.setattr(
         production_module, "correction_jobs_app_from_runtime", lambda **_k: SimpleNamespace()
@@ -363,10 +371,11 @@ def _probe_edit(
     probe: Any,
     *,
     deadline_seconds: float = 10.0,
+    reference_free: bool = False,
 ) -> Any:
     """Run ``execute`` with a stand-in composer that hands the real edit closure to ``probe``."""
 
-    resolved = resolved_for(project_tmp, LOOPBACK)
+    resolved = resolved_for(project_tmp, LOOPBACK, reference_free=reference_free)
     kwargs = _executor_kwargs(resolved)
     kwargs["sam_client_factory"] = lambda: SimpleNamespace(
         close=lambda: None, segment=lambda _work: None
@@ -403,6 +412,57 @@ def _probe_edit(
         cancel_requested=lambda: False,
     )
     return executor.execute(context)
+
+
+def test_compact_flux_check_b_stops_before_route_network_call(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def overlong(executor: OpenAIImagesCorrectionRouteExecutor, route: Any) -> Any:
+        assert route.compiler is compile_flux_correction_edit_instruction
+        payload = edit_request().model_dump(mode="python")
+        payload["references"] = ()
+        payload["edits"][0]["reference_ids"] = ()
+        payload["edits"][0]["change_instruction"] = "red " * 550
+        payload["native_mask"] = None
+        payload["selected_mask_transport"] = MaskTransport.NONE
+        payload["capabilities"] = executor._capabilities
+        request = EditRequest.model_validate(payload)
+        instruction = compile_flux_correction_edit_instruction(request)
+
+        async def forbidden(*_args: Any) -> Any:
+            raise AssertionError("network adapter must not run")
+
+        monkeypatch.setattr(executor, "_check_sent_source", lambda *_args: None)
+        monkeypatch.setattr(executor, "_run_call", forbidden)
+        return route.editor(request, instruction)
+
+    result = _probe_edit(project_tmp, monkeypatch, overlong, reference_free=True)
+    assert result.status.value == "unsupported"
+    assert result.reason_codes == ("flux_prompt_budget_unsupported",)
+
+
+def test_reference_flux_check_b_stops_before_route_network_call(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def overlong(executor: OpenAIImagesCorrectionRouteExecutor, route: Any) -> Any:
+        payload = edit_request().model_dump(mode="python")
+        payload["edits"][0]["change_instruction"] = "red " * 550
+        payload["native_mask"] = None
+        payload["selected_mask_transport"] = MaskTransport.NONE
+        payload["capabilities"] = executor._capabilities
+        request = EditRequest.model_validate(payload)
+        instruction = compile_edit_instruction(request)
+
+        async def forbidden(*_args: Any) -> Any:
+            raise AssertionError("network adapter must not run")
+
+        monkeypatch.setattr(executor, "_check_sent_source", lambda *_args: None)
+        monkeypatch.setattr(executor, "_run_call", forbidden)
+        return route.editor(request, instruction)
+
+    result = _probe_edit(project_tmp, monkeypatch, overlong)
+    assert result.status.value == "unsupported"
+    assert result.reason_codes == ("flux_prompt_budget_unsupported",)
 
 
 def _request_for(executor: OpenAIImagesCorrectionRouteExecutor, **updates: Any) -> Any:

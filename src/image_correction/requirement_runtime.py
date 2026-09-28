@@ -19,9 +19,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
 
+from image_correction.audit_plan import AuditPlan
 from image_correction.audit_service import QwenAuditService
 from image_correction.config import ResolvedRuntimeSettings
-from image_correction.correction_gate import RequirementAuditCoordinator
+from image_correction.correction_gate import CorrectionGateInvocation, RequirementAuditCoordinator
 from image_correction.gemini_call_ledger import (
     GEMINI_IMAGE_EDIT_CALL_LIMIT,
     GeminiCallLedger,
@@ -156,6 +157,7 @@ def requirement_audit_runtime_from_settings(
     async_managed_client_context_builder: AsyncManagedClientContextBuilder | None = None,
     gemini_client_factory: GeminiClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
+    pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool] | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
 
@@ -271,7 +273,9 @@ def requirement_audit_runtime_from_settings(
         protocol=planner_settings.audit_protocol,
     )
     return RequirementAuditRuntime(
-        coordinator=RequirementAuditCoordinator(planner=planner, auditor=auditor),
+        coordinator=RequirementAuditCoordinator(
+            planner=planner, auditor=auditor, pre_review_check=pre_review_check
+        ),
         planner=planner,
         auditor=auditor,
         gemini_call_ledger=ledger,

@@ -30,7 +30,11 @@ from image_correction.correction_composition import (
 )
 from image_correction.correction_pipeline import CorrectionPipelineResult, SourceGeometryBounds
 from image_correction.correction_runtime import DurableCorrectionRuntime
-from image_correction.edit_compiler import CompiledEditorInstruction
+from image_correction.edit_compiler import (
+    CompiledEditorInstruction,
+    compile_edit_instruction,
+    compile_flux_correction_edit_instruction,
+)
 from image_correction.editor_contracts import (
     EditorCapabilities,
     EditorResult,
@@ -38,7 +42,8 @@ from image_correction.editor_contracts import (
     EditRequest,
     MaskTransport,
 )
-from image_correction.flux_prompt_tokens import FluxPromptTokenCounter
+from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
+from image_correction.flux_reference_prompt import compile_flux_reference_instruction
 from image_correction.openai_images_editor import (
     AsyncOpenAIImagesEditorAdapter,
     OpenAIImagesEditConfig,
@@ -272,6 +277,10 @@ class OpenAIImagesCorrectionRouteExecutor:
             and (
                 not isinstance(prompt_token_counter, FluxPromptTokenCounter)
                 or prompt_token_counter.model_variant != config.model_variant
+                or config.flux_prompt_contract is None
+                or prompt_token_counter.limit != config.flux_prompt_contract.max_tokens
+                or prompt_token_counter.manifest_sha256
+                != config.flux_prompt_contract.manifest_sha256
             )
         ):
             raise OpenAIImagesCorrectionRouteError(
@@ -410,6 +419,30 @@ class OpenAIImagesCorrectionRouteExecutor:
                     )
                     if bounded <= 0:
                         raise TimeoutError("Images Edit deadline expired before transport")
+                    if self._config.prompt_projection in {
+                        "flux_correction_compact_v1",
+                        "flux_reference_compact_v1",
+                    }:
+                        try:
+                            prompt = (
+                                instruction.text
+                                if self._config.prompt_projection == "flux_correction_compact_v1"
+                                else compile_flux_reference_instruction(request)
+                            )
+                            fits = (
+                                len(prompt) <= self._config.max_prompt_characters
+                                and self._prompt_token_counter is not None
+                                and (self._prompt_token_counter.fits(prompt))
+                            )
+                        except (TypeError, ValueError, FluxPromptTokenizerError):
+                            fits = False
+                        if not fits:
+                            return EditorResult(
+                                request_id=request.request_id,
+                                capability_id=request.capabilities.capability_id,
+                                status=EditorResultStatus.UNSUPPORTED,
+                                reason_codes=("flux_prompt_budget_unsupported",),
+                            )
                     config = self._config.model_copy(
                         update={"request_timeout_seconds": float(bounded)}
                     )
@@ -428,6 +461,11 @@ class OpenAIImagesCorrectionRouteExecutor:
                         verify_with_diagnostic_support=True,
                         source_geometry=self._source_geometry,
                         reference_cap=self._reference_cap,
+                        compiler=(
+                            compile_flux_correction_edit_instruction
+                            if self._config.prompt_projection == "flux_correction_compact_v1"
+                            else compile_edit_instruction
+                        ),
                     )
                     if capabilities == self._capabilities
                     else None

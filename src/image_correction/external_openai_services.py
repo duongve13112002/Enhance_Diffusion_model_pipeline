@@ -253,6 +253,7 @@ def openai_images_config_from_settings(
         mask_encoding=settings.mask_encoding,
         extension_fields=frozenset(settings.extension_fields),
         prompt_projection=settings.prompt_projection,
+        flux_prompt_contract=settings.flux_prompt_contract,
         source_size_multiple=settings.source_size_multiple,
         production_qualification=settings.production_qualification,
         output_format=settings.output_format,
@@ -311,14 +312,7 @@ def openai_images_prompt_token_counter(
     settings, _ = _openai_images_binding(resolved, service_id)
     if settings.model_variant not in FLUX_IMAGES_MODEL_VARIANTS:
         return None
-    listener = managed_listener_for(resolved.settings.editor, settings.base_url)
-    if managed_flux_listener_serves(settings, listener):
-        if settings.prompt_tokenizer_path is not None:
-            raise ExternalServiceConfigurationError(
-                "a binding to the managed FLUX.2 Klein listener counts no client-side tokens"
-            )
-        return None
-    if settings.prompt_tokenizer_path is None:
+    if settings.prompt_tokenizer_path is None or settings.flux_prompt_contract is None:
         # Configuration refuses this; the check is repeated so no relabelled binding
         # reaches a FLUX.2 Klein runtime unguarded.
         raise ExternalServiceConfigurationError(
@@ -337,6 +331,7 @@ def openai_images_prompt_token_counter(
             resolved.project_paths,
             model_variant=settings.model_variant,
             tokenizer_path=tokenizer_path,
+            limit=settings.flux_prompt_contract.max_tokens,
         )
     except FluxPromptTokenizerUnapprovedError as error:
         # QA P3-3: no file the operator installs can fix this, so none is suggested.

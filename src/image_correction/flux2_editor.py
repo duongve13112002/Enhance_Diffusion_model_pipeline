@@ -43,6 +43,7 @@ from .editor_contracts import (
     reference_input_manifest,
 )
 from .editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
+from .flux_prompt_contract import FLUX_QUALIFIED_PROJECT_CEILING_TOKENS
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
@@ -98,11 +99,11 @@ _REQUIRED_CALL_PARAMETERS = frozenset(
         "max_sequence_length",
     }
 )
-# Artifact-bound: the pinned ``Flux2KleinInpaintPipeline`` encodes the chat-templated
-# prompt into at most this many Qwen3 tokens (its ``max_sequence_length`` default) and
-# truncates anything longer silently. The value is passed explicitly and every prompt
-# is counted with the pipeline's own tokenizer first (WP12-A2 QA P2-2).
-FLUX2_MAX_SEQUENCE_LENGTH = 512
+# The currently qualified project ceiling matches the pinned Klein inpaint pipeline's
+# ``max_sequence_length`` default. The pipeline truncates at its supplied value, so
+# this adapter counts every chat-templated prompt before compute. A higher ceiling
+# requires separate GPU qualification; no architectural 512 cap is established.
+FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS = FLUX_QUALIFIED_PROJECT_CEILING_TOKENS
 
 _FINITE_STAGE_CODES = {
     "prompt": "flux_non_finite_prompt",
@@ -143,6 +144,7 @@ class Flux2BackendConfig:
     vram_budget_gb: float
     vram_reserve_gb: float
     ram_budget_gb: float
+    prompt_max_tokens: int
     max_prompt_characters: int = 16_384
     reference_evaluation_enabled: bool = False
     reference_hard_limit: int = 0
@@ -182,9 +184,12 @@ class Flux2BackendConfig:
             self.inference_steps,
             self.max_output_bytes,
             self.max_prompt_characters,
+            self.prompt_max_tokens,
         ):
             if type(value) is not int or value < 1:
                 raise ValueError("FLUX integer settings must be positive")
+        if self.prompt_max_tokens > FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
+            raise ValueError("FLUX prompt budget exceeds the currently qualified project ceiling")
         smallest = (
             (self.source_min_side + self.source_size_multiple - 1)
             // self.source_size_multiple
@@ -384,14 +389,16 @@ class Flux2KleinNativeMaskBackend:
             "return_dict": True,
             "callback_on_step_end": _finite_denoise_callback(torch),
             "callback_on_step_end_tensor_inputs": ["latents"],
-            "max_sequence_length": FLUX2_MAX_SEQUENCE_LENGTH,
+            "max_sequence_length": self.config.prompt_max_tokens,
         }
         if items[0].references:
             kwargs["image_reference"] = list(items[0].references)
         _validate_native_inpaint_call(pipeline, require_references=bool(items[0].references))
         # Refuse before the single-use core is consumed: a rejected prompt is an input
         # rejection, not a spent inference.
-        require_prompts_within_encoder_limit(pipeline, [item.prompt for item in items])
+        require_prompts_within_encoder_limit(
+            pipeline, [item.prompt for item in items], limit=self.config.prompt_max_tokens
+        )
         if self._inference_consumed:
             raise LocalEditorError(
                 "lifecycle_reuse_unsupported",
@@ -566,13 +573,17 @@ class Flux2KleinNativeMaskBackend:
         return f"cuda:{self.config.gpu_id}" if self.config.device == "cuda" else "cpu"
 
 
-def require_prompts_within_encoder_limit(pipeline: Any, prompts: Sequence[str]) -> None:
+def require_prompts_within_encoder_limit(
+    pipeline: Any, prompts: Sequence[str], *, limit: int = FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
+) -> None:
     """Fail instead of letting the Qwen3 text encoder silently truncate an edit prompt.
 
     Each prompt is chat-templated exactly as the pinned pipeline does it and counted
     with the pipeline's own tokenizer, without truncation.
     """
 
+    if type(limit) is not int or not 1 <= limit <= FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS:
+        raise LocalEditorError("setup_required", "FLUX prompt token budget is invalid.")
     tokenizer = getattr(pipeline, "tokenizer", None)
     template = getattr(tokenizer, "apply_chat_template", None)
     if not callable(tokenizer) or not callable(template):
@@ -592,7 +603,7 @@ def require_prompts_within_encoder_limit(pipeline: Any, prompts: Sequence[str]) 
             raise LocalEditorError(
                 "setup_required", "FLUX prompt tokens could not be counted."
             ) from error
-        if count > FLUX2_MAX_SEQUENCE_LENGTH:
+        if count > limit:
             raise LocalEditorError(
                 "prompt_too_long", "FLUX prompt exceeds the text encoder token limit."
             )

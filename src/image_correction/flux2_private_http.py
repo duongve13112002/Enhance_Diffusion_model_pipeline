@@ -178,6 +178,9 @@ IMPLEMENTATION_FILES = (
     "correction_pipeline.py",
     # R2 WP12-B2b: the reference projection and the correction-side reference cap.
     "flux_reference_prompt.py",
+    "flux_correction_prompt.py",
+    "flux_prompt_preflight.py",
+    "flux_prompt_contract.py",
     "reference_downscale.py",
     # R2 WP12-B2c: the external-route prompt token guard (decision 64) and the factory
     # that loads it for correction.

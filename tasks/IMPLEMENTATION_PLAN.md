@@ -1,5 +1,16 @@
 # Implementation Roadmap and Planning Contract
 
+## R2 FLUX prompt-budget Attempt 3: accepted source integration
+
+- **Acceptance and interfaces:** Keep existing FLUX projection identifiers. Render reference edits' validated requirement text and optional markers beside their change, region and ordered-reference image numbers; keep global preservation and V06 reference preflight. Check A and final transport share exact compilation.
+- **Affected paths and configuration:** `flux_reference_prompt.py`, `correction_production.py` and `openai_images_correction_route.py`; carry existing validated `max_prompt_characters` alongside the token contract through review, selected registration/import and predispatch. No new user setting or operational default.
+- **Failure behavior:** Compiler/tokenizer/character/token refusal remains fail-closed; equality passes, overflow refuses without registration/network side effects. Mixed-route review does not bypass the selected FLUX recheck. No truncation, retry or fallback.
+- **Validation/delivery:** Independent QA3 accepted source and audit. PM integrated the exact bytes and added the separately reviewed native/no-mask parity parametrization; targeted and static gates pass, full canonical suite is running. GPU requalification waits for the approved Qwen preflight task and final source freeze. See `R2_FLUX_ATTEMPT3_TASK.md` and `R2_PM_WORKTREE_DELIVERY_PLAN.md`.
+
+## 2026-09-28 PM-controlled worktree continuation (started)
+
+The user requested Codex PM leadership, explicit agent guidance and a separate worktree per delegated agent, with PM integration; GitHub Actions quota is exhausted. [The continuation plan](R2_PM_WORKTREE_DELIVERY_PLAN.md) defines preservation of the uncommitted FLUX Attempt 2 baseline, fresh QA2, task branches/environments, merge gates, pre-GPU hash-scope freeze, combined qualification, WP10, B3, WP8 and final audit. The user confirmed Qwen-Image early-token checks in this batch and Codex PM approval of an agent-prepared WP10 packet after independent QA, with truthful agent attribution, then explicitly started execution. P0 is complete; QA2 is NOT READY with two reproduced gaps, now assigned to [Sol Attempt 3](R2_FLUX_ATTEMPT3_TASK.md) in another isolated checkout. Local Windows checks do not replace unrun Ubuntu CI.
+
 ## 2026-09-28 R2 decision-76/78 Attempt 3 QA repairs
 
 - **Inputs and output:** Use the Attempt 2 handoff and independent QA2 as the bounded defect list. Emit visual verification inputs only when a separately supplied, hash-bound `ReviewedPlanReplay` agrees with both context kind maps and provenance. Decode legacy records only through explicit v1 schemas and a marked review-only upgrade.
@@ -1187,3 +1198,10 @@ Close QA6's defect class across all durable authorization fields. Inventory both
 3. Use synthetic complete stores with refreshed artifact digests/index ETags for table-driven per-field mutants, positive control and named QA7 probes. Document fields without independent durable counterparts; test invariance or downstream refusal without provider calls.
 4. Run copied-source source-byte/source-ID guard removals with import-origin assertions; preserve prior regressions. Run full CPU suite with fresh .tmp/astra5 basetemp, then repository Ruff check/format and configured mypy. No GPU/network/install/secret access.
 5. Read-only WP10 stale refusal and inventory; final task Configuration audit, precise limitations, four-part handoff and context/contract/lessons updates. No STATUS/runs edits or Git publication. Return BLOCKED if this final authorized attempt fails.
+# R2 FLUX correction prompt budget, decision 100 (2026-09-28)
+
+1. Use the diagnosis in `.tmp/flux-prompt-diag/REPORT.md` and the existing SDXL/FLUX reference projections to define a separate compact correction revision. Render each reviewed change, requirement, preservation item, region and reference cue without opaque editor-inert IDs. Keep the V06 compiled instruction as provenance and bind the exact projected transport prompt hash.
+2. Add a FLUX-specific plan preflight before a review bundle is stored and repeat the exact token count immediately before Images Edit dispatch. Use the verified project-local tokenizer with the listener's chat-template arguments and no truncation. Return a redacted `needs_review` outcome at the planning gate and an `unsupported` editor result at dispatch when the budget cannot fit.
+3. Make the model-bound maximum and selected lower token ceiling, projection revision and exact tokenizer/template repository, revision, manifest and file hashes explicit in FLUX route and listener settings. Advertise the same descriptor in capability evidence and reject mismatch. Update each FLUX-bearing example/profile; historical qualification remains stale and is not rebound.
+4. Add CPU tests for job-f fit, complete mandatory coverage, overlong check A and B, descriptor mismatch, non-default override and missing/changed artifact. Run copied-source mutations of the early refusal and preservation guard, then the full suite with a fresh project-local basetemp, Ruff check/format and configured mypy.
+5. Update N046 and its index, editor/prompt/contract documents, and the task's row-by-row configuration audit, stale inventory and four-part handoff. Self-review the diff and report without editing protected state or publishing.

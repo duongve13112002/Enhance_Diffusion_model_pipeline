@@ -77,7 +77,6 @@ from .images_edit_served_evidence import (
     CAPACITY_ONE_REPORT_TEST,
 )
 from .openai_images_editor import (
-    OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
     ManagedListenerBudget,
     OpenAIImagesEditCapabilityEvidence,
 )
@@ -341,7 +340,7 @@ def build_capacity_one_evidence(
         raise ImagesEditQualificationError("a bound extension field was not exercised")
     try:
         return OpenAIImagesEditCapabilityEvidence(
-            evidence_revision=OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
+            evidence_revision="openai_images_edit_probe_v4",
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,
             protocol_revision=plan_binding.protocol_revision,
@@ -381,6 +380,8 @@ def build_capacity_one_evidence(
             observed_concurrent_requests=1,
             capacity_rejection_observed=True,
             reference_prompt_projection=None,
+            prompt_projection=None,
+            flux_prompt_contract=None,
             managed_listener_budget=listener_budget,
         )
     except ValueError as error:

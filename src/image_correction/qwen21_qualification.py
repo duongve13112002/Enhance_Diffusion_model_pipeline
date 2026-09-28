@@ -213,6 +213,9 @@ SERVICE_IMPLEMENTATION_FILES = (
 )
 HTTP_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
+    "flux_correction_prompt.py",
+    "flux_prompt_preflight.py",
+    "flux_prompt_contract.py",
     "qwen21_editor.py",
     "qwen21_artifacts.py",
     "cli.py",

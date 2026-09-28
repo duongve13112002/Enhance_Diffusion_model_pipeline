@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from PIL import Image
-from prompt_token_fakes import counter_for
+from prompt_token_fakes import counter_for, fake_contract
 from pydantic import ValidationError
 from test_openai_images_editor import (
     edit_request,
@@ -124,7 +124,7 @@ def route_config(
     )
     evidence = OpenAIImagesEditCapabilityEvidence.model_validate(
         {
-            "evidence_revision": "openai_images_edit_probe_v4",
+            "evidence_revision": "openai_images_edit_probe_v5",
             "report_sha256": hashlib.sha256(runtime.encode()).hexdigest(),
             "protocol": "openai_images_edit",
             "protocol_revision": "openai-3.13.0",
@@ -164,6 +164,16 @@ def route_config(
             "reference_prompt_projection": expected_reference_projection(
                 spec["model_variant"], references
             ),
+            "prompt_projection": (
+                "flux_reference_compact_v1"
+                if spec["model_variant"].startswith("flux2-klein-") and references
+                else "flux_correction_compact_v1"
+                if spec["model_variant"].startswith("flux2-klein-")
+                else "edit_instruction_v06"
+            ),
+            "flux_prompt_contract": (
+                fake_contract() if spec["model_variant"].startswith("flux2-klein-") else None
+            ),
             "managed_listener_budget": None,
         }
     )
@@ -199,6 +209,7 @@ def route_config(
             "transport_retries": 0,
             "backend_extension_policy": "forbid",
             "prompt_projection": route_projection(evidence),
+            "flux_prompt_contract": evidence.flux_prompt_contract,
             # QA P3-3 and decision 63: a FLUX.2 Klein reference route declares its cap and
             # raw ceiling (here the whole 1 MP input budget); every other route declares null.
             "reference_max_pixels": flux_cap,

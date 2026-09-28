@@ -3,7 +3,7 @@
 R2 WP12-B1, extended to the WeeLLM FLUX.2 Klein and Qwen-Image-2.1 listeners in WP12-B2
 and to the reference pixel cap and prompt projections in WP12-B2b. A correction
 ``openai_images_edit`` route that targets a managed, loopback ``editor-serve`` binds
-``openai_images_edit_probe_v4`` capability evidence of that exact endpoint. This driver
+``openai_images_edit_probe_v4`` capability evidence for SDXL/Qwen or v5 for FLUX. This driver
 produces it only from observed behavior:
 
 * it starts the real configured ``editor-serve`` as an owned child (a Windows Job holds the
@@ -72,6 +72,7 @@ import httpx
 from PIL import Image, ImageChops, ImageStat
 
 from .config import (
+    FLUX_IMAGES_MODEL_VARIANTS,
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
     WEELLM_EDITOR_BACKENDS,
     WEELLM_REVISION,
@@ -1741,12 +1742,21 @@ def build_capability_evidence(
     if observed < plan_binding.max_concurrent_requests:
         raise ImagesEditQualificationError("observed concurrency is below the binding")
     projection = exercise.reference_prompt_projection
+    if plan_binding.flux_prompt_contract is not None and (
+        capabilities.flux_prompt_contract != plan_binding.flux_prompt_contract
+        or plan_binding.prompt_projection not in capabilities.flux_prompt_projections
+    ):
+        raise ImagesEditQualificationError("listener FLUX prompt capability differs")
     if projection != (plan_binding.prompt_projection if references else None):
         # Decision 54: the evidence names the projection its reference edit exercised.
         raise ImagesEditQualificationError("exercised reference prompt projection differs")
     try:
         return OpenAIImagesEditCapabilityEvidence(
-            evidence_revision=OPENAI_IMAGES_EDIT_EVIDENCE_REVISION,
+            evidence_revision=(
+                OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
+                if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+                else "openai_images_edit_probe_v4"
+            ),
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,
             protocol_revision=plan_binding.protocol_revision,
@@ -1786,6 +1796,12 @@ def build_capability_evidence(
             observed_concurrent_requests=observed,
             capacity_rejection_observed=False,
             reference_prompt_projection=projection,
+            prompt_projection=(
+                plan_binding.prompt_projection
+                if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+                else None
+            ),
+            flux_prompt_contract=plan_binding.flux_prompt_contract,
             managed_listener_budget=listener_budget,
         )
     except ValueError as error:

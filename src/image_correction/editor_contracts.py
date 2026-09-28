@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
+from image_correction.flux_prompt_contract import FluxPromptContract
 from image_correction.references import ReferenceRole
 
 EDITOR_SCHEMA_VERSION: Literal["0.1"] = "0.1"
@@ -395,6 +396,8 @@ class EditorCapabilities(EditorContractModel):
     concurrency_mode: ConcurrencyMode
     max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
     raw_candidate_output: StrictBool
+    flux_prompt_contract: FluxPromptContract | None = None
+    flux_prompt_projections: tuple[str, ...] = ()
     mask_execution_evidence: MaskExecutionEvidence | None = None
     pixel_exact_evidence: PixelExactEvidence | None = None
     concurrency_evidence: ConcurrencyEvidence | None = None

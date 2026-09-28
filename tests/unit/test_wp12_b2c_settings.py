@@ -69,7 +69,7 @@ def test_r1_private_listener_and_binding_declare_the_b2c_values() -> None:
     assert binding.reference_max_pixels == local.max_pixels_per_reference
     assert binding.max_raw_reference_pixels == 16_777_216
     assert binding.runtime_id == PROJECT_EDITOR_RUNTIME_ID == "editor-serve"
-    assert binding.prompt_tokenizer_path is None
+    assert binding.prompt_tokenizer_path == FOUR_B_TOKENIZER
     # Only the FLUX.2 Klein reference listener carries a per-reference cap.
     assert settings.editor.local is not None
     assert settings.editor.local.max_pixels_per_reference is None
@@ -208,20 +208,20 @@ def test_prompt_tokenizer_path_accepts_a_non_default_project_path(project_root: 
     ("profile", "path", "value", "message"),
     [
         # An external FLUX.2 Klein route is always counted.
-        (VLLM_OMNI, ("openai_images",), None, "prompt_tokenizer_path is required on a FLUX"),
-        # The project's managed FLUX listener counts its own prompt.
+        (VLLM_OMNI, ("openai_images",), None, "project-local prompt tokenizer"),
+        # The project's managed FLUX route also requires a client-side counter.
         (
             R1_PRIVATE,
             ("openai_images_routes", FLUX_ROUTE),
-            FOUR_B_TOKENIZER,
-            "prompt_tokenizer_path is required on a FLUX",
+            None,
+            "project-local prompt tokenizer",
         ),
         # No other model variant has a FLUX tokenizer.
         (
             DEV,
             ("openai_images_routes", "qwen-image-images-edit"),
             FOUR_B_TOKENIZER,
-            "prompt_tokenizer_path is valid only for a FLUX.2 Klein route",
+            "project-local prompt tokenizer",
         ),
     ],
 )
@@ -243,10 +243,8 @@ def test_managed_binding_must_name_the_project_listener_runtime() -> None:
     binding = _binding(payload)
     binding["runtime_id"] = "vllm-omni"
     _refused(payload, "Images Edit binding differs from its managed editor endpoint")
-    # WP12-B2d: whatever it is labelled, a binding to the managed FLUX listener carries no
-    # client-side tokenizer, because that listener counts and refuses by itself.
-    binding["prompt_tokenizer_path"] = FOUR_B_TOKENIZER
-    _refused(payload, "prompt_tokenizer_path is required on a FLUX.2 Klein binding unless")
+    binding["prompt_tokenizer_path"] = None
+    _refused(payload, "project-local prompt tokenizer")
 
 
 def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:
@@ -262,7 +260,7 @@ def test_reference_cap_and_composite_max_resolution_are_exclusive() -> None:
         max_reference_images=0,
         reference_max_pixels=None,
         max_raw_reference_pixels=None,
-        prompt_projection="edit_instruction_v06",
+        prompt_projection="flux_correction_compact_v1",
     )
     settings = _validate(payload)
     assert settings.correction is not None

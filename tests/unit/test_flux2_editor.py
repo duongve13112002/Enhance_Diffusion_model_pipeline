@@ -15,6 +15,7 @@ from typing import get_args
 
 import pytest
 from PIL import Image
+from prompt_token_fakes import fake_contract
 from test_local_editor import capabilities as sdxl_capabilities
 from test_local_editor import make_request, png
 
@@ -30,9 +31,9 @@ from image_correction.editor_contracts import (
 from image_correction.editor_model_packages import FLUX2_TRANSFORMER_TENSOR_COUNT
 from image_correction.flux2_editor import (
     FLUX2_BACKEND_ID,
-    FLUX2_MAX_SEQUENCE_LENGTH,
     FLUX2_MODEL_ID,
     FLUX2_PROVIDER_ID,
+    FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     FLUX2_RUNTIME_REVISION,
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
@@ -804,6 +805,8 @@ def flux_capabilities() -> EditorCapabilities:
             observed_concurrent_requests=2,
         ),
         pixel_exact_evidence=None,
+        flux_prompt_contract=fake_contract(),
+        flux_prompt_projections=("flux_correction_compact_v1", "flux_reference_compact_v1"),
     )
     return EditorCapabilities.model_validate(base)
 
@@ -819,6 +822,7 @@ def backend_config(root: Path) -> Flux2BackendConfig:
     transformer.write_bytes(b"fixture")
     text_encoder.write_bytes(b"fixture")
     return Flux2BackendConfig(
+        prompt_max_tokens=512,
         project_root=root,
         component_snapshot_path=components,
         transformer_gguf_path=transformer,
@@ -933,7 +937,7 @@ def test_prompt_over_the_encoder_limit_is_refused_instead_of_truncated(
 ) -> None:
     """QA P2-2: the pinned pipeline would truncate at 512 tokens without a word."""
 
-    words = FLUX2_MAX_SEQUENCE_LENGTH - FAKE_TEMPLATE_WORDS
+    words = FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS - FAKE_TEMPLATE_WORDS
     over = NativePipeline()
     backend = Flux2KleinNativeMaskBackend(
         backend_config(project_tmp), pipeline_loader=lambda _config: (over, _flux_torch())
@@ -955,7 +959,7 @@ def test_prompt_over_the_encoder_limit_is_refused_instead_of_truncated(
         pipeline_loader=lambda _config: (exact, _flux_torch()),
     )
     accepted.infer_raw_batch((_flux_item("w " * words),))
-    assert exact.calls[0]["max_sequence_length"] == FLUX2_MAX_SEQUENCE_LENGTH == 512
+    assert exact.calls[0]["max_sequence_length"] == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS == 512
 
 
 def test_prompt_limit_needs_a_usable_tokenizer(project_tmp: Path) -> None:
@@ -1008,9 +1012,9 @@ def test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer() -> None:
         return len(tokenizer(text, truncation=False)["input_ids"])
 
     overhead = templated_count("")
-    words = " word" * (FLUX2_MAX_SEQUENCE_LENGTH - overhead)
+    words = " word" * (FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS - overhead)
     at_limit = "word" + words[: -len(" word")]
-    assert templated_count(at_limit) == FLUX2_MAX_SEQUENCE_LENGTH
+    assert templated_count(at_limit) == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
     require_prompts_within_encoder_limit(pipeline, [at_limit])
     with pytest.raises(LocalEditorError) as caught:
         require_prompts_within_encoder_limit(pipeline, [at_limit + " word"])
@@ -1024,9 +1028,9 @@ def test_prompt_limit_boundary_matches_the_pinned_flux_tokenizer() -> None:
             enable_thinking=False,
         ),
         truncation=True,
-        max_length=FLUX2_MAX_SEQUENCE_LENGTH,
+        max_length=FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS,
     )["input_ids"]
-    assert len(truncated) == FLUX2_MAX_SEQUENCE_LENGTH
+    assert len(truncated) == FLUX2_QUALIFIED_PROMPT_CEILING_TOKENS
 
 
 def test_non_finite_prompt_is_rejected_with_redacted_stage_code(project_tmp: Path) -> None:

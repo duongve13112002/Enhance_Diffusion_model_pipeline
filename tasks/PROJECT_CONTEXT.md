@@ -1,6 +1,23 @@
 # Project Context Snapshot
 
+## 2026-09-28 user started the continuation plan
+
+- **State:** `IMPLEMENTING` R2; the user explicitly authorized execution of `R2_PM_WORKTREE_DELIVERY_PLAN.md` in order. The older paused entries below are historical.
+- **Current task:** P1 complete; P2 local gates passed. Accepted FLUX source plus PM's reviewed no-mask test: **5,055 passed, 28 skipped, one upstream deprecation warning; coverage 87.64%**. Repo Ruff/format/Flake8/mypy and synchronized-rule checks pass. See [PM integration report](R2_PM_FLUX_INTEGRATION_REPORT.md). Git delivery is the current PM action, not inferred from test results; no GPU or paid call in this continuation.
+- **Environment (latest user choice):** Reuse the canonical project `.venv` read-only; do not create more duplicate environments or acquire packages. Every worktree still owns source/temp/cache, sets explicit `PYTHONPATH`, disables user packages/dependency bytecode writes and asserts import origin. PM verified that the shared interpreter imports `correction_production` from Attempt 3's source and uses its temp directory; pinned tokenizers/Gemini SDK are available. Earlier missing-wheel blocks are superseded by this user-approved environment choice, not by network permission. The two initially created worktree `.venv` directories are unused but retained: the cleanup command was rejected by tool policy before execution; do not bypass that refusal.
+- **Decisions:** Qwen-Image early-token checks join this batch before combined requalification; Codex PM may review another agent's WP10 packet after independent QA. Actions quota remains exhausted, so CI is `not_run`.
+- **Next:** Finish P2 full-suite/coverage and scoped Git delivery; then Qwen-Image task design and isolated implementation/QA branches. Qwen's real tokenizer/position algorithm was inspected; see P3 checkpoint in the delivery plan. All prior live qualification stays stale; do not start GPU until P3 source changes are accepted.
+
+## 2026-09-28 continuation planning under Codex PM
+
+- **Current task:** User requested a plan with PM-owned design/acceptance and agents in separate worktrees, integrated by the PM. Read [R2_PM_WORKTREE_DELIVERY_PLAN.md](R2_PM_WORKTREE_DELIVERY_PLAN.md) for execution mechanics. No runtime edit, worktree launch or GPU run is authorized by this planning-only entry.
+- **Confirmed:** Actions quota is exhausted; report local Windows gates separately and Ubuntu CI as `not_run`. Preserve main's uncommitted FLUX Attempt 2; QA2 must see those bytes, not only `efc7026`.
+- **Confirmed choices:** Include Qwen-Image pre-authorization token checks before combined qualification. Codex PM may review/register a packet prepared by another agent after independent QA, truthfully naming the agent reviewer; this supersedes the prior Claude-or-user-only reviewer restriction. The packet author cannot self-approve.
+- **Next after approval:** PM baseline manifest and isolated QA2; reviewed baseline commit; scoped worktrees and independently reviewed merges; finish hash-affecting changes before one combined GPU qualification. Do not restart historical V07 work or reuse stale evidence.
+
 ## 2026-09-28 START HERE (authoritative over every older section below)
+
+- **Paused by the user (2026-09-28, about 14:45 Asia/Saigon).** The current state, the ordered next steps with ready Codex prompts, the open user decisions and what must not be repeated are in [HANDOFF_20260928_USER_REVIEW.md](HANDOFF_20260928_USER_REVIEW.md). That file supersedes the "Next, in order" list below. Continue only after the user says so.
 
 - **State:** `IMPLEMENTING` R2.
 - **Decision-76/78 WP accepted:** A01, A03, A08 and the registry trust boundary (decisions 93-94) passed after Attempt 8 (Astra 5), the last attempt granted by decision 99.

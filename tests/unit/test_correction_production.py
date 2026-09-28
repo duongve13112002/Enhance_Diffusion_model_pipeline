@@ -315,12 +315,14 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     monkeypatch.setattr(
         production_module,
         "requirement_audit_runtime_from_settings",
-        lambda _r: requirement_runtime,
+        lambda _r, **_kwargs: requirement_runtime,
     )
     monkeypatch.setattr(production_module, "DurableCorrectionRuntime", FakeRuntime)
     monkeypatch.setattr(production_module, "correction_jobs_app_from_runtime", capture_app)
     monkeypatch.setattr(
-        production_module, "_openai_images_route_config", lambda _r, _service_id: "route-config"
+        production_module,
+        "_openai_images_route_config",
+        lambda _r, _service_id: SimpleNamespace(prompt_projection="sdxl_clip_v1"),
     )
     monkeypatch.setattr(
         production_module,
@@ -353,7 +355,8 @@ def test_production_composition_wires_qualified_route_and_review_callbacks(
     assert composition.app is app
     assert composition.route_capability_ids == {"sdxl": capabilities.capability_id}
     (executor,) = executors
-    assert executor["service_id"] == "sdxl" and executor["config"] == "route-config"
+    assert executor["service_id"] == "sdxl"
+    assert executor["config"].prompt_projection == "sdxl_clip_v1"
     assert executor["credential_provider"] == ("credentials", images)
     assert executor["prompt_token_counter"] is counter
     resolver = captured_app["review_resolver"]
