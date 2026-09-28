@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.15. Updated: 2026-09-25.
+Documentation release: 0.15. Updated: 2026-09-28.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -38,6 +38,8 @@ Verify every external library function or class you rely on: confirm that it exi
 ## 4. Use an isolated Python environment for all implementation and tests
 
 Python is the primary project language. Before installing any dependency or running implementation tests, create or select a project virtual environment, normally `.venv/`, and confirm that the active interpreter and pip belong to it.
+
+Worktrees of this same project reuse the canonical project `.venv` read-only when dependencies are compatible; do not duplicate environments or install packages merely because a new worktree is created. Each worktree still owns its source, temporary files and caches. Select its source explicitly, disable user-site packages and shared dependency bytecode writes, and assert application import origins (including child processes and copied-source tests). Only PM coordinates separately approved shared dependency changes. A demonstrated dependency conflict requires an explained, approved separate project-local environment, never a global installation.
 
 Install dependencies only inside the virtual environment. Never install into the operating-system Python, the base environment, a global user site, or another project's environment. Do not use `sudo pip`, global `pip install`, or a workaround that bypasses environment isolation. Prefer the environment's explicit interpreter path and `python -m pip`. If the environment cannot be created, report the blocker instead of installing globally.
 
@@ -84,6 +86,8 @@ Every self-hosted model service must use its configured project-local model file
 A hosted Gemini model has no local checkpoint to download; this exception does not permit any local request artifact, cache, temporary file, or downloaded component to escape project storage. System drivers and externally managed runtimes are prerequisites to inspect, not project artifacts to install or modify. Exclude weights, caches, temporary/build artifacts, credentials, and private image data from Git. See [docs/model-storage.md](docs/model-storage.md).
 
 Runtime credentials supplied by the user belong only in ignored files under `<project_root>/.secrets/`. Treat their contents as opaque: agents and shell/review tools must never open, display, search, copy, hash, stage or place them in tool output. The user should create them locally and provide only the path. Only project Python code may load the required credential at runtime and pass it directly to the appropriate SDK without logging, persistence or global export. Tests use dummy test-owned values and never access real secret files. See [.secrets/README.md](.secrets/README.md).
+
+The restriction is on inspecting or exposing credentials, not on authorized runtime use: project Python may load and use the supplied files. Permission to load a key does not expand provider-call budgets. The separately approved loopback smoke mode uses generated dummy credentials only; it must not relocate, copy or fall back to real credentials.
 
 ## 7. Test within the available environment
 

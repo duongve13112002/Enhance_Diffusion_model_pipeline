@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-09-28: Discover repository skills, not only host-exposed skills
+
+- **Symptom:** PM briefs said no applicable project skill was exposed, although section 13 names checked-in skills under `.claude/skills/`.
+- **Root cause:** Host tool/catalog exposure was confused with filesystem availability.
+- **Prevention:** Follow repository skill references and read their complete `SKILL.md` before assignment. PM read `config-audit` and `handoff-report` on discovery and required active implementers to do so before further edits; record the actual late loading rather than inventing a preload. Existing configuration tables/tests still require verification, not an automatic restart or retrospective skill claim.
+
 ## 2026-09-28: Discover exact paths before bounded searches
 
 - **Symptom:** PM searches used plausible but nonexistent module/task filenames and later traversed the entire accumulated `.tmp` tree, producing avoidable missing-path and access-denied noise.

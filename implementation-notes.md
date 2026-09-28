@@ -1,5 +1,9 @@
 # Implementation Notes and Decision Log
 
+## 2026-09-28: durable environment/secret clarification and skill discovery
+
+AGENTS.md and CLAUDE.md now explicitly preserve the user's shared read-only project environment choice and distinguish opaque runtime credential use from agent inspection. Dummy loopback-test credentials are not real provider credentials or extra call authorization. Both rule files remain identical. PM also corrected a discovery mistake: the repository's `config-audit` and `handoff-report` skills exist on disk even though they are not in the host catalog. Both were read completely and active implementers were directed to read them before further edits; briefs record this timing honestly. Existing pre-edit Configuration impact was already completed, but final audits must still satisfy the skill checklist. This PM change is documentation-only with no runtime configuration impact.
+
 ## 2026-09-28: user selects explicit B3 test-credential mode
 
 Luna's prerequisite inventory confirmed that temporary B3 keys cannot use the ordinary direct canonical `.secrets` path, while moving the whole service project root can invalidate managed-path qualification hashes. PM verified those source boundaries and asked the user; the user selected a narrowly scoped loopback test mode with security QA. The detailed task preserves logical direct-child names and strict loading, adds an explicit isolated credential context for dummy test material, and leaves production credentials/model roots unchanged. A separate user clarification confirms real credentials remain usable by project Python without exposing contents; it grants no extra paid-call budget. Qwen continues independently; PM integrates and verifies both before GPU source freeze. N048 and its index distinguish this approved design from pending implementation/tests.

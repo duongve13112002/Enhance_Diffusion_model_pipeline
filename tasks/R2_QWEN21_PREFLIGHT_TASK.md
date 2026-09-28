@@ -6,7 +6,7 @@
 - **Responsible role:** Developer/AI Engineer; PM owns contract decisions and integration, fresh independent QA follows.
 - **Task difficulty and assigned model:** Hard, GPT-6 Sol (`gpt-6-sol`).
 - **Reasoning effort and reason:** High; prompt text, real image geometry, evidence identity and authorization must agree across client/listener boundaries.
-- **Preloaded skills:** No relevant named project skills are exposed in Codex; follow AGENTS.md, LESSONS_LEARNED.md and the explicit template/audit gates here.
+- **Skills:** `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md`. PM corrected discovery during implementation and required full reads before further edits/handoff; do not describe them as preloaded at the original assignment. The completed pre-edit impact table remains required.
 - **Objective:** Prevent a deterministic Qwen prompt/position refusal from first occurring after correction has issued or consumed reviewed authorization, without changing editing semantics or weakening existing guards.
 - **Current status:** FLUX baseline `ec1e31c08841fbed0fccd9d377f4ced824669415` is committed and pushed to `origin/main`; independent QA accepted it; 5,055 Windows tests passed with 87.64% coverage. Live reports remain stale. User approved Qwen preflight in this same batch before combined GPU qualification.
 - **What was already done:** PM traced managed Qwen's exact CPU tokenizer/template/position algorithm, source/reference transforms and current missing correction-side contract; read N033 and installed pinned source. See N047 for current pins and design evidence; N033's original WeeLLM pin is historical.

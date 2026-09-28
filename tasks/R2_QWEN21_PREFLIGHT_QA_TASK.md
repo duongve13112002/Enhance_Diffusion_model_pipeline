@@ -6,7 +6,7 @@
 - **Responsible role:** Independent QA; PM owns acceptance and source integration.
 - **Task difficulty and assigned model:** Hard, GPT-6 Sol (`gpt-6-sol`).
 - **Reasoning effort and reason:** High; exact prompt/geometry parity, evidence identity and single-use authorization cross several trust boundaries.
-- **Preloaded skills:** No applicable project skill package; follow repository rules, lessons and this template.
+- **Preloaded skills:** Before review, read `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md` completely, plus repository rules, lessons and this template.
 - **Objective:** Find reproducible defects before the combined GPU qualification, without treating author tests or matching JSON as behavioral proof.
 - **Current status:** Prepared, not assigned. Sol Attempt 1 is still implementing. PM must provide an exact frozen base/file manifest, separate QA checkout and approved metadata inputs before this task starts.
 - **What was already done:** FLUX accepted at `ec1e31c` with independent QA and canonical Windows checks. PM supplied Qwen design and seven-row Configuration impact in `R2_QWEN21_PREFLIGHT_TASK.md`; N047 records the existing pinned algorithm. No live Qwen qualification accompanies this candidate.

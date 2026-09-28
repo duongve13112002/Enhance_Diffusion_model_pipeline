@@ -6,7 +6,7 @@
 - **Responsible role:** Security/runtime Developer; PM owns policy and integration; fresh independent security QA is mandatory.
 - **Task difficulty and assigned model:** Hard, GPT-6 Sol (`gpt-6-sol`).
 - **Reasoning effort and reason:** High; configuration, path containment, TLS and inbound/outbound credential consumers must agree without weakening ordinary deployment.
-- **Preloaded skills:** No applicable project skill; follow AGENTS.md, lessons and this task template.
+- **Skills:** `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md`. PM corrected discovery during implementation and required full reads before further edits/handoff; do not retroactively claim preload at assignment. The completed pre-edit impact table remains required.
 - **Objective:** Let the later B3 smoke use dummy TLS/service credentials under an owned project-local `.tmp` root while all production credentials retain the existing `.secrets` policy.
 - **Current status:** User explicitly selected a separate loopback-only test mode with security QA. Qwen early-preflight implementation runs in another worktree. No B3 service or GPU run has started.
 - **What was already done:** Luna's read-only inventory and PM source inspection confirmed the direct `.secrets` schema/loader boundary. Changing the whole project root would alter managed-path evidence hashes and require additional qualification. See `R2_B3_WP8_PREREQUISITES.md`. The user clarified that project Python may load/use real credentials normally; agents still must not inspect/display/log their contents. That clarification does not authorize extra cloud calls.
