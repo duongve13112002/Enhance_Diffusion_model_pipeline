@@ -301,6 +301,25 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - Author results: 382 focused tests passed, 6/6 targeted mutants killed, ruff, flake8 and mypy pass.
           - Manifest `.tmp/pb-a3/candidate-manifest.json`, 74 entries. Configuration impact: None.
           - A fresh GPT-6.1 Sol delta review is running. A second fresh Claude delta review follows, because these are P2 fixes.
+      - **Integration (2026-10-02).**
+        - TLS Attempt 6 was accepted with two READY reviews (fresh GPT-6.1 Sol and Opus 5.5) and merged as `c5d3ad0`. Merge checks: flake8, ruff, format and mypy pass; full suite 6577 passed, 44 skipped, 0 failed.
+        - CI run 36906346763 failed on Ubuntu. Five new runner-level tests drive the real Windows-Job runner, which refuses on Linux, and Windows was cancelled.
+        - The PM fixed this in `6198236`: the tests carry the existing Windows-only marker, and a lesson was added.
+        - Planner binding Attempt 3 was accepted with two READY delta reviews (fresh GPT-6.1 Sol and Sonnet 5.5) and merged as `1e739e3`. Full suite: 6702 passed, 44 skipped, 0 failed.
+        - Both were pushed with `6198236`. CI run 36911754884: Ubuntu succeeded, but Windows was cancelled at the 40-minute job timeout. The TLS tests (real loopback TLS listeners and deadline waits) took the Windows job from 30.5 to more than 40 minutes.
+        - **PM decision (2026-10-02, reversible, pending user review):** raise `timeout-minutes` from 40 to 60 in `.github/workflows/cpu-ci.yml`. A follow-up should profile and shorten the slow TLS tests without weakening them.
+      - **P3-A2-3 CA block** (decision 107 item 1; GPT-6 Luna, tier 1). Attempt 1 refuses CAs under other runs' `.tmp/<run>/.secrets`.
+        - Sonnet 5.5 review: PASS, with notes.
+        - GPT-6.1 Sol review: NOT READY. P2, reproduced: an outward junction erases the `.secrets` spelling, so the CA is accepted. P3: a `\\?\` spelling bypasses the shared resolver.
+        - Attempt 2 (Luna, attempt 2 of 2) is running with the merged list:
+          - check both the lexical and the resolved path;
+          - refuse device-path spellings with a fixed error;
+          - make the docs precise.
+        - Residuals: hard links and copies (a location policy cannot see provenance), and nested `.secrets`.
+        - Attempt 2 delta reviews:
+          - Sonnet 5.5: PASS. 56 probes; its residual R1 is a missing tracked test for project and active-run outward junctions.
+          - GPT-6.1 Sol: NOT READY. P2, reproduced at `outbound_tls.py:124`: the Windows-equivalent spellings `.secrets ` and `.SECRETS...` bypass the new lexical guard.
+        - Tier 1 is spent, so **Attempt 3 is tier 2: GPT-6.1 Sol, attempt 1**. It applies Windows-equivalent component normalization and adds the R1 tests.
       - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
         - The PM recommendations are in each file.
