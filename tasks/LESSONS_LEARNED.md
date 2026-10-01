@@ -777,3 +777,11 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Agents delete their own basetemps, mutant copies and tool caches before handoff, keeping only the reports they cite.
   - Tests restore directory permissions in teardown.
   - After a green CI, the PM removes integrated worktrees with `.tmp/pm-scripts/purge_tmp.py`, then checks the free space.
+## 2026-10-01: PM disk cleanup deleted a manifest-bound evidence file
+
+- **Symptom:** the planner-binding review found that `.tmp/pb-a1/mutation-run-complete/results.json`, listed in the frozen candidate manifest, was missing.
+- **Root cause:** the PM's cleanup deleted every child directory of `.tmp/pb-a1` as scratch, without first checking which paths the worktree's candidate manifest binds.
+- **Prevention:**
+  - `.tmp/pm-scripts/purge_tmp.py` now loads every `candidate-manifest*.json` of the enclosing worktree and skips any tree holding a bound path.
+  - Agents must not list a file in a manifest if it sits under a directory they will delete.
+  - Before deleting an active worktree's `.tmp` content, check its manifest.

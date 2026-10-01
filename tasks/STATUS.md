@@ -35,6 +35,11 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 110 (2026-10-01):** keep mutation testing targeted. It is now in AGENTS.md and CLAUDE.md section 7.
+    - Implementers write mutants only for the changed lines and fixed findings (about 3-10). They replay an old mutant only when its target code changed.
+    - Reviewers do not rerun the author's full runner; they sample the author's results and add at most 3 mutants of their own.
+    - Mutants run only against focused tests, with no broad replays and at most 2 workers.
+    - What prompted it: repeated wholesale replays of every earlier attempt's mutant sets cost hours and kept the laptop fan running.
   - **User decision 109 (2026-10-01):** delete temporary files as soon as their work is finished.
     - Added to AGENTS.md and CLAUDE.md section 6, and to the agent prompts.
     - What prompted it: on drive D, free space fell from about 325 GB to about 190 GB.
@@ -127,6 +132,33 @@
             - All 66 failures are in `tests/unit/test_editor_safetensors.py` (D3). 58 were `ModuleNotFoundError: transformers`, because `requirements-editor.txt` did not pin the Transformers version the editor lock already had. 8 were the loader's offline-flag refusal, because the tests relied on the shell's `HF_*_OFFLINE` variables.
             - The PM fixed both directly: the `transformers==5.17.0` pin and an autouse offline-flag fixture. Locally, 202 tests passed with the flags removed, and `pip check` was clean.
             - Ubuntu ran every `test_linux_process_ownership.py` case, with 0 skipped and none failed. This includes the real-kernel full-queue, SCM_RIGHTS and subreaper cases. It is the first Linux CPU CI evidence for D5 and covers process ownership only, not live GPU qualification.
+          - **Push `d861098` (CI fix): CI success on windows-latest and ubuntu-24.04.** The integrated worktrees d3, d5 and pm-d1d4 were then removed under decision 107. Their cited reports are archived in `.tmp/pm-archive/`.
+      - **D2 Attempt 7** (Opus 5.5, tier 3, final attempt).
+        - The fresh Opus 5.5 review is READY, with three P3s: SQLite `-wal`/`-shm` sidecars from the `mode=ro` snapshot; a report that can coexist with `failure.json`; optional rebinding after the ledger opens.
+        - The fresh GPT-6.1 Sol review is NOT READY, on three P3s:
+          - N2, an audit blocker: a cancellation during `_record_spent_failure` replaces the primary post-spend error and skips `failure.json`, so audit row Q:205 is false;
+          - N1: the same sidecar wording issue;
+          - N3: the inherited invocation-lock unlink can mask the primary error.
+        - Sol's Codex session ended with "model at capacity" after the report was written; the report is complete.
+        - Tier 3 is spent, so **D2 Attempt 8 is tier 4: Codex GPT-6 Astra, one narrow attempt** on N2, N3 and the sidecar wording, with optional atomic report handling. Fable 5.1 remains as the second tier-4 attempt. No Gemini call has been spent.
+      - **TLS qualifier Attempt 4** (Sonnet 5.5, the final tier-2 attempt) is finished.
+        - It replaces the A3 logging guard with sanitisation at the transport and data boundary.
+        - Author results: 836 passed, 31 new mutants all killed, and 22 of 23 Opus A2 broad mutants killed (N5 is equivalent). The PM stopped the broad replay because of laptop heat; N6 and N7 are `not_run`.
+        - The PM asked the agent to stop the broad replay because of laptop heat.
+        - **PM decision (2026-10-01, conservative, pending user review):** keep the author's new refusal. A keyed run refuses to start while `httpcore` or the root logger would emit DEBUG, because those loggers write raw response heads below any wrapper.
+        - The fresh GPT-6.1 Sol review is NOT READY, with two P1s:
+          - a malformed chunked HTTPS body exposes reflected credentials through exception chains (`images_edit_qualification.py:1400,1412`);
+          - DEBUG enabled after the preflight still exposes raw response heads (`:1387`).
+          - Sol also saw one focused test fail in the full run that passes in isolation.
+          - Its cleanup was blocked by policy, so the PM removed its scratch (about 1.3 GB).
+        - Tier 2 is spent, so **TLS Attempt 5 is tier 3: Opus 5.5, attempt 1**, limited to at most 2 pytest processes.
+      - **Planner binding Attempt 1** (GPT-6.1 Sol, tier 2): payload v3, wire v4 and prompt V11. The author reports 662 passed and 41/41 mutants killed.
+        - The fresh GPT-6.1 Sol review is NOT READY.
+          - P1: a service rebuild loses the payload-version provenance, so two incomplete v3 replies raise `ValidationError`.
+          - P1: duplicate entity mentions (`red cup blue cup`) collapse into one binding endpoint, and the ledger is trusted.
+          - P2: the WP13 scorer skips graph checks for a v3 row without item evidence, so a cycle scores `strict_complete`.
+          - P2: the manifest-bound `.tmp/pb-a1/mutation-run-complete/results.json` is missing. **The PM caused this:** its disk cleanup deleted that directory before the review. The cleanup script now skips manifest-bound paths. Attempt 2 must regenerate the evidence.
+        - The Opus review was skipped for economy. Sol Attempt 2 is queued until the CPU load allows it (user instruction: no continuous laptop fan).
       - **TLS Attempt 3** (Sonnet 5.5) finished, refrozen as 22 files.
         - Fixes: four-layer log redaction for the reflected `x-request-id`; a B3 evidence-mode marker refused across modes; a unique-DER CA set; the outcome allowlist; the `::1` probe test; N3/N4 composition tests.
         - Author results: 698 focused tests passed and 16/16 new mutants were killed.

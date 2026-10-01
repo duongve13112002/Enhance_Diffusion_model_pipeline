@@ -97,6 +97,12 @@ Treat the coding agent's current execution environment as CPU-only unless hardwa
 
 Write tests for all implemented behavior. Run bounded CPU-friendly unit, contract, configuration, geometry, state, and failure-path tests by default. Use tiny synthetic fixtures and explicit test doubles where appropriate, but never report them as live model inference. Do not automatically download large models, run heavy inference, perform long training, or call paid services during the default test suite.
 
+Keep mutation testing targeted (user requirement, 2026-10-01). Mutants check that the tests for this change can fail. They are not a repeated regression suite.
+- **Implementer:** write mutants only for the lines it changed and the findings it fixed, usually about 3-10. Replay an earlier mutant only when this attempt changed the code that mutant targets.
+- **Reviewer:** do not rerun the author's whole runner. Check a small sample of the author's results, and add at most 3 mutants of its own, aimed at the riskiest changed code.
+- **Each mutant run:** use only the focused tests that cover its target. Use no broad replays and at most 2 parallel workers.
+- **Recording:** record each mutant replay that was not needed as `not_run` with its reason; that is not a gap. Mutants never substitute for tracked regression tests.
+
 If training is actually within the assigned scope, provide a tiny CPU smoke-training test that exercises the real training control flow with bounded steps and synthetic data; do not add training to this inference project just to satisfy a general testing rule.
 
 Provide simple, documented GPU smoke scripts for user-run server validation. They must use the actual selected implementations when live mode is chosen, write artifacts and environment metadata, and fail or skip transparently when prerequisites are missing. Distinguish unit, mock/contract, replay, CPU live, GPU live, cloud live, quality review, and performance results. A compile check or HTTP 200 is not proof of correct editing. See [tests/CPU_GPU_TEST_PLAN.md](tests/CPU_GPU_TEST_PLAN.md).
