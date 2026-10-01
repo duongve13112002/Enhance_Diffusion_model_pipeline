@@ -335,6 +335,11 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - **Accepted.** The PM added root-side prefix test cases, which kill Opus mutant M-R1, and removed a stray blank template from the task file.
           - Merged into main as `b9cef6a` (plus format fix `0d504e8`). PM integration on Windows: flake8, ruff and format clean; mypy win32 and linux pass (153 files); full suite 6738 passed, 47 skipped, coverage at least 85%, 27:48. CI for `ee51ffa` (the flaky-test fix) is green on both OSes. The TLS and planner worktrees were removed and their reports archived under `.tmp/pm-archive/`. Only ACL-locked empty directories remain.
           - Residuals F2 (PM decision pending user review), mixed UNC spellings and test junction teardown are recorded in [R2_P3A23_CA_BLOCK_TASK.md](R2_P3A23_CA_BLOCK_TASK.md).
+      - **Stale-evidence inventory (PM, read-only, `DONE`):** [R2_STALE_EVIDENCE_INVENTORY.md](R2_STALE_EVIDENCE_INVENTORY.md).
+        - Every bound digest matches its file. Exception: two example knowledge profiles point to a missing example JSON (P3).
+        - No editor listener or Images Edit route composes on `0417ab4`: 71 failures across 28 profiles, because the hash scopes changed.
+        - P4 must regenerate the 13 `configs/dev.yaml` editor reports: SDXL ×3, FLUX ×4, Qwen ×4, Qwen 2048 ×2. Historical runs stay untouched.
+        - VLM and SAM are left to P5.
       - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
         - The PM recommendations are in each file.
