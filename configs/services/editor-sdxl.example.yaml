@@ -8,6 +8,12 @@ schema_version: '0.5'
 profile: sdxl_editor_service_example
 service_profile: editor
 loopback_test_security: null
+# B3 qualifier override (docs/deployment.md section 10): set an explicit owned .tmp run,
+# disable model_setup.hf_token_file, retain service TLS, bind to a literal loopback IP
+# with allow_remote_bind=false, and add the matching Images Edit route/binding from dev.
+# That binding uses service_api_key_file=.secrets/<dummy-key> and tls_ca_bundle_file
+# pointing to generated public CA material outside the private credential directory.
+# Producer inbound and qualifier outbound keys must have the same fingerprint.
 paths:
   project_root: .
   model_root: ./models

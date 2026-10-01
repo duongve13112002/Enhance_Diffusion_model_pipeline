@@ -8,6 +8,16 @@ schema_version: '0.5'
 profile: correction_service_example
 service_profile: correction
 loopback_test_security: null
+# B3 consumer override (docs/deployment.md section 10): select its own owned .tmp run.
+# Each Images Edit binding uses literal-loopback HTTPS, allow_remote_endpoint=false,
+# an explicit service_api_key_file and tls_ca_bundle_file. The consumer's key/CA bytes
+# must match the producer report fingerprints; filenames and run IDs may differ.
+# Bind freshly qualified TLS/key-aware evidence; normal-mode evidence is refused.
+# correction-serve checks every declared B3 Images Edit route, including diagnostic
+# capacity-one routes, against its hash-bound sibling images-edit-qualification.json.
+# Missing reports fail composition. The recorded listener supplies the authorized
+# producer service ID; this profile supplies the route, endpoint, outbound key and CA.
+# No producer private file or locally managed editor is needed by the consumer.
 paths:
   project_root: .
   model_root: ./models

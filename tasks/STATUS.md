@@ -12,6 +12,42 @@
 
 `codex/d2-gemini-refs-20261001`, base `0cd0099`, is REVIEWING the [Attempt 2 candidate](R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md). Both independent Attempt 1 NOT READY reviews are repaired: canonical R2 ledger with explicit first provisioning, restart identity/witnesses and exclusive invocation; every-slot A/B metrics; exact 140-module import closure; exercised mask-profile gate; fixture-derived threshold bounds; same-length and early retry refusal tests. Final focused CPU selection: 367 passed/one Windows symlink skip; D2/scope 110 passed; Ruff/format and win32 mypy pass. Sol 4/4 and Opus 18/18 mutants killed after supplemental SDK-drift coverage. Legacy budget probes and changed rollback implementation are refused. Full suite is not_run by explicit instruction; Attempt 1's red full run and missing ignored prerequisites remain historical PM context. Fresh independent reviews, integration with 4c2a6d6 and canonical full/CI/live gates remain pending. No provider, GPU, install, canonical ledger, credential-content or Git-delivery action occurred. Prior Gemini concurrency, FLUX/Qwen HTTP, served micro-batch/capacity-one and Qwen base/service evidence is stale; preserve bytes. The 24-file freeze is `.tmp/review/candidate-manifest.json`; the task contains the complete audit/handoff.
 
+## 2026-10-01 B3 TLS qualifier Attempt 4
+
+State: REVIEWING. Claude Sonnet 5.5 (tier 2 Attempt 4, the last tier-2 attempt) closed the Sol 6.1
+NOT READY review of Attempt 3: the logging guard is removed and replaced by a response-boundary
+transport plus a typed service-info projection (no process-global logging mutation). 836 focused
+tests pass (one existing Windows symlink-privilege skip); Ruff, format and win32 mypy pass; 25
+normal formula definitions identical; 31 new mutants killed and the reviewers' runners rerun
+(see the task report). Open choice for the PM: keyed runs refuse while httpcore DEBUG tracing would
+log the raw response head (an addition beyond the direction; reversible). Fresh Sol/Opus review of
+the delta and the canonical full suite remain required; no evidence rebinding, environment repair or
+full-suite run here. A failed review escalates to tier 3 (Opus 5.5). See
+`R2_B3_TLS_QUALIFIER_TASK.md`.
+
+## 2026-10-01 B3 TLS qualifier Attempt 3
+
+State: REVIEWING. Claude Sonnet 5.5 (tier 2 Attempt 3) addressed the PM-adjudicated findings:
+reflected-credential log disclosure (four independent redaction layers), cross-mode evidence
+acceptance (digest-bound evidence mode, both directions through real composition), valid repeated
+CA bundles, the batch `outcome` allowlist, the `::1` probe assertion and rehashed-tamper tests
+for the listener-budget and `managed_local` checks. 698 focused tests pass (one existing Windows symlink-privilege skip); Ruff, format and win32 mypy
+pass; 25 normal formula definitions identical. New and reviewer mutants: zero survivors beyond
+the two Opus-documented equivalent mutants. Old defect probes fail as expected. Fresh Sol/Opus
+review of the delta and the PM's canonical full-suite acceptance remain required; no evidence
+rebinding, environment repair or full-suite run here. See `R2_B3_TLS_QUALIFIER_TASK.md`.
+
+## 2026-10-01 B3 TLS qualifier Attempt 2
+
+State: REVIEWING. PM selected wiring B3 correction consumer validation (agent-reviewed,
+conservative choice). Sol token disclosure and Opus consumer/TLS/CA/IPv6 gaps are addressed.
+The nine focused suites pass: 616 passed, one existing Windows symlink-privilege skip.
+Ruff/format pass across src/tests (360 files); win32 mypy passes in 150 source files;
+25 normal formula/scope definitions are identical to base. All 12 Opus and four Sol
+reviewer mutations are killed with passing copied-source controls. Additional remediation
+mutations and exact results are in `R2_B3_TLS_QUALIFIER_TASK.md`. Fresh Sol/Opus review and
+PM canonical full-suite acceptance remain required; no environment repairs/full suite here.
+
 ## 2026-10-01 P3 execution under Claude PM (decisions 103-104)
 
 - **Future feature, requested by the user, not in Plan R2; requirements are under clarification and nothing is approved:** add image generation. Use the enhanced prompt when one exists, otherwise the original prompt. Retrieve the objects the prompt names from the knowledge database and combine them as generation conditions. Targets are Qwen-Image-2.1 and FLUX.2 Klein, plus Ideogram 4.5 if its weights are released. It starts after Plan R2 finishes. AGENTS.md/CLAUDE.md section 10 currently keeps generation separate from this repository, so the scope change needs an explicit user decision.
@@ -2550,3 +2586,22 @@ D2 Attempt 4: REVIEWING; Attempt 3 review repairs complete (per-run nonce palett
 ## D2 Attempt 8
 
 REVIEWING: N2/N3 primary-exception repair, N1 SQLite wording and P3-2 D2 loader guard complete; 537 passed/1 Windows symlink skip, Ruff and win32 mypy pass; 46 original + 17 adapted + 13 new mutants killed, 2 historical equivalents, control 15 passed. Host comparison unchanged; P3-3 remains a documented residual. Six-call allowance untouched; fresh independent review pending. See R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md.
+
+## 2026-10-01 B3 TLS qualifier Attempt 1
+
+IMPLEMENTING in codex/b3-tls-qualifier-20261001 at 87b5ee5. Configuration impact and plan are in
+R2_B3_TLS_QUALIFIER_TASK.md. Existing CA/key/endpoint/listener configuration drives the test-only qualifier;
+normal reports keep their format. CPU checks and independent reviews remain pending. P3-A2-3 is out of scope.
+
+### B3 TLS qualifier Attempt 1 final checkpoint
+
+BLOCKED on the mandatory full CPU suite, with candidate implementation frozen for review.
+Focused qualifier/evidence/import-closure: 267 passed; nine corrective regressions passed.
+Ruff check/format (src/tests) and mypy (150 files) pass. Exactly one full run: 5276 passed,
+64 failed, 14 setup errors, 45 skipped, 3 warnings. Existing CLI/worker paths require the
+absent worktree .venv, and approved Qwen processor metadata is absent. A single editor
+process reproduction confirms the missing .venv path; no launcher bypass, duplicate
+venv, install or test skip was added. Full failures/IDs are in .tmp/full-suite.log and
+R2_B3_TLS_QUALIFIER_TASK.md. PM must resolve prerequisites/scope and obtain full acceptance;
+fresh Sol 6.1 / Opus security review and all GPU/provider/live quality gates remain not_run.
+Candidate manifest: .tmp/review/candidate-manifest.json; no Git mutation. P3-A2-3 unchanged.

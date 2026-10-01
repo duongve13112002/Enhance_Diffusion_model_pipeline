@@ -233,6 +233,12 @@ def correction_production_from_settings(
     correction = settings.correction
     if correction is None or not correction.service.enabled:
         raise CorrectionProductionError("correction service is not enabled")
+    if getattr(settings, "loopback_test_security", None) is not None:
+        # B3 external routes must consume TLS reports even when diagnostic-only.
+        # This does not make capacity-one evidence eligible for the candidate policy.
+        for service_id, route in settings.editor.services.items():
+            if route.protocol == "openai_images_edit":
+                _openai_images_route_config(resolved, service_id)
     if trusted_gateway_authorizer is None and correction.service.gateway_actor_id is not None:
         # The inbound key middleware sets this actor only after a constant-time key match
         # (R2 WP12-A1); without that middleware the authorizer refuses every request.

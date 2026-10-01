@@ -244,6 +244,7 @@ def _managed_service(
     references: int = 0,
     max_pixels_per_reference: int | None = None,
     reference_size_multiple: int = 8,
+    service_config: EditorServiceConfig | None = None,
 ) -> EditorManagedService:
     """``test_images_edit_endpoint._service`` with a chosen identity and batch size.
 
@@ -267,7 +268,8 @@ def _managed_service(
     )
     service_class = EditorManagedService if not capped else FluxReferenceListenerService
     return service_class(
-        EditorServiceConfig(
+        service_config
+        or EditorServiceConfig(
             max_image_bytes=100_000,
             max_image_pixels=1_000_000,
             max_request_body_bytes=400_000,
@@ -300,6 +302,9 @@ def _served_app(
     references: int = 0,
     max_pixels_per_reference: int | None = None,
     reference_size_multiple: int = 8,
+    service_config: EditorServiceConfig | None = None,
+    authorization_value: str | None = None,
+    gpu_leases: Any = None,
 ) -> tuple[Any, Any]:
     managed = _managed_service(
         record,
@@ -309,8 +314,11 @@ def _served_app(
         references=references,
         max_pixels_per_reference=max_pixels_per_reference,
         reference_size_multiple=reference_size_multiple,
+        service_config=service_config,
     )
     endpoint = images_edit or Settings("openai_alpha", ("seed", "strength"))
+    if gpu_leases is not None:
+        managed.attach_gpu_leases(gpu_leases)
     original = managed.lifecycle_snapshot
 
     def lifecycle_snapshot() -> dict[str, Any]:
@@ -323,7 +331,7 @@ def _served_app(
     managed.lifecycle_snapshot = lifecycle_snapshot  # type: ignore[method-assign]
     app = create_editor_app(
         managed,
-        authorization_value=None,
+        authorization_value=authorization_value,
         images_edit=endpoint,  # type: ignore[arg-type]
     )
     return app, managed
@@ -1286,7 +1294,7 @@ def test_a_timed_out_port_probe_fails_closed(monkeypatch) -> None:
 
     probes: list[tuple[int, float]] = []
 
-    def timed_out(port: int, timeout_seconds: float) -> str:
+    def timed_out(port: int, timeout_seconds: float, *, host: str = "127.0.0.1") -> str:
         probes.append((port, timeout_seconds))
         return "TimeoutError"
 
@@ -1664,6 +1672,7 @@ def _in_process_job(
     serve: bool,
     app: dict[str, Any] | None = None,
     owned: tuple[int, ...] = (),
+    security: Any = None,
 ) -> type:
     """Test double for WindowsJob: "spawning" serves the real endpoint app in a thread.
 
@@ -1701,7 +1710,14 @@ def _in_process_job(
             _Job.spawned.append(kwargs)
             if not serve:
                 return _Process(None)
-            served, self._managed = _served_app(_record(), window=0.5, **(app or {}))
+            options = dict(app or {})
+            if security is not None:
+                options["authorization_value"] = security.raw_authorization()
+            served, self._managed = _served_app(_record(), window=0.5, **options)
+            if security is not None:
+                from image_correction.service_boundary import wrap_inbound_app
+
+                served = wrap_inbound_app(served, security, bearer=False)
             self._server = uvicorn.Server(
                 uvicorn.Config(
                     served,
@@ -1710,6 +1726,7 @@ def _in_process_job(
                     log_level="warning",
                     lifespan="off",
                     ws="none",
+                    **({} if security is None else security.uvicorn_kwargs()),
                 )
             )
             thread = threading.Thread(target=self._server.run, daemon=True)
@@ -1806,6 +1823,8 @@ def test_live_runner_publishes_a_report_and_evidence_through_an_in_process_endpo
     evidence = json.loads(evidence_path.read_text(encoding="utf-8"))
     assert evidence["report_sha256"] == summary["report_sha256"]
     assert evidence["observed_concurrent_requests"] == 2
+    # Normal evidence keeps its historical key set: the test-mode provenance key is absent.
+    assert "loopback_test_security_schema" not in evidence
     assert not (plan.output_directory / "images-edit-failure.json").exists()
 
 
@@ -1961,7 +1980,9 @@ def test_live_runner_refuses_to_publish_while_the_endpoint_still_accepts(
 
     resolved, plan, _job = _runner_plan(dev, tmp_path, monkeypatch, serve=True)
     monkeypatch.setattr(
-        driver, "wait_for_port_release", lambda port, timeout, poll: (False, 3, "accepted")
+        driver,
+        "wait_for_port_release",
+        lambda port, timeout, poll, **kwargs: (False, 3, "accepted"),
     )
     with pytest.raises(ImagesEditQualificationError, match="qualification failed"):
         run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))

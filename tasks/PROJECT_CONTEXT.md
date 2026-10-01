@@ -662,3 +662,56 @@ Close the resumed R1 production-reachability remediation. Then implement the sep
 - **Evidence:** 537 passed/1 Windows symlink skip; manifest-file Ruff and 151-source win32 mypy passed; 65 A7 entries resolve to 46 killed, 2 known equivalents and 17 adapted/killed anchors; 13 new mutants killed and control 15 passed. One zero-provider host check keeps eb6e23a933dad85ea98785a312dc2171736973b61acc2cc2d938b085a83ed798.
 - **Files/context:** task R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md contains correction notes on A7 Q:205/Q:206, the full audit, exact commands, mutation table and handoff; editors runbook/N018/index/implementation notes/lessons updated. Attempt 7 manifest preserved, Attempt 8 candidate refrozen; owned temporary copies/basetemps/caches removed, small evidence logs retained.
 - **Risks/next:** Opus P3-3 re-binding after open remains deferred. Primary ordinary error plus cancellation ends the task faulted with a chained CancelledError and retained cancelling count, not Task.cancelled(). PM must verify freeze, obtain independent review, integrate and run separately authorized CI/live gates. Six-call allowance unspent by this task; no canonical ledger or real secrets touched, no network/GPU/install/Git delivery. Do not recover locks/reset budgets/retry automatically or rebind stale reports.
+
+## 2026-10-01 B3 TLS qualifier Attempt 4 snapshot
+
+State: REVIEWING. Attempt 4 (Claude Sonnet 5.5, last tier-2 attempt) replaced the Attempt 3 logging
+guard that Sol 6.1 rejected: both qualifier HTTP clients run over a response-boundary transport,
+`service-info` is persisted only as a typed allowlisted projection, and no process-wide logging
+state is changed. Keyed runs refuse while httpcore DEBUG tracing would log the raw head (reversible
+PM choice). Hash formulas and schemas are unchanged; evidence-mode, CA-set, outcome-allowlist, `::1`
+and tamper work from Attempt 3 stays accepted. Next-agent essentials: verify the manifest
+(`.tmp/review/candidate-manifest.json`; the Attempt 3 one is `candidate-manifest-a3.json`), obtain
+fresh Sol and Opus review of the delta, integrate, run the canonical full suite, then requalify
+stale evidence. Do not police library logging again, repair the environment, read secrets or widen
+capacity-one policy. P3-A2-3 is still an open user decision.
+
+## 2026-10-01 B3 TLS qualifier Attempt 3 snapshot (logging design superseded by Attempt 4)
+
+State: REVIEWING. Attempt 3 (Claude Sonnet 5.5) fixed both Sol 6.1 P1 findings (reflected
+credential in logs; normal profile accepting B3 evidence), the valid repeated CA refusal and
+the Opus P3 items, without evidence rebinding or hash-formula changes. The B3 qualifier marks
+its evidence with `loopback_test_security_schema`; consumers refuse the other mode from that
+digest-bound evidence. Next-agent essentials: verify the refrozen manifest, obtain fresh Sol and
+Opus review of the delta, integrate, run the canonical full suite, then requalify stale served,
+FLUX HTTP, Qwen HTTP and dependent registry evidence. Do not repair the worktree environment,
+read real secrets or widen capacity-one policy. P3-A2-3 is still an open user decision.
+
+## 2026-10-01 B3 TLS qualifier candidate (isolated implementer)
+
+State: REVIEWING, Attempt 2 remediation after independent Sol and Opus NOT READY reviews.
+PM chose wiring B3 correction consumer validation (agent-reviewed, conservative choice).
+Unknown SDK errors are redacted, all declared B3 Images Edit routes consume sibling TLS
+reports through correction composition, and CA/IPv6/TLS regression gaps are addressed.
+The nine focused suites pass (616 passed, one Windows symlink-privilege skip); src/tests
+Ruff/format and 150-file win32 mypy pass. All 25 normal formula/scope definitions remain
+identical. Reviewers' 16 copied-source mutants are killed with passing controls; additional
+remediation mutants and unchanged defect-probe outcomes are recorded in the task report.
+See R2_B3_TLS_QUALIFIER_TASK.md for the current audit/results; the Attempt 1 record below
+is historical. PM owns fresh independent review, integration and canonical full-suite
+acceptance. No environment repair, full-suite run, evidence rebinding or Git delivery here.
+
+### B3 TLS qualifier Attempt 1 final handoff (historical, superseded by Attempt 2)
+
+State: BLOCKED, not READY TO RELEASE. The candidate implements the authorized qualifier
+and fingerprint identities and passes 267 focused tests, nine corrective cases, Ruff
+source/test lint/format and 150-file mypy. One full suite completed: 5276 passed, 64 failed,
+14 errors, 45 skipped; existing root-venv and Qwen processor prerequisites are unavailable
+in this isolated worktree. See the exact failure grouping and environment conflict in
+R2_B3_TLS_QUALIFIER_TASK.md. The user forbids environment duplication/installation and
+launcher policy changes are outside the brief, so do not hide or retry these prerequisites.
+PM owns prerequisite resolution, full-suite acceptance, fresh independent security QA,
+integration and requalification. Verify .tmp/review/candidate-manifest.json against base
+87b5ee5 before dependent review. Current branch remains codex/b3-tls-qualifier-20261001;
+no commit/push/stash/merge, no real keys, no model/GPU/provider/internet calls. Historical
+normal formats/bytes remain preserved; changed source makes bound evidence stale.

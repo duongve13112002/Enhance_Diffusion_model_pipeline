@@ -12,6 +12,64 @@ Risks: synthetic palette influence does not establish arbitrary reference qualit
 
 Author checkpoint: implementation, row-by-row configuration audit, documentation and candidate freeze are complete for independent review. Final focused CPU selection is 199 passed/one skip; Ruff and mypy pass. The single full run is red (5,268 passed/45 skipped/65 failed/14 errors), with representative base/environment failures reproduced on copied `0cd0099` source. PM must reconcile worktree-local subprocess environment checks, missing Qwen processor metadata and the pre-D1/D4 Qwen text assertion before full release acceptance. See the task handoff; no live call or Git delivery was performed.
 
+## 2026-10-01 B3 TLS qualifier Attempt 4 plan (supersedes the Attempt 3 logging layers)
+
+1. Remove the process-global logging guard. Put one boundary transport under the SDK and the
+   service-info clients: allowlisted response head, grammar-checked request id, fixed refusals for
+   redirects, malformed heads and error statuses, a fixed SDK error body with an allowlisted
+   code, and the verifying TLS context on the inner transport.
+2. Replace raw service-info and lifecycle snapshots in the report with a strict typed projection
+   (`project_service_info`, `served_report_views`) and scan the report and failure record for
+   every credential spelling before writing. Keep hash formulas and schemas identical.
+3. Refuse keyed runs read-only while `httpcore`/`httpcore2` DEBUG tracing would log the raw head.
+4. Add tracked regressions (real HTTPS 302, percent-encoded body through the real runner, active-scope
+   factory replacement, late child DEBUG logger, `extra`, unrelated-thread INFO, concurrent operator
+   level change), new and refreshed mutants, probes; correct the audit and deployment claims.
+5. No full suite, evidence rebinding or Git delivery here.
+
+## 2026-10-01 B3 TLS qualifier Attempt 3 plan
+
+1. Keep a loaded service credential out of every log record: response hook for SDK
+   responses, reference-counted record-factory redaction, SDK and transport loggers held at
+   WARNING for the request extent, recursive service-info redaction, and a fixed batch
+   outcome allowlist. Test with reflecting TLS endpoints at DEBUG (single, concurrent) and
+   disable each layer in turn.
+2. Name the test mode in the evidence the B3 qualifier publishes (optional
+   `loopback_test_security_schema`) and make both consumers refuse the other mode from that
+   digest-bound evidence; test through the real `serve_correction_jobs` composition.
+3. Compare unique DER sets for the CA bundle; refuse omitted anchors, added certificates and
+   malformed PEM.
+4. Add rehashed-tamper composition tests for the external consumer's listener-budget and
+   `managed_local` checks; assert the `::1` port probe returns `accepted`.
+5. Run the eleven focused suites, Ruff, win32 mypy, reviewers' probes and mutants once and new
+   mutants per fix; update docs, audit and manifest. No full suite, evidence rebinding or Git
+   delivery here.
+
+## 2026-10-01 B3 TLS qualifier Attempt 2 plan
+
+1. Sanitize SDK error codes through a named protocol allowlist before cases, exceptions
+   or failure JSON retain them; test reflected dummy tokens for single/concurrent failures.
+2. Add B3-only external consumer validation in `external_openai_services.py` and
+   `images_edit_served_evidence.py`: load the evidence-bound sibling report, strictly
+   decode its listener, compare consumer route/URL/key/CA and both identity roles, then
+   run the existing source/runtime/budget/served checks. Never load producer private
+   files on the correction host. Test via the actual `serve_correction_jobs` composition.
+3. Reject CA bundles whose PEM count differs from the verifying context's CA count;
+   document the producer trust field as qualifier trust, checked by the live handshake.
+   Classify token grammar, label B3 failures and probe the configured loopback host.
+4. Add SDK wrong-CA, plan-transport, service-info HTTPS and IPv6 regressions. Preserve
+   v6/v3 formula bytes and prior evidence; record PM's conservative P1-1 decision.
+5. Run the nine Opus-focused suites, Ruff/format, win32 mypy and reviewers' probes and
+   copied-source mutants with fresh project-local outputs. Report legacy defect-probe
+   failures as expected closures only when tracked regressions prove the new behavior.
+6. Update N049/index, deployment/editor examples, notes/status/context and the task's
+   complete audit/handoff; refreeze every candidate SHA-256. Full suite is not run here:
+   PM's canonical post-integration suite remains an acceptance gate. No Git delivery.
+
+Risks: external listener settings are report provenance, not a locally owned service;
+strict decoding and evidence digest binding precede use. Source edits stale dependent
+served/HTTP/reviewed evidence; no rebinding. No new dependencies or deployment defaults.
+
 ## 2026-09-29 continuation checkpoint (no scope change)
 
 Use [HANDOFF_20260929_P3_CHECKPOINT.md](HANDOFF_20260929_P3_CHECKPOINT.md) for the latest state and the ordered recovery steps. Qwen is independently CPU/source-reviewed but unmerged; B3 author is complete and awaits independent security QA. Retain the approved delivery order and finish all hash-affecting source changes, including any necessary TLS-aware B3 qualifier, before combined GPU qualification. This update records handoff state only; it does not implement or authorize a new runtime capability.
@@ -1328,3 +1386,21 @@ State: REVIEWING. Repairs and requested CPU validation completed for both indepe
 4. Run eleven focused CPU files, manifest-file Ruff checks, win32 mypy, A7 replay at parallel 2 and narrow new mutants, and one host check. Preserve logs, audit every changed behavior/literal, correct A7 audit rows, refreeze and delete owned temporary trees. No provider/network/GPU/Git delivery. P3-3 remains a documented residual; independent review belongs to PM.
 
 D2 Attempt 8 plan outcome: scoped implementation, 537-pass focused validation, static checks, 76 killed mutation checks plus two documented equivalents, unchanged host fingerprint and documentation/audit complete. REVIEWING pending PM-owned independent review; P3-3 deferred. Freeze/cleanup follow the task report; no Git delivery.
+
+## 2026-10-01 B3 TLS qualifier Attempt 1
+
+State: IMPLEMENTING. Follow the authoritative scope and detailed plan in
+[R2_B3_TLS_QUALIFIER_TASK.md](R2_B3_TLS_QUALIFIER_TASK.md), including its completed Configuration impact.
+Use existing endpoint/key/CA/listener settings; add test-only served schema versions with separate
+path-independent producer/consumer identities. Preserve normal schema/hash formulas and all historical bytes.
+Validate TLS/key use through CPU loopback endpoints, per-identity adversarial and copied-source mutations;
+then focused suites, import closure, Ruff, mypy and one full suite. Update documentation and freeze a manifest.
+Risks: changed implementation bytes stale existing live qualification; no rebind, GPU, providers or Git delivery.
+
+### B3 qualifier author gate outcome
+
+BLOCKED at full-suite acceptance: 267 focused tests and static gates pass, but the one
+full run failed on unavailable worktree root-venv and Qwen processor prerequisites.
+The source implementation is ready for a frozen-candidate review, not for release.
+Follow the task handoff and manifest; PM resolves environment/scope, then full gates
+and fresh security reviews before integration and live requalification.

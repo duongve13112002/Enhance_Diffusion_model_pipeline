@@ -27,17 +27,24 @@ The fields that can change the served outcome are compared one by one instead.
 Any difference fails closed with a precise reason. The hash-scope lists of both served
 drivers live here, so this check never imports the drivers themselves.
 
-External Images Edit runtimes (vLLM-Omni, SGLang) have no project report; their evidence
-stays hash-bound only (a documented limit, since the project does not own their code).
+Normal external runtimes have no project report; their evidence stays hash-bound only.
+B3 external loopback bindings require the producer's TLS report, with the recorded
+listener as provenance and the consumer's own configured outbound trust and key.
+Evidence never crosses test and normal modes: the B3 qualifier marks the evidence it
+publishes with ``loopback_test_security_schema``, and ``require_evidence_security_mode``
+makes each consumer refuse the other mode from that digest-bound evidence itself.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import importlib.metadata
 import json
 import platform
 import re
+import ssl
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -49,13 +56,15 @@ from .config import (
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
-    loopback_test_security_identity,
+    project_service_secret_loader,
 )
 from .editor_contracts import EditorCapabilities
 from .openai_images_editor import OpenAIImagesEditCapabilityEvidence
+from .outbound_tls import client_verify, resolve_ca_bundle
 from .paths import ProjectPaths
 from .qwen_client import validate_base_url
 from .safe_artifact_io import read_bounded_project_file
+from .secrets import SecretLoadError
 
 REPORT_NAME: Final = "images-edit-qualification.json"
 # Protocol-bound parser limit of one served report.
@@ -72,6 +81,12 @@ MICRO_BATCH_REPORT_TEST: Final = "managed_images_edit_endpoint"
 # v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance.
 CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v3"
 CAPACITY_ONE_REPORT_TEST: Final = "managed_images_edit_capacity_one_endpoint"
+# Protocol-bound: TLS/key-aware B3 reports never use the anonymous normal schemas.
+MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v7_loopback_tls_v1"
+CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
+    "images_edit_capacity_one_qualification_v4_loopback_tls_v1"
+)
+LOOPBACK_SERVED_SECURITY_SCHEMA: Final = "images_edit_loopback_security_v1"
 # Protocol-bound: the served report's evidence type and passing flag.
 _REPORT_EVIDENCE_TYPE: Final = "http_gpu_live"
 # The binding fields written after the report (the evidence's own path and digest); every
@@ -313,10 +328,248 @@ CAPACITY_ONE_REPORT_KIND: Final = ServedReportKind(
     implementation_files=CAPACITY_ONE_IMPLEMENTATION_FILES,
 )
 SERVED_REPORT_KINDS: Final = (MICRO_BATCH_REPORT_KIND, CAPACITY_ONE_REPORT_KIND)
+TLS_SERVED_REPORT_KINDS: Final = tuple(
+    ServedReportKind(kind.listener_mode, schema, kind.test, kind.implementation_files)
+    for kind, schema in zip(
+        SERVED_REPORT_KINDS,
+        (MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION, CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION),
+        strict=True,
+    )
+)
 
 
 class ServedReportError(ValueError):
     """A served qualification report does not describe the current code or settings."""
+
+
+def require_loopback_served_transport(
+    binding: OpenAIImagesEditorSettings, listener: LocalEditorSettings
+) -> None:
+    """Safety invariant: B3 qualification permits only keyed, literal-loopback HTTPS."""
+
+    from urllib.parse import urlsplit
+
+    api = listener.service
+    for url in (binding.base_url, listener.base_url):
+        parsed = urlsplit(url or "")
+        if parsed.scheme != "https" or parsed.hostname not in {"127.0.0.1", "::1"}:
+            raise ServedReportError("test qualification requires literal loopback HTTPS")
+    if (
+        binding.data_boundary != "self_hosted"
+        or binding.allow_remote_endpoint
+        or binding.service_api_key_file is None
+        or binding.tls_ca_bundle_file is None
+        or api is None
+        or api.bind_host not in {"127.0.0.1", "::1"}
+        or api.allow_remote_bind
+        or api.proxy_headers_enabled
+        or api.tls.mode != "service"
+        or api.inbound_api_key_file is None
+    ):
+        raise ServedReportError("test qualification requires a loopback TLS listener and key")
+    base = validate_base_url(binding.base_url, allow_remote_endpoint=False)
+    if base != validate_base_url(listener.base_url or "", allow_remote_endpoint=False):
+        raise ServedReportError("test qualification binding targets another listener")
+    if urlsplit(base).port != api.port:
+        raise ServedReportError("test qualification listener port differs")
+
+
+# Protocol-bound: PEM certificate delimiters; the body is standard base64 of one DER value.
+_PEM_CERTIFICATE_BLOCK: Final = re.compile(
+    rb"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", re.DOTALL
+)
+
+
+def _pem_certificates_der(pem: bytes) -> set[bytes]:
+    """Return the unique DER certificates a PEM bundle spells out; refuse malformed blocks."""
+
+    if pem.count(b"-----BEGIN CERTIFICATE-----") != pem.count(b"-----END CERTIFICATE-----"):
+        raise ServedReportError("test qualification CA bundle has an unbalanced certificate block")
+    blocks = _PEM_CERTIFICATE_BLOCK.findall(pem)
+    if len(blocks) != pem.count(b"-----BEGIN CERTIFICATE-----"):
+        raise ServedReportError("test qualification CA bundle has an unbalanced certificate block")
+    certificates: set[bytes] = set()
+    for body in blocks:
+        try:
+            certificates.add(base64.b64decode(b"".join(body.split()), validate=True))
+        except (binascii.Error, ValueError):
+            raise ServedReportError(
+                "test qualification CA bundle has a malformed certificate block"
+            ) from None
+    return certificates
+
+
+def loopback_served_security_identity(
+    resolved: ResolvedRuntimeSettings,
+    binding: OpenAIImagesEditorSettings,
+    listener: LocalEditorSettings,
+    *,
+    producer: bool = False,
+) -> dict[str, Any] | None:
+    """Bind trust and token identity without recording paths or private TLS keys.
+
+    The producer uses the inbound key; the consumer uses its outbound key. Only the
+    explicitly selected B3 context may load them. Both CA fields describe the qualifier's
+    configured outbound trust bundle, not the listener certificate chain. The live TLS
+    handshake verifies that chain. Reject bundles whose unique DER certificates differ
+    from the verifying context's CA inventory; PEM order, wrapping and repetition of a
+    valid CA do not affect identity.
+    """
+
+    mode = resolved.settings.loopback_test_security
+    if mode is None:
+        return None
+    require_loopback_served_transport(binding, listener)
+    try:
+        loader = project_service_secret_loader(resolved)
+        bundle = resolve_ca_bundle(
+            resolved.project_paths,
+            binding.tls_ca_bundle_file,
+            forbidden_secret_root=resolved.service_credential_root,
+        )
+        context = client_verify(bundle)
+    except (OSError, ValueError, SecretLoadError):
+        raise ServedReportError(
+            "test qualification TLS or credential context is unavailable"
+        ) from None
+    if not isinstance(context, ssl.SSLContext):
+        raise ServedReportError("test qualification has no explicit verifying CA context")
+    assert bundle is not None
+    try:
+        pem = bundle.read_bytes()
+    except OSError:
+        raise ServedReportError("test qualification CA bundle is unavailable") from None
+    loaded = {bytes(cert) for cert in context.get_ca_certs(binary_form=True)}
+    # Safety-bound: the unique certificates the bundle spells out must be exactly the unique
+    # trust anchors the verifying context loaded. A repeated valid CA is the same trust set;
+    # an omitted anchor (for example a CA:FALSE self-signed entry) is never silently dropped.
+    if _pem_certificates_der(pem) != loaded:
+        raise ServedReportError("test qualification CA bundle contains uncounted certificates")
+    fingerprints = sorted({hashlib.sha256(cert).hexdigest() for cert in loaded})
+    if not fingerprints:
+        raise ServedReportError("test qualification CA bundle contains no trust anchors")
+    assert listener.service is not None
+    key_file = listener.service.inbound_api_key_file if producer else binding.service_api_key_file
+    assert key_file is not None
+    from .service_boundary import MIN_INBOUND_KEY_CHARACTERS, load_inbound_security
+
+    try:
+        if producer:
+            security = load_inbound_security(
+                resolved.project_paths,
+                inbound_api_key_file=key_file,
+                tls=listener.service.tls,
+                credential_context=resolved,
+            )
+            assert security.api_key is not None
+            key = security.api_key
+        else:
+            key = loader.load(key_file)
+        if (
+            len(key.value) < MIN_INBOUND_KEY_CHARACTERS
+            # Protocol-bound: RFC 6750 b64token grammar, identical to service_boundary.
+            or re.fullmatch(r"[A-Za-z0-9\-._~+/]+=*", key.value) is None
+        ):
+            raise ServedReportError("test qualification service key is invalid")
+    except (RuntimeError, ValueError):
+        raise ServedReportError(
+            "test qualification service key or TLS material is unavailable"
+        ) from None
+    return {
+        "mode": mode.mode,
+        "service_id": listener.service.service_id,
+        "base_url": validate_base_url(binding.base_url, allow_remote_endpoint=False),
+        "ca_certificates_sha256": fingerprints,
+        "service_key_sha256": hashlib.sha256(key.value.encode("utf-8")).hexdigest(),
+    }
+
+
+def loopback_served_security_report(
+    resolved: ResolvedRuntimeSettings,
+    binding: OpenAIImagesEditorSettings,
+    listener: LocalEditorSettings,
+) -> dict[str, Any] | None:
+    """Record the independently loaded producer and qualifier-consumer identities."""
+
+    consumer = loopback_served_security_identity(resolved, binding, listener)
+    if consumer is None:
+        return None
+    producer = loopback_served_security_identity(resolved, binding, listener, producer=True)
+    if producer != consumer:
+        raise ServedReportError("test qualification producer and consumer identities differ")
+    return {
+        "schema_version": LOOPBACK_SERVED_SECURITY_SCHEMA,
+        "producer": producer,
+        "consumer": consumer,
+    }
+
+
+def tls_report_schema_version(normal_schema: str) -> str:
+    """Map only the two owned normal report protocols to their B3 protocols."""
+
+    for normal, tls in zip(SERVED_REPORT_KINDS, TLS_SERVED_REPORT_KINDS, strict=True):
+        if normal.schema_version == normal_schema:
+            return tls.schema_version
+    raise ServedReportError("unknown normal served report schema")
+
+
+def require_evidence_security_mode(
+    evidence: OpenAIImagesEditCapabilityEvidence, *, test_mode: bool
+) -> None:
+    """Safety invariant: capability evidence never crosses between test and normal modes.
+
+    The B3 qualifier writes the security schema into the evidence it publishes, so the
+    consumer decides from the digest-bound evidence itself, not from a sibling report that
+    a normal external runtime may not have. A normal consumer refuses marked evidence and
+    a test-mode consumer refuses unmarked evidence; historical normal evidence is unmarked.
+    """
+
+    marked = evidence.loopback_test_security_schema is not None
+    if marked and evidence.loopback_test_security_schema != LOOPBACK_SERVED_SECURITY_SCHEMA:
+        raise ServedReportError("its evidence names an unknown test security schema")
+    if marked and not test_mode:
+        raise ServedReportError("its evidence is loopback test evidence, not normal evidence")
+    if test_mode and not marked:
+        raise ServedReportError("its evidence is normal evidence, not loopback test evidence")
+
+
+def _require_security_identity(
+    report: Mapping[str, Any],
+    context: ResolvedRuntimeSettings | None,
+    binding: OpenAIImagesEditorSettings,
+    listener: LocalEditorSettings,
+    kind: ServedReportKind,
+) -> bool:
+    test_mode = (
+        context is not None
+        and getattr(context.settings, "loopback_test_security", None) is not None
+    )
+    security = report.get("loopback_test_security")
+    if not test_mode:
+        if "loopback_test_security" in report or kind in TLS_SERVED_REPORT_KINDS:
+            raise ServedReportError("its test security identity is not configured")
+        return False
+    if kind not in TLS_SERVED_REPORT_KINDS:
+        raise ServedReportError("test mode requires a TLS/key-aware report schema")
+    assert context is not None
+    if (
+        not isinstance(security, Mapping)
+        or set(security) != {"schema_version", "producer", "consumer"}
+        or security.get("schema_version") != LOOPBACK_SERVED_SECURITY_SCHEMA
+    ):
+        raise ServedReportError("its test security schema is invalid")
+    expected = loopback_served_security_identity(context, binding, listener)
+    assert expected is not None
+    for role in ("producer", "consumer"):
+        recorded = security.get(role)
+        if not isinstance(recorded, Mapping) or set(recorded) != set(expected):
+            raise ServedReportError("its test security identity fields differ")
+        for name, value in expected.items():
+            if recorded[name] != value:
+                raise ServedReportError(f"its test {role} {name} differs from the profile")
+    if report.get("credential_loaded") is not True or report.get("cloud_called") is not False:
+        raise ServedReportError("its test credential provenance is invalid")
+    return True
 
 
 def implementation_files_sha256(files: Sequence[str]) -> dict[str, str]:
@@ -399,6 +652,50 @@ def served_runtime_identity() -> dict[str, Any]:
     }
 
 
+def validate_loopback_external_served_report(
+    *,
+    resolved: ResolvedRuntimeSettings,
+    evidence_path: Path,
+    evidence: OpenAIImagesEditCapabilityEvidence,
+    service_id: str | None,
+    binding: OpenAIImagesEditorSettings,
+) -> dict[str, Any]:
+    """Validate B3 producer provenance without loading its private files on this host.
+
+    The operator-selected evidence digest binds the recorded listener/service ID.
+    Consumer route, endpoint, trust and token remain independently profile-controlled.
+    This is an external service: no producer process or artifact ownership is inferred.
+    """
+
+    if resolved.settings.loopback_test_security is None:
+        raise ServedReportError("external TLS report consumption requires test mode")
+    report = _load_report(
+        resolved.project_paths.root, evidence_path.with_name(REPORT_NAME), evidence
+    )
+    if _report_kind(report) not in TLS_SERVED_REPORT_KINDS:
+        raise ServedReportError("test mode requires a TLS/key-aware report schema")
+    try:
+        listener = LocalEditorSettings.model_validate_json(json.dumps(report.get("listener")))
+    except (TypeError, ValueError):
+        raise ServedReportError("its recorded listener settings are invalid") from None
+    if listener.deployment_mode != "managed_local":
+        raise ServedReportError("its producer is not a managed listener")
+    from .openai_images_editor import managed_listener_budget
+
+    if evidence.managed_listener_budget != managed_listener_budget(listener):
+        raise ServedReportError("its recorded listener budget differs from the evidence")
+    return validate_served_report(
+        project_paths=resolved.project_paths,
+        evidence_path=evidence_path,
+        evidence=evidence,
+        editor=resolved.settings.editor,
+        service_id=service_id,
+        binding=binding,
+        listener=listener,
+        credential_context=resolved,
+    )
+
+
 def validate_served_report(
     *,
     project_paths: ProjectPaths,
@@ -418,22 +715,26 @@ def validate_served_report(
     """
 
     report = _load_report(project_paths.root, evidence_path.with_name(REPORT_NAME), evidence)
-    test_identity = (
-        None if credential_context is None else loopback_test_security_identity(credential_context)
-    )
-    if test_identity is None:
-        if "loopback_test_security" in report:
-            raise ServedReportError("its test security identity is not configured")
-    elif report.get("loopback_test_security") != test_identity:
-        raise ServedReportError("its test security identity differs from the profile")
     kind = _report_kind(report)
+    if (
+        credential_context is not None
+        and credential_context.project_paths.root != project_paths.root
+    ):
+        raise ServedReportError("its credential context belongs to another project")
+    test_mode = _require_security_identity(report, credential_context, binding, listener, kind)
+    require_evidence_security_mode(evidence, test_mode=test_mode)
     if kind.listener_mode != listener.concurrency_mode:
         # The hash scope follows the listener this profile runs, not the report's claim.
         raise ServedReportError("its listener mode is not the listener's concurrency mode")
     _require_current_files(report, kind)
     _require_current_runtime(report)
-    _require_route_identity(report, editor, service_id, binding)
-    if report.get("listener") != listener.model_dump(mode="json"):
+    _require_route_identity(report, editor, service_id, binding, test_mode=test_mode)
+    recorded_listener = report.get("listener")
+    current_listener = listener.model_dump(mode="json")
+    if test_mode:
+        recorded_listener = _without_security_paths(recorded_listener)
+        current_listener = _without_security_paths(current_listener)
+    if recorded_listener != current_listener:
         raise ServedReportError("it was recorded with other listener settings")
     if listener.service is None or report.get("service_id") != listener.service.service_id:
         raise ServedReportError("it names another managed listener")
@@ -485,7 +786,7 @@ def _load_report(
 
 def _report_kind(report: Mapping[str, Any]) -> ServedReportKind:
     identity = (report.get("schema_version"), report.get("test"), report.get("listener_mode"))
-    for kind in SERVED_REPORT_KINDS:
+    for kind in (*SERVED_REPORT_KINDS, *TLS_SERVED_REPORT_KINDS):
         if identity == (kind.schema_version, kind.test, kind.listener_mode):
             return kind
     raise ServedReportError("its report kind or schema is not the current one")
@@ -532,6 +833,8 @@ def _require_route_identity(
     editor: EditorSettings,
     service_id: str | None,
     binding: OpenAIImagesEditorSettings,
+    *,
+    test_mode: bool = False,
 ) -> None:
     route_id = report.get("route_id")
     if type(route_id) is not str:
@@ -547,10 +850,15 @@ def _require_route_identity(
         raise ServedReportError("its route is not an Images Edit route in this profile")
     current = _without_evidence_binding(binding.model_dump(mode="json"))
     recorded = report.get("binding")
+    resolved_dump = _without_evidence_binding(resolved.model_dump(mode="json"))
+    if test_mode:
+        current = _without_security_paths(current)
+        recorded = _without_security_paths(recorded)
+        resolved_dump = _without_security_paths(resolved_dump)
     if (
         not isinstance(recorded, Mapping)
         or _without_evidence_binding(recorded) != current
-        or _without_evidence_binding(resolved.model_dump(mode="json")) != current
+        or resolved_dump != current
     ):
         raise ServedReportError("it was recorded with other binding settings")
 
@@ -632,6 +940,30 @@ def _without_evidence_binding(dump: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in dump.items() if key not in _EVIDENCE_BINDING_FIELDS}
 
 
+def _without_security_paths(dump: Any) -> dict[str, Any]:
+    """B3 fingerprints replace only credential/trust filenames, never other settings."""
+
+    if not isinstance(dump, Mapping):
+        raise ServedReportError("its test settings are not an object")
+    result = {
+        key: value
+        for key, value in dump.items()
+        if key not in {"tls_ca_bundle_file", "service_api_key_file"}
+    }
+    service = result.get("service")
+    if isinstance(service, Mapping):
+        service = {key: value for key, value in service.items() if key != "inbound_api_key_file"}
+        tls = service.get("tls")
+        if isinstance(tls, Mapping):
+            service["tls"] = {
+                key: value
+                for key, value in tls.items()
+                if key not in {"certificate_file", "private_key_file"}
+            }
+        result["service"] = service
+    return result
+
+
 def _unique_object(pairs: Iterable[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
@@ -650,18 +982,27 @@ __all__ = [
     "CAPACITY_ONE_REPORT_KIND",
     "CAPACITY_ONE_REPORT_SCHEMA_VERSION",
     "CAPACITY_ONE_REPORT_TEST",
+    "CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION",
+    "LOOPBACK_SERVED_SECURITY_SCHEMA",
     "MAX_REPORT_BYTES",
     "MICRO_BATCH_IMPLEMENTATION_FILES",
     "MICRO_BATCH_REPORT_KIND",
     "MICRO_BATCH_REPORT_SCHEMA_VERSION",
     "MICRO_BATCH_REPORT_TEST",
+    "MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION",
     "REPORT_NAME",
     "SERVED_REPORT_KINDS",
     "SERVED_RUNTIME_DISTRIBUTIONS",
+    "TLS_SERVED_REPORT_KINDS",
     "ServedReportError",
     "ServedReportKind",
     "implementation_files_sha256",
     "implementation_sha256",
+    "loopback_served_security_identity",
+    "loopback_served_security_report",
+    "require_loopback_served_transport",
     "served_runtime_identity",
+    "tls_report_schema_version",
+    "validate_loopback_external_served_report",
     "validate_served_report",
 ]

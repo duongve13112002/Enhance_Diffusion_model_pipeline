@@ -1,5 +1,9 @@
 defusedxml==0.7.1
 fastapi==0.141.1
+# R2-B3 Attempt 5: the Images Edit qualifier speaks HTTP/1.1 for keyed (loopback test-security)
+# requests through h11 directly, so no pool library traces the raw response head. The pin is
+# the version already locked and installed as the httpcore dependency.
+h11==0.16.0
 huggingface-hub==1.32.0
 httpx==0.28.1
 # R2 WP12-B2d (QA P2-1): correction counts external FLUX.2 Klein prompt tokens with the

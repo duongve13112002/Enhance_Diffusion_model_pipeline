@@ -610,3 +610,48 @@ Failed launches retain ownership and cannot restore adapter health without done/
 ### D2 Attempt 8 failure and recovery semantics
 
 Attempt 8 corrects the failure-path contract. No accounting rows or tokens were written by the SQL read-only preflight snapshot; SQLite `mode=ro` may nevertheless create `-wal`/`-shm` sidecar files. Do not use `immutable=1`, which can miss live WAL accounting. On a post-spend failure the recorder drains its owned count task before returning, including repeated cancellation; unavailable count or witness reads become JSON null and it still attempts `failure.json`. Secondary `BaseException` failures cannot replace the primary error. A secondary cancellation is explicitly chained to the re-raised primary; no cancellation request is cleared. Thus `Task.cancelling()` retains pending requests, while a task ending with an ordinary primary exception is faulted rather than `Task.cancelled()`. Recording is best effort and a write failure can leave no record. Invocation-lock unlink is attempted once: with a primary error, a cleanup failure retains the lock and adds a recovery note to that error; without a primary error the cleanup failure surfaces. No retry, automatic lock recovery or budget reset is allowed. The D2 loader refuses a report directory containing `failure.json`, even if the report write completed before an fsync/close failure. The shared `gemini_smoke.py` write primitive is unchanged. Optional re-binding after open (Opus P3-3) remains a residual outside this narrow repair.
+
+## B3 TLS/key-aware served evidence
+
+Explicit loopback_test_security profiles qualify the owned Images Edit listener through
+verified HTTPS and scoped dummy Bearer credentials using the existing qualifier CLI.
+The report has separate producer/consumer CA and service-key fingerprints, endpoint,
+service ID and mode. Matching bytes can authorize consumption across distinct temporary
+run IDs and security filenames; all non-security settings and implementation/runtime
+bindings still match exactly. Both roles must match the consumer's loaded identity.
+The B3 `correction-serve` composition checks every declared Images Edit route, including
+external and capacity-one diagnostic bindings, against the evidence-bound sibling report.
+Missing or normal-mode reports fail before route execution. The report's strictly decoded
+listener supplies the authorized service ID; the consumer independently configures route,
+endpoint, outbound key and CA. It does not open the producer's private files. The existing
+policy still refuses ordering capacity-one routes as correction candidates.
+Both role CA fields describe the qualifier's outbound trust bundle; they do not fingerprint
+the served certificate chain. The listener's configured chain/key is preflighted and the
+verified live handshake checks trust. The unique DER certificates of a bundle must equal the
+unique trust anchors OpenSSL loaded: a repeated valid CA is accepted, while CA:FALSE trust
+additions, other added or omitted anchors and malformed PEM blocks are refused.
+Unknown SDK error codes are fixed/redacted before exceptions or artifacts; B3 failures
+use the B3 schema. Port preflight/teardown uses the configured loopback address, including ::1.
+The qualifier sanitises the listener's untrusted answer at the data boundary: a transport
+under both HTTP clients forwards an allowlisted response head (a plain-identifier
+`x-request-id`, else `unrecognized-request-id`), refuses redirects, malformed heads and
+non-2xx service-info with fixed errors, and gives the SDK a fixed error body with an
+allowlisted code. The same transport reads each body in full: a hostile body (illegal
+chunk, truncated, stalled or oversized, not identity-encoded strict UTF-8, or reflecting the
+key) is a fixed refusal without a credential-bearing cause or context. `service-info` is
+persisted only as a typed, allowlisted projection (free
+text dropped, unknown keys and any key spelling refused, a fixed `recent_batches[].outcome`
+allowlist), and the report and failure record are scanned before they are written. The
+qualifier does not change process-wide logging. Keyed requests run over an owned HTTP/1.1
+transport (`socket`, `ssl`, `h11`) that emits no log record, so the pool libraries' DEBUG
+traces never see a keyed response at any point of the run. A keyed run still refuses to send
+(and the runner refuses to start) while those loggers would emit DEBUG records, as a
+conservative operator policy pending user review.
+Normal v6/v3 reports and test-mode v7/v4 TLS reports never cross modes, and neither does
+capability evidence: B3 publishes `loopback_test_security_schema` in its evidence, a
+normal external runtime refuses marked evidence and a B3 consumer refuses unmarked
+evidence (normal evidence bytes are unchanged). See deployment.md
+section 10 and N049 for exact schemas and setup. Old evidence bytes are immutable, but
+source changes require fresh qualification and invalidate dependent authorizations.
+CPU TLS/backend-double results do not demonstrate model editing, visual quality, GPU
+performance, cross-host deployment or public authentication. P3-A2-3 remains out of scope.
