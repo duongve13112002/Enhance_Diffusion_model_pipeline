@@ -1,5 +1,16 @@
 # Project Context Snapshot
 
+## 2026-10-01 policy update (read with the checkpoint below)
+
+- **Routing:** the multi-agent policy changed (STATUS decision 101; AGENTS.md/CLAUDE.md section 13).
+  - Models: Sonnet 5.5 (`claude-sonnet-5-5`) and GPT-6.1 Sol (`gpt-6.1-sol`) replace Sonnet 5 and GPT-6 Sol.
+  - Ladder: Luna ×2 → Sol/Sonnet ×4 (2 + 2) → Opus ×3 → Astra/Fable ×2 (1 + 1) → `BLOCKED`.
+  - Review: fresh, never weaker than the implementer, cross-family plus same-family for Codex work.
+  - Advisory: Astra or Fable only for high-impact decisions.
+- **In-flight work:** B3 security QA and Qwen integration follow the new policy; spent attempts still count.
+- **CI:** GitHub Actions works again (decision 102), so CI and the Linux suite results must be reported for real.
+- **Pending at the next session start:** verify that the new `sonnet-qa-high` and `fable-advisor-high` agent definitions load, and that pinned full model IDs are accepted.
+
 ## 2026-09-29 START HERE — latest authoritative checkpoint
 
 - Read [HANDOFF_20260929_P3_CHECKPOINT.md](HANDOFF_20260929_P3_CHECKPOINT.md) first. It supersedes older active-state statements below and contains worktree locations, report hashes, exact next steps and non-repeat rules.

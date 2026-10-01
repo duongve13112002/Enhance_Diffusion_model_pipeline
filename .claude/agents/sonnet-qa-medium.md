@@ -1,7 +1,7 @@
 ---
 name: sonnet-qa-medium
-description: Independent review of an easy or medium delegated change.
-model: sonnet
+description: Independent cross-family review of an easy or medium delegated change, including every Luna task.
+model: claude-sonnet-5-5
 effort: medium
 skills:
   - config-audit

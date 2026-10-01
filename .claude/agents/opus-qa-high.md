@@ -1,7 +1,7 @@
 ---
 name: opus-qa-high
-description: Independent review of a hard delegated change.
-model: opus
+description: Independent review of a hard or high-risk delegated change (security, evidence binding, authorization, GPU or process lifecycle, architecture). It covers Sol 6.1 work in place of Sonnet 5.5, and Claude work as the extra review beside Sol 6.1.
+model: claude-opus-5-5
 effort: high
 skills:
   - config-audit

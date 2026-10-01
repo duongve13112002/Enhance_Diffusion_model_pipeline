@@ -1,7 +1,7 @@
 ---
 name: sonnet-researcher-medium
 description: Documentation and source research whose output is a written note under docs/note/.
-model: sonnet
+model: claude-sonnet-5-5
 effort: medium
 skills:
   - handoff-report

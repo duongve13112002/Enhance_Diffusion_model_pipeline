@@ -1,5 +1,9 @@
 # Implementation Status
 
+## 2026-10-01 multi-agent policy update
+
+The user approved a new routing, review and advisory policy (decision 101): Sonnet 5.5 and GPT-6.1 Sol replace Sonnet 5 and GPT-6 Sol, there are tiered attempt budgets, and the review is both cross-family and same-family. AGENTS.md and CLAUDE.md section 13 and `.claude/agents/` were updated. The GitHub Actions quota has recovered (decision 102), so CI runs again. The P3 state below is unchanged: B3 independent security QA and Qwen integration are next, under the new policy.
+
 ## 2026-09-29 authoritative P3 checkpoint
 
 Read [the continuity handoff](HANDOFF_20260929_P3_CHECKPOINT.md) before every older status below. R2 remains `IMPLEMENTING`; P3 is `REVIEWING`. Qwen independent QA completed READY for CPU/source integration only (40-file frozen candidate); B3 author completed its 750-pass focused validation, but independent security QA is pending. Both candidates remain unmerged in their own worktrees. Main/origin baseline is `444aa4a`; its 5,055-pass full suite applies to the delivered FLUX code, not the future combined patch. Next: B3 independent QA and Qwen integration, then accepted B3 integration, canonical combined gates, complete stale inventory/TLS qualifier prerequisites, and only then fresh GPU/workflow qualification. No new E2E/visual success or CI pass is claimed. Current agents have completed; preserve local candidate/report files and pending PM briefs.
@@ -421,6 +425,25 @@ These are user-confirmed requirements, answered in chat.
     - When mandatory requirements or preservation instructions cannot fit, the result is an explicit unsupported or review outcome; nothing is silently dropped.
     - The token limit and the tokenizer/template identity become validated, evidence-bound settings.
     - Codex implements it with Sol QA, followed by one combined GPU re-run of the editor reports and WP10.
+101. **Multi-agent routing, review and advisory policy (user, 2026-10-01; supersedes the ladders of decisions 87 and 88).** The full rule is in AGENTS.md/CLAUDE.md section 13.
+    - **Models:** Sonnet 5.5 (`claude-sonnet-5-5`) replaces Sonnet 5, and GPT-6.1 Sol (`gpt-6.1-sol`) replaces GPT-6 Sol for all new assignments. Luna (`gpt-6-luna`), Astra (`gpt-6-astra`), Opus 5.5 and Fable 5.1 stay. Historical records keep the model names that actually ran.
+    - **Ladder with Codex (default):**
+      1. Luna, at most 2 attempts.
+      2. Sol 6.1 and Sonnet 5.5, at most 4 attempts (2 by one, then 2 by the other; Sol first by default).
+      3. Opus 5.5, at most 3.
+      4. Astra and Fable, at most 2 (1 each, in either order), only after Opus fails.
+      5. `BLOCKED`, returned to the user.
+    - **Claude-only ladder:** Sonnet 5.5 ×3, then Opus 5.5 ×3, then Fable 5.1 ×2, then `BLOCKED`.
+    - **Review:** reviewers are fresh agents, never weaker than the implementer, and stronger than Luna for Luna's work.
+      - An easy Luna task gets one cross-family review by Sonnet 5.5.
+      - A medium Luna task, and any Sol work, gets a fresh Sol 6.1 (same family) plus Sonnet 5.5 (cross-family). High-risk Sol work uses Opus 5.5 instead of Sonnet.
+      - Claude work gets a cross-family Sol 6.1 review, plus a fresh Opus 5.5 when the work is high-risk.
+      - Astra or Fable review only critical work, when truly necessary.
+    - **Advisory:** the PM consults Astra or Fable only on a high-impact, hard-to-reverse decision after its own analysis, once per decision. Astra is used when the question needs code reading or web search, Fable when it needs reasoning only. Answers are recorded as advice, not as user decisions.
+    - **Capability check (2026-10-01):** a Luna probe ran web search successfully. A Sonnet 5.5 agent has WebSearch, WebFetch, shell, browser and subagent tools. Routing therefore follows usage balance and these rules, not an assumed capability gap.
+    - **In-flight work:** in-flight WPs (B3 security QA, Qwen integration) adopt this policy. Attempts already spent count toward the matching tier.
+    - **Pending check:** agent definitions now pin exact model IDs. This session loads agent definitions only at start, so the new `sonnet-qa-high` and `fable-advisor-high` definitions and full-ID parsing must be verified at the next session start. If a full ID is rejected, revert to the host alias and report it to the user.
+102. **GitHub Actions quota recovered (user, 2026-10-01).** CI and the Linux CPU suite run again for every push. Report their real results, not `not_run`. Claude and Codex usage are also fully available.
 
 ## 2026-09-27 R2 WP13 phase A done: diagnosis, frozen held-out set, scorer, Qwen-only runner, candidate patches
 

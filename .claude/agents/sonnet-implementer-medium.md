@@ -1,7 +1,7 @@
 ---
 name: sonnet-implementer-medium
 description: Medium implementation or live re-qualification task that follows an existing documented procedure.
-model: sonnet
+model: claude-sonnet-5-5
 effort: medium
 skills:
   - config-audit

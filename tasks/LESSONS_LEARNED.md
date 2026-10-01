@@ -571,3 +571,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** A validated two-edit FLUX reference plan produced the same transport prompt after its two requirement associations were swapped. A token-fitting prompt could also pass review and trusted registration under a valid low `max_prompt_characters`, then fail at the Images Edit adapter after authorization.
 - **Root cause:** The reference projection rendered requirement texts globally but never read each edit's `requirement_ids`. The early fit gates checked the token ceiling alone, while the adapter separately enforced the configured character ceiling.
 - **Prevention:** For each enabled projection, test a validated association swap at the final transport text, not only presence of every string. Inventory every configured limit enforced downstream; compare the exact compiled text against each limit before a single-use authorization and again before transport. Include equality and one-over boundary tests, both trusted registration paths, and copied-source mutations. Keep adapter checks as a final defense.
+
+## 2026-10-01: Host model aliases change silently; agent definitions load only at session start
+
+- **Symptom:** On the same day, the sonnet alias first reported Sonnet 5 (`claude-sonnet-5`) and, after an app restart, Sonnet 5.5 (`claude-sonnet-5-5`). A new `.claude/agents` definition written mid-session was reported as "Agent type not found".
+- **Root cause:** Agent frontmatter used host aliases, which the host can remap at any update. Claude Code reads agent definitions once, when the session starts.
+- **Prevention:** Pin exact model IDs in agent frontmatter. Before relying on a model choice, probe it by asking the agent for the model ID in its system prompt. After adding or changing an agent definition, verify it at the next session start before assigning real work. Never record an unverified model as the one that ran.

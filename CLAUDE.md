@@ -1,6 +1,6 @@
 # Agent Working Rules and Project Mission
 
-Documentation release: 0.15. Updated: 2026-09-28.
+Documentation release: 0.15. Updated: 2026-10-01.
 
 This file and [CLAUDE.md](CLAUDE.md) intentionally contain the same complete rules. Keep them byte-for-byte synchronized. Neither file is merely a pointer to the other. If one changes, update and validate both in the same change set. Apply applicable parent-workspace instructions as well; do not overwrite another repository's rules without reconciling them.
 
@@ -173,11 +173,37 @@ Prefer concise task-specific context and reuse recorded evidence instead of repe
 
 Use delegation economically. The primary PM should complete small, bounded and low-risk work directly when it does not need specialist investigation, independent review or meaningful parallel execution. Do not create an agent handoff for a typo, a short read-only inspection, a straightforward documentation/configuration update or an obvious local fix merely to satisfy role labels. Delegate only when task complexity, independent QA, specialized expertise or real parallelism is likely to outweigh the context and usage cost, and keep the active agent set to the smallest useful number. Direct PM work remains subject to the same tests, review, state updates and handoff evidence as delegated work.
 
-When multi-agent model selection is available, route delegated work by the host that runs the PM and by task difficulty:
+When multi-agent model selection is available, route delegated work by the user-approved policy below (2026-10-01). It optimizes usage on both hosts without lowering the quality gates. Use exact model IDs:
 
-| Host | Easy and medium work | Hard work | Escalation after a recorded blocker |
+| Family | Model and ID |
+|---|---|
+| Claude | Sonnet 5.5 (`claude-sonnet-5-5`), Opus 5.5 (`claude-opus-5-5`), Fable 5.1 (`claude-fable-5-1`) |
+| Codex | GPT-6 Luna (`gpt-6-luna`), GPT-6.1 Sol (`gpt-6.1-sol`), GPT-6 Astra (`gpt-6-astra`) |
+
+**Implementation ladder.** Task difficulty selects the starting tier. Escalate only after the current tier has used its attempt budget, or after a concrete unresolved blocker or failed approach is recorded in the task handoff. Difficulty alone never justifies skipping a tier during a task. Mode "with Codex" is the default; "Claude only" applies when Codex is unavailable.
+
+| Tier | Starting difficulty | With Codex | Claude only |
 |---|---|---|---|
-| Claude Code | Claude Sonnet 5 (`sonnet`, `claude-sonnet-5`) | Claude Opus 5.5 (`opus`, `claude-opus-5-5`) | Claude Fable 5.1 (`fable`, `claude-fable-5-1`) |
-| Codex | GPT-6 Luna (`gpt-6-luna`) | GPT-6 Sol (`gpt-6-sol`) | GPT-6 Astra (`gpt-6-astra`) |
+| 1 | Easy or medium | Luna, at most 2 attempts | Not used; start at tier 2 |
+| 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 and Sonnet 5.5, at most 4 attempts: 2 by one model, then 2 by the other | Sonnet 5.5, at most 3 attempts |
+| 3 | Hard, or tier 2 failed | Opus 5.5, at most 3 attempts | Opus 5.5, at most 3 attempts |
+| 4 | Only after tier 3 failed (very costly) | Astra and Fable, at most 2 attempts: 1 by one model, then 1 by the other | Fable 5.1, at most 2 attempts |
 
-Escalate only after the hard-work model has attempted the specific task and a concrete unresolved blocker or failed approach is recorded in the task handoff; task difficulty alone does not justify escalation. Select reasoning effort and preloaded skills separately for each task based on uncertainty, risk and required depth; use the lowest effort that can credibly meet its acceptance gate and increase it when evidence shows that more analysis is needed. On Claude Code the delegation tool selects only the model per call, so every delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes `model`, `effort` and `skills`; add a new definition instead of reusing one with a different effort. Preload the project skills a task needs (`config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task) and review skills for independent QA. Record the host, model, agent definition, task difficulty, reasoning effort, skills and the reason for that effort in each new assignment. Do not retroactively claim a specific model or effort for historical or already-running agents when it was not explicitly set. If a requested model, effort or skill is unavailable, or the host lowers the effort, report that constraint rather than silently changing the assignment. This policy applies to future work and does not relabel historical agent results, including earlier GPT-5.6 and GPT-6 Luna evaluation artifacts. Model or effort preference does not replace economical delegation, task decomposition, verification or review. Start implementation only after an explicit user command; requested discovery, research and documentation may proceed within their stated scope.
+After tier 4 the task is `BLOCKED` and returns to the user. In tier 2, Sol 6.1 goes first by default; this balances usage across the two hosts, and the Codex sandbox denies `.secrets` at the ACL level. Sonnet 5.5 goes first when the task needs Claude Code-specific tools, or when the tier-1 failure points to the Codex environment. In tier 4, Astra goes first for code-heavy, web-search or execution work; Fable goes first for reasoning or design. Both hosts provide web search, shell, file, browser and subagent tools, so choose by usage balance and these rules, not by an assumed capability gap. Claude web fetches can return a summarized page; quote exact upstream source only from a raw file read.
+
+**Independent review.** Every delegated change is reviewed by fresh agents that did not write it. A reviewer is never weaker than the implementer, and a stronger model reviews Luna's work. High-risk work covers security, evidence binding, authorization, GPU or process lifecycle, and architecture.
+
+| Implementer | Required review |
+|---|---|
+| Luna, easy task | Sonnet 5.5 (cross-family) |
+| Luna, medium task | A fresh Sol 6.1 (same family) and Sonnet 5.5 (cross-family) |
+| Sol 6.1 | A fresh Sol 6.1 and Sonnet 5.5; Opus 5.5 instead of Sonnet 5.5 for high-risk work |
+| Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family), plus a fresh Opus 5.5 for high-risk work |
+| Astra or Fable | As for the implementer's family above |
+| Any model, Claude-only mode | A fresh Claude agent at least as strong as the implementer |
+
+Use Astra or Fable as a reviewer only when it is truly necessary and the change is critical.
+
+**Advisory consultation.** The PM may consult Astra or Fable only on a high-impact, hard-to-reverse decision or plan (architecture, security, evidence, contract break), and only after its own analysis still leaves real doubt. Make one consultation per decision: Astra when the question needs code reading or web search, Fable when it needs reasoning only. Record the answer as advisory input, never as a user decision.
+
+This policy replaces the earlier per-task ladders (decisions 87 and 88). Attempts already spent on an in-flight task count toward the matching tier. Historical records keep the model names that actually ran, for example GPT-6 Sol (`gpt-6-sol`). Select reasoning effort and preloaded skills separately for each task based on uncertainty, risk and required depth; use the lowest effort that can credibly meet its acceptance gate and increase it when evidence shows that more analysis is needed. On Claude Code the delegation tool selects only the model per call, so every delegated task uses a checked-in `.claude/agents/*.md` definition whose frontmatter fixes `model` (an exact model ID, not a host alias that can silently change), `effort` and `skills`; add a new definition instead of reusing one with a different effort. Preload the project skills a task needs (`config-audit` for runtime changes, `gpu-live-run` for live GPU work, `handoff-report` for every delegated task) and review skills for independent QA. Record the host, model, agent definition, task difficulty, reasoning effort, skills and the reason for that effort in each new assignment. Do not retroactively claim a specific model or effort for historical or already-running agents when it was not explicitly set. If a requested model, effort or skill is unavailable, or the host lowers the effort, report that constraint rather than silently changing the assignment. This policy applies to future work and does not relabel historical agent results, including earlier GPT-5.6 and GPT-6 Luna evaluation artifacts. Model or effort preference does not replace economical delegation, task decomposition, verification or review. Start implementation only after an explicit user command; requested discovery, research and documentation may proceed within their stated scope.

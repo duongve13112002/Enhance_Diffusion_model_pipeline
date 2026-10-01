@@ -1,7 +1,7 @@
 ---
 name: opus-implementer-high
 description: Hard implementation task that changes runtime behavior across modules, concurrency, deadlines or live GPU paths.
-model: opus
+model: claude-opus-5-5
 effort: high
 skills:
   - config-audit

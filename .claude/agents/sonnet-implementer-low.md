@@ -1,7 +1,7 @@
 ---
 name: sonnet-implementer-low
 description: Easy implementation or documentation task with low uncertainty, such as documentation, example profiles or a profile-loading test.
-model: sonnet
+model: claude-sonnet-5-5
 effort: low
 skills:
   - config-audit
