@@ -2605,3 +2605,31 @@ venv, install or test skip was added. Full failures/IDs are in .tmp/full-suite.l
 R2_B3_TLS_QUALIFIER_TASK.md. PM must resolve prerequisites/scope and obtain full acceptance;
 fresh Sol 6.1 / Opus security review and all GPU/provider/live quality gates remain not_run.
 Candidate manifest: .tmp/review/candidate-manifest.json; no Git mutation. P3-A2-3 unchanged.
+## 2026-10-02 P3-A2-3 CA block
+
+`codex/ca-block-20261002`, based on `c5d3ad0`, is REVIEWING Attempt 2 after Sol's reproduced outward-junction P2. Lexical-plus-resolved path checks and fixed-error device-path refusal are implemented; deployment wording reflects the precise private roots. Focused tests passed (262 passed, 3 symlink skips); Flake8, full `ruff check`/format check and mypy passed; three final targeted copied-source mutants were killed. Hard-link/copied-file provenance and nested `.tmp/<run>/<sub>/.secrets` remain out of scope. Full suite, Linux, live providers/GPU and Git delivery are `not_run`. Automatic approval review blocked removal of 192,948,018 logical bytes of task-owned scratch under `.tmp/ca2`; no processes use it. See `R2_P3A23_CA_BLOCK_TASK.md` and `.tmp/ca2/candidate-manifest.json`; Attempt 1 manifest remains `.tmp/ca/candidate-manifest.json`.
+
+P3-A2-3 Attempt 3: IMPLEMENTING (Codex CLI, gpt-6.1-sol, high, tier 2 attempt 1).
+Fix list: reproduced trailing-space/dot P2, project/active outward-junction R1,
+and short-name/stream identity assessment. Prior candidate manifests remain intact.
+Configuration impact and plan: `.tmp/ca3/task-brief.md`; frozen handoff pending.
+
+P3-A2-3 Attempt 3 author outcome: REVIEWING. 280 passed/4 skipped; required Flake8,
+Ruff check/format over src/tests/scripts and one mypy passed; six valid changed-line
+mutants killed. Completed audit/self-review in R2_P3A23_CA_BLOCK_TASK.md. Chained
+manifest `.tmp/ca3/candidate-manifest.json`; no publication. Cleanup rejected by
+policy: zero bytes reclaimed, 211,020,468 logical bytes remain in six ca3 scratch
+trees; exact paths in `.tmp/ca3/cleanup-result.json`. Fresh delta reviews and PM
+integration remain pending; Linux/live/full suite not_run.
+
+P3-A2-3 Attempt 4: IMPLEMENTING (gpt-6.1-sol, medium, tier 2 attempt 2).
+Configuration impact complete before runtime edits. Only F1, Note 1 and F2 wording
+from the PM fix list; prior attempt remains uncommitted and evidence intact.
+
+P3-A2-3 Attempt 4 author outcome: REVIEWING. F1 and Note 1 fixed; F2 recorded
+as PM residual pending user review. 284 passed/4 skipped, both platform mypy
+checks pass (153 source files each), corrected lint passes, three mutants killed.
+Initial lint failure/correction-only reruns recorded in task file (run-once deviation).
+Configuration audit and chained manifest: .tmp/ca4/candidate-manifest.json.
+Cleanup policy-blocked: 371,941,606 bytes remain in six ca4 trees; zero reclaimed.
+No publication; independent delta review and PM acceptance pending.
