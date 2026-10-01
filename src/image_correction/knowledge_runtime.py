@@ -10,6 +10,7 @@ from image_correction.config import (
     KnowledgeApiSettings,
     ManagedEmbeddingApiSettings,
     ResolvedRuntimeSettings,
+    outbound_ca_forbidden_secret_root,
 )
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStoreLimits
@@ -302,7 +303,11 @@ def _external_ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | Non
     if configured is None:
         return None
     try:
-        return resolve_ca_bundle(resolved.project_paths, configured)
+        return resolve_ca_bundle(
+            resolved.project_paths,
+            configured,
+            forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+        )
     except OutboundTlsError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None
 

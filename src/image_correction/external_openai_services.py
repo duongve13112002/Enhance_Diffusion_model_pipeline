@@ -18,6 +18,8 @@ from image_correction.config import (
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
     managed_flux_listener_serves,
+    outbound_ca_forbidden_secret_root,
+    project_service_secret_loader,
 )
 from image_correction.contracts import ImageSize
 from image_correction.flux_prompt_tokens import (
@@ -53,7 +55,6 @@ from image_correction.qwen_prompt_tokens import (
     QwenPromptError,
     load_qwen_prompt_counter,
 )
-from image_correction.secrets import SecretLoader
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
 
@@ -67,6 +68,8 @@ def embedding_config_from_settings(
 ) -> OpenAIEmbeddingConfig:
     """Map the selected external embedding profile without opening its credential."""
 
+    if getattr(resolved.settings, "loopback_test_security", None) is not None:
+        project_service_secret_loader(resolved)
     settings = resolved.settings.retrieval
     if settings.backend != "openai_embeddings":
         raise ExternalServiceConfigurationError("external embeddings are not configured")
@@ -125,7 +128,11 @@ def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Pat
     if configured is None:
         return None
     try:
-        return resolve_ca_bundle(resolved.project_paths, configured)
+        return resolve_ca_bundle(
+            resolved.project_paths,
+            configured,
+            forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+        )
     except OutboundTlsError as error:
         raise ExternalServiceConfigurationError(str(error)) from None
 
@@ -139,8 +146,9 @@ def embedding_client_from_settings(
     if settings.service_api_key_file is None:
         raise ExternalServiceConfigurationError("embedding credential path is missing")
     credential = ProjectSecretCredentialProvider(
-        SecretLoader(resolved.project_paths),
+        project_service_secret_loader(resolved),
         settings.service_api_key_file,
+        resolved,
     )
     return OpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
 
@@ -154,8 +162,9 @@ def async_embedding_client_from_settings(
     if settings.service_api_key_file is None:
         raise ExternalServiceConfigurationError("embedding credential path is missing")
     credential = ProjectSecretCredentialProvider(
-        SecretLoader(resolved.project_paths),
+        project_service_secret_loader(resolved),
         settings.service_api_key_file,
+        resolved,
     )
     return AsyncOpenAIEmbeddingClient(embedding_config_from_settings(resolved), credential)
 
@@ -187,12 +196,19 @@ def openai_images_credential_provider(
 ) -> CredentialProvider:
     """Return the lazy credential of one binding; a keyless loopback sends a placeholder."""
 
+    if getattr(resolved.settings, "loopback_test_security", None) is not None and settings not in (
+        resolved.settings.editor.openai_images,
+        *resolved.settings.editor.openai_images_routes.values(),
+    ):
+        raise ExternalServiceConfigurationError("loopback test editor binding lacks context")
+    loader = project_service_secret_loader(resolved)
     if settings.service_api_key_file is None:
         # Validation admits a null key file only for a loopback binding (allow_remote false).
         return lambda: OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY
     return ProjectSecretCredentialProvider(
-        SecretLoader(resolved.project_paths),
+        loader,
         settings.service_api_key_file,
+        resolved,
     )
 
 
@@ -202,6 +218,8 @@ def openai_images_config_from_settings(
 ) -> OpenAIImagesEditConfig:
     """Bind a reviewed evidence file to one Images Edit profile (shared or per route)."""
 
+    if getattr(resolved.settings, "loopback_test_security", None) is not None:
+        project_service_secret_loader(resolved)
     settings, evidence_key = _openai_images_binding(resolved, service_id)
     evidence_path = resolved.component_paths.get(evidence_key)
     if evidence_path is None:
@@ -232,6 +250,7 @@ def openai_images_config_from_settings(
                 service_id=service_id,
                 binding=settings,
                 listener=listener,
+                credential_context=resolved,
             )
         except ServedReportError as error:
             raise ExternalServiceConfigurationError(

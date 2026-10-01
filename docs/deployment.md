@@ -403,7 +403,36 @@ repeated here. In short:
   durable correction until migrated to `openai_images_edit` routes (PM
   decision pending user review, WP12-A2 handoff).
 
-## 10. Troubleshooting
+## 10. B3 loopback test credentials (CPU boundary only)
+
+Each standalone service example declares `loopback_test_security: null` for normal
+deployment. A B3 driver may create one unique owned directory first, then set this
+block in each test profile (with its own run ID):
+
+```yaml
+loopback_test_security:
+  mode: temporary_credentials_v1
+  credential_project_root: .tmp/b3-example-run
+```
+
+The directory must already exist as a real direct child of the canonical project
+`.tmp`. Logical `./.secrets/<filename>` listener and downstream service references
+then resolve under `.tmp/b3-example-run/.secrets/`; model, cache, output and project
+roots stay canonical. Put only generated dummy keys and certificate/private-key
+material there. The B3 driver owns creation and removal of that exact run directory.
+The mode refuses a full profile, aliases, links, missing roots, non-loopback binds
+or destinations, proxy or plaintext listeners, downstream HTTP, missing service
+keys/CA bundles, cloud providers and model acquisition. `model_setup.hf_token_file`
+must be `null`; a token-requesting bootstrap fails before a read. Public CA bundles
+remain on the normal `tls/` path and peer/hostname verification stays enabled.
+The validator and outbound TLS resolver reject CA paths spelled under, or resolving
+through a junction or symlink into, either the canonical or active run `.secrets/`.
+The separate TLS/key-aware Images Edit qualifier must resolve the editor/consumer
+run-root identity issue documented in [N049](note/N049-b3-loopback-qualifier-design-input.md).
+This mode proves a local test boundary only; it does not qualify GPU models or
+public authentication. The B3 launcher and live qualification are separate work.
+
+## 11. Troubleshooting
 
 | Symptom | Real cause | Status / error code | Where to look |
 |---|---|---|---|

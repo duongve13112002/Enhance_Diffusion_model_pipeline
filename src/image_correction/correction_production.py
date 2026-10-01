@@ -28,6 +28,8 @@ from image_correction.config import (
     SDXL_INPAINT_MODEL_ID,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
+    outbound_ca_forbidden_secret_root,
+    project_service_secret_loader,
     resolve_runtime_settings,
 )
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, ImageSize
@@ -97,7 +99,6 @@ from image_correction.reviewed_authorizations import (
     decode_reviewed_execution_authorization,
 )
 from image_correction.sam3_client import Sam3ExternalClient, Sam3ExternalClientConfig
-from image_correction.secrets import SecretLoader
 from image_correction.service_boundary import (
     ServiceBoundaryError,
     gateway_key_request_authorizer,
@@ -563,12 +564,18 @@ def serve_correction_jobs(
     correction = resolved.settings.correction
     if correction is None:
         raise CorrectionProductionError("correction service is not configured")
+    if (
+        not isinstance(resolved, ResolvedRuntimeSettings)
+        and getattr(resolved.settings, "loopback_test_security", None) is not None
+    ):
+        raise CorrectionProductionError("service credential context is invalid")
     service = correction.service
     try:
         security = load_inbound_security(
             resolved.project_paths,
             inbound_api_key_file=service.inbound_api_key_file,
             tls=service.tls,
+            credential_context=resolved if isinstance(resolved, ResolvedRuntimeSettings) else None,
         )
     except ServiceBoundaryError as error:
         raise CorrectionProductionError(str(error)) from None
@@ -905,8 +912,13 @@ def _authorization_value(
     configured: str | None,
 ) -> str | None:
     if configured is None:
+        if (
+            isinstance(resolved, ResolvedRuntimeSettings)
+            and resolved.settings.loopback_test_security is not None
+        ):
+            project_service_secret_loader(resolved)
         return None
-    return SecretLoader(resolved.project_paths).load(configured).value
+    return project_service_secret_loader(resolved).load(configured).value
 
 
 def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Path | None:
@@ -915,7 +927,11 @@ def _ca_bundle(resolved: ResolvedRuntimeSettings, configured: str | None) -> Pat
     if configured is None:
         return None
     try:
-        return resolve_ca_bundle(resolved.project_paths, configured)
+        return resolve_ca_bundle(
+            resolved.project_paths,
+            configured,
+            forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
+        )
     except OutboundTlsError as error:
         raise CorrectionProductionError(str(error)) from None
 

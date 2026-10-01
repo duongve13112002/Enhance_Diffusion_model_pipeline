@@ -327,6 +327,8 @@ def sam3_client_config_from_settings(
 ) -> Sam3ExternalClientConfig:
     """Build an external client without opening the configured credential file."""
 
+    from .config import outbound_ca_forbidden_secret_root
+
     settings = resolved.settings.segmentation  # type: ignore[attr-defined]
     if settings is None:
         raise ValueError("segmentation is not configured in this profile")
@@ -346,6 +348,7 @@ def sam3_client_config_from_settings(
             else resolve_ca_bundle(
                 resolved.project_paths,  # type: ignore[attr-defined]
                 settings.tls_ca_bundle_file,
+                forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
             )
         ),
     )

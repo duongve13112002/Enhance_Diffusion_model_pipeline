@@ -136,6 +136,8 @@ def bootstrap_sam3_snapshot(
     )
     # Acquisition needs the profile's explicit model-setup policy; verification does not.
     setup = resolved.settings.require_model_setup() if allow_download else None
+    if use_hf_token and (setup is None or setup.hf_token_file is None):
+        raise ValueError("Hugging Face token path is not configured")
     policy = DownloadPolicy(
         enabled=allow_download,
         authentication=(

@@ -466,6 +466,8 @@ def editor_client_config_from_settings(
 ) -> EditorExternalClientConfig:
     """Build external transport settings without opening the credential file."""
 
+    from .config import outbound_ca_forbidden_secret_root
+
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None:
         raise ValueError("external editor is not configured")
@@ -495,6 +497,7 @@ def editor_client_config_from_settings(
             else resolve_ca_bundle(
                 resolved.project_paths,  # type: ignore[attr-defined]
                 settings.tls_ca_bundle_file,
+                forbidden_secret_root=outbound_ca_forbidden_secret_root(resolved),
             )
         ),
     )

@@ -81,6 +81,7 @@ from .config import (
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
+    loopback_test_security_identity,
     resolve_runtime_settings,
     validate_weellm_runtime_label,
 )
@@ -454,6 +455,11 @@ def select_served_binding(
     is in scope: the driver owns that listener and speaks to it without credentials. A
     WeeLLM listener must be a named ``local_services`` route, as ``editor-serve`` needs.
     """
+
+    if settings.loopback_test_security is not None:
+        raise ImagesEditQualificationError(
+            "the anonymous Images Edit qualification runner cannot use loopback test security"
+        )
 
     editor = settings.editor
     route = editor.services.get(route_id)
@@ -2304,6 +2310,10 @@ def run_images_edit_qualification(
 ) -> dict[str, Any]:
     """Run the owned endpoint, publish the report and evidence, and return a summary."""
 
+    if resolved.settings.loopback_test_security is not None:
+        raise ImagesEditQualificationError(
+            "loopback test security needs a TLS/key-aware qualification runner"
+        )
     if sys.platform != "win32":
         raise ImagesEditQualificationError(
             "live Images Edit qualification needs Windows Job ownership of editor-serve"
@@ -2584,6 +2594,9 @@ def run_images_edit_qualification(
         "finished_utc": datetime.now(UTC).isoformat(),
         "wall_seconds": round(time.monotonic() - started, 3),
     }
+    test_identity = loopback_test_security_identity(resolved)
+    if test_identity is not None:
+        report["loopback_test_security"] = test_identity
     encoded = _json_bytes(report)
     if len(encoded) > MAX_REPORT_BYTES:
         raise ImagesEditQualificationError("report exceeds its protocol bound")

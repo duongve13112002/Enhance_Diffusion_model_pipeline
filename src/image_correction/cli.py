@@ -21,6 +21,7 @@ from .config import (
     SAM3_REVISION,
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ConfigurationError,
+    ModelSetupSettings,
     ResolvedRuntimeSettings,
     load_runtime_settings,
     load_service_settings,
@@ -518,6 +519,13 @@ def _target_platform(resolved: ResolvedRuntimeSettings) -> ArtifactPlatform:
     )
 
 
+def _require_hf_token_path(setup: ModelSetupSettings | None, requested: bool) -> None:
+    """Reject an absent token path before any authenticated acquisition."""
+
+    if requested and (setup is None or setup.hf_token_file is None):
+        raise ConfigurationError("Hugging Face token path is not configured")
+
+
 def _qwen_bootstrap(args: argparse.Namespace) -> int:
     try:
         resolved = load_runtime_settings(args.config, args.project_root)
@@ -533,6 +541,7 @@ def _qwen_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        _require_hf_token_path(setup, bool(args.use_hf_token))
 
         qwen_manifest = approved_qwen_manifest()
         configured_qwen = (
@@ -687,6 +696,7 @@ def _sam3_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        _require_hf_token_path(setup, bool(args.use_hf_token))
         if (
             segmentation.artifact_repository != SAM3_REPOSITORY
             or segmentation.artifact_revision != SAM3_REVISION
@@ -781,6 +791,7 @@ def _embedding_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        _require_hf_token_path(setup, bool(args.use_hf_token))
         authentication = (
             DownloadAuthentication.TOKEN if args.use_hf_token else DownloadAuthentication.ANONYMOUS
         )
@@ -998,6 +1009,7 @@ def _editor_bootstrap(args: argparse.Namespace) -> int:
             raise ConfigurationError("selected config does not authorize artifact download")
         if args.use_hf_token and not args.download:
             raise ConfigurationError("Hugging Face token use requires explicit download mode")
+        _require_hf_token_path(setup, bool(args.use_hf_token))
         if local.backend == "qwen_image_2_1":
             # Offline verification only: acquisition is the separate qwen21-bootstrap.
             if args.download or args.use_hf_token:

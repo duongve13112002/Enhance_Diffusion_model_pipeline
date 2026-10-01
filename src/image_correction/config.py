@@ -7,7 +7,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import MappingProxyType
 from typing import Literal, cast
 from urllib.parse import urlsplit
@@ -34,9 +34,14 @@ from .deterministic_composite import (
 )
 from .flux_prompt_contract import FluxPromptContract
 from .openai_transport_safety import validate_openai_model_identifier
-from .outbound_tls import validate_ca_bundle_setting
+from .outbound_tls import (
+    OutboundTlsError,
+    validate_ca_bundle_location,
+    validate_ca_bundle_setting,
+)
 from .paths import ProjectPathError, ProjectPaths
 from .qwen_prompt_contract import QwenPromptContract, require_supported_qwen_prompt_mapping
+from .secrets import LoadedSecret, SecretLoader
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
     MAX_RETENTION_SECONDS,
@@ -537,7 +542,7 @@ class ModelSetupSettings(FrozenConfigModel):
     download_missing: StrictBool = False
     allow_network: StrictBool = False
     inference_local_only: StrictBool = True
-    hf_token_file: str = "./.secrets/huggingface.token"
+    hf_token_file: str | None = "./.secrets/huggingface.token"
     # Age after which an artifact-bootstrap lock whose owner stopped heartbeating may be
     # taken over (crash recovery). A live owner refreshes the lock and fails closed
     # before this age, so the value trades crash-recovery latency only (R2 WP12-A1).
@@ -4209,7 +4214,14 @@ SERVICE_PROFILE_KINDS: tuple[ServiceProfileKind, ...] = (
 # Top-level keys every standalone profile may declare: identity plus common paths and
 # model-setup policy. The project has no separate logging section.
 STANDALONE_COMMON_SECTIONS = frozenset(
-    {"schema_version", "profile", "service_profile", "paths", "model_setup"}
+    {
+        "schema_version",
+        "profile",
+        "service_profile",
+        "paths",
+        "model_setup",
+        "loopback_test_security",
+    }
 )
 # The only service sections each standalone profile may (and must) declare. The
 # embedding service carries the whole knowledge section, because its settings live
@@ -4263,12 +4275,92 @@ def _outbound_listener(base_url: str) -> tuple[str, str, int]:
     )
 
 
+class LoopbackTestSecuritySettings(FrozenConfigModel):
+    """Explicit B3-only mapping of logical service credentials to an owned run root."""
+
+    mode: Literal["temporary_credentials_v1"]
+    credential_project_root: str
+
+    @field_validator("credential_project_root")
+    @classmethod
+    def require_unique_tmp_child(cls, value: str) -> str:
+        # Safety-bound: one canonical spelling prevents aliases and Windows path forms.
+        if (
+            not isinstance(value, str)
+            or re.fullmatch(r"\.tmp/[a-z0-9][a-z0-9._-]{0,127}", value) is None
+            or PureWindowsPath(value).drive
+            or value.endswith(".")
+        ):
+            raise ValueError("temporary credential root must name one canonical .tmp child")
+        return value
+
+
+def _require_loopback_test_endpoint(
+    base_url: str, *, key_file: str | None, ca_file: str | None
+) -> None:
+    parsed = urlsplit(base_url)
+    if parsed.hostname not in LOOPBACK_BIND_HOSTS or parsed.scheme != "https":
+        raise ValueError("loopback test service destinations require a loopback IP and HTTPS")
+    if key_file is None or ca_file is None:
+        raise ValueError("loopback test service destinations require a key and CA bundle")
+
+
+def _resolve_loopback_credential_root(paths: ProjectPaths, configured: str) -> Path:
+    LoopbackTestSecuritySettings.require_unique_tmp_child(configured)
+    canonical_tmp = paths.root / ".tmp"
+    root = paths.root / configured
+    if canonical_tmp.is_symlink() or root.is_symlink():
+        raise ConfigurationError("temporary credential root cannot be a link")
+    try:
+        resolved_tmp = canonical_tmp.resolve(strict=True)
+        resolved_root = root.resolve(strict=True)
+    except OSError:
+        raise ConfigurationError("temporary credential root is unavailable") from None
+    if (
+        resolved_tmp != canonical_tmp
+        or resolved_root != root
+        or not resolved_tmp.is_dir()
+        or not resolved_root.is_dir()
+        or resolved_root.parent != resolved_tmp
+        or resolved_root == paths.root / ".secrets"
+    ):
+        raise ConfigurationError("temporary credential root is invalid")
+    return resolved_root
+
+
+def _loopback_outbound_destinations(settings: RuntimeSettings) -> list[object]:
+    """Inventory every cross-service outbound binding in a test profile."""
+
+    destinations: list[object] = []
+    if settings.vision is not None and settings.vision.deployment_mode == "external":
+        destinations.append(settings.vision)
+    if settings.segmentation is not None and settings.segmentation.deployment_mode == "external":
+        destinations.append(settings.segmentation)
+    for local in (settings.editor.local, *settings.editor.local_services.values()):
+        if local is not None and local.deployment_mode == "external":
+            destinations.append(local)
+    if settings.service_profile == "correction":
+        destinations.extend(route for route in settings.editor.services.values() if route.enabled)
+    if settings.editor.openai_images is not None:
+        destinations.append(settings.editor.openai_images)
+    destinations.extend(settings.editor.openai_images_routes.values())
+    if settings.retrieval.backend == "openai_embeddings":
+        destinations.append(settings.retrieval)
+    if (
+        settings.knowledge is not None
+        and settings.knowledge.embedding.provider == "openai_embeddings"
+    ):
+        destinations.append(settings.knowledge.embedding)
+    return destinations
+
+
 class RuntimeSettings(FrozenConfigModel):
     schema_version: Literal["0.5"] = "0.5"
     profile: str = Field(min_length=1, max_length=128)
     # R2 WP12-A1: null for a full single-host profile, or one standalone service kind.
     # ``load_runtime_settings`` requires every YAML profile to declare it.
     service_profile: ServiceProfileKind | None = None
+    loopback_test_security: LoopbackTestSecuritySettings | None = None
     paths: PathSettings = PathSettings()
     # Null when the profile acquires no model artifact (bootstrap commands refuse it).
     model_setup: ModelSetupSettings | None = None
@@ -4284,6 +4376,88 @@ class RuntimeSettings(FrozenConfigModel):
     # R2 WP9: evaluation-only Gemini diagnostic arm. ``load_runtime_settings``
     # requires every YAML profile to declare it (null or an explicit block).
     vlm_diagnostic: VlmDiagnosticSettings | None = None
+
+    @model_validator(mode="after")
+    def validate_loopback_test_security(self) -> RuntimeSettings:
+        if self.loopback_test_security is None:
+            return self
+        if self.service_profile not in SERVICE_PROFILE_KINDS:
+            raise ValueError("loopback test security requires a standalone service profile")
+        if (
+            self.policy.allow_cloud
+            or (self.editor.gemini is not None and self.editor.gemini.enabled)
+            or (self.vlm_diagnostic is not None and self.vlm_diagnostic.enabled)
+        ):
+            raise ValueError("loopback test security excludes cloud providers and diagnostics")
+        if (
+            self.requirement_planner is not None
+            and self.requirement_planner.gemini_fallback.enabled
+        ):
+            raise ValueError("loopback test security excludes Gemini planner fallback")
+        if any(route.backend == "gemini" for route in self.editor.services.values()):
+            raise ValueError("loopback test security excludes Gemini editor routes")
+        if self.model_setup is not None and (
+            self.model_setup.download_missing
+            or self.model_setup.allow_network
+            or self.model_setup.hf_token_file is not None
+        ):
+            raise ValueError("loopback test security excludes model acquisition and HF tokens")
+        if self.knowledge is not None and self.knowledge.embedding.allow_download is True:
+            raise ValueError("loopback test security excludes embedding acquisition")
+
+        listeners: list[object] = []
+        if self.vision is not None and self.vision.service is not None:
+            listeners.append(self.vision.service)
+        if self.segmentation is not None and self.segmentation.service is not None:
+            listeners.append(self.segmentation.service)
+        for local in (self.editor.local, *self.editor.local_services.values()):
+            if local is not None and local.service is not None:
+                listeners.append(local.service)
+        if self.knowledge is not None:
+            if self.service_profile == "knowledge":
+                listeners.append(self.knowledge.api)
+            elif self.service_profile == "embedding":
+                listeners.append(self.knowledge.embedding_service)
+        if self.correction is not None:
+            listeners.append(self.correction.service)
+        for listener in listeners:
+            if not getattr(listener, "enabled", True):
+                continue
+            if (
+                getattr(listener, "bind_host", None) not in LOOPBACK_BIND_HOSTS
+                or getattr(listener, "allow_remote_bind", None) is not False
+                or getattr(listener, "proxy_headers_enabled", None) is not False
+                or getattr(getattr(listener, "tls", None), "mode", None) != "service"
+                or getattr(listener, "inbound_api_key_file", None) is None
+            ):
+                raise ValueError("loopback test listeners require loopback IP, service TLS and key")
+
+        private_parts = (
+            *(
+                part.casefold()
+                for part in PurePosixPath(self.loopback_test_security.credential_project_root).parts
+            ),
+            ".secrets",
+        )
+        for destination in _loopback_outbound_destinations(self):
+            base_url = getattr(destination, "base_url", None)
+            if base_url is None:
+                continue
+            ca_file = getattr(destination, "tls_ca_bundle_file", None)
+            _require_loopback_test_endpoint(
+                base_url,
+                key_file=getattr(destination, "service_api_key_file", None),
+                ca_file=ca_file,
+            )
+            if ca_file is not None:
+                ca_parts = tuple(
+                    part.casefold() for part in PurePosixPath(ca_file.replace("\\", "/")).parts
+                )
+                if ca_parts[: len(private_parts)] == private_parts:
+                    raise ValueError(
+                        "loopback test CA bundle cannot be private credential material"
+                    )
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -4810,6 +4984,90 @@ class ResolvedRuntimeSettings:
     # The resolved YAML file this configuration came from, when it was loaded from one;
     # host service sets name their members by it (R2 WP12-A1).
     config_path: Path | None = None
+    service_credential_root: Path | None = None
+
+
+def _revalidate_runtime_settings(settings: RuntimeSettings) -> RuntimeSettings:
+    """Recheck even constructed nested values before deriving credential authority."""
+
+    if not isinstance(settings, RuntimeSettings):
+        raise ConfigurationError("service credential profile is invalid")
+    raw = settings.model_dump(mode="python")
+    # Stage override validators require omitted fields to stay omitted. Pydantic's
+    # full dump expands their optional fields to null, unlike the source profile.
+    if settings.vision is not None:
+        raw["vision"]["stage_overrides"] = settings.vision.stage_overrides.model_dump(
+            mode="python", exclude_unset=True
+        )
+    return RuntimeSettings.model_validate(raw)
+
+
+def project_service_secret_loader(resolved: ResolvedRuntimeSettings) -> SecretLoader:
+    """Select the strict loader for service keys after revalidating mode and root identity."""
+
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise ConfigurationError("service credential context is missing")
+    try:
+        paths = ProjectPaths(resolved.project_paths.root)
+        mode = resolved.settings.loopback_test_security
+        if mode is not None:
+            mode = _revalidate_runtime_settings(resolved.settings).loopback_test_security
+        expected = (
+            None
+            if mode is None
+            else _resolve_loopback_credential_root(paths, mode.credential_project_root)
+        )
+    except (AttributeError, TypeError, ValueError, OSError):
+        raise ConfigurationError("service credential context is invalid") from None
+    if expected != resolved.service_credential_root:
+        raise ConfigurationError("service credential context does not match its profile")
+    return SecretLoader(paths if expected is None else ProjectPaths(expected))
+
+
+def outbound_ca_forbidden_secret_root(resolved: object) -> Path | None:
+    """Return the run credential root a public CA bundle must stay outside.
+
+    A test-mode profile only gets its root from the typed, revalidated context, so a
+    duck-typed object can never leave the temporary private directory unchecked. Normal
+    mode keeps the optional lookup that lets test doubles omit the attribute.
+    """
+
+    settings = getattr(resolved, "settings", None)
+    if getattr(settings, "loopback_test_security", None) is None:
+        return getattr(resolved, "service_credential_root", None)
+    if not isinstance(resolved, ResolvedRuntimeSettings):
+        raise ConfigurationError("service credential context is missing")
+    project_service_secret_loader(resolved)
+    return resolved.service_credential_root
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class RuntimeServiceSecretLoader:
+    """Recheck the selected service credential root at each lazy read."""
+
+    resolved: ResolvedRuntimeSettings
+
+    def load(self, configured_path: str | Path) -> LoadedSecret:
+        return project_service_secret_loader(self.resolved).load(configured_path)
+
+    def __repr__(self) -> str:
+        return "RuntimeServiceSecretLoader(<redacted>)"
+
+
+def loopback_test_security_identity(
+    resolved: ResolvedRuntimeSettings,
+) -> dict[str, str] | None:
+    """Return a validated test-only evidence identity without changing normal hashes."""
+
+    mode = getattr(resolved.settings, "loopback_test_security", None)
+    if mode is None:
+        return None
+    project_service_secret_loader(resolved)
+    assert resolved.service_credential_root is not None
+    return {
+        "mode": mode.mode,
+        "credential_project_root": str(resolved.service_credential_root),
+    }
 
 
 _MANAGED_PATHS: dict[str, tuple[str, frozenset[str]]] = {
@@ -4837,13 +5095,36 @@ def resolve_runtime_settings(
     """Resolve every managed location against one explicit project root."""
 
     project_paths = ProjectPaths(Path(project_root))
+    # Reparse durable field values: model_construct and model_copy(update=...) bypass
+    # Pydantic validators and cannot grant the temporary credential mode.
+    if settings.loopback_test_security is not None:
+        settings = _revalidate_runtime_settings(settings)
+    test_security = settings.loopback_test_security
+    credential_root = (
+        None
+        if test_security is None
+        else _resolve_loopback_credential_root(project_paths, test_security.credential_project_root)
+    )
+    if credential_root is not None:
+        for destination in _loopback_outbound_destinations(settings):
+            ca_file = getattr(destination, "tls_ca_bundle_file", None)
+            if ca_file is not None:
+                try:
+                    validate_ca_bundle_location(
+                        project_paths, ca_file, forbidden_secret_root=credential_root
+                    )
+                except OutboundTlsError:
+                    raise ConfigurationError(
+                        "loopback test CA bundle location is invalid"
+                    ) from None
+    service_paths = project_paths if credential_root is None else ProjectPaths(credential_root)
     managed: dict[str, Path] = {}
     for result_name, (field_name, approved) in _MANAGED_PATHS.items():
         configured = getattr(settings.paths, field_name)
         managed[result_name] = project_paths.resolve(configured, approved_directories=approved)
 
     credentials: dict[str, Path] = {}
-    if settings.model_setup is not None:
+    if settings.model_setup is not None and settings.model_setup.hf_token_file is not None:
         credentials["huggingface"] = _resolve_direct_secret(
             project_paths, settings.model_setup.hf_token_file
         )
@@ -5094,7 +5375,7 @@ def resolve_runtime_settings(
             )
         if service.service_api_key_file is not None:
             credentials[f"editor_route:{service_id}"] = _resolve_direct_secret(
-                project_paths,
+                service_paths,
                 service.service_api_key_file,
             )
         if service.gemini_concurrency_evidence_path is not None:
@@ -5106,17 +5387,17 @@ def resolve_runtime_settings(
             )
     if settings.vision is not None and settings.vision.service_api_key_file is not None:
         credentials["qwen_service"] = _resolve_direct_secret(
-            project_paths,
+            service_paths,
             settings.vision.service_api_key_file,
         )
     if segmentation is not None and segmentation.service_api_key_file is not None:
         credentials["sam3_service"] = _resolve_direct_secret(
-            project_paths,
+            service_paths,
             segmentation.service_api_key_file,
         )
     if settings.editor.local is not None and settings.editor.local.service_api_key_file is not None:
         credentials["editor_service"] = _resolve_direct_secret(
-            project_paths,
+            service_paths,
             settings.editor.local.service_api_key_file,
         )
     if (
@@ -5124,19 +5405,19 @@ def resolve_runtime_settings(
         and settings.editor.openai_images.service_api_key_file is not None
     ):
         credentials["openai_images_service"] = _resolve_direct_secret(
-            project_paths,
+            service_paths,
             settings.editor.openai_images.service_api_key_file,
         )
     for route_id, images in settings.editor.openai_images_routes.items():
         if images.service_api_key_file is not None:
             credentials[f"openai_images_route:{route_id}"] = _resolve_direct_secret(
-                project_paths,
+                service_paths,
                 images.service_api_key_file,
             )
     if settings.retrieval.backend == "openai_embeddings":
         assert settings.retrieval.service_api_key_file is not None
         credentials["embedding_service"] = _resolve_direct_secret(
-            project_paths,
+            service_paths,
             settings.retrieval.service_api_key_file,
         )
     if (
@@ -5145,7 +5426,7 @@ def resolve_runtime_settings(
     ):
         assert settings.knowledge.embedding.service_api_key_file is not None
         credentials["knowledge_embedding_service"] = _resolve_direct_secret(
-            project_paths,
+            service_paths,
             settings.knowledge.embedding.service_api_key_file,
         )
     return ResolvedRuntimeSettings(
@@ -5154,6 +5435,7 @@ def resolve_runtime_settings(
         managed_paths=MappingProxyType(managed.copy()),
         credential_paths=MappingProxyType(credentials.copy()),
         component_paths=MappingProxyType(components.copy()),
+        service_credential_root=credential_root,
     )
 
 

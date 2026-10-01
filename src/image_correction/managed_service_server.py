@@ -136,11 +136,19 @@ def _attach_gpu_leases(
 
 
 def _inbound_security(resolved: object, api: object) -> InboundSecurity:
+    from .config import ResolvedRuntimeSettings
+
+    if (
+        not isinstance(resolved, ResolvedRuntimeSettings)
+        and getattr(getattr(resolved, "settings", None), "loopback_test_security", None) is not None
+    ):
+        raise ManagedServiceServerError("service credential context is invalid")
     try:
         return load_inbound_security(
             _required_attr(resolved, "project_paths"),
             inbound_api_key_file=getattr(api, "inbound_api_key_file", None),
             tls=_required_attr(api, "tls"),
+            credential_context=resolved if isinstance(resolved, ResolvedRuntimeSettings) else None,
         )
     except ServiceBoundaryError as error:
         raise ManagedServiceServerError(str(error)) from None

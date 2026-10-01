@@ -50,6 +50,7 @@ from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
+    loopback_test_security_identity,
     resolve_runtime_settings,
 )
 from .contracts import ImageSize
@@ -586,6 +587,9 @@ def configuration_sha256(resolved: ResolvedRuntimeSettings, binding: FluxRouteBi
         "service_report_sha256": binding.service_report_sha256,
         "service_offline_only": True,
     }
+    test_identity = loopback_test_security_identity(resolved)
+    if test_identity is not None:
+        material["loopback_test_security"] = test_identity
     return hashlib.sha256(
         json.dumps(material, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()

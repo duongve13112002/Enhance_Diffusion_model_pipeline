@@ -152,6 +152,17 @@ The serve commands load their profile with `load_service_settings` and refuse a 
 
 These are templates. The `*.internal.example` hosts, the `.secrets/` key and certificate files, and the evidence paths must be replaced by the operator.
 
+Each standalone example declares `loopback_test_security: null`. For an owned B3
+loopback test, set an explicit block such as `mode: temporary_credentials_v1` and
+`credential_project_root: .tmp/b3-example-run`; the direct child directory must
+already exist. Only service keys and TLS files named by logical `.secrets/<name>`
+are read from its `.secrets/` child. All listeners must bind loopback IPs with
+service TLS and keys; every downstream service URL must use a loopback IP, HTTPS,
+an explicit CA and a key. Set `model_setup.hf_token_file: null` and keep all
+acquisition and cloud policies off. Public CA files stay under the canonical
+`tls/` directory. See [deployment B3 guidance](../docs/deployment.md#10-b3-loopback-test-credentials-cpu-boundary)
+for the full boundary and the current anonymous qualification-runner limit.
+
 **Listener fields.** They apply to SAM and editor `service`, `vision.service`, `knowledge.api`, `knowledge.embedding_service` and `correction.service`. All are required, with no default:
 - `inbound_api_key_file`: `null` or a direct child of `.secrets/`. Every service uses one key grammar: at least 32 characters of the RFC 6750 `b64token` alphabet (`A-Z a-z 0-9 - . _ ~ + /`, optionally ending in `=` padding). A key outside it fails at load, for the Bearer services and the raw-header SAM and editor services alike.
 - `tls.mode`: `none`, `service` or `proxy`.

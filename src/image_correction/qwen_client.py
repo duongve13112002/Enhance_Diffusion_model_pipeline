@@ -182,8 +182,17 @@ class ProjectSecretCredentialProvider:
 
     loader: SecretLoader
     configured_path: str | Path
+    resolved_context: ResolvedRuntimeSettings | None = None
 
     def __call__(self) -> str:
+        if self.resolved_context is not None:
+            from image_correction.config import project_service_secret_loader
+
+            return (
+                project_service_secret_loader(self.resolved_context)
+                .load(self.configured_path)
+                .value
+            )
         return self.loader.load(self.configured_path).value
 
     def __repr__(self) -> str:
@@ -1126,11 +1135,19 @@ def qwen_client_config_from_settings(
 ) -> QwenClientConfig:
     """Build one stage's transport contract for managed and external deployments."""
 
+    from image_correction.config import project_service_secret_loader
+
+    if resolved.settings.loopback_test_security is not None:
+        project_service_secret_loader(resolved)
     vision = resolved.settings.require_vision()
     # The CA bundle belongs to ``vision.base_url``. An explicit override is a managed
     # loopback replica URL (plain HTTP), so it never inherits the bundle.
     ca_bundle = (
-        resolve_ca_bundle(resolved.project_paths, vision.tls_ca_bundle_file)
+        resolve_ca_bundle(
+            resolved.project_paths,
+            vision.tls_ca_bundle_file,
+            forbidden_secret_root=getattr(resolved, "service_credential_root", None),
+        )
         if base_url is None and vision.tls_ca_bundle_file is not None
         else None
     )
@@ -1177,6 +1194,8 @@ def qwen_client_from_settings(
 ) -> QwenClient:
     """Create one client without reading an external credential before SDK use."""
 
+    from image_correction.config import project_service_secret_loader
+
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "external":
@@ -1184,8 +1203,9 @@ def qwen_client_from_settings(
         if configured_path is None:
             raise ValueError("external Qwen endpoint is missing its credential path")
         credential_provider = ProjectSecretCredentialProvider(
-            SecretLoader(resolved.project_paths),
+            project_service_secret_loader(resolved),
             configured_path,
+            resolved,
         )
     return QwenClient(
         project_root=resolved.project_paths.root,
@@ -1476,6 +1496,8 @@ def async_qwen_client_from_settings(
 ) -> AsyncQwenClient:
     """Create one async external stage client without eagerly reading its credential."""
 
+    from image_correction.config import project_service_secret_loader
+
     credential_provider: CredentialProvider | None = None
     vision = resolved.settings.require_vision()
     if vision.deployment_mode == "external":
@@ -1483,8 +1505,9 @@ def async_qwen_client_from_settings(
         if configured_path is None:
             raise ValueError("external Qwen endpoint is missing its credential path")
         credential_provider = ProjectSecretCredentialProvider(
-            SecretLoader(resolved.project_paths),
+            project_service_secret_loader(resolved),
             configured_path,
+            resolved,
         )
     return AsyncQwenClient(
         project_root=resolved.project_paths.root,

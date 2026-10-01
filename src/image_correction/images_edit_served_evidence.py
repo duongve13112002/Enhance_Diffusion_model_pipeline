@@ -44,7 +44,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Final
 
-from .config import EditorSettings, LocalEditorSettings, OpenAIImagesEditorSettings
+from .config import (
+    EditorSettings,
+    LocalEditorSettings,
+    OpenAIImagesEditorSettings,
+    ResolvedRuntimeSettings,
+    loopback_test_security_identity,
+)
 from .editor_contracts import EditorCapabilities
 from .openai_images_editor import OpenAIImagesEditCapabilityEvidence
 from .paths import ProjectPaths
@@ -399,6 +405,7 @@ def validate_served_report(
     service_id: str | None,
     binding: OpenAIImagesEditorSettings,
     listener: LocalEditorSettings,
+    credential_context: ResolvedRuntimeSettings | None = None,
 ) -> dict[str, Any]:
     """Require the evidence's sibling report to describe the current code and settings.
 
@@ -408,6 +415,14 @@ def validate_served_report(
     """
 
     report = _load_report(project_paths.root, evidence_path.with_name(REPORT_NAME), evidence)
+    test_identity = (
+        None if credential_context is None else loopback_test_security_identity(credential_context)
+    )
+    if test_identity is None:
+        if "loopback_test_security" in report:
+            raise ServedReportError("its test security identity is not configured")
+    elif report.get("loopback_test_security") != test_identity:
+        raise ServedReportError("its test security identity differs from the profile")
     kind = _report_kind(report)
     if kind.listener_mode != listener.concurrency_mode:
         # The hash scope follows the listener this profile runs, not the report's claim.

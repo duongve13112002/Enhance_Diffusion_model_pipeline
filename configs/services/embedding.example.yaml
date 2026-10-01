@@ -7,6 +7,7 @@
 schema_version: '0.5'
 profile: embedding_service_example
 service_profile: embedding
+loopback_test_security: null
 paths:
   project_root: .
   model_root: ./models

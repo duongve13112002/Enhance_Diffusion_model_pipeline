@@ -50,6 +50,7 @@ from .config import (
     QWEN21_VAE_MANIFEST_SHA256,
     LocalEditorSettings,
     ResolvedRuntimeSettings,
+    loopback_test_security_identity,
     resolve_runtime_settings,
 )
 from .contracts import ImageSize
@@ -1946,20 +1947,22 @@ def http_configuration_sha256(
     projection = route.model_dump(mode="json")
     projection.pop("http_evidence_path")
     projection.pop("http_evidence_sha256")
-    return _json_sha256(
-        {
-            "route_id": binding.route_id,
-            "route": projection,
-            "local": local.model_dump(mode="json"),
-            "managed_paths": {
-                name: str(resolved.managed_paths[name])
-                for name in ("cache_root", "temp_root", "output_root")
-            },
-            "base_report_sha256": binding.base_report_sha256,
-            "service_report_sha256": binding.service_report_sha256,
-            "service_offline_only": True,
-        }
-    )
+    material = {
+        "route_id": binding.route_id,
+        "route": projection,
+        "local": local.model_dump(mode="json"),
+        "managed_paths": {
+            name: str(resolved.managed_paths[name])
+            for name in ("cache_root", "temp_root", "output_root")
+        },
+        "base_report_sha256": binding.base_report_sha256,
+        "service_report_sha256": binding.service_report_sha256,
+        "service_offline_only": True,
+    }
+    test_identity = loopback_test_security_identity(resolved)
+    if test_identity is not None:
+        material["loopback_test_security"] = test_identity
+    return _json_sha256(material)
 
 
 def qwen21_request(
@@ -2154,22 +2157,25 @@ def _base_config_sha256(backend: Qwen21BackendConfig, process: EditorProcessConf
 
 def _service_config_sha256(resolved: object) -> str:
     local = _qwen_local(resolved)
-    return _json_sha256(
-        {
-            "service": asdict(editor_service_config_from_settings(resolved)),
-            "gpu_ids": local.gpu_ids,
-            "gpu_count": local.gpu_count,
-            "max_gpu_workers": local.max_gpu_workers,
-            "max_cpu_workers": local.max_cpu_workers,
-            "worker_shutdown_seconds": local.worker_shutdown_seconds,
-            "worker_kill_seconds": local.worker_kill_seconds,
-            "worker_max_frame_bytes": local.worker_max_frame_bytes,
-            "worker_cpu_threads": local.worker_cpu_threads,
-            "ram_budget_gb": local.weellm_ram_budget_gb,
-            "vram_budget_gb": local.weellm_vram_budget_gb,
-            "vram_reserve_gb": local.weellm_vram_reserve_gb,
-        }
-    )
+    material = {
+        "service": asdict(editor_service_config_from_settings(resolved)),
+        "gpu_ids": local.gpu_ids,
+        "gpu_count": local.gpu_count,
+        "max_gpu_workers": local.max_gpu_workers,
+        "max_cpu_workers": local.max_cpu_workers,
+        "worker_shutdown_seconds": local.worker_shutdown_seconds,
+        "worker_kill_seconds": local.worker_kill_seconds,
+        "worker_max_frame_bytes": local.worker_max_frame_bytes,
+        "worker_cpu_threads": local.worker_cpu_threads,
+        "ram_budget_gb": local.weellm_ram_budget_gb,
+        "vram_budget_gb": local.weellm_vram_budget_gb,
+        "vram_reserve_gb": local.weellm_vram_reserve_gb,
+    }
+    if isinstance(resolved, ResolvedRuntimeSettings):
+        test_identity = loopback_test_security_identity(resolved)
+        if test_identity is not None:
+            material["loopback_test_security"] = test_identity
+    return _json_sha256(material)
 
 
 def _wire_config_digests(

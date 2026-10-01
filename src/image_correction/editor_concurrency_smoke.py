@@ -15,7 +15,11 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
 from .concurrency import ConcurrencySnapshot, ServiceDeadlineError
-from .config import SDXL_INPAINT_MODEL_SNAPSHOT_PATH
+from .config import (
+    SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
+    ResolvedRuntimeSettings,
+    loopback_test_security_identity,
+)
 from .contracts import ImageSize
 from .editor_artifacts import verify_sdxl_inpaint_snapshot
 from .editor_contracts import (
@@ -989,6 +993,13 @@ def _service_config_sha256(resolved: object) -> str:
         "idle_grace_seconds": local.idle_grace_seconds,
         "allow_warm_pool": local.allow_warm_pool,
     }
+    test_identity = (
+        loopback_test_security_identity(resolved)
+        if isinstance(resolved, ResolvedRuntimeSettings)
+        else None
+    )
+    if test_identity is not None:
+        payload["loopback_test_security"] = test_identity
     encoded = json.dumps(
         payload,
         sort_keys=True,

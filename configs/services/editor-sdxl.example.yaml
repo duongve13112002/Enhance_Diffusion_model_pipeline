@@ -7,6 +7,7 @@
 schema_version: '0.5'
 profile: sdxl_editor_service_example
 service_profile: editor
+loopback_test_security: null
 paths:
   project_root: .
   model_root: ./models

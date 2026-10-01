@@ -583,6 +583,7 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** Two Opus QA launches through `opus-qa-high` failed immediately with a bash "unexpected EOF" from the `code-review` skill's `git log` preamble. A Codex QA task with `--model gpt-6.1-sol` failed with HTTP 400 for a ChatGPT-account login. A probe without `--model` failed the same way, because the user's Codex default is that model.
 - **Root cause:** A preloaded skill runs its shell preamble when the agent starts, so a quoting bug there kills every agent that lists the skill. The Codex catalog for this login lacks `gpt-6.1-sol`. Policy text named a model that had never been probed on this account.
 - **Prevention:** Preload only skills whose preamble has run cleanly in this host; give review checklists as files to read instead. Before naming a Codex model in policy or a brief, check `codex debug models` and run a one-line probe. Always pass `--model` explicitly. When a launch fails at startup, fix the cause before relaunching; never retry the same launch unchanged, because each retry costs usage.
+- **Correction (same day):** the account was not the cause. The companion plugin and its brokers ran an older npm Codex CLI (0.157.1) whose model catalog lacked `gpt-6.1-sol`, while the desktop app's bundled CLI (0.159.2) accepted it on the same login. When a model is refused, compare the CLI version of every Codex binary on the machine (`codex --version` on each) before concluding that the account lacks the model.
 
 ## 2026-10-01: Run CI suites without ignored local artifacts
 
@@ -596,3 +597,9 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** The Qwen P3 candidate passed its author's focused tests and independent QA. The first canonical full suite after integration still failed 32 tests outside the candidate: profile sweeps, mock contracts, and validator-order message checks.
 - **Root cause:** The candidate made a tracked example deliberately invalid and added validators that fire earlier. Author and QA scoped their runs to the candidate's own tests, and nobody ran the tests that load every tracked profile until integration.
 - **Prevention:** Run the full suite, or at least every test that sweeps `configs/*.yaml` or matches validation messages, when a candidate changes validation, validator order, or any tracked profile. List each intentionally invalid tracked profile in `tests/support/tracked_profiles.py` with its exact refusal, instead of letting profile sweeps fail or silently skip it.
+
+## 2026-10-01: Preserve normal-mode client factory context shapes
+
+- **Symptom:** B3 Attempt 2's first broad regression failed in SAM, then Qwen, because existing normal-mode client factory tests pass a `SimpleNamespace` without `service_credential_root`.
+- **Root cause:** The new private-CA exclusion read the optional test credential root directly from a context that previously required only `settings` and `project_paths`. Fixing one consumer exposed the next one.
+- **Prevention:** Search all consumers and existing test context shapes before threading a new optional context field through client factories. Run the single affected regression first, then the broad selection; retain strict authority checks where test mode is actually enabled.

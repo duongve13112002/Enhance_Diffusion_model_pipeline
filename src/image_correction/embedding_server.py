@@ -369,6 +369,7 @@ def compose_managed_embedding_service(
             resolved.project_paths,
             inbound_api_key_file=api.inbound_api_key_file,
             tls=api.tls,
+            credential_context=resolved,
         )
     except ServiceBoundaryError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None

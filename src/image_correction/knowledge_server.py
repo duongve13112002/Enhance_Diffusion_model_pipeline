@@ -8,7 +8,12 @@ from typing import Any, Protocol
 
 import uvicorn
 
-from image_correction.config import KnowledgeApiSettings, ResolvedRuntimeSettings
+from image_correction.config import (
+    KnowledgeApiSettings,
+    ResolvedRuntimeSettings,
+    RuntimeServiceSecretLoader,
+    project_service_secret_loader,
+)
 from image_correction.gpu_lease import leased_embedding_backend_factory
 from image_correction.knowledge_api import (
     GatewayAuthContext,
@@ -32,7 +37,6 @@ from image_correction.knowledge_runtime import (
 from image_correction.knowledge_store import KnowledgeStore
 from image_correction.managed_embeddings import ManagedEmbeddingBackendFactory
 from image_correction.qwen_embedding_backend import TransformersQwenEmbeddingBackendFactory
-from image_correction.secrets import SecretLoader
 from image_correction.service_boundary import (
     GatewayKeyActorAuthorizer,
     InboundSecurity,
@@ -110,11 +114,15 @@ def compose_curator_service(
 ) -> CuratorServiceComposition:
     """Create the configured store/API and explicitly selected production capabilities."""
 
+    project_service_secret_loader(resolved)
     runtime = assemble_knowledge_runtime_settings(resolved)
     api = runtime.api
     try:
         security = load_inbound_security(
-            resolved.project_paths, inbound_api_key_file=api.inbound_api_key_file, tls=api.tls
+            resolved.project_paths,
+            inbound_api_key_file=api.inbound_api_key_file,
+            tls=api.tls,
+            credential_context=resolved,
         )
     except ServiceBoundaryError as error:
         raise KnowledgeRuntimeConfigurationError(str(error)) from None
@@ -149,7 +157,7 @@ def compose_curator_service(
             runtime,
             managed_backend_factory=managed_embedding_backend_factory,
             external_client_factory=external_embedding_client_factory,
-            secret_loader=SecretLoader(resolved.project_paths),
+            secret_loader=RuntimeServiceSecretLoader(resolved),
         )
         owned_embeddings = embeddings
         production_service = ConcreteKnowledgeProductionService(

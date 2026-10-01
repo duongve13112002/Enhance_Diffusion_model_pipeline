@@ -564,6 +564,7 @@ def serve_vlm_gateway(
             resolved.project_paths,
             inbound_api_key_file=service.inbound_api_key_file,
             tls=service.tls,
+            credential_context=resolved,
         )
     except ServiceBoundaryError as error:
         raise VlmGatewayError(str(error)) from None

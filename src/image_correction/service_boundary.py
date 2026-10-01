@@ -28,6 +28,7 @@ from typing import Any
 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from .config import ResolvedRuntimeSettings, project_service_secret_loader
 from .paths import ProjectPaths
 from .secrets import LoadedSecret, SecretLoader, SecretLoadError
 
@@ -94,6 +95,7 @@ def load_inbound_security(
     *,
     inbound_api_key_file: str | None,
     tls: Any,
+    credential_context: ResolvedRuntimeSettings | None = None,
 ) -> InboundSecurity:
     """Load the key and prove the TLS files usable before the listener binds.
 
@@ -104,10 +106,29 @@ def load_inbound_security(
     mode = getattr(tls, "mode", None)
     if mode not in {"none", "service", "proxy"}:
         raise ServiceBoundaryError("listener TLS mode is invalid")
+    try:
+        loader = (
+            SecretLoader(project_paths)
+            if credential_context is None
+            else project_service_secret_loader(credential_context)
+        )
+    except ValueError:
+        raise ServiceBoundaryError("listener credential context is invalid") from None
+    if (
+        credential_context is not None
+        and credential_context.project_paths.root != project_paths.root
+    ):
+        raise ServiceBoundaryError("listener credential context does not match the project")
+    if (
+        credential_context is not None
+        and credential_context.settings.loopback_test_security is not None
+        and (mode != "service" or inbound_api_key_file is None)
+    ):
+        raise ServiceBoundaryError("loopback test listener requires service TLS and key")
     api_key: LoadedSecret | None = None
     if inbound_api_key_file is not None:
         try:
-            api_key = SecretLoader(project_paths).load(inbound_api_key_file)
+            api_key = loader.load(inbound_api_key_file)
         except SecretLoadError:
             raise ServiceBoundaryError("inbound API key is unavailable") from None
         value = api_key.value
@@ -121,7 +142,7 @@ def load_inbound_security(
     certificate: Path | None = None
     private_key: Path | None = None
     if mode == "service":
-        loader = SecretLoader(project_paths, max_bytes=MAX_TLS_FILE_BYTES)
+        loader = SecretLoader(loader.paths, max_bytes=MAX_TLS_FILE_BYTES)
         try:
             certificate = loader.validate_file(tls.certificate_file)
             private_key = loader.validate_file(tls.private_key_file)

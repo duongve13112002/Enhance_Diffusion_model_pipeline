@@ -20,6 +20,7 @@ from typing import Any, Literal, Protocol, Self, cast
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .concurrency import ConcurrencySnapshot
+from .config import ResolvedRuntimeSettings, loopback_test_security_identity
 from .contracts import ImageSize
 from .editor_concurrency_smoke import (
     ServiceBatchEvidence,
@@ -655,6 +656,10 @@ def _service_config_sha256(resolved: object) -> str:
         "vram_budget_gb": local.weellm_vram_budget_gb,
         "vram_reserve_gb": local.weellm_vram_reserve_gb,
     }
+    if isinstance(resolved, ResolvedRuntimeSettings):
+        test_identity = loopback_test_security_identity(resolved)
+        if test_identity is not None:
+            payload["loopback_test_security"] = test_identity
     return _sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     )

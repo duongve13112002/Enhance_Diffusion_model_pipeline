@@ -71,16 +71,45 @@ def _under_secrets(root: Path, path: Path) -> bool:
     return [part.casefold() for part in path.parts[: len(prefix)]] == prefix
 
 
-def resolve_ca_bundle(project_paths: ProjectPaths, configured: str | None) -> Path | None:
+def validate_ca_bundle_location(
+    project_paths: ProjectPaths,
+    configured: str,
+    *,
+    forbidden_secret_root: Path | None = None,
+) -> Path:
+    """Reject public trust material inside either private credential directory."""
+
+    try:
+        path = project_paths.resolve(configured, approved_directories=None)
+    except (OSError, ProjectPathError):
+        raise OutboundTlsError("TLS CA bundle is unavailable") from None
+    if _under_secrets(project_paths.root, path) or (
+        forbidden_secret_root is not None and _under_secrets(forbidden_secret_root, path)
+    ):
+        raise OutboundTlsError("TLS CA bundle is unavailable")
+    return path
+
+
+def resolve_ca_bundle(
+    project_paths: ProjectPaths,
+    configured: str | None,
+    *,
+    forbidden_secret_root: Path | None = None,
+) -> Path | None:
     """Resolve, bound and preflight one configured CA bundle; ``None`` keeps defaults."""
 
     if configured is None:
         return None
     try:
+        validate_ca_bundle_location(
+            project_paths, configured, forbidden_secret_root=forbidden_secret_root
+        )
         path = project_paths.resolve(configured, approved_directories=None, require_exists=True)
         # Re-check after symlinks and junctions are resolved, before any stat or read:
         # a link outside .secrets may still point into it (QA round 2).
-        if _under_secrets(project_paths.root, path):
+        if _under_secrets(project_paths.root, path) or (
+            forbidden_secret_root is not None and _under_secrets(forbidden_secret_root, path)
+        ):
             raise OutboundTlsError("TLS CA bundle is unavailable")
         size = path.stat().st_size
     except (OSError, ProjectPathError):
@@ -123,5 +152,6 @@ __all__ = [
     "client_verify",
     "require_https_for_bundle",
     "resolve_ca_bundle",
+    "validate_ca_bundle_location",
     "validate_ca_bundle_setting",
 ]
