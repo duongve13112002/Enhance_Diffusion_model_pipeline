@@ -70,9 +70,7 @@ def test_extended_drive_private_comparison(
 
     project = spell(tmp_path, "root")
     active = spell(tmp_path / ".tmp" / "active", "root")
-    root = {"project": project, "active": active, "other": project / ".tmp" / "other"}[
-        private_root
-    ]
+    root = {"project": project, "active": active, "other": project / ".tmp" / "other"}[private_root]
     plain_root = {
         "project": tmp_path,
         "active": tmp_path / ".tmp" / "active",
