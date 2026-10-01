@@ -1485,7 +1485,7 @@ def minimum_worker_response_bytes(
     )
 
 
-# Artifact-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
+# Protocol-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
 # (https://ai.google.dev/gemini-api/docs/image-generation, checked 2026-10-01). The edited
 # SOURCE always takes one slot, and an optional soft guide takes another at request time.
 GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14

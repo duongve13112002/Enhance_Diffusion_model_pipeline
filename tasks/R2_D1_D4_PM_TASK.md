@@ -25,7 +25,7 @@
 ## Completion report
 
 - **Work completed:**
-  - Added the artifact-bound `GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14` and the derived `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = 13`.
+  - Added the protocol-bound `GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14` and the derived `GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = 13`.
   - Both schemas use the derived ceiling.
   - The adapter refuses `gemini_input_image_limit_exceeded` when SOURCE, the references and an optional guide together exceed 14. The refusal happens before secret loading or ledger use.
   - The two `project_editor_v1` reference refusals now state the real reason. The stale rights-gate text in the docs was corrected.
@@ -41,8 +41,8 @@
 
 | Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
 |---|---|---|---|---|---|
-| Gemini extra-reference ceiling 13 | `editor.gemini.max_reference_images` | `ge=0, le=13` in both schemas; explicit declaration required | `configs/dev.yaml` and Gemini profiles keep 4 | 9 accepted through runtime settings into adapter and capabilities; 13 accepted; 14 refused (`test_reference_ceiling_follows_the_documented_input_image_limit`) | Artifact-bound (`GEMINI_FLASH_LITE_MAX_INPUT_IMAGES`, Google documentation) |
-| Total input images per request at most 14 | Derived from the artifact identity; not user-configurable | Request-time count of SOURCE, references and guide | Not applicable | 15 refused before provider or ledger; 14 passes (`test_source_guide_and_references_share_the_input_image_limit`) | Artifact-bound |
+| Gemini extra-reference ceiling 13 | `editor.gemini.max_reference_images` | `ge=0, le=13` in both schemas; explicit declaration required | `configs/dev.yaml` and Gemini profiles keep 4 | 9 accepted through runtime settings into adapter and capabilities; 13 accepted; 14 refused (`test_reference_ceiling_follows_the_documented_input_image_limit`) | Configurable value; protocol-bound ceiling (`GEMINI_FLASH_LITE_MAX_INPUT_IMAGES`, the hosted model's documented input-image limit) |
+| Total input images per request at most 14 | Derived from the hosted API's documented limit; not user-configurable | Request-time count of SOURCE, references and guide | Not applicable | 15 refused before provider or ledger; 14 passes (`test_source_guide_and_references_share_the_input_image_limit`) | Protocol-bound |
 | `project_editor_v1` reference refusal message | None (protocol boundary) | Raised when a reference-enabled local route is loaded for correction | `r1-private-flux-evaluation.example.yaml` | `test_flux2_multireference.py`, `test_private_flux_evaluation.py` | Protocol-bound |
 
 ## Handoff
