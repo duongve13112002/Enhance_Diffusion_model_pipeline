@@ -83,3 +83,30 @@ CPU unit tests must cover queue fairness/dispatch, dependency ordering, one-work
 GPU smoke scripts must accept explicit one/multiple device configurations, use real adapters/checkpoints when live, emit output artifacts and environment/memory/timing metadata, and mark unsupported or missing prerequisites clearly. Multi-GPU inference should verify that tasks actually executed on the reported devices. For training in scope, verify distributed synchronization and resumption with bounded real GPU runs.
 
 See [script deliverables](../scripts/README.md) and [test plan](../tests/CPU_GPU_TEST_PLAN.md).
+
+## R2 D5 Linux editor lifecycle candidate
+
+Managed editor compute and FLUX/Qwen HTTP trees use an isolated subreaper guardian
+on Linux. Caller death closes a private socket and starts bounded cleanup; orphaned
+and session-escaping children are adopted, terminated and reaped until kernel
+`ECHILD`. Missing prerequisites or proof fail closed. Windows retains its Job
+object path. Worker startup/shutdown/kill fields and HTTP startup/total teardown
+fields supply the budgets; no cgroup path or new mechanism selector is required.
+This candidate changes evidence hashes and requires fresh qualifications after
+review. Linux CPU process tests and GPU live validation are `not_run` locally;
+Windows mock contracts do not certify them. On Linux the guardian also inherits the
+service's host GPU lease descriptors, so a restart that races a still-reaping
+guardian fails closed (`GpuLeaseConflictError` or the bounded `GpuLeaseTimeoutError`)
+until the guardian has proven the tree reaped and exited; this applies to services
+with a `gpu_sharing` profile only. Under a FLUX/Qwen HTTP runner, the runner's own
+guardian is a lease custody root: each compute guardian deposits duplicates of its
+lease with it before launching compute and withdraws them only after its own
+ECHILD, so the exclusion survives even when the outer cleanup kills the compute
+guardian. On Linux the lease directory must be on a local filesystem; known network
+or cluster filesystems (NFS, CIFS/SMB, Ceph, GlusterFS, Lustre, sshfs and others)
+are refused at startup. See [N050](note/N050-linux-editor-subreaper-ownership.md).
+
+
+## D5 Attempt 2 lifecycle boundary
+
+Failed launches retain ownership and cannot restore adapter health without done/reaped proof and guardian exit zero. Initial TERM/KILL escalation uses the configured absolute cleanup window. After unverified reporting the guardian stays alive and continues SIGKILL/adoption/reaping until ECHILD. Linux live execution remains not_run locally. Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.

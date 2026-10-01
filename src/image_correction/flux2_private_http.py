@@ -32,7 +32,6 @@ import json
 import math
 import os
 import re
-import signal
 import stat
 import subprocess
 import sys
@@ -93,6 +92,11 @@ from .flux_reference_prompt import (
     compile_flux_reference_instruction,
 )
 from .image_headers import validate_encoded_image_header
+from .linux_process_ownership import (
+    LinuxLaunchError,
+    LinuxOwnedProcess,
+    check_linux_ownership_setup,
+)
 from .managed_service_server import ManagedServiceServerError, _verified_evidence
 from .paths import ProjectPathError, resolve_project_path
 from .private_flux_evaluation import (
@@ -149,6 +153,7 @@ IMPLEMENTATION_FILES = (
     "editor_client.py",
     "editor_contracts.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_worker.py",
     "editor_worker_protocol.py",
     "editor_concurrency_smoke.py",
@@ -789,8 +794,11 @@ def run_flux_http_qualification(
     ):
         raise FluxHttpError("FLUX HTTP artifact or GPU topology is incomplete")
     if sys.platform == "linux":
-        raise FluxHttpError(
-            "Linux FLUX HTTP live qualification requires cross-session process containment"
+        check_linux_ownership_setup(
+            project_editor_python(resolved.project_paths.root),
+            resolved.project_paths.root,
+            route.http_qualification.startup_timeout_seconds,
+            route.http_qualification.teardown_timeout_seconds,
         )
     gpu_id = local.gpu_ids[0]
     if not prompt or len(prompt) > local.max_prompt_characters:
@@ -885,7 +893,7 @@ def run_flux_http_qualification(
     output.mkdir(parents=True, exist_ok=False)
     samples = [baseline]
     rss_samples: list[int] = []
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess | None = None
     job: WindowsJob | None = None
     assigned_to_job = False
     log = None
@@ -893,6 +901,7 @@ def run_flux_http_qualification(
     failure: BaseException | None = None
     reaped = False
     tree_reaped = False
+    linux_start_deadline: float
     try:
         if sys.platform == "win32":
             job = WindowsJob()
@@ -927,19 +936,28 @@ def run_flux_http_qualification(
             )
             assigned_to_job = True
         else:
-            process = subprocess.Popen(
-                argv,
+            linux_start_deadline = (
+                time.monotonic() + route.http_qualification.startup_timeout_seconds
+            )
+            process = LinuxOwnedProcess.spawn(
+                argv=argv,
                 cwd=resolved.project_paths.root,
                 env=project_editor_environment(process_config),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
                 stderr=log,
-                shell=False,
-                close_fds=True,
-                creationflags=_creation_flags(),
-                start_new_session=True,
+                startup_timeout_seconds=route.http_qualification.startup_timeout_seconds,
+                shutdown_seconds=route.http_qualification.teardown_timeout_seconds / 2,
+                kill_seconds=route.http_qualification.teardown_timeout_seconds / 2,
+                # The served editor launches lease-holding compute guardians; this
+                # guardian keeps their exclusion until its own ECHILD proof.
+                lease_custody=True,
             )
-        start_deadline = time.monotonic() + route.http_qualification.startup_timeout_seconds
+        start_deadline = (
+            linux_start_deadline
+            if sys.platform == "linux"
+            else time.monotonic() + route.http_qualification.startup_timeout_seconds
+        )
         while True:
             _sample_owned(process, job, local, samples, rss_samples)
             if process.poll() is not None:
@@ -1017,6 +1035,8 @@ def run_flux_http_qualification(
         result_data.update(scheduler=scheduler, lifecycle=lifecycle, observed_batch=batches[0])
     except BaseException as error:
         failure = error
+        if isinstance(error, LinuxLaunchError):
+            process = error.owner
     finally:
         try:
             if process is not None:
@@ -1026,7 +1046,11 @@ def run_flux_http_qualification(
                     route.http_qualification.teardown_timeout_seconds,
                 )
                 reaped = process.poll() is not None
-                tree_reaped = reaped and (not assigned_to_job or _owned_tree_gone(process.pid, job))
+                tree_reaped = reaped and (
+                    process.cleanup_verified
+                    if isinstance(process, LinuxOwnedProcess)
+                    else assigned_to_job and _owned_tree_gone(process.pid, job)
+                )
         except BaseException as error:
             failure = failure or error
         finally:
@@ -1222,9 +1246,11 @@ def _gpu_sample(gpu_id: int) -> GpuSample:
 
 
 def _owned_ids(
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
 ) -> tuple[int, ...]:
+    if isinstance(process, LinuxOwnedProcess):
+        return process.process_ids()
     return job.process_ids() if job is not None else linux_process_group_ids(process.pid)
 
 
@@ -1259,7 +1285,7 @@ def _memory_limits(local: LocalEditorSettings, baseline_mib: int) -> tuple[float
 
 
 def _sample_owned(
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
     local: LocalEditorSettings,
     samples: list[GpuSample],
@@ -1365,7 +1391,7 @@ def _exercise_http_callers(
     local: LocalEditorSettings,
     requests: dict[str, EditRequest],
     output: Path,
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
     samples: list[GpuSample],
     rss_samples: list[int],
@@ -1683,7 +1709,7 @@ def _exercise_reference_request(
     client: EditorExternalClient,
     capped: _CappedReferenceRequest,
     output: Path,
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
     local: LocalEditorSettings,
     samples: list[GpuSample],
@@ -2043,7 +2069,7 @@ def _require_wrong_capability_rejection(
 
 
 def _stop_owned(
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
     timeout: float,
 ) -> None:
@@ -2071,14 +2097,9 @@ def _stop_owned(
         return
     if job is not None:
         raise FluxHttpError("FLUX HTTP Linux child has a Windows Job")
-    with suppress(ProcessLookupError):
-        os.killpg(process.pid, signal.SIGTERM)
-    try:
-        process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        with suppress(ProcessLookupError):
-            os.killpg(process.pid, signal.SIGKILL)
-        process.wait(timeout=timeout)
+    if not isinstance(process, LinuxOwnedProcess):
+        raise FluxHttpError("FLUX HTTP Linux child lacks subreaper ownership")
+    process.stop(timeout=timeout)
 
 
 def _owned_tree_gone(pid: int, job: WindowsJob | None) -> bool:

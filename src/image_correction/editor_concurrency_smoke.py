@@ -958,6 +958,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_concurrency_smoke.py",
     "editor_contracts.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_service.py",
     "images_edit_endpoint.py",
     "editor_worker.py",

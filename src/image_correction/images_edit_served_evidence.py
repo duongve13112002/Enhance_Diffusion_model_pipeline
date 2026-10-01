@@ -139,6 +139,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "image_headers.py",
     "editor_contracts.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_worker.py",
     "editor_worker_protocol.py",
     "concurrency.py",

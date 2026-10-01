@@ -635,3 +635,124 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - Symptom: after Attempt 3 proved a stored tied alias byte-identical to its canonical tensor, an identical payload containing NaN still defeated memory admission, because the pinned loader ties only when `torch.equal` is true and NaN is never equal to itself.
 - Root cause: the precondition of the library routine (`torch.equal`) was approximated by byte equality, which differs exactly on values whose equality is not reflexive.
 - Prevention: when proving a library's runtime precondition from stored data, enumerate the values where the library predicate and the proxy disagree (NaN, signed zero) and test each with a real tiny fixture for every dtype, layout and chunk boundary. Also apply every approved pin that already exists for a family (here the Qwen F32 VAE manifest) instead of deferring it silently.
+
+## 2026-10-01: Type and mock Linux ownership explicitly on Windows
+
+- **Symptom:** Windows mock cleanup tests reached absent `SIGKILL`; win32 mypy
+  rejected `WNOHANG` and Linux-only signal branches even though native execution
+  is Linux-only.
+- **Root cause:** A Linux test double supplied behavior but not the platform's
+  constants; native-only helper bodies lacked explicit platform guards.
+- **Prevention:** Give Windows mock contracts test-owned POSIX constants and
+  platform adapters, guard actual Linux helper bodies, and run mypy for both
+  win32 and Linux. Do not infer Linux behavior from Windows mocks or make real
+  Linux acceptance tests silently pass on Windows.
+
+- **Editing lesson:** failed patches used context from another document or an
+  incompletely copied line. Re-read the exact target hunk and patch only that
+  hunk; avoid attaching unrelated replacements that make an otherwise valid
+  multi-file patch fail atomically.
+
+
+## 2026-10-01: Failed startup is not empty-tree cleanup proof
+
+- **Symptom:** Both independent D5 reviewers reproduced cleanup_verified/healthy
+  becoming true after an unresolved Linux launch, and a guardian exiting on error.
+- **Root cause:** Assignment did not retain a failed-launch owner; empty adapter
+  stop was treated as cleanup proof. Error propagation released the only subreaper.
+- **Prevention:** Carry unresolved ownership in launch exceptions, require terminal
+  proof plus guardian exit zero, and retain the guardian through deadline/errors.
+  Pin every proof/signal/argv/fd guard with negative tests and copied-source mutants.
+  Preserve worker status when cleanup times out after reaping that worker.
+
+## 2026-10-01: Inspect encoding before parsing Windows review artifacts
+
+- **Symptom:** A copied mutation harness had a UTF-8 BOM; a PowerShell redirected
+  final log had a UTF-16 BOM. Default UTF-8 parsing failed on both artifacts.
+- **Root cause:** Source scripts and shell-redirection logs use different encodings.
+- **Prevention:** Detect BOMs before parsing review logs and use utf-8-sig for BOM
+  script sources. Preserve archived bytes; make create-only archive operations and
+  documentation appends idempotent when a post-processing step fails.
+
+## 2026-10-01: A proof stream needs a monotonic latch, and pre-spawn is not post-spawn
+
+- **Symptom:** Attempt 2 still let a later `done` recertify an owner after an error
+  frame, hid a cleanup error that ended in ECHILD, rebuilt the stop deadline at the
+  final wait, and wedged the editor after a failure that happened before any
+  guardian existed.
+- **Root cause:** Verification was recomputed per call instead of recorded once, and
+  all launch failures shared one "may hold a guardian" path.
+- **Prevention:** Latch the first unexplained protocol event and refuse every later
+  proof call; report the first cleanup error even when completeness is reached; carry
+  one absolute deadline end to end; mark the point where spawn is entered and recover
+  normally before it. A mutant that survives only because a later EOF latched the
+  owner needs a test that removes the EOF.
+
+## 2026-10-01: A lock must outlive its reaper, and a reply must be the one that was asked for
+
+- **Symptom:** After Attempt 3 a restarted service could take the GPU while the old
+  guardian was still reaping; an `ids` frame during a `stop`, and an `ids` list of
+  `[-1]`, were accepted as valid precursors of a certifying `done`; the Linux-only
+  alive-on-latch handling also swallowed Windows `WAIT_FAILED`.
+- **Root cause:** Exclusion was tied to the service process, not to the cleanup owner;
+  reply matching compared only the frame kind of the latest request and checked no
+  schema; a shared helper was applied to every owner type.
+- **Prevention:** Give the exclusion to whoever owns cleanup (inherit the descriptor,
+  release by close only once shared); record the reply kind owed per request and
+  validate each frame's schema before it can count; scope a platform-specific
+  tolerance to that platform's wrapper and test the other platform with its
+  production wrapper and a mocked failure. Keep the peer socket open in protocol
+  tests so EOF cannot mask a mutant.
+
+## 2026-10-01: Every cleanup owner in a chain needs the exclusion, and exit status is the record
+
+- **Symptom:** After Attempt 4 an outer HTTP guardian could SIGKILL the only
+  lease-holding compute guardian and keep reaping its adopted tree without any lock. A
+  list-typed frame `kind` raised `TypeError` past the latch. A lost error frame
+  followed by a delivered `done` certified a failed cleanup. A lease taken while stdin
+  was closed sat on fd 0.
+- **Root cause:** Exclusion was designed for one guardian, not for every ancestor that
+  can take over a tree. Field values were compared before their types were checked.
+  The failure outcome existed only as a best-effort message. Descriptor validation
+  checked "open", not "safe to inherit".
+- **Prevention:** For each lifecycle invariant, list every process that can become the
+  cleanup owner (including subreaper ancestors) and prove it holds the resource until
+  its own completeness proof. Type-check every wire field before any comparison, and
+  latch any classifier exception. Record failure in a persistent channel (exit status)
+  that the certifier already requires. Refuse descriptors 0-2 for inheritance. When a
+  reviewer probe patches `sys.platform` on Windows, also patch the Linux socket
+  constants, or it can stop at the constant check before reaching the code under test.
+
+## 2026-10-01: A latch must cover the decoder, and select is not a pacing primitive
+
+- **Symptom:** After Attempt 5 a 40 KB nested frame, under the byte cap, made
+  `json.loads` raise `RecursionError`. That error escaped both the parent's latch and the
+  custody root's refusal, so a later `done` could certify and a malformed deposit could
+  end retained ownership. A continuously readable custody socket made every
+  `select(..., timeout)` return at once, so cleanup and retention spun without their
+  quantum. The deposit send had no deadline, and the acknowledgement then got a fresh
+  full bound.
+- **Root cause:** The `try` around classification started after decoding, and the
+  custody refusal caught only the exceptions the author expected. A `select` timeout
+  was treated as a minimum wait. Each blocking step got its own budget instead of
+  sharing one deadline.
+- **Prevention:** Put decoding inside the same handler that latches or refuses, catch
+  every `Exception` there (`RecursionError` is a `RuntimeError`, not a `ValueError`),
+  and bound nesting before calling a recursive decoder. Never decode untrusted input
+  that a fixed byte pattern can match. Pace loops by sleeping until an absolute
+  deadline; use `select` only to learn readiness. Derive every step's timeout from one
+  absolute deadline, and use per-call `MSG_DONTWAIT` instead of changing the blocking
+  mode of a shared open file description.
+
+## 2026-10-01: A stdlib convenience wrapper may drop arguments it accepts
+
+- **Symptom:** Attempt 6 passed `MSG_DONTWAIT` to `socket.send_fds`, and its test
+  recorded the flag on a stub of that wrapper. CPython 3.12's `send_fds` never passes
+  `flags` (or `address`) to `sendmsg`, so the real send still blocked on a full queue.
+- **Root cause:** A parameter in a function signature was taken as proof that the
+  argument is used. The test replaced the wrapper, the very code that dropped it.
+- **Prevention:** Read the installed source of every stdlib convenience wrapper to check
+  that it forwards each argument you rely on (`socket.send_fds` and `socket.recv_fds`
+  drop `flags`). Spy at the lowest object boundary the code calls (`sock.sendmsg`), never
+  on a project helper or wrapper. Run any test that could block on a real kernel queue
+  in an owned child process with a hard timeout.

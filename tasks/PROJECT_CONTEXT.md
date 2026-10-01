@@ -7,6 +7,29 @@
 - **Evidence:** focused suites 374 passed/6 skipped; D3 74 passed; source-scope suite 47 passed; Ruff check/format and mypy (151 modules) pass. Single full run: 5313 passed, 64 failed, 45 skipped, 14 errors, 3 warnings; worktree-local venv/processor prerequisites missing. No baseline suite rerun or inferred Linux/GPU result.
 - **Affected files:** full path/hash list in `.tmp/review/candidate-manifest.json`; audit/commands/limitations in R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md. Includes the pre-existing D5 brief delta, which this implementer preserved without editing. New source is editor_safetensors.py; source hash scopes now include it, so old qualification requires stale inventory/requalification.
 - **Next-agent essentials:** PM obtain fresh same-family/cross-family review under section 13, resolve shared-venv test assumptions without duplicating/installing, integrate only accepted work, then prepare separately authorized manifests and live GPU/Images Edit/concurrency/quality evidence for the new identities. Preserve all old report bytes. No download/network/GPU/provider/secret/Git permission expanded.
+
+## R2 D5 Attempt 2 candidate (2026-10-01)
+
+- **Objective/state:** REVIEWING source candidate / BLOCKED for native Windows
+  launcher acceptance and Linux CPU CI; two Attempt 1 reviews were NOT READY.
+  Worktree branch codex/d5-linux-containment-20261001, unchanged HEAD b677008.
+- **Completed:** retained failed-launch handles, half-close/terminal proof, owner
+  persistence after errors/absolute escalation window, bounded reason diagnostics,
+  total stop/startup deadlines, fd/pipe and telemetry fixes, negative guard tests,
+  nested Linux CI case and FLUX/Qwen runner override tests. Windows Job branches
+  remain unchanged in behavior. No new setting; row-by-row audit in D5 task.
+- **Evidence:** requested four-file focused selection retains the known absent
+  .venv native test failure; Linux process cases remain not_run locally. Final
+  exact counts/commands, mutation table and hashes are in the task/manifest.
+- **Risks:** D-state ancestors can retain an unverified guardian indefinitely.
+  Source/mock checks do not prove Linux syscall behavior. Known concrete stale
+  report/authorization paths are in STATUS; complete registry census is not_run.
+- **Next:** PM fresh Sol/Opus re-review, approved native launcher and Ubuntu CPU
+  CI, then separately authorized fresh live evidence; never rebind old evidence.
+  Other process-group Linux paths are outside D5. Full suite was not repeated.
+- **Boundary:** no installs, network, GPU/provider calls or Git delivery. Initial
+  PM D3 edits remain untouched and are labelled separately in the freeze.
+
 ## 2026-10-01 policy update (read with the checkpoint below)
 
 - **Routing:** the multi-agent policy changed (STATUS decision 101; AGENTS.md/CLAUDE.md section 13).

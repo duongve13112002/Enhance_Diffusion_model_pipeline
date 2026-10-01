@@ -25,6 +25,12 @@ The scope includes clothing details, general objects, buildings, landscapes, act
 
 Windows and Linux are both required project platforms. Shared contracts and service APIs remain OS-neutral; native model-service artifacts, accelerator builds and live evidence are selected and reported per platform.
 
+The R2 D5 candidate adds dedicated Linux subreaper guardians for managed editor
+compute and FLUX/Qwen HTTP qualification, with caller-death cleanup and explicit
+descendant reaping proof. Windows keeps Job ownership. Linux CPU process tests and
+GPU live qualification remain `not_run` locally; see [the task](tasks/R2_D5_LINUX_CONTAINMENT_TASK.md)
+and [design evidence](docs/note/N050-linux-editor-subreaper-ownership.md).
+
 ## Repository map
 
 ```text
@@ -233,3 +239,8 @@ Actual generator response details, approved production reference records/rights,
 Release 0.15 retains the delivered CPU foundation and bounded Windows/RTX 5070 Qwen, SAM, SDXL, private-FLUX and managed-Qwen-embedding evidence while adding CPU/browser-verified Sprint 6 contracts. These results do not certify a reviewed corpus, corpus-level Vietnamese retrieval quality, a live external provider, Linux/H200, physical multi-GPU execution or production load/SLA. See the [Sprint 5 report](tests/SPRINT5_TEST_REPORT.md), [Sprint 6 report](tests/SPRINT6_TEST_REPORT.md), [knowledge platform guide](docs/knowledge-platform.md), [N014](docs/note/N014-sprint6-knowledge-and-embedding-sources.md), [N015](docs/note/N015-qwen3-embedding-managed-backend.md) and [HANDOFF_STATUS.md](HANDOFF_STATUS.md).
 
 D3 CPU/source candidate (2026-10-01): managed Klein 4B distilled and Qwen-Image-2.1 have explicit offline safetensors snapshot and single-transformer component selections, documented in [N011](docs/note/N011-multi-format-editor-model-loading.md) and [editors](docs/editors.md). Commented example overrides preserve current GGUF profiles. The new layouts load only in workers: qualification tooling does not yet support their identities, so served startup refuses qualification_required until P4. Qwen ComfyUI selection is refused pending verified official provenance. Existing GGUF routes also require fresh qualification after these source changes; historical evidence is preserved. Synthetic CPU acceptance does not certify editing quality. See the [D3 task report](tasks/R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md).
+
+
+## D5 Attempt 2 lifecycle boundary
+
+Failed launches retain ownership and cannot restore adapter health without done/reaped proof and guardian exit zero. Initial TERM/KILL escalation uses the configured absolute cleanup window. After unverified reporting the guardian stays alive and continues SIGKILL/adoption/reaping until ECHILD. Linux live execution remains not_run locally. Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.

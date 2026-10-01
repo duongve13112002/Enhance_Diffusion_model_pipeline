@@ -35,6 +35,20 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 107 (2026-10-01), answers to the PM's pending questions:**
+    1. P3-A2-3: block it. The B3 test mode must refuse a CA located in another run's `.tmp/*/.secrets` and accept only the current run's own credential root. This is a new small task, queued after the TLS qualifier.
+    2. D2 live calls run on Windows first. The H200 is not connected yet. The user expects Linux to behave the same for the Gemini calls.
+       - PM caveat: the evidence loader re-encodes the reference PNGs and compares them byte for byte. A Linux host whose image codecs differ would therefore refuse the Windows evidence (fail-closed) and need its own qualification.
+       - Run `--host-check` on the H200 once it is connected, before relying on the evidence there.
+    3. Deletions approved:
+       - the `wp13` worktree;
+       - the npm leftover `.codex-JQ6LwBuE`;
+       - the integrated worktrees (`pm-d1d4`, `d3-loaders`, `d5-linux-containment`), only after the push and green CI.
+    4. PM decisions approved:
+       - the D2 portable evidence loader;
+       - wiring B3 TLS consumer validation;
+       - TLS sanitisation at the transport boundary instead of global logging mutation;
+       - D3 (2) and D5 (5) P3s kept as residuals for one later small task rather than a tier-4 escalation.
   - **Audit remedies in progress (2026-10-01):**
     - The PM did D1 and D4 directly on branch `pm/d1d4-20261001`, commit `72b4a5f`; see [R2_D1_D4_PM_TASK.md](R2_D1_D4_PM_TASK.md).
       - **First GPT-6.1 Sol cross-family review (agent-reviewed): NOT READY, no P0/P1.** Findings: the 14-image limit belongs in the protocol-bound class, not artifact-bound; `docs/editors.md` contradicted itself on the rights gate; the N018/N027 index rows were not updated; the CI skip guards were broader than genuine absence; the B3 overlap was not proven.
@@ -88,7 +102,12 @@
         - The Opus review was skipped for economy. D5 Attempt 7 (the same Opus 5.5 implementer, tier 3, final attempt 3) finished as a narrow fix. `_send_fds` now calls `sendmsg` with `MSG_DONTWAIT` directly. A socket-level spy test covers it, and an owned-subprocess Linux full-queue test (60 s hard timeout) was added. N050 now states 128 KiB. Author results: 581 focused tests passed (plus 1 known launcher failure) and 161 mutants were killed with 4 equivalent survivors. Fresh GPT-6.1 Sol and Opus 5.5 reviews ran in parallel; if either is NOT READY, D5 goes to tier 4 (Astra/Fable).
           - Sol: READY for source integration, no new P0-P3. Only the seven flagged files changed, within the two findings.
           - Native Linux kernel acceptance stays BLOCKED until Ubuntu CI runs the skip-guarded Linux cases.
-          - The Opus review is still running.
+          - The fresh Opus 5.5 review is also READY, with five nonblocking P3s that are kept as residuals under decision 107.
+          - The PM verified 27/27 hashes and committed `9de1983` on the D5 branch, then merged it into main after D3. Only append-only documentation conflicts occurred, and both sides were kept.
+          - Canonical checks on the merge:
+            - ruff, format and mypy (win32 and linux) pass.
+            - The full suite has 5972 passed, 44 skipped and 0 failed in 668 s. The native-launcher test that fails in the worktree passes here.
+            - The three Linux real-process tests skip locally and await Ubuntu CI.
       - **TLS Attempt 3** (Sonnet 5.5) finished, refrozen as 22 files.
         - Fixes: four-layer log redaction for the reflected `x-request-id`; a B3 evidence-mode marker refused across modes; a unique-DER CA set; the outcome allowlist; the `::1` probe test; N3/N4 composition tests.
         - Author results: 698 focused tests passed and 16/16 new mutants were killed.
@@ -2169,3 +2188,159 @@ Claude Sonnet 5.5 (tier 2, attempt 3) repaired the Sol re-review P1 and the resi
 ### R2 D3 Attempt 4 — REVIEWING, CPU/source only (2026-10-01)
 
 Claude Sonnet 5.5 (tier 2, attempt 4, final tier-2 slot) answered the Sol re-review of Attempt 3: a stored tied alias containing NaN is refused with `tied_alias_nan_payload` (the pinned loader ties only when `torch.equal` holds), by a streamed BF16/F16/F32 scan that carries bytes across chunk boundaries; the Qwen package now verifies the approved F32 VAE pin (size plus streaming SHA-256) and refuses any other VAE until P4. Both reviewers are required for Attempt 4. No live load, GPU, provider call, download, commit or push occurred. Test counts, mutants and the manifest are in the D3 task report.
+
+## R2 D5 Attempt 1 — BLOCKED (2026-10-01)
+
+Dedicated Linux subreaper supervisor selected for managed editor compute and
+FLUX/Qwen HTTP ownership. No cgroup prerequisite or polling fallback. Configuration
+impact is recorded before runtime edits in `R2_D5_LINUX_CONTAINMENT_TASK.md`.
+Final mock contracts: 28 passed/four Linux skips; focused aggregate 167 passed,
+six skips and one native-launcher deselection. Ruff check/format and mypy for
+win32/Linux pass. Exactly one full CPU suite failed: 5264 passed, 64 failed,
+47 skipped, 14 errors, three warnings. Missing worktree `.venv` / prefix equality
+and absent Qwen processor artifacts block acceptance; no install, artifact copy
+or validation bypass occurred. Candidate is frozen for PM review in
+`.tmp/review/candidate-manifest.json`; complete inventory and configuration audit
+are in the D5 task. Linux real-process/GPU evidence remains `not_run` (decision
+105); native Windows acceptance and independent Sol/Opus review remain required.
+
+## R2 D5 Attempt 2 — IMPLEMENTING (2026-10-01)
+
+Two Attempt 1 reviews returned NOT READY. The Attempt 2 plan and configuration
+impact precede runtime edits. Failed-launch proof, retained guardian ownership,
+bounded diagnostics/deadlines and surviving mutants are being corrected. No
+Linux live or release acceptance claim; PM owns re-review and integration.
+
+
+## R2 D5 Attempt 2 concrete stale inventory (2026-10-01)
+
+These concrete paths are referenced by tracked dev/private/Qwen example profiles.
+Their affected source scopes are stale on Windows and Linux after D5. This is a
+binding/source inventory, not replay validation of ignored reports. Retain bytes;
+fresh qualifications and independently revalidated downstream approvals are
+required before adoption. No report, digest, profile binding or authorization is
+rebound. FLUX/SDXL direct base source scopes are unchanged by D5 (their composed
+routes still depend on stale service/HTTP/served evidence).
+
+| Affected scope | Concrete report paths relative to project root |
+|---|---|
+| SDXL service | `runs/r2-wp12b1/sdxl-service-4/sdxl-editor-service-concurrency.json` |
+| FLUX service | `runs/r2-wp12b2/flux-service-dev/flux2-service-concurrency.json`; `runs/r2-wp12b2b/flux-service-reference/flux2-service-concurrency.json` |
+| Qwen base | `runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-base-1536x1024/qwen21-qualification.json`; `runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-base-2048/qwen21-qualification.json`; `runs/r2-wp4-qwen-base-reference-v2/qwen21-qualification.json` |
+| Qwen service | `runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-service-1536x1024/qwen21-service-concurrency.json`; `runs/r2-wp4-qwen-service-reference-v2/qwen21-service-concurrency.json` |
+| FLUX private HTTP | `runs/r2-d76-g1/20260928-093818/flux-http-dev/flux2-http-qualification.json`; `runs/r2-d76-g1/20260928-093818/flux-http-reference/flux2-http-qualification.json`; `runs/r2-d76-g1/20260928-093818/flux-http-native-mask/flux2-http-qualification.json`; `runs/r2-d76-g1/20260928-093818/flux-http-c06/flux2-http-qualification.json` |
+| Qwen private HTTP | `runs/r2-d76-g1/20260928-093818/qwen-http-dev/qwen21-http-qualification.json`; `runs/r2-wp4-qwen-http-reference-v3/qwen21-http-qualification.json` |
+| Served micro-batch / capacity-one | `runs/r2-d76-g1/20260928-093818/sdxl-images-edit/images-edit-capability.json`; `runs/r2-d76-g1/20260928-093818/flux-images-edit-dev/images-edit-capability.json`; `runs/r2-d76-g1/20260928-093818/flux-images-edit-reference/images-edit-capability.json`; `runs/r2-d76-g1/20260928-093818/qwen-images-edit-dev/images-edit-capability.json`; `runs/r2-d76-g1/20260928-093818/qwen-2048-images-edit/images-edit-capability.json` |
+
+Known concrete downstream authorization artifacts (historical; already terminal or
+previously stale, and not reusable after D5):
+
+- `runs/corrections/r2-tags-mug-20260925044605/reviewed_authorization-b13e90bf2da9d6dcdb990b002b709496e968c69f3d48cc8b1fee46f494c5ada7.blob`
+- `runs/wp10-reauth/tags-mug-20260928-reauth-e/store/corrections/r2-tags-mug-reauth-20260928-e/reviewed_authorization-9c302a6c199d5648122f06698523439a9bdc2898acca77f1b44ef4284cdcca20.blob`
+- `runs/wp10-reauth/tags-mug-20260928-reauth-e/store/corrections/r2-tags-mug-reauth-20260928-f/reviewed_authorization-ff92e4157501351ec248d346204af7c7d1f0e7b221168fc7a602a7bca1facd42.blob`
+
+Names/existence were checked read-only in the canonical checkout at those exact
+job directories, without opening or hashing the authorization blobs. The e/f IDs
+are recorded in prior WP10 PM documentation. The worktree lacks ignored historical
+evidence. A complete all-registry dependency census is not_run; PM must inventory
+any additional authorizations against current qualified report bindings before
+fresh execution. No prior PM review is treated as fresh D5 approval.
+
+Attempt 3 (Sol F6) added the native-mask and C06 FLUX HTTP reports above; both are explicit tracked-profile `http_evidence_path` bindings to the changed HTTP scope, and their downstream approvals belong to the PM census (not_run). Names were taken from tracked profiles only.
+
+Other Linux paths still use process groups: base FLUX qualification (`flux2_smoke`), `editor_smoke`, `sam3_process` and Qwen acquisition (`qwen21_acquisition`). D5 does not claim containment proof for those paths.
+
+
+## R2 D5 Attempt 2 final gates — BLOCKED (2026-10-01)
+
+Source corrections are complete and ready for PM-managed fresh independent
+re-review. Final focused selection: 203 passed, seven skipped, one native Windows
+launcher failure (absent worktree .venv), 60.31 seconds. All 47 hash-scope checks
+pass. Ruff check/format, flake8 and both mypy platforms pass. Final copied-source
+reviewer sets: Sol nine assertion kills/one equivalent survivor; Opus 21 assertion
+kills/three equivalent survivors; additional errno-guard mutant killed; baseline
+passed and no timeout/apply errors. Both failed-launch probes are false/false.
+The task includes the full per-finding report, configuration audit and handoff;
+the 24-file SHA-256 manifest is refrozen. No full-suite repeat or Git publication.
+Linux real processes/CI, live qualification and complete registry census remain
+not_run. Retained D-state ownership limitations are explicit in N050.
+
+
+## R2 D5 Attempt 3 final gates — BLOCKED (2026-10-01)
+
+Attempt 3 (Claude Sonnet 5.5, `sonnet-implementer-high`, tier 2 attempt 3) closed
+Opus P1-A/P3-A/P3-B and Sol F1-F6 and is ready for PM-managed fresh independent
+re-review. The caller-side proof is now a permanent latch (a later `done` never
+recertifies a failed stream); guardian cleanup reports its first error even after
+ECHILD; pre-launch EOF and setup refusal require ECHILD; stop and wait share one
+absolute deadline; pre-spawn editor failures recover like Windows while an
+unverified or unexpected post-spawn failure stays unhealthy; interrupts are
+re-raised unchanged after verified cleanup. Focused selection (ownership, FLUX,
+Qwen, hash scopes, editor process, local editor): 335 passed, 8 skipped, 14 failed;
+all 14 failures are the absent worktree `.venv` (13 editor-process cases and the
+native Windows launcher test). The ownership file alone is 179 passed, 6 skipped;
+all 47 hash-scope checks pass. Ruff check/format, flake8 and both mypy platforms
+pass. Mutants: baseline passed, 50 assertion kills, four agreed equivalent
+survivors, no timeouts. Reviewer probes fail closed. The task file holds the
+per-finding report, configuration audit and handoff; the candidate manifest is
+refrozen. A `.venv` junction was tried and rejected by project path containment, then
+removed. Linux real processes/CI, live qualification and the registry census remain
+not_run; a latched owner requires a service restart (availability tradeoff in N050).
+
+
+## R2 D5 Attempt 4 final gates - BLOCKED (2026-10-01)
+
+Attempt 4 (Claude Sonnet 5.5, `sonnet-implementer-high`, tier 2 attempt 4, the final
+tier-2 attempt) answers the fresh GPT-6.1 Sol re-review of Attempt 3 (NOT READY, 24
+hashes intact; the Opus re-review of Attempt 3 was skipped to save usage). N1 (P1): the
+guardian inherits the service's host GPU lease descriptors, so a restart racing a
+still-reaping guardian fails closed with the existing `GpuLeaseConflictError` or
+bounded `GpuLeaseTimeoutError`; the lease releases by close only once shared, Windows
+shares nothing, and only services with a `gpu_sharing` profile get the exclusion. N2
+(P2): reply kinds are tracked per request and `ids`, `stopping` and `ready` frames
+have strict schemas, so an unexpected kind or an invalid id list latches permanently.
+N3 (P2): alive-on-latch handling is limited to the Linux owner; Windows `WAIT_FAILED`
+propagates. Focused selection (ownership, lease, FLUX, Qwen, hash scopes, editor
+process, local editor): 391 passed, 9 skipped, 14 failed; all 14 failures are the
+absent worktree `.venv` (13 editor-process cases and the native Windows launcher
+test). Ownership plus lease alone: 235 passed, 7 skipped; 47 hash-scope checks and 147
+editor-service consumer tests pass. Ruff check/format, flake8 and both mypy platforms
+pass. Mutants: baseline passed, 71 assertion kills (21 new for N1-N3), four agreed
+equivalent survivors, no timeouts. Probes fail closed. The stale Attempt 2 harness
+reruns are superseded by `.tmp/a3/a4-mutants.py`. `gpu_lease.py` and
+`editor_service.py` were already in stale evidence scopes. The task file holds the
+per-finding report, configuration audit and handoff; the candidate manifest is
+refrozen with 27 files. Linux real processes/CI (including the new lease inheritance
+test), live qualification and the registry census remain not_run. Attempt 4 goes to
+fresh Sol and Opus re-reviews; after this the ladder passes to Opus if they fail.
+
+
+## R2 D5 Attempt 5 final gates - BLOCKED (2026-10-01)
+
+Attempt 5 (Claude Opus 5.5, `opus-implementer-high`, tier 3 attempt 1 of 3, effort
+high) answers the fresh Sol and Opus reviews of Attempt 4 (NOT READY, 27 hashes intact,
+verified before editing). A4-N1 (P1): the HTTP runner guardians are lease custody roots.
+Each lease-holding compute guardian deposits `SCM_RIGHTS` lease duplicates with the
+root before launching compute and withdraws them only after its own ECHILD. An
+orphaned deposit is closed only after the root's own ECHILD, so killing an inner
+guardian no longer releases the GPU early. A4-N2 (P1): frame `kind` is type-checked
+first, any classifier exception latches, and pre-launch refusal and `done` key sets are
+exact. A4-N3 (P2): the guardian exits 1 after reaping whenever supervision or cleanup
+failed, an unexpected pre-launch child existed, or a refusal was undelivered. A4-N4
+(P2) and Opus P3-1: lease descriptors 0-2 are refused at binding, spawn and guardian
+argument parsing. Opus P3-2: Linux refuses known network lease directories and fails
+closed on an unreadable mount table. Opus P3-3: N050 wording and headings fixed. The Sol
+appendix poll lock is now bounded by the kill deadline. Ownership plus lease: 404
+passed, 12 skipped. The focused set with FLUX, Qwen and hash scopes: 535 passed, 14
+skipped, 1 failed (the known native launcher test without a worktree `.venv`). Hash
+scopes: 47 passed. Consumers: 147 passed. Editor-process and local-editor tests: 25
+passed, 13 failed (all the absent `.venv`). Ruff check and format, flake8 and both mypy
+platforms pass. Mutants: 121 entries, both baselines passed, 115 assertion kills
+including all 44 new mutants, the four agreed equivalents unchanged, no timeouts or
+apply errors. The author probes all fail closed. Both archived A4 reviewer probes were
+run statement by statement; the remaining non-failing sections are explained in the task
+file. Windows Job paths, `sam3_process_ownership.py` and `editor_worker.py` match base.
+The candidate manifest is refrozen with the same 27 files. Linux real processes/CI
+(including the four new custody and closed-stdin tests and the mount-table test), live
+qualification and the registry census remain not_run. Next: fresh Sol 6.1 and Opus 5.5
+review.

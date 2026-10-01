@@ -522,3 +522,233 @@ def test_editor_keeps_the_lease_when_unload_fails(project_tmp: Path) -> None:
     registry.unload = original
     managed.close()
     assert manager.snapshot()["held_gpu_ids"] == []
+
+
+def inheritable_as_linux(lease: Any) -> tuple[int, ...]:
+    """Ask for the descriptors as Linux would; flock sharing is not a Windows concept."""
+
+    real = lease_module.sys
+    lease_module.sys = SimpleNamespace(platform="linux")
+    try:
+        return lease.inheritable_descriptors()
+    finally:
+        lease_module.sys = real
+
+
+def test_inherited_descriptors_keep_the_native_lock_after_the_service_releases_it(
+    project_tmp: Path,
+) -> None:
+    # A duplicated descriptor stands in for the guardian's inherited copy; the lock is
+    # a real OS file lock. Only the guardian's liveness is a test double.
+    lease = dedicated(project_tmp).acquire((0,))
+    stand_ins = [os.dup(value) for value in inheritable_as_linux(lease)]
+    assert len(stand_ins) == 1
+    try:
+        lease.release()  # The service exits or restarts: its own copies close.
+        assert lease.released
+        with pytest.raises(GpuLeaseConflictError):
+            dedicated(project_tmp).acquire((0,))
+        bounded = host_lease(project_tmp, timeout=0.2)
+        started = time.monotonic()
+        with pytest.raises(GpuLeaseTimeoutError):  # A precise, bounded refusal, never a hang.
+            bounded.acquire((0,))
+        assert time.monotonic() - started < 5.0
+        assert bounded.snapshot()["timeouts_total"] == 1
+    finally:
+        for value in stand_ins:
+            os.close(value)
+    # The inheritor ended after reaping: only now can a replacement lease the GPU.
+    dedicated(project_tmp).acquire((0,)).release()
+
+
+def test_unshared_release_still_drops_the_lock_even_with_a_stray_duplicate(
+    project_tmp: Path,
+) -> None:
+    lease = dedicated(project_tmp).acquire((0,))
+    stray = os.dup(lease._handles[0])
+    try:
+        lease.release()  # Never shared with a guardian: explicit unlock, as before.
+        dedicated(project_tmp).acquire((0,)).release()
+    finally:
+        os.close(stray)
+
+
+def test_windows_leases_share_nothing_and_release_normally(project_tmp: Path) -> None:
+    lease = dedicated(project_tmp).acquire((0,))
+    real = lease_module.sys
+    lease_module.sys = SimpleNamespace(platform="win32")
+    try:
+        assert lease.inheritable_descriptors() == ()
+    finally:
+        lease_module.sys = real
+    assert lease._shared_with_child is False
+    lease.release()
+    dedicated(project_tmp).acquire((0,)).release()
+
+
+def test_released_lease_cannot_share_descriptors(project_tmp: Path) -> None:
+    lease = dedicated(project_tmp).acquire((0,))
+    lease.release()
+    with pytest.raises(GpuLeaseError, match="already released"):
+        lease.inheritable_descriptors()
+
+
+def test_editor_service_binds_the_lease_to_its_adapter_only_while_held(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = tracker()
+    managed = editor_service(1, state)
+    manager = host_lease(project_tmp)
+    managed.attach_gpu_leases(SlotGpuLeases(manager, {0: (0,)}))
+    backend: Any = managed._registries[0].resolve(managed.capabilities.backend_id)
+    bindings: list[tuple[int, ...]] = []
+    held_during: list[list[int]] = []
+    backend.bind_gpu_lease_descriptors = lambda descriptors: bindings.append(tuple(descriptors))
+    original_edit = backend.edit_batch
+
+    def observing_edit(items: Any) -> Any:
+        held_during.append(manager.snapshot()["held_gpu_ids"])
+        return original_edit(items)
+
+    backend.edit_batch = observing_edit
+    original = lease_module.GpuLease.inheritable_descriptors
+
+    def as_linux(self: Any) -> tuple[int, ...]:
+        real = lease_module.sys
+        lease_module.sys = SimpleNamespace(platform="linux")
+        try:
+            return original(self)
+        finally:
+            lease_module.sys = real
+
+    monkeypatch.setattr(lease_module.GpuLease, "inheritable_descriptors", as_linux)
+    try:
+        managed.edit(make_request("request-1", active_capabilities=managed.capabilities))
+        assert held_during == [[0]]
+        assert len(bindings) == 2 and len(bindings[0]) == 1 and bindings[1] == ()
+        assert manager.snapshot()["held_gpu_ids"] == []
+    finally:
+        managed.close()
+
+
+def test_editor_service_releases_the_lease_when_binding_fails(project_tmp: Path) -> None:
+    state = tracker()
+    managed = editor_service(1, state)
+    manager = host_lease(project_tmp)
+    managed.attach_gpu_leases(SlotGpuLeases(manager, {0: (0,)}))
+    backend: Any = managed._registries[0].resolve(managed.capabilities.backend_id)
+
+    def refuse(_descriptors: Any) -> None:
+        raise RuntimeError("synthetic bind failure")
+
+    backend.bind_gpu_lease_descriptors = refuse
+    try:
+        with pytest.raises(RuntimeError, match="synthetic bind failure"):
+            managed.edit(make_request("request-1", active_capabilities=managed.capabilities))
+        assert manager.snapshot()["held_gpu_ids"] == []
+        assert state["batches"] == []  # The batch never ran without its exclusion bound.
+        with host_lease(project_tmp).acquire((0,)):  # Lock really dropped; slot is free.
+            pass
+    finally:
+        managed.close()
+
+
+# Attempt 5 (Opus P3-2): a Linux lease directory must be on a local filesystem.
+MOUNTINFO = "\n".join(
+    [
+        "22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw",
+        "40 22 0:50 / /srv/project rw - nfs4 server:/export rw",
+        "41 40 8:2 / /srv/project/.tmp rw - ext4 /dev/sdb1 rw",
+        r"42 22 0:51 / /mnt/with\040space rw - cifs //host/share rw",
+        "43 22 0:52 / /srv/cluster rw - fuse.sshfs host:/data rw",
+    ]
+)
+
+
+def test_mount_lookup_uses_the_longest_containing_mount_point() -> None:
+    from image_correction.gpu_lease import mount_filesystem_type
+
+    assert mount_filesystem_type("/srv/project/.tmp/gpu-leases", MOUNTINFO) == "ext4"
+    assert mount_filesystem_type("/srv/project/models", MOUNTINFO) == "nfs4"
+    assert mount_filesystem_type("/srv/project", MOUNTINFO) == "nfs4"
+    assert mount_filesystem_type("/srv/projectx/leases", MOUNTINFO) == "ext4"  # Per component.
+    assert mount_filesystem_type("/mnt/with space/leases", MOUNTINFO) == "cifs"
+    overmount = MOUNTINFO + "\n44 22 0:53 / /srv/project rw - ext4 /dev/sdc1 rw"
+    assert mount_filesystem_type("/srv/project/models", overmount) == "ext4"
+    for malformed in ("garbage", "1 2 3 - ext4 x", "22 1 8:1 / / rw - ", ""):
+        with pytest.raises(ValueError):
+            mount_filesystem_type("/srv/project", malformed)
+    with pytest.raises(ValueError, match="absolute"):
+        mount_filesystem_type("relative/leases", MOUNTINFO)
+
+
+@pytest.mark.parametrize(
+    "directory,refused",
+    [
+        ("/srv/project/.tmp/gpu-leases", None),
+        ("/srv/project/gpu-leases", "nfs4"),
+        ("/mnt/with space/gpu-leases", "cifs"),
+        ("/srv/cluster/gpu-leases", "fuse.sshfs"),
+    ],
+)
+def test_lease_directory_on_a_network_filesystem_is_refused(
+    monkeypatch: pytest.MonkeyPatch, directory: str, refused: str | None
+) -> None:
+    from pathlib import PurePosixPath
+
+    from image_correction.gpu_lease import require_local_lease_directory
+
+    monkeypatch.setattr(lease_module, "_read_mountinfo", lambda: MOUNTINFO)
+    if refused is None:
+        require_local_lease_directory(PurePosixPath(directory))  # type: ignore[arg-type]
+        return
+    with pytest.raises(ValueError, match=f"local filesystem, not {refused}"):
+        require_local_lease_directory(PurePosixPath(directory))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("failure", [OSError("test-owned procfs denied"), "malformed"])
+def test_unverifiable_lease_directory_locality_fails_closed(
+    monkeypatch: pytest.MonkeyPatch, failure: object
+) -> None:
+    from pathlib import PurePosixPath
+
+    from image_correction.gpu_lease import require_local_lease_directory
+
+    def read() -> str:
+        if isinstance(failure, BaseException):
+            raise failure
+        return "garbage"
+
+    monkeypatch.setattr(lease_module, "_read_mountinfo", read)
+    directory = PurePosixPath("/srv/project/.tmp/gpu-leases")
+    with pytest.raises(ValueError, match="cannot be verified as local"):
+        require_local_lease_directory(directory)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("platform,checked", [("linux", True), ("win32", False)])
+def test_settings_check_lease_directory_locality_only_on_linux(
+    monkeypatch: pytest.MonkeyPatch, platform: str, checked: bool
+) -> None:
+    calls: list[Path] = []
+
+    def refuse(directory: Path) -> None:
+        calls.append(directory)
+        raise ValueError("test-owned network filesystem")
+
+    monkeypatch.setattr(lease_module, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(lease_module, "require_local_lease_directory", refuse)
+    sharing = host_lease_sharing(lease_timeout_seconds=12.5)
+    if checked:
+        with pytest.raises(ValueError, match="network filesystem"):
+            gpu_lease_manager_from_settings(ProjectPaths(ROOT), sharing)
+        assert calls == [ROOT / ".tmp" / "gpu-leases"]
+    else:
+        assert gpu_lease_manager_from_settings(ProjectPaths(ROOT), sharing) is not None
+        assert calls == []
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux CPU CI mount table; locally not_run")
+def test_linux_project_lease_directory_is_on_a_local_filesystem(project_tmp: Path) -> None:
+    from image_correction.gpu_lease import require_local_lease_directory
+
+    require_local_lease_directory(project_tmp / "leases")

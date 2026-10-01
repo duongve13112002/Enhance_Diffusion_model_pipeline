@@ -554,15 +554,33 @@ class EditorManagedService:
             with self._lock:
                 self._available_slots.append(slot)
             raise
+        try:
+            # A Linux guardian inherits the lock, so the GPU stays excluded until it has
+            # reaped the tree even if this service exits or restarts first.
+            self._bind_lease_descriptors(slot, lease.inheritable_descriptors())
+        except BaseException:
+            lease.release()
+            with self._lock:
+                self._available_slots.append(slot)
+            raise
         with self._lock:
             self._slot_leases[slot] = lease
+
+    def _bind_lease_descriptors(self, slot: int, descriptors: tuple[int, ...]) -> None:
+        backend = self._registries[slot].resolve(self.capabilities.backend_id)
+        bind = getattr(backend, "bind_gpu_lease_descriptors", None)
+        if callable(bind):
+            bind(descriptors)
 
     def _release_slot_lease(self, slot: int) -> None:
         # Called only after a successful unload; a failed unload keeps the lease held.
         with self._lock:
             lease = self._slot_leases.pop(slot, None)
         if lease is not None:
-            lease.release()
+            try:
+                self._bind_lease_descriptors(slot, ())
+            finally:
+                lease.release()
 
     def _process_batch(self, work_items: tuple[EditorWorkItem, ...]) -> tuple[EditorResult, ...]:
         with self._lock:

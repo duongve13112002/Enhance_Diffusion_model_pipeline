@@ -127,6 +127,11 @@ from .flux2_smoke import (
     _resources_returned,
 )
 from .image_headers import validate_encoded_image_header
+from .linux_process_ownership import (
+    LinuxLaunchError,
+    LinuxOwnedProcess,
+    check_linux_ownership_setup,
+)
 from .local_editor import EditorWorkItem, LocalEditorError
 from .managed_service_server import managed_runtime_environment
 from .paths import ProjectPathError, resolve_project_path
@@ -199,6 +204,7 @@ BASE_IMPLEMENTATION_FILES = (
     "qwen21_artifacts.py",
     "qwen21_component_mapping.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_worker.py",
     "editor_worker_protocol.py",
     "edit_compiler.py",
@@ -213,6 +219,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_service.py",
     "images_edit_endpoint.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_worker.py",
     "concurrency.py",
     "editor_contracts.py",
@@ -236,6 +243,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "editor_client.py",
     "editor_contracts.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_worker.py",
     "editor_worker_protocol.py",
     "concurrency.py",
@@ -1590,9 +1598,13 @@ def _run_http_qualification(
         )
     if local.gpu_ids is None or len(local.gpu_ids) != 1:
         raise Qwen21QualificationError("Qwen HTTP GPU topology is incomplete")
+    root = resolved.project_paths.root
     if sys.platform == "linux":
-        raise Qwen21QualificationError(
-            "Linux Qwen HTTP live qualification requires cross-session process containment"
+        check_linux_ownership_setup(
+            project_editor_python(root),
+            root,
+            qualification.startup_timeout_seconds,
+            qualification.teardown_timeout_seconds,
         )
     texts = (prompt, reference_prompt) if local.reference_evaluation_enabled else (prompt,)
     if any(
@@ -1606,7 +1618,6 @@ def _run_http_qualification(
     base_path = resolved.component_paths[f"editor_route:{route_id}:capability_evidence"]
     route_resolved = _route_resolved(resolved, local)
     base = validate_qwen21_qualification_report(route_resolved, base_path)
-    root = resolved.project_paths.root
     source = _read_run_file(root, base_path.parent / base.source_file)
     references = tuple(
         _read_run_file(root, base_path.parent / name) for name in base.reference_files
@@ -1643,7 +1654,7 @@ def _run_http_qualification(
     output.mkdir(parents=True, exist_ok=False)
     samples: list[GpuSample] = [baseline]
     rss_samples: list[int] = []
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess | None = None
     job: WindowsJob | None = None
     log = None
     data: dict[str, Any] = {}
@@ -1651,10 +1662,12 @@ def _run_http_qualification(
     failure: BaseException | None = None
     reaped = False
     tree_reaped = False
+    linux_start_deadline: float
     try:
-        if sys.platform != "win32":
+        if sys.platform not in {"win32", "linux"}:
             raise Qwen21QualificationError("Qwen HTTP process ownership is unsupported")
-        job = WindowsJob()
+        if sys.platform == "win32":
+            job = WindowsJob()
         log = (output / "http-server.log").open("xb")
         argv = [
             str(project_editor_python(root)),
@@ -1670,19 +1683,40 @@ def _run_http_qualification(
             "--service-id",
             binding.managed_service_id,
         ]
-        process = job.spawn_project_python(
-            project_root=root,
-            argv=argv,
-            cwd=root,
-            env=project_editor_environment(process_config),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=log,
-            creationflags=_creation_flags(),
-            cleanup_timeout_seconds=qualification.teardown_timeout_seconds,
-        )
+        if job is None:
+            linux_start_deadline = time.monotonic() + qualification.startup_timeout_seconds
+            process = LinuxOwnedProcess.spawn(
+                argv=argv,
+                cwd=root,
+                env=project_editor_environment(process_config),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                startup_timeout_seconds=qualification.startup_timeout_seconds,
+                shutdown_seconds=qualification.teardown_timeout_seconds / 2,
+                kill_seconds=qualification.teardown_timeout_seconds / 2,
+                # The served editor launches lease-holding compute guardians; this
+                # guardian keeps their exclusion until its own ECHILD proof.
+                lease_custody=True,
+            )
+        else:
+            process = job.spawn_project_python(
+                project_root=root,
+                argv=argv,
+                cwd=root,
+                env=project_editor_environment(process_config),
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=log,
+                creationflags=_creation_flags(),
+                cleanup_timeout_seconds=qualification.teardown_timeout_seconds,
+            )
         poll = qualification.readiness_poll_milliseconds / 1_000
-        start_deadline = time.monotonic() + qualification.startup_timeout_seconds
+        start_deadline = (
+            linux_start_deadline
+            if sys.platform == "linux"
+            else time.monotonic() + qualification.startup_timeout_seconds
+        )
         while True:
             _sample_owned(process, job, local, samples, rss_samples)
             if process.poll() is not None:
@@ -1694,7 +1728,7 @@ def _run_http_qualification(
                 if time.monotonic() >= start_deadline:
                     raise Qwen21QualificationError("Qwen HTTP readiness expired") from error
                 time.sleep(poll)
-        _require_service_info(before, binding, job)
+        _require_service_info(before, binding, job, process)
         if _json_sha256(before.get("capacity")) != capacity_sha256:
             raise Qwen21QualificationError("Qwen HTTP service capacity differs")
         if before["concurrency"]["admitted"] != 0 or before["recent_batches"]:
@@ -1721,7 +1755,7 @@ def _run_http_qualification(
             if not failed or time.monotonic() >= deadline or process.poll() is not None:
                 break
             time.sleep(poll)
-        _require_service_info(after_info, binding, job)
+        _require_service_info(after_info, binding, job, process)
         scheduler = after_info["concurrency"]
         failed = service_settle_failures(after_info, expected) + tuple(
             name
@@ -1749,12 +1783,18 @@ def _run_http_qualification(
         data["observed_batch"] = batches[0]
     except BaseException as error:
         failure = error
+        if isinstance(error, LinuxLaunchError):
+            process = error.owner
     finally:
         try:
             if process is not None:
                 _stop_owned(process, job, qualification.teardown_timeout_seconds)
                 reaped = process.poll() is not None
-                tree_reaped = reaped and _owned_tree_gone(process.pid, job)
+                tree_reaped = reaped and (
+                    process.cleanup_verified
+                    if isinstance(process, LinuxOwnedProcess)
+                    else _owned_tree_gone(process.pid, job)
+                )
         except BaseException as error:
             failure = failure or error
         finally:
@@ -2416,10 +2456,17 @@ def _retain_service_candidate(output: Path, result: EditorResult) -> ServiceCand
 
 
 def _require_service_info(
-    info: dict[str, Any], binding: Qwen21RouteBinding, job: WindowsJob | None
+    info: dict[str, Any],
+    binding: Qwen21RouteBinding,
+    job: WindowsJob | None,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess | None = None,
 ) -> None:
     capabilities = EditorCapabilities.model_validate(info["capabilities"])
-    owned = job.process_ids() if job is not None else ()
+    owned = (
+        job.process_ids()
+        if job is not None
+        else (process.process_ids() if isinstance(process, LinuxOwnedProcess) else ())
+    )
     if (
         capabilities != binding.capabilities
         or info.get("status") != "configured"
@@ -2436,7 +2483,7 @@ def _exercise_http(
     requests: dict[str, EditRequest],
     reference_request: EditRequest | None,
     output: Path,
-    process: subprocess.Popen[bytes] | WindowsOwnedProcess,
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
     job: WindowsJob | None,
     samples: list[GpuSample],
     rss_samples: list[int],
