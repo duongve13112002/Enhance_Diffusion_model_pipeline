@@ -31,6 +31,7 @@ from image_correction.local_editor import SDXL_MODEL_ID
 from image_correction.model_artifacts import load_artifact_manifest
 from image_correction.paths import ProjectPaths
 from tests.config_factories import managed_segmentation_settings, managed_vision_payload
+from tests.support.tracked_profiles import is_noncomposable
 
 
 def test_qwen_raw_capture_setting_is_forbidden_in_all_planner_profiles() -> None:
@@ -1526,6 +1527,8 @@ def test_language_neutral_planner_settings_are_explicit_and_validated(field: str
 
 def test_every_tracked_planner_profile_declares_the_language_neutral_settings() -> None:
     for path in sorted(Path("configs").glob("*.yaml")):
+        if is_noncomposable(path.as_posix()):
+            continue  # cannot load; test_noncomposable_profiles.py proves its refusal
         payload = _profile_payload(path.as_posix())
         vision = payload.get("vision")
         if vision:

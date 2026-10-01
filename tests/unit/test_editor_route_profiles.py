@@ -35,6 +35,7 @@ from image_correction.images_edit_served_evidence import (
     implementation_files_sha256,
 )
 from image_correction.openai_images_editor import OpenAIImagesEditConfig
+from tests.support.tracked_profiles import is_noncomposable
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -92,7 +93,11 @@ def test_every_tracked_yaml_profile_is_covered_by_this_contract() -> None:
     assert tracked == set(_EXPECTED_ORDER)
 
 
-@pytest.mark.parametrize("profile_path", sorted(_EXPECTED_ORDER))
+# A registered noncomposable profile keeps its documented order above but cannot load;
+# test_noncomposable_profiles.py proves its recorded refusal instead.
+@pytest.mark.parametrize(
+    "profile_path", sorted(path for path in _EXPECTED_ORDER if not is_noncomposable(path))
+)
 def test_profile_orders_its_intended_routes_and_backends(
     project_root: Path, profile_path: str
 ) -> None:

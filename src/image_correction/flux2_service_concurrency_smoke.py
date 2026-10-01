@@ -663,6 +663,8 @@ def _service_config_sha256(resolved: object) -> str:
 # Artifact-bound: every module whose bytes the service concurrency evidence binds.
 SERVICE_IMPLEMENTATION_FILES = (
     "flux2_service_concurrency_smoke.py",
+    "qwen_prompt_contract.py",
+    "qwen_prompt_tokens.py",
     "flux2_smoke.py",
     "editor_service.py",
     "images_edit_endpoint.py",

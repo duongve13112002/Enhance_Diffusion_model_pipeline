@@ -145,6 +145,10 @@ class ImagesEditEndpointConfig:
                 mode="json"
             )
             advertised["flux_prompt_projections"] = list(capabilities.flux_prompt_projections)
+        if capabilities.qwen_prompt_contract is not None:
+            advertised["qwen_prompt_contract"] = capabilities.qwen_prompt_contract.model_dump(
+                mode="json"
+            )
         return advertised
 
 

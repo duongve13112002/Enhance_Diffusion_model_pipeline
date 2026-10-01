@@ -691,6 +691,10 @@ def editor_service_from_settings(
         or capabilities.flux_prompt_projections != settings.flux_prompt_projections
     ):
         raise LocalEditorError("capability_mismatch", "FLUX prompt capability differs")
+    if settings.backend == "qwen_image_2_1" and (
+        capabilities.qwen_prompt_contract != settings.qwen_prompt_contract
+    ):
+        raise LocalEditorError("capability_mismatch", "Qwen prompt capability differs")
     if expected_backend in _WEELLM_SERVICE_BACKENDS and (
         capabilities.concurrency_mode.value == "capacity_one"
         or capabilities.concurrency_evidence is None

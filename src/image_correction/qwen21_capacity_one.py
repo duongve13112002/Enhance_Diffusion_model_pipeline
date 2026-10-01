@@ -143,6 +143,7 @@ def load_qwen21_capacity_one_binding(
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        qwen_prompt_contract=local.qwen_prompt_contract,
     )
     return Qwen21CapacityOneBinding(
         local_route_id=local_route_id,

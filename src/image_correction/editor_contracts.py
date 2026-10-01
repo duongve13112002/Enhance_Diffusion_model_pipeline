@@ -22,6 +22,7 @@ from pydantic import (
 
 from image_correction.contracts import ImageSize, RegistryId, Sha256Digest
 from image_correction.flux_prompt_contract import FluxPromptContract
+from image_correction.qwen_prompt_contract import QwenPromptContract
 from image_correction.references import ReferenceRole
 
 EDITOR_SCHEMA_VERSION: Literal["0.1"] = "0.1"
@@ -397,6 +398,7 @@ class EditorCapabilities(EditorContractModel):
     max_concurrent_requests: StrictInt = Field(ge=1, le=1_024)
     raw_candidate_output: StrictBool
     flux_prompt_contract: FluxPromptContract | None = None
+    qwen_prompt_contract: QwenPromptContract | None = None
     flux_prompt_projections: tuple[str, ...] = ()
     mask_execution_evidence: MaskExecutionEvidence | None = None
     pixel_exact_evidence: PixelExactEvidence | None = None
@@ -404,6 +406,8 @@ class EditorCapabilities(EditorContractModel):
 
     @model_validator(mode="after")
     def capabilities_are_evidence_bound(self) -> Self:
+        if self.backend_id != "qwen_image_2_1" and self.qwen_prompt_contract is not None:
+            raise ValueError("Qwen prompt contract belongs only to Qwen capabilities")
         if not self.raw_candidate_output:
             raise ValueError("editor capability must expose its raw candidate")
         if self.reference_support is ReferenceSupport.NONE and self.max_reference_images != 0:

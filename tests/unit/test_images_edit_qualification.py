@@ -478,6 +478,7 @@ def _load_with_binding(tmp_path: Path, binding: Any, evidence: Any) -> OpenAIIma
         extension_fields=frozenset(binding.extension_fields),
         prompt_projection=binding.prompt_projection,
         flux_prompt_contract=binding.flux_prompt_contract,
+        qwen_prompt_contract=binding.qwen_prompt_contract,
         source_size_multiple=binding.source_size_multiple,
         production_qualification=binding.production_qualification,
         output_format=binding.output_format,
@@ -607,7 +608,7 @@ def test_maskless_route_with_references_derives_weellm_evidence(tmp_path: Path, 
     config = _load_with_binding(tmp_path, binding, evidence)
     assert config.capability_evidence.managed_listener_budget == budget
     # The evidence names the projection its reference edit exercised, never another one.
-    with pytest.raises(ImagesEditQualificationError, match="projection differs"):
+    with pytest.raises(ImagesEditQualificationError, match="Qwen prompt capability differs"):
         build_capability_evidence(
             binding.model_copy(update={"prompt_projection": "sdxl_clip_v1"}),
             capabilities,
@@ -1844,7 +1845,7 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     evidence = json.loads((root / summary["evidence"]).read_text(encoding="utf-8"))
     assert evidence["managed_listener_budget"] == report["managed_listener_budget"]
     assert evidence["mask_transport"] == MaskTransport.NONE.value
-    assert evidence["evidence_revision"] == "openai_images_edit_probe_v4"
+    assert evidence["evidence_revision"] == "openai_images_edit_probe_v6"
     assert evidence["concurrency_mode"] == "request_overlap"
     assert evidence["capacity_rejection_observed"] is False
     assert evidence["reference_prompt_projection"] is None

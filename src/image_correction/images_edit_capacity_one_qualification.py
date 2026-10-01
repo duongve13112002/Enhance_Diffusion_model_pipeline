@@ -1,7 +1,7 @@
 """Live qualification of a capacity-one managed Images Edit endpoint (R2 WP12-B2b).
 
 Decision 56: a Qwen-Image-2.1 listener that serves one request at a time (2048x2048 on the
-8 GB profile) binds ``openai_images_edit_probe_v4`` evidence with ``CAPACITY_ONE``
+8 GB profile) binds ``openai_images_edit_probe_v6`` evidence with ``CAPACITY_ONE``
 concurrency. That evidence claims only what this driver observes on the real
 ``editor-serve`` it owns, through the shared runner of ``images_edit_qualification``:
 
@@ -310,10 +310,16 @@ def build_capacity_one_evidence(
     report_sha256: str,
     listener_budget: ManagedListenerBudget | None,
 ) -> OpenAIImagesEditCapabilityEvidence:
-    """Derive capacity-one v4 evidence from the exercised behavior alone."""
+    """Derive capacity-one v6 evidence from the exercised behavior alone."""
 
     if capabilities.model_id != plan_binding.model:
         raise ImagesEditQualificationError("served model identity differs from the binding")
+    if (
+        plan_binding.model_variant != "qwen-image-2.1"
+        or plan_binding.qwen_prompt_contract is None
+        or capabilities.qwen_prompt_contract != plan_binding.qwen_prompt_contract
+    ):
+        raise ImagesEditQualificationError("served Qwen prompt contract differs from the binding")
     if (
         plan_binding.mask_encoding != "none"
         or capabilities.mask_transport is not MaskTransport.NONE
@@ -340,7 +346,7 @@ def build_capacity_one_evidence(
         raise ImagesEditQualificationError("a bound extension field was not exercised")
     try:
         return OpenAIImagesEditCapabilityEvidence(
-            evidence_revision="openai_images_edit_probe_v4",
+            evidence_revision="openai_images_edit_probe_v6",
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,
             protocol_revision=plan_binding.protocol_revision,
@@ -380,8 +386,9 @@ def build_capacity_one_evidence(
             observed_concurrent_requests=1,
             capacity_rejection_observed=True,
             reference_prompt_projection=None,
-            prompt_projection=None,
+            prompt_projection=plan_binding.prompt_projection,
             flux_prompt_contract=None,
+            qwen_prompt_contract=plan_binding.qwen_prompt_contract,
             managed_listener_budget=listener_budget,
         )
     except ValueError as error:

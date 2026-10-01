@@ -325,9 +325,20 @@ def test_example_profiles_bind_their_documented_geometry_and_variants() -> None:
             32,
             1_048_576,
         ),
-        "external-sglang-qwen-image-2-1.example.yaml": ("qwen-image-2.1", None, 32, 16_777_216),
         "external-openai-images.example.yaml": ("operator-declared", None, 1, 16_777_216),
     }
+    # The SGLang Qwen example refuses validation since P3 (tests/support/tracked_profiles.py);
+    # its documented geometry is still pinned in the raw file for a future qualified mapping.
+    sglang = yaml.safe_load(
+        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
+    )["editor"]["openai_images"]
+    assert (
+        sglang["model_variant"],
+        sglang["source_size_multiple"],
+        sglang["max_input_pixels"],
+        sglang["production_qualification"],
+        sglang["qwen_prompt_contract"],
+    ) == ("qwen-image-2.1", 32, 16_777_216, "none", None)
     for name, (variant, license_ack, multiple, pixels) in expected.items():
         settings = load_runtime_settings(ROOT / "configs" / name, ROOT).settings
         images = settings.editor.openai_images

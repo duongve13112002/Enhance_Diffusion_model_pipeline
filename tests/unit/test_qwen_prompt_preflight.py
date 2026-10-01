@@ -1,0 +1,656 @@
+"""Exact CPU Qwen prompt preflight over the approved local processor bytes."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import importlib
+import os
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import yaml
+from pydantic import ValidationError
+from test_audit_plan import valid_plan, validate
+from test_flux_correction_prompt_budget import job_f_plan, job_f_request
+
+from image_correction.config import (
+    QWEN21_METADATA_MANIFEST_PATH,
+    RuntimeSettings,
+    load_runtime_settings,
+)
+from image_correction.correction_production import (
+    CorrectionProductionComposition,
+    CorrectionProductionError,
+    _qwen_route_budget_fits,
+    _QwenRouteBudget,
+)
+from image_correction.edit_compiler import compile_edit_instruction
+from image_correction.editor_contracts import MaskTransport
+from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
+from image_correction.paths import ProjectPaths
+from image_correction.qwen_prompt_contract import QwenPromptContract
+from image_correction.qwen_prompt_tokens import (
+    QWEN21_PROMPT_RESERVED_TOKEN,
+    QWEN21_PROMPT_TOO_LONG,
+    QwenPromptCounter,
+    QwenPromptError,
+    load_qwen_prompt_counter,
+    prompt_position_budget,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+PROCESSOR = ROOT / "models/editors/qwen-image-2.1/official/processor"
+
+
+def _assert_source_origin() -> None:
+    expected = os.environ.get("QWEN_EXPECTED_SOURCE_ROOT")
+    if expected is None:
+        return
+    root = Path(expected).resolve()
+    for name in (
+        "image_correction.config",
+        "image_correction.correction_production",
+        "image_correction.openai_images_editor",
+        "image_correction.qwen_prompt_contract",
+        "image_correction.qwen_prompt_tokens",
+    ):
+        module = importlib.import_module(name)
+        assert Path(module.__file__).resolve().is_relative_to(root), name
+
+
+@pytest.fixture(scope="module")
+def counter() -> QwenPromptCounter:
+    resolved = load_runtime_settings("configs/dev.yaml", ROOT)
+    route = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]
+    assert route.qwen_prompt_contract is not None
+    return load_qwen_prompt_counter(
+        resolved.project_paths,
+        tokenizer_path=PROCESSOR,
+        contract=route.qwen_prompt_contract,
+    )
+
+
+def _contract(counter: QwenPromptCounter, **changes: object) -> QwenPromptContract:
+    return QwenPromptContract.model_validate({**counter.contract.model_dump(), **changes})
+
+
+def test_v06_plan_projection_is_the_final_instruction() -> None:
+    plan = job_f_plan()
+    prompt = compile_flux_plan_prompt(
+        plan,  # type: ignore[arg-type]
+        projection="edit_instruction_v06",
+        mask_transport=MaskTransport.NONE,
+    )
+    request = job_f_request()
+    canonical_ids = {
+        text: f"preserve-{hashlib.sha256(text.encode()).hexdigest()[:24]}"
+        for text in plan.edits[0].preserve_content
+    }
+    request.edits[0].preservation_ids = tuple(canonical_ids.values())
+    for item in request.preservation:
+        item.preservation_id = canonical_ids[item.text]
+    request.selected_mask_transport = MaskTransport.NONE
+    assert prompt == compile_edit_instruction(request).text  # type: ignore[arg-type]
+
+
+def test_cpu_counter_imports_no_gpu_runtime(project_tmp: Path) -> None:
+    environment = os.environ.copy()
+    environment.update(
+        PYTHONPATH=str(ROOT / "src"),
+        PYTHONNOUSERSITE="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        TMP=str(project_tmp),
+        TEMP=str(project_tmp),
+        TMPDIR=str(project_tmp),
+        HF_HOME=str(project_tmp / "hf-cache"),
+        HF_HUB_OFFLINE="1",
+        TRANSFORMERS_OFFLINE="1",
+        DIFFUSERS_OFFLINE="1",
+    )
+    check = (
+        "import sys, image_correction.qwen_prompt_tokens as q; "
+        "assert 'torch' not in sys.modules; "
+        "assert 'transformers' not in sys.modules; "
+        "print(q.__file__)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", check],
+        cwd=ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert str(ROOT / "src" / "image_correction") in result.stdout
+
+
+def test_selected_model_runtime_constants_match_listener() -> None:
+    from image_correction.config import QWEN21_METADATA_MANIFEST_SHA256, WEELLM_REVISION
+    from image_correction.qwen21_editor import QWEN21_MODEL_ID
+    from image_correction.qwen_prompt_contract import (
+        QWEN_PROCESSOR_MANIFEST_SHA256,
+        QWEN_PROMPT_MODEL_ID,
+        QWEN_PROMPT_RUNTIME_REVISION,
+    )
+
+    assert QWEN_PROMPT_MODEL_ID == QWEN21_MODEL_ID
+    assert f"weellm:{WEELLM_REVISION}" == QWEN_PROMPT_RUNTIME_REVISION
+    assert QWEN_PROCESSOR_MANIFEST_SHA256 == QWEN21_METADATA_MANIFEST_SHA256
+
+
+def test_listener_and_cpu_counter_use_identical_prompt_positions(
+    counter: QwenPromptCounter,
+) -> None:
+    import tokenizers
+
+    from image_correction.qwen21_editor import _PinnedPromptTokenizer
+    from image_correction.qwen21_editor import prompt_position_budget as listener_budget
+    from image_correction.qwen_prompt_tokens import system_drop_tokens
+
+    listener_tokenizer = _PinnedPromptTokenizer(
+        tokenizers.Tokenizer.from_file(str(PROCESSOR / "tokenizer.json"))
+    )
+    assert listener_tokenizer.reserved_tokens() == counter._reserved
+    assert system_drop_tokens(listener_tokenizer) == counter._drop_tokens
+    cases = (
+        ("Paint 蓝色 mug.", ((1024, 768),)),
+        ('Keep {"tag":"猫"}.', ((1024, 768), (2048, 512))),
+        ("red " * 63, ((512, 512),)),
+    )
+    for prompt, sizes in cases:
+        expected = counter.check(
+            prompt,
+            condition_sizes=sizes,
+            target_size=(1024, 768),
+            max_prompt_characters=len(prompt),
+        )
+        actual = listener_budget(
+            listener_tokenizer,
+            prompt,
+            condition_sizes=sizes,
+            target_size=(1024, 768),
+            resolution=counter.contract.condition_resolution,
+            drop_tokens=system_drop_tokens(listener_tokenizer),
+        )
+        assert actual.target_frame == expected.target_frame
+        assert actual.condition_frames == expected.condition_frames
+        assert actual.text_tokens == expected.text_tokens
+
+
+def test_old_qwen_v4_evidence_cannot_claim_the_v6_contract() -> None:
+    from test_openai_images_editor import evidence as probe_evidence
+
+    from image_correction.openai_images_editor import OpenAIImagesEditCapabilityEvidence
+
+    old = probe_evidence().model_dump(mode="python")
+    old.update(
+        evidence_revision="openai_images_edit_probe_v4",
+        model_variant="qwen-image-2.1",
+        prompt_projection=None,
+        flux_prompt_contract=None,
+        qwen_prompt_contract=None,
+    )
+    with pytest.raises(ValidationError, match="v4 Images Edit evidence cannot claim"):
+        OpenAIImagesEditCapabilityEvidence.model_validate(old)
+
+
+def test_real_processor_unicode_conditions_caps_and_controls(counter: QwenPromptCounter) -> None:
+    prompt = 'Paint 蓝色 mug; keep {"tag":"猫"} and <item>文字</item>.'
+    one = counter.check(
+        prompt,
+        condition_sizes=((1024, 768),),
+        target_size=(1024, 768),
+        max_prompt_characters=len(prompt),
+    )
+    two = counter.check(
+        prompt,
+        condition_sizes=((1024, 768), (2048, 512)),
+        target_size=(1024, 768),
+        max_prompt_characters=len(prompt),
+    )
+    assert two.condition_frames > one.condition_frames
+    assert two.target_frame > one.target_frame
+    with pytest.raises(QwenPromptError) as characters:
+        counter.check(
+            prompt + "!",
+            condition_sizes=((1024, 768),),
+            target_size=(1024, 768),
+            max_prompt_characters=len(prompt),
+        )
+    assert characters.value.code == QWEN21_PROMPT_TOO_LONG
+    exact = "red " * 63
+    short = QwenPromptCounter(counter._tokenizer, _contract(counter, max_prompt_tokens=64))
+    assert (
+        short.check(
+            exact,
+            condition_sizes=((1024, 768),),
+            target_size=(1024, 768),
+            max_prompt_characters=len(exact),
+        ).prompt_tokens
+        == 64
+    )
+    with pytest.raises(QwenPromptError) as caught:
+        short.check(
+            exact + "red ",
+            condition_sizes=((1024, 768),),
+            target_size=(1024, 768),
+            max_prompt_characters=len(exact) + 4,
+        )
+    assert caught.value.code == QWEN21_PROMPT_TOO_LONG
+    for reserved in counter._reserved:
+        with pytest.raises(QwenPromptError) as refused:
+            counter.check(
+                "literal " + reserved,
+                condition_sizes=((1024, 768),),
+                target_size=(1024, 768),
+                max_prompt_characters=1024,
+            )
+        assert refused.value.code == QWEN21_PROMPT_RESERVED_TOKEN
+
+
+def test_nondefault_resolution_and_concurrent_first_use(counter: QwenPromptCounter) -> None:
+    reduced = QwenPromptCounter(counter._tokenizer, _contract(counter, condition_resolution=512))
+
+    def check_one(index: int) -> int:
+        return reduced.check(
+            f"Paint mug {index} blue.",
+            condition_sizes=((1024, 768),),
+            target_size=(1024, 768),
+            max_prompt_characters=128,
+        ).target_frame
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(check_one, range(32)))
+    assert len(results) == 32
+    assert (
+        max(results)
+        < counter.check(
+            "Paint mug 0 blue.",
+            condition_sizes=((1024, 768),),
+            target_size=(1024, 768),
+            max_prompt_characters=128,
+        ).target_frame
+    )
+
+
+def test_real_processor_positive_position_boundary(counter: QwenPromptCounter) -> None:
+    _assert_source_origin()
+    for repeats, expected in ((8112, 8191), (8113, 8192)):
+        prompt = "red " * repeats
+        budget = prompt_position_budget(
+            counter._tokenizer,
+            prompt,
+            condition_sizes=((1024, 1024),),
+            target_size=(1024, 1024),
+            resolution=1024,
+            drop_tokens=counter._drop_tokens,
+        )
+        assert budget.target_frame == expected
+        wide = QwenPromptCounter(counter._tokenizer, _contract(counter, max_prompt_tokens=8192))
+        if expected == 8191:
+            assert wide.check(
+                prompt,
+                condition_sizes=((1024, 1024),),
+                target_size=(1024, 1024),
+                max_prompt_characters=len(prompt),
+            ).within_limit
+        else:
+            with pytest.raises(QwenPromptError) as refused:
+                wide.check(
+                    prompt,
+                    condition_sizes=((1024, 1024),),
+                    target_size=(1024, 1024),
+                    max_prompt_characters=len(prompt),
+                )
+            assert refused.value.code == QWEN21_PROMPT_TOO_LONG
+
+
+@pytest.mark.parametrize("change", ["missing", "changed", "extra", "symlink", "outside"])
+def test_processor_requires_exact_project_local_files(
+    counter: QwenPromptCounter, project_tmp: Path, change: str
+) -> None:
+    manifest_source = ROOT / QWEN21_METADATA_MANIFEST_PATH
+    manifest_target = project_tmp / QWEN21_METADATA_MANIFEST_PATH
+    manifest_target.parent.mkdir(parents=True)
+    shutil.copy2(manifest_source, manifest_target)
+    processor = project_tmp / "models/processor"
+    shutil.copytree(PROCESSOR, processor)
+    target = processor / "added_tokens.json"
+    if change == "missing":
+        target.unlink()
+    elif change == "changed":
+        target.write_bytes(target.read_bytes() + b"x")
+    elif change == "extra":
+        (processor / "other.json").write_bytes(b"{}")
+    else:
+        if change == "symlink":
+            target.unlink()
+            try:
+                target.symlink_to(processor / "tokenizer.json")
+            except OSError:
+                pytest.skip("this Windows account cannot create a symlink")
+        else:
+            processor = PROCESSOR
+    with pytest.raises(QwenPromptError, match="approved Qwen processor"):
+        load_qwen_prompt_counter(
+            ProjectPaths(project_tmp), tokenizer_path=processor, contract=counter.contract
+        )
+
+
+def test_descriptor_omission_and_managed_override_validation(counter: QwenPromptCounter) -> None:
+    _assert_source_origin()
+    for key in QwenPromptContract.model_fields:
+        data = counter.contract.model_dump()
+        data.pop(key)
+        with pytest.raises(ValidationError):
+            QwenPromptContract.model_validate(data)
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    route["qwen_prompt_contract"]["max_prompt_tokens"] = 1536
+    with pytest.raises(ValidationError, match="Qwen route prompt identity differs"):
+        RuntimeSettings.model_validate(raw)
+    raw = copy.deepcopy(raw)
+    route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    route["qwen_prompt_contract"]["max_prompt_tokens"] = 2048
+    route["qwen_prompt_contract"] = None
+    with pytest.raises(ValidationError, match="Qwen Images Edit route requires"):
+        RuntimeSettings.model_validate(raw)
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    route["runtime_revision"] = "main:f9c2791460b3"
+    with pytest.raises(ValidationError, match="algorithm mapping is unsupported"):
+        RuntimeSettings.model_validate(raw)
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    route["max_prompt_characters"] -= 1
+    with pytest.raises(ValidationError, match="Qwen route prompt identity differs"):
+        RuntimeSettings.model_validate(raw)
+    raw = yaml.safe_load((ROOT / "configs/dev.yaml").read_text(encoding="utf-8"))
+    route = raw["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    route["source_size_multiple"] = 16
+    with pytest.raises(ValidationError, match="source geometry requires multiple 32"):
+        RuntimeSettings.model_validate(raw)
+    external = yaml.safe_load(
+        (ROOT / "configs/external-sglang-qwen-image-2-1.example.yaml").read_text(encoding="utf-8")
+    )
+    with pytest.raises(ValidationError, match="Qwen Images Edit route requires"):
+        RuntimeSettings.model_validate(external)
+
+
+def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
+    counter: QwenPromptCounter,
+) -> None:
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []  # type: ignore[index]
+    plan = validate(payload)
+    recorded: list[tuple[tuple[int, int], ...]] = []
+
+    class RecordingCounter:
+        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
+            recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
+
+    route = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 0)  # type: ignore[arg-type]
+    assert _qwen_route_budget_fits(plan, SimpleNamespace(width=2048, height=1000), route)
+    assert recorded == [((512, 224),)]
+    assert not _qwen_route_budget_fits(
+        plan,
+        SimpleNamespace(width=2048, height=1000),
+        _QwenRouteBudget(counter, 16384, None, 32, 1),
+    )
+
+
+def test_selected_registration_and_import_refuse_before_registry(
+    counter: QwenPromptCounter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _assert_source_origin()
+    import image_correction.correction_production as production
+
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []  # type: ignore[index]
+    plan = validate(payload)
+    authorization = SimpleNamespace(
+        actor_id="actor-1",
+        job_id="job-1",
+        service_id="qwen",
+        capability_id="capability-1",
+        support_request=SimpleNamespace(reviewed_plan=SimpleNamespace(plan=plan)),
+    )
+    settings = SimpleNamespace(
+        editor=SimpleNamespace(
+            services={"qwen": object()},
+            route_uses_cloud_boundary=lambda _id: False,
+        )
+    )
+
+    class Runtime:
+        def load_request_assets(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                request=SimpleNamespace(source_size=SimpleNamespace(width=1024, height=1024)),
+                references=None,
+            )
+
+    class Registry:
+        def register(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("authorization must not be registered")
+
+        def import_manifest(self, *_args: object, **_kwargs: object) -> None:
+            raise AssertionError("authorization must not be imported")
+
+    composition = CorrectionProductionComposition(
+        app=object(),
+        runtime=Runtime(),
+        registry=Registry(),
+        resolved=SimpleNamespace(settings=settings),
+        route_capability_ids={"qwen": "capability-1"},
+        qwen_budget_routes={"qwen": _QwenRouteBudget(counter, 1, None, 32, 0)},
+    )
+    now = datetime(2028, 1, 1, tzinfo=UTC)
+    with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
+        composition.register_reviewed_authorization(
+            authorization,
+            idempotency_key="register-1",
+            evaluated_at=now,
+        )  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        production, "decode_reviewed_execution_authorization", lambda _data: authorization
+    )
+    with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
+        composition.import_reviewed_authorization(
+            b"manifest",
+            idempotency_key="import-1",
+            actor_id="actor-1",
+            job_id="job-1",
+            evaluated_at=now,
+        )
+
+
+def test_production_composition_wires_qwen_review_guard(
+    counter: QwenPromptCounter, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _assert_source_origin()
+    import image_correction.correction_production as production
+
+    captured: dict[str, object] = {}
+    service = SimpleNamespace(enabled=True, gateway_actor_id=None, trusted_gateway_required=False)
+    selected = SimpleNamespace(protocol="openai_images_edit")
+    images = SimpleNamespace(data_boundary="self_hosted")
+    editor = SimpleNamespace(
+        services={"qwen": selected},
+        openai_images_for_route=lambda _id: images,
+        route_uses_cloud_boundary=lambda _id: False,
+    )
+    correction = SimpleNamespace(
+        service=service,
+        candidate_policy=SimpleNamespace(ordered_service_ids=("qwen",)),
+        preservation={"qwen": SimpleNamespace(max_resolution=None)},
+    )
+    resolved = SimpleNamespace(settings=SimpleNamespace(correction=correction, editor=editor))
+    route_config = SimpleNamespace(
+        model_variant="qwen-image-2.1",
+        prompt_projection="edit_instruction_v06",
+        max_prompt_characters=1,
+        source_size_multiple=32,
+        max_reference_images=0,
+    )
+
+    class Executor:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def supports(self, *_args: object) -> bool:
+            return False
+
+        def execute(self, *_args: object) -> None:
+            raise AssertionError("no candidate may execute")
+
+        def cancel_and_cleanup(self, *_args: object) -> None:
+            pass
+
+    class Runtime:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        def load_request_assets(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                request=SimpleNamespace(source_size=SimpleNamespace(width=1024, height=1024)),
+                references=None,
+            )
+
+    monkeypatch.setattr(production, "correction_store_from_runtime", lambda _r: object())
+    monkeypatch.setattr(
+        production,
+        "correction_settings_from_runtime",
+        lambda _r: SimpleNamespace(config_sha256="a" * 64),
+    )
+    monkeypatch.setattr(production, "ReviewedExecutionRegistry", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(
+        production, "technical_profiles_from_runtime", lambda _r: {"qwen": object()}
+    )
+    monkeypatch.setattr(
+        production,
+        "_load_route_capabilities",
+        lambda _r, _id: SimpleNamespace(capability_id="capability-1"),
+    )
+    monkeypatch.setattr(production, "_openai_images_route_config", lambda _r, _id: route_config)
+    monkeypatch.setattr(production, "_openai_images_token_counter", lambda _r, _id: counter)
+    monkeypatch.setattr(
+        production, "openai_images_credential_provider", lambda _r, _images: lambda: "test-key"
+    )
+    monkeypatch.setattr(production, "OpenAIImagesCorrectionRouteExecutor", Executor)
+    monkeypatch.setattr(production, "candidate_routes_from_runtime", lambda _r, _callbacks: ())
+    monkeypatch.setattr(production, "candidate_settings_from_runtime", lambda _r: object())
+    monkeypatch.setattr(production, "CandidateCoordinator", lambda **_kwargs: object())
+    monkeypatch.setattr(production, "DurableCorrectionRuntime", Runtime)
+    monkeypatch.setattr(
+        production,
+        "requirement_audit_runtime_from_settings",
+        lambda _r, **kwargs: captured.update(kwargs) or object(),
+    )
+    monkeypatch.setattr(production, "correction_jobs_app_from_runtime", lambda **_kwargs: object())
+    production.correction_production_from_settings(resolved)  # type: ignore[arg-type]
+    check = captured.get("pre_review_check")
+    assert callable(check)
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []  # type: ignore[index]
+    plan = validate(payload)
+    invocation = SimpleNamespace(request=SimpleNamespace(request_id="job-1"))
+    assert check(plan, invocation) == "qwen_prompt_budget_unsupported"  # type: ignore[operator]
+    # A fitting alternative can justify review; selected Qwen registration still refuses.
+    correction.candidate_policy.ordered_service_ids = ("qwen", "other")
+    assert check(plan, invocation) is True  # type: ignore[operator]
+
+
+@pytest.mark.asyncio
+async def test_final_client_preflight_refuses_before_provider(
+    counter: QwenPromptCounter,
+) -> None:
+    _assert_source_origin()
+    from test_openai_images_editor import (
+        FakeTransport,
+        config,
+        evidence,
+        image_payload,
+        request_without_mask_or_references,
+    )
+
+    from image_correction.editor_contracts import (
+        CanvasMode,
+        CanvasRequest,
+        EditorResultStatus,
+        EditRequest,
+        ImageRole,
+        ReferenceSupport,
+    )
+    from image_correction.openai_images_editor import (
+        AsyncOpenAIImagesEditorAdapter,
+        managed_listener_budget,
+        openai_images_capabilities_from_config,
+    )
+    from image_correction.qwen_prompt_contract import (
+        QWEN_PROMPT_MODEL_ID,
+        QWEN_PROMPT_RUNTIME_REVISION,
+    )
+
+    contract = _contract(counter, max_prompt_tokens=64)
+    local = load_runtime_settings("configs/dev.yaml", ROOT).settings.editor.local_services[
+        "qwen-image"
+    ]
+    selected = evidence(
+        evidence_revision="openai_images_edit_probe_v6",
+        model_variant="qwen-image-2.1",
+        model=QWEN_PROMPT_MODEL_ID,
+        runtime_revision=QWEN_PROMPT_RUNTIME_REVISION,
+        backend_id="qwen_image_2_1",
+        qwen_prompt_contract=contract,
+        source_size_multiple=32,
+        mask_transport=MaskTransport.NONE,
+        reference_support=ReferenceSupport.NONE,
+        max_reference_images=0,
+        observed_reference_images=0,
+        mask_empty_full_partial_tested=False,
+        mask_source_canvas_tested=False,
+        managed_listener_budget=managed_listener_budget(local),
+    )
+    binding = config(
+        capability_evidence=selected,
+        model=QWEN_PROMPT_MODEL_ID,
+        runtime_revision=QWEN_PROMPT_RUNTIME_REVISION,
+        qwen_prompt_contract=contract,
+        source_size_multiple=32,
+        max_reference_images=0,
+        max_input_pixels=1024,
+        max_output_pixels=1024,
+    )
+    capability = openai_images_capabilities_from_config(binding)
+    request = request_without_mask_or_references(
+        capability, CanvasRequest(mode=CanvasMode.SOURCE_SIZE)
+    )
+    source = image_payload("source-image", ImageRole.SOURCE, color="black", size=(32, 32))
+    payload = request.model_dump(mode="python")
+    payload["source"] = source
+    payload["regions"][0]["source_sha256"] = source.descriptor.sha256
+    request = EditRequest.model_validate(payload)
+    instruction = compile_edit_instruction(request)
+    transport = FakeTransport()
+    adapter = AsyncOpenAIImagesEditorAdapter(
+        binding,
+        lambda: "test-key",
+        transport=transport,
+        prompt_token_counter=QwenPromptCounter(counter._tokenizer, contract),
+    )
+    try:
+        result = await adapter.edit(request, instruction)
+    finally:
+        await adapter.close()
+    assert result.status is EditorResultStatus.UNSUPPORTED
+    assert result.reason_codes == ("openai_images_prompt_too_long",)
+    assert transport.calls == []

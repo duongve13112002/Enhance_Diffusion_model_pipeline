@@ -577,3 +577,22 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** On the same day, the sonnet alias first reported Sonnet 5 (`claude-sonnet-5`) and, after an app restart, Sonnet 5.5 (`claude-sonnet-5-5`). A new `.claude/agents` definition written mid-session was reported as "Agent type not found".
 - **Root cause:** Agent frontmatter used host aliases, which the host can remap at any update. Claude Code reads agent definitions once, when the session starts.
 - **Prevention:** Pin exact model IDs in agent frontmatter. Before relying on a model choice, probe it by asking the agent for the model ID in its system prompt. After adding or changing an agent definition, verify it at the next session start before assigning real work. Never record an unverified model as the one that ran.
+
+## 2026-10-01: Preloaded review skills and unavailable Codex models fail before any work
+
+- **Symptom:** Two Opus QA launches through `opus-qa-high` failed immediately with a bash "unexpected EOF" from the `code-review` skill's `git log` preamble. A Codex QA task with `--model gpt-6.1-sol` failed with HTTP 400 for a ChatGPT-account login. A probe without `--model` failed the same way, because the user's Codex default is that model.
+- **Root cause:** A preloaded skill runs its shell preamble when the agent starts, so a quoting bug there kills every agent that lists the skill. The Codex catalog for this login lacks `gpt-6.1-sol`. Policy text named a model that had never been probed on this account.
+- **Prevention:** Preload only skills whose preamble has run cleanly in this host; give review checklists as files to read instead. Before naming a Codex model in policy or a brief, check `codex debug models` and run a one-line probe. Always pass `--model` explicitly. When a launch fails at startup, fix the cause before relaunching; never retry the same launch unchanged, because each retry costs usage.
+
+## 2026-10-01: Run CI suites without ignored local artifacts
+
+- **Symptom:** tests passed locally for days only because ignored artifacts existed, while CI was down; the CI run then failed on absent FLUX.2 tokenizer files and a WP13 candidate patch.
+- **Root cause:** the local checkout contained ignored files that a clean CI checkout does not receive, and tests reached artifact-dependent paths without skipping when those inputs were absent.
+- **Prevention:** run the full suite in a fresh worktree without ignored artifacts before relying on it; retain full assertions when an artifact is present and skip only with the specific absent artifact named.
+- **Evidence:** [`R2_CI_RECOVERY_TASK.md`](R2_CI_RECOVERY_TASK.md).
+
+## 2026-10-01: A validation change breaks tests outside the frozen candidate
+
+- **Symptom:** The Qwen P3 candidate passed its author's focused tests and independent QA. The first canonical full suite after integration still failed 32 tests outside the candidate: profile sweeps, mock contracts, and validator-order message checks.
+- **Root cause:** The candidate made a tracked example deliberately invalid and added validators that fire earlier. Author and QA scoped their runs to the candidate's own tests, and nobody ran the tests that load every tracked profile until integration.
+- **Prevention:** Run the full suite, or at least every test that sweeps `configs/*.yaml` or matches validation messages, when a candidate changes validation, validator order, or any tracked profile. List each intentionally invalid tracked profile in `tests/support/tracked_profiles.py` with its exact refusal, instead of letting profile sweeps fail or silently skip it.

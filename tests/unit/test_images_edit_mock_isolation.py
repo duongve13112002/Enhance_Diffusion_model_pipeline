@@ -8,12 +8,14 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from image_correction.config import load_runtime_settings
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
 )
+from tests.support.tracked_profiles import NONCOMPOSABLE_TRACKED_PROFILES, is_noncomposable
 
 ROOT = Path(__file__).resolve().parents[2]
 MOCK_MARKERS = (
@@ -42,19 +44,37 @@ def test_no_runtime_module_script_or_profile_references_the_test_mocks() -> None
     assert offenders == []
 
 
+def _composable_profiles() -> list[Path]:
+    # Registered refusals cannot load; their raw placeholders are checked separately.
+    return [
+        path
+        for path in sorted((ROOT / "configs").glob("*.yaml"))
+        if not is_noncomposable(str(path))
+    ]
+
+
 def _images_profiles() -> list[Path]:
     profiles = []
-    for path in sorted((ROOT / "configs").glob("*.yaml")):
+    for path in _composable_profiles():
         if load_runtime_settings(path, ROOT).settings.editor.openai_images is not None:
             profiles.append(path)
     return profiles
+
+
+def test_noncomposable_profiles_still_carry_only_remote_https_placeholders() -> None:
+    for name in NONCOMPOSABLE_TRACKED_PROFILES:
+        payload = yaml.safe_load((ROOT / name).read_text(encoding="utf-8"))
+        for section in (payload["editor"].get("openai_images"), payload.get("vision")):
+            if not section or section.get("deployment_mode") == "managed_local":
+                continue
+            assert section["base_url"].startswith("https://"), name
+            assert ".example" in section["base_url"], name
 
 
 def test_tracked_images_profiles_point_at_remote_https_placeholders_only() -> None:
     profiles = _images_profiles()
     assert {path.name for path in profiles} == {
         "external-openai-images.example.yaml",
-        "external-sglang-qwen-image-2-1.example.yaml",
         "external-vllm-omni-flux2-klein.example.yaml",
         "external-vllm-omni-flux2-klein-9b.example.yaml",
     }
@@ -69,7 +89,7 @@ def test_tracked_images_profiles_point_at_remote_https_placeholders_only() -> No
 
 def test_tracked_vlm_profiles_are_managed_loopback_or_remote_https_placeholders() -> None:
     external_runtimes = {}
-    for path in sorted((ROOT / "configs").glob("*.yaml")):
+    for path in _composable_profiles():
         vision = load_runtime_settings(path, ROOT).settings.vision
         if vision is None:
             continue
@@ -92,7 +112,6 @@ def test_tracked_vlm_profiles_are_managed_loopback_or_remote_https_placeholders(
     "profile",
     [
         "external-openai-images.example.yaml",
-        "external-sglang-qwen-image-2-1.example.yaml",
         "external-vllm-omni-flux2-klein.example.yaml",
         "external-vllm-omni-flux2-klein-9b.example.yaml",
     ],

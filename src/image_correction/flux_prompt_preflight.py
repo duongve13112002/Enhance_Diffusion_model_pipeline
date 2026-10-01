@@ -176,6 +176,8 @@ def compile_flux_plan_prompt(
         # adapter projects reference text. Run that same compiler at check A.
         compile_edit_instruction(view)
         return compile_flux_reference_instruction(view)
+    if projection == "edit_instruction_v06":
+        return compile_edit_instruction(view).text
     raise ValueError("unknown FLUX prompt projection")
 
 

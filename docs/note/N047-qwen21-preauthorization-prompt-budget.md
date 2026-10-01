@@ -1,6 +1,6 @@
 # N047: Qwen-Image-2.1 preauthorization prompt-budget boundary
 
-Status: PM source inspection and approved implementation design, 2026-09-28. No new Qwen inference or external provider qualification. Used by `R2_QWEN21_PREFLIGHT_TASK.md` after FLUX baseline `ec1e31c`.
+Status: PM source inspection and Sol Attempt 1 CPU implementation, 2026-09-28. No new Qwen inference or external provider qualification. Used by `R2_QWEN21_PREFLIGHT_TASK.md` after FLUX baseline `ec1e31c`.
 
 ## Verified inputs
 
@@ -28,3 +28,13 @@ An external runtime is not assumed to use WeeLLM's template merely because its m
 Required CPU tests include exact V06 A/B parity, Unicode and literal text, every reserved control token, missing/changed tokenizer files, native instruction cap and position-frame boundaries, non-default condition resolution, actual sent source/reference geometry, selected-route recheck, zero authorization/provider side effects on refusal, concurrency-safe shared counters and no GPU imports. Use real approved tokenizer files for counting, clearly separate fake counters, and assert copied-source mutation origins. Run Windows full-suite/static/configuration gates after independent QA.
 
 No claim is made about output image quality, Linux/H200, physical multi-GPU, external runtime equivalence or new reference capability. All changed import closures must be inventoried before the combined GPU qualification.
+
+## Attempt 1 implementation and compatibility boundary
+
+`qwen_prompt_tokens.py` owns the torch-free raw-template text count, every added-token refusal, pinned `calculate_dimensions` geometry and 8192-position frame calculation. The managed listener's `qwen21_editor.py` calls the shared calculation. The client loads the Rust tokenizer from verified bytes of all nine official processor files. Those files are pinned by name, size and SHA-256 in `qwen21_artifacts.py`; `qwen_prompt_contract.py` hashes their ordered identity list and validates the official manifest digest, repository/revision, algorithm revision, token cap and condition resolution. The checked installed `tokenizers` 0.23.2 API accepts `Tokenizer.from_str`, `encode(..., add_special_tokens=False)`, `get_added_tokens_decoder` and `token_to_id`, as already exercised by the existing FLUX CPU counter and Qwen listener.
+
+The supported prompt algorithm mapping is the exact selected `qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32` model on WeeLLM `de0fa799329d24448fbdad65fcea57eaa6d653ba`. A self-hosted external endpoint can use that mapping only with its own v6 endpoint evidence. SGLang's `main:f9c2791460b3` prompt/position calculation is unverified, so its example explicitly carries `qwen_prompt_contract: null` and fails configuration validation. This is an intentional setup refusal, not a claim about SGLang's quality or image-edit protocol.
+
+The V06 final text compiler now runs before review for every Qwen candidate, repeats on selected authorization registration/import, and counts the final sent request before dispatch and at the Images Edit adapter. The early check uses the verified source size and the existing `sent_geometry` transform. Current correction Qwen routes allow zero references. The shared counter can account for source followed by ordered references, but a future reference-bearing early route requires verified reference dimensions and remains refused until those inputs are available. No SAM execution or synthetic mask is used to estimate the budget.
+
+New `openai_images_edit_probe_v6` evidence carries the Qwen descriptor; existing Qwen v4 records cannot qualify this path. FLUX v5 and non-Qwen v4 remain readable on their original routes. Existing Qwen and served reports become stale because the source closure and evidence contract changed; no historical report is rewritten. CPU tests and static/mutation results are recorded in the task handoff. GPU, external endpoint, visual quality and Linux/H200 checks remain `not_run`.

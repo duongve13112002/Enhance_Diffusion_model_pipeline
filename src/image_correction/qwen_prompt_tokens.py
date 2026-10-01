@@ -1,0 +1,238 @@
+"""CPU-only exact Qwen raw-template token and image-position preflight."""
+
+from __future__ import annotations
+
+import importlib
+import math
+import os
+import stat
+import threading
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from .config import QWEN21_METADATA_MANIFEST_PATH, QWEN21_METADATA_MANIFEST_SHA256
+from .model_artifacts import ArtifactManifestError, load_artifact_manifest
+from .paths import ProjectPathError, ProjectPaths
+from .qwen_prompt_contract import QWEN_PROCESSOR_FILES, QwenPromptContract
+from .safe_artifact_io import read_bounded_project_file, require_safe_project_artifact_path
+
+QWEN21_PROMPT_TOO_LONG = "prompt_too_long"
+QWEN21_PROMPT_RESERVED_TOKEN = "prompt_reserved_token"
+QWEN21_PROMPT_SETUP_REQUIRED = "prompt_tokenizer_setup_required"
+_ROPE_POSITION_LIMIT = 8192  # Pinned QwenImage21Rope positive frame table.
+_VAE_SCALE = 16  # Pinned QwenImage21 VAE latent scale.
+_GEOMETRY_MULTIPLE = 32  # Pinned calculate_dimensions rounding multiple.
+_MAX_PROCESSOR_FILE_BYTES = 64 * 1024 * 1024  # Bounded parser input.
+
+
+class QwenPromptError(ValueError):
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True, slots=True)
+class QwenPositionBudget:
+    prompt_tokens: int
+    text_tokens: int
+    condition_frames: int
+    target_frame: int
+
+    @property
+    def within_limit(self) -> bool:
+        return self.target_frame < _ROPE_POSITION_LIMIT
+
+
+class PinnedQwenTokenizer:
+    """Minimal Rust tokenizer interface used by the pinned raw Qwen template."""
+
+    def __init__(self, tokenizer: Any) -> None:
+        self._tokenizer = tokenizer
+
+    def __call__(self, text: str, add_special_tokens: bool = False) -> dict[str, list[int]]:
+        if add_special_tokens:
+            raise ValueError("Qwen admission never adds special tokens")
+        return {"input_ids": list(self._tokenizer.encode(text, add_special_tokens=False).ids)}
+
+    def reserved_tokens(self) -> tuple[str, ...]:
+        decoder = self._tokenizer.get_added_tokens_decoder()
+        return tuple(str(decoder[token_id].content) for token_id in sorted(decoder))
+
+    def convert_tokens_to_ids(self, token: str) -> int:
+        token_id = self._tokenizer.token_to_id(token)
+        if type(token_id) is not int:
+            raise KeyError("Qwen tokenizer lacks a required special token")
+        return token_id
+
+
+def condition_dimensions(resolution: int, width: int, height: int) -> tuple[int, int]:
+    ratio = width / height
+    target_width = math.sqrt(resolution * resolution * ratio)
+    target_height = target_width / ratio
+    return (
+        round(target_width / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
+        round(target_height / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
+    )
+
+
+def prompt_position_budget(
+    tokenizer: Any,
+    prompt: str,
+    *,
+    condition_sizes: Sequence[tuple[int, int]],
+    target_size: tuple[int, int],
+    resolution: int,
+    drop_tokens: int,
+) -> QwenPositionBudget:
+    if not condition_sizes:
+        raise ValueError("Qwen editing requires a source condition image")
+    placeholder = "<|vision_start|><|image_pad|><|vision_end|>"
+    images = "".join(
+        ("" if index == 1 else " ") + f"<image{index}>{placeholder}"
+        for index in range(1, len(condition_sizes) + 1)
+    )
+    text = prompt if prompt else " "
+    template = (
+        "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
+        f"<|im_start|>user\n{images}{text}<|im_end|>\n<|im_start|>assistant\n"
+    )
+    token_ids = list(tokenizer(template, add_special_tokens=False)["input_ids"])
+    pad_id = tokenizer.convert_tokens_to_ids("<|image_pad|>")
+    pads = sum(token == pad_id for token in token_ids)
+    if pads != len(condition_sizes) or drop_tokens < 0 or len(token_ids) <= drop_tokens:
+        raise ValueError("Qwen prompt template tokenization is unexpected")
+    prompt_tokens = len(tokenizer(text, add_special_tokens=False)["input_ids"])
+    text_tokens = len(token_ids) - drop_tokens - pads
+    frames = 0
+    for width, height in condition_sizes:
+        condition_width, condition_height = condition_dimensions(resolution, width, height)
+        frames += max(condition_width // _VAE_SCALE, condition_height // _VAE_SCALE)
+    del target_size  # The target block does not advance past its frame.
+    return QwenPositionBudget(prompt_tokens, text_tokens, frames, text_tokens + frames)
+
+
+class QwenPromptCounter:
+    """One immutable verified processor with serialized tokenizer calls."""
+
+    def __init__(self, tokenizer: PinnedQwenTokenizer, contract: QwenPromptContract) -> None:
+        self._tokenizer = tokenizer
+        self.contract = contract
+        self._drop_tokens = system_drop_tokens(tokenizer)
+        self._reserved = reserved_tokens(tokenizer)
+        self._lock = threading.Lock()
+
+    def check(
+        self,
+        prompt: str,
+        *,
+        condition_sizes: Sequence[tuple[int, int]],
+        target_size: tuple[int, int],
+        max_prompt_characters: int,
+    ) -> QwenPositionBudget:
+        if type(prompt) is not str or type(max_prompt_characters) is not int:
+            raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen prompt inputs are invalid")
+        if len(prompt) > max_prompt_characters:
+            raise QwenPromptError(QWEN21_PROMPT_TOO_LONG, "Qwen prompt exceeds the character limit")
+        if any(token in prompt for token in self._reserved):
+            raise QwenPromptError(
+                QWEN21_PROMPT_RESERVED_TOKEN,
+                "Qwen instruction contains a reserved chat-template control token",
+            )
+        try:
+            with self._lock:
+                budget = prompt_position_budget(
+                    self._tokenizer,
+                    prompt,
+                    condition_sizes=condition_sizes,
+                    target_size=target_size,
+                    resolution=self.contract.condition_resolution,
+                    drop_tokens=self._drop_tokens,
+                )
+        except (TypeError, ValueError, KeyError, ZeroDivisionError) as error:
+            raise QwenPromptError(
+                QWEN21_PROMPT_SETUP_REQUIRED, "Qwen prompt budget could not be computed"
+            ) from error
+        if budget.prompt_tokens > self.contract.max_prompt_tokens or not budget.within_limit:
+            raise QwenPromptError(
+                QWEN21_PROMPT_TOO_LONG,
+                "Qwen instruction and condition images exceed the position budget",
+            )
+        return budget
+
+
+def reserved_tokens(tokenizer: Any) -> tuple[str, ...]:
+    try:
+        tokens = tokenizer.reserved_tokens()
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise QwenPromptError(
+            QWEN21_PROMPT_SETUP_REQUIRED, "Qwen reserved tokens are unreadable"
+        ) from error
+    if (
+        type(tokens) is not tuple
+        or not tokens
+        or any(type(token) is not str or not token for token in tokens)
+    ):
+        raise QwenPromptError(QWEN21_PROMPT_SETUP_REQUIRED, "Qwen reserved tokens are unavailable")
+    return tokens
+
+
+def system_drop_tokens(tokenizer: Any) -> int:
+    system = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
+    return len(tokenizer(system, add_special_tokens=False)["input_ids"])
+
+
+def load_qwen_prompt_counter(
+    paths: ProjectPaths, *, tokenizer_path: str | Path, contract: QwenPromptContract
+) -> QwenPromptCounter:
+    """Verify all approved processor files and build from verified tokenizer bytes."""
+
+    try:
+        manifest = load_artifact_manifest(paths, QWEN21_METADATA_MANIFEST_PATH)
+        if manifest.sha256 != QWEN21_METADATA_MANIFEST_SHA256:
+            raise ValueError("Qwen processor manifest differs")
+        directory = paths.resolve(
+            tokenizer_path, approved_directories={"models"}, require_exists=True
+        )
+        require_safe_project_artifact_path(
+            directory, project_root=paths.root, must_exist=True, require_file=False
+        )
+        expected = {
+            name.removeprefix("processor/"): (size, digest)
+            for name, size, digest in QWEN_PROCESSOR_FILES
+        }
+        reparse = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        with os.scandir(directory) as entries:
+            actual = set()
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                if (
+                    entry.is_symlink()
+                    or not stat.S_ISREG(info.st_mode)
+                    or getattr(info, "st_file_attributes", 0) & reparse
+                ):
+                    raise ValueError("Qwen processor contains a non-file entry")
+                actual.add(entry.name)
+        if actual != set(expected):
+            raise ValueError("Qwen processor lacks exactly the approved files")
+        verified: dict[str, bytes] = {}
+        for name, (size, digest) in expected.items():
+            verified[name] = read_bounded_project_file(
+                directory / name,
+                max_bytes=_MAX_PROCESSOR_FILE_BYTES,
+                project_root=paths.root,
+                expected_bytes=size,
+                expected_sha256=digest,
+            )
+        tokenizers = importlib.import_module("tokenizers")
+        try:
+            parsed = tokenizers.Tokenizer.from_str(verified["tokenizer.json"].decode("utf-8"))
+        except Exception as error:
+            raise ValueError("Qwen tokenizer metadata cannot be parsed") from error
+        tokenizer = PinnedQwenTokenizer(parsed)
+        return QwenPromptCounter(tokenizer, contract)
+    except (ArtifactManifestError, ProjectPathError, OSError, ValueError, ImportError) as error:
+        raise QwenPromptError(
+            QWEN21_PROMPT_SETUP_REQUIRED, "the approved Qwen processor is unavailable or changed"
+        ) from error

@@ -210,6 +210,10 @@ editor:
     extension_fields: [seed]
     # R2 WP12-A2: how the reviewed request becomes the prompt field.
     prompt_projection: edit_instruction_v06
+    # Setup placeholder: SGLang's exact prompt/position algorithm has not been
+    # qualified against the pinned WeeLLM algorithm. This profile is intentionally
+    # noncomposable until an approved runtime-specific contract is implemented.
+    qwen_prompt_contract: null
     # N030: the SGLang Qwen-Image-2.1 input validation stage requires height and width
     # divisible by 32. Violating sources are refused before transport, never resized.
     source_size_multiple: 32

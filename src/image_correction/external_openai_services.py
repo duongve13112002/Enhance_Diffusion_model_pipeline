@@ -48,6 +48,11 @@ from image_correction.qwen_client import (
     ProjectSecretCredentialProvider,
     validate_base_url,
 )
+from image_correction.qwen_prompt_tokens import (
+    QwenPromptCounter,
+    QwenPromptError,
+    load_qwen_prompt_counter,
+)
 from image_correction.secrets import SecretLoader
 
 MAX_CAPABILITY_EVIDENCE_BYTES = 262_144
@@ -254,6 +259,7 @@ def openai_images_config_from_settings(
         extension_fields=frozenset(settings.extension_fields),
         prompt_projection=settings.prompt_projection,
         flux_prompt_contract=settings.flux_prompt_contract,
+        qwen_prompt_contract=settings.qwen_prompt_contract,
         source_size_multiple=settings.source_size_multiple,
         production_qualification=settings.production_qualification,
         output_format=settings.output_format,
@@ -298,25 +304,32 @@ def managed_listener_for(editor: EditorSettings, base_url: str) -> LocalEditorSe
 def openai_images_prompt_token_counter(
     resolved: ResolvedRuntimeSettings,
     service_id: str | None = None,
-) -> FluxPromptTokenCounter | None:
-    """Load the verified FLUX prompt token counter a binding requires (decision 64).
+) -> FluxPromptTokenCounter | QwenPromptCounter | None:
+    """Load the verified prompt counter a FLUX.2 Klein or Qwen-Image binding requires.
 
-    R2 WP12-B2d (QA P3-2): the guard follows the model identity. Every FLUX.2 Klein
-    binding gets the counter of the approved tokenizer artifact unless it provably targets
-    this profile's managed FLUX.2 Klein listener, which counts and refuses by itself; its
-    ``runtime_id`` label alone exempts nothing. A missing or changed artifact, or a variant
-    with no approved tokenizer manifest, is a setup error. Nothing is estimated and the
-    check is never skipped.
+    Decision 64 and R2 WP12-B2d (QA P3-2): the guard follows the model identity. Every
+    FLUX.2 Klein binding gets the counter of the approved tokenizer artifact unless it
+    provably targets this profile's managed FLUX.2 Klein listener, which counts and refuses
+    by itself; its ``runtime_id`` label alone exempts nothing. P3 adds the Qwen-Image-2.1
+    counter of the verified processor file set, bound by ``qwen_prompt_contract``. A missing
+    or changed artifact, or a variant with no approved tokenizer manifest, is a setup error.
+    Nothing is estimated and the check is never skipped.
     """
 
     settings, _ = _openai_images_binding(resolved, service_id)
-    if settings.model_variant not in FLUX_IMAGES_MODEL_VARIANTS:
+    qwen = settings.model_variant == "qwen-image-2.1"
+    if settings.model_variant not in FLUX_IMAGES_MODEL_VARIANTS and not qwen:
         return None
-    if settings.prompt_tokenizer_path is None or settings.flux_prompt_contract is None:
+    if (
+        settings.prompt_tokenizer_path is None
+        or (settings.qwen_prompt_contract if qwen else settings.flux_prompt_contract) is None
+    ):
         # Configuration refuses this; the check is repeated so no relabelled binding
-        # reaches a FLUX.2 Klein runtime unguarded.
+        # reaches a FLUX.2 Klein or Qwen-Image runtime unguarded.
+        family = "Qwen-Image-2.1" if qwen else "FLUX.2 Klein"
+        contract = "qwen_prompt_contract" if qwen else "flux_prompt_contract"
         raise ExternalServiceConfigurationError(
-            "a FLUX.2 Klein binding outside the managed listener requires prompt_tokenizer_path"
+            f"a {family} binding requires prompt_tokenizer_path and {contract}"
         )
     key = (
         f"openai_images_route:{service_id}:prompt_tokenizer"
@@ -326,6 +339,19 @@ def openai_images_prompt_token_counter(
     tokenizer_path = resolved.component_paths.get(key)
     if tokenizer_path is None:
         raise ExternalServiceConfigurationError("prompt tokenizer path was not resolved")
+    if qwen:
+        assert settings.qwen_prompt_contract is not None
+        try:
+            return load_qwen_prompt_counter(
+                resolved.project_paths,
+                tokenizer_path=tokenizer_path,
+                contract=settings.qwen_prompt_contract,
+            )
+        except QwenPromptError as error:
+            raise ExternalServiceConfigurationError(
+                "the approved Qwen prompt processor is not set up at prompt_tokenizer_path"
+            ) from error
+    assert settings.flux_prompt_contract is not None
     try:
         return load_flux_prompt_token_counter(
             resolved.project_paths,

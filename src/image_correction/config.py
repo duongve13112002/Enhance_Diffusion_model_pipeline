@@ -36,6 +36,7 @@ from .flux_prompt_contract import FluxPromptContract
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import validate_ca_bundle_setting
 from .paths import ProjectPathError, ProjectPaths
+from .qwen_prompt_contract import QwenPromptContract, require_supported_qwen_prompt_mapping
 from .vlm_evidence import (
     MAX_EVIDENCE_RECORDS,
     MAX_RETENTION_SECONDS,
@@ -1610,13 +1611,20 @@ class ManagedImagesEditSettings(FrozenConfigModel):
 # declare them (``tests/unit/test_wp12_a2_profiles.py``). ``concurrency_mode`` (R2
 # WP12-B2b) is optional in the same way: its absence keeps the micro-batch listener.
 _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
-    {"images_edit", "concurrency_mode", "flux_prompt_contract", "flux_prompt_projections"}
+    {
+        "images_edit",
+        "concurrency_mode",
+        "flux_prompt_contract",
+        "flux_prompt_projections",
+        "qwen_prompt_contract",
+    }
 )
 
 
 class LocalEditorSettings(FrozenConfigModel):
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
     flux_prompt_contract: FluxPromptContract | None = None
+    qwen_prompt_contract: QwenPromptContract | None = None
     flux_prompt_projections: tuple[
         Literal["flux_correction_compact_v1", "flux_reference_compact_v1"], ...
     ] = ()
@@ -1910,8 +1918,19 @@ class LocalEditorSettings(FrozenConfigModel):
     @model_validator(mode="after")
     def validate_flux_prompt_contract(self) -> LocalEditorSettings:
         flux = self.backend == "flux2_klein_native_mask"
+        qwen = self.backend == "qwen_image_2_1"
         if flux != (self.flux_prompt_contract is not None):
             raise ValueError("FLUX listener requires its explicit prompt contract")
+        if qwen != (self.qwen_prompt_contract is not None):
+            raise ValueError("Qwen listener requires its explicit prompt contract")
+        if qwen and (
+            self.qwen_image is None
+            or self.qwen_prompt_contract is None
+            or self.qwen_prompt_contract.max_prompt_tokens != self.qwen_image.max_prompt_tokens
+            or self.qwen_prompt_contract.condition_resolution
+            != self.qwen_image.condition_resolution
+        ):
+            raise ValueError("Qwen listener prompt contract differs from backend settings")
         if flux:
             if not self.flux_prompt_projections or len(set(self.flux_prompt_projections)) != len(
                 self.flux_prompt_projections
@@ -2296,7 +2315,9 @@ ImagesEditPromptProjection = Literal[
 # evaluation profiles keep loading. Tracked profiles declare it, and a FLUX.2 Klein
 # reference route must. ``reference_max_pixels`` (WP12-B2b) is required on every binding
 # since WP12-B2c (QA P3-3): a value on a FLUX.2 Klein reference route, null elsewhere.
-_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset({"prompt_projection", "flux_prompt_contract"})
+_OPENAI_IMAGES_OPTIONAL_KEYS = frozenset(
+    {"prompt_projection", "flux_prompt_contract", "qwen_prompt_contract"}
+)
 # Images Edit variants served by a FLUX.2 Klein pipeline (protocol-bound identity).
 FLUX_IMAGES_MODEL_VARIANTS = frozenset({"flux2-klein-4b", "flux2-klein-9b"})
 # Protocol-bound ``runtime_id`` of the project's own served ``editor-serve`` endpoint; a
@@ -2359,6 +2380,7 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     # Optional key (``_OPENAI_IMAGES_OPTIONAL_KEYS``); the SDXL variant requires sdxl_clip_v1.
     prompt_projection: ImagesEditPromptProjection = "edit_instruction_v06"
     flux_prompt_contract: FluxPromptContract | None = None
+    qwen_prompt_contract: QwenPromptContract | None = None
     # Source width and height must both be multiples of this value; a violating source
     # is refused before transport and never resized.
     source_size_multiple: StrictInt = Field(ge=1, le=256)
@@ -2406,6 +2428,12 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
     def require_explicit_profile(cls, value: object) -> object:
         if not isinstance(value, Mapping):
             return value
+        if value.get("model_variant") == "qwen-image-2.1" and (
+            "qwen_prompt_contract" not in value or "prompt_tokenizer_path" not in value
+        ):
+            raise ValueError(
+                "Qwen Images Edit route must declare its prompt contract and tokenizer path"
+            )
         references = value.get("max_reference_images")
         if (
             value.get("model_variant") in FLUX_IMAGES_MODEL_VARIANTS
@@ -2471,8 +2499,17 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             self.model_variant in FLUX_IMAGES_MODEL_VARIANTS and self.max_reference_images >= 1
         )
         flux = self.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+        qwen = self.model_variant == "qwen-image-2.1"
         if flux != (self.flux_prompt_contract is not None):
             raise ValueError("FLUX Images Edit route requires its explicit prompt contract")
+        if qwen != (self.qwen_prompt_contract is not None):
+            raise ValueError("Qwen Images Edit route requires its explicit prompt contract")
+        if qwen and self.prompt_projection != "edit_instruction_v06":
+            raise ValueError("Qwen Images Edit route requires V06 instruction projection")
+        if qwen:
+            require_supported_qwen_prompt_mapping(self.model, self.runtime_revision)
+            if self.source_size_multiple != 32:
+                raise ValueError("Qwen Images Edit source geometry requires multiple 32")
         if (
             flux
             and not flux_reference_route
@@ -2523,8 +2560,10 @@ class OpenAIImagesEditorSettings(FrozenConfigModel):
             # Parser/decode-safety bound (the editor source parser limit): a reference is
             # decoded once, to be downscaled, so the ceiling stays finite.
             raise ValueError("max_raw_reference_pixels is outside its supported range")
-        if (self.prompt_tokenizer_path is not None) != flux:
-            raise ValueError("FLUX Images Edit routes require a project-local prompt tokenizer")
+        if (self.prompt_tokenizer_path is not None) != (flux or qwen):
+            raise ValueError(
+                "FLUX and Qwen Images Edit routes require a project-local prompt tokenizer"
+            )
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.model):
             raise ValueError("OpenAI Images Edit model must match the editor model identity")
         if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,127}", self.provider_id):
@@ -2948,6 +2987,16 @@ class EditorSettings(FrozenConfigModel):
                 )
             ):
                 raise ValueError("FLUX route prompt identity differs from its managed listener")
+            if (
+                local is not None
+                and local.backend == "qwen_image_2_1"
+                and (
+                    images.model_variant != "qwen-image-2.1"
+                    or images.qwen_prompt_contract != local.qwen_prompt_contract
+                    or images.max_prompt_characters != local.max_prompt_characters
+                )
+            ):
+                raise ValueError("Qwen route prompt identity differs from its managed listener")
             if local is None:
                 continue
             served = local.images_edit

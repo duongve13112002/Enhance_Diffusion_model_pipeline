@@ -71,6 +71,15 @@ from .local_editor import (
 from .paths import resolve_project_path, resolve_project_root
 from .qwen21_artifacts import read_safetensors_header
 from .qwen21_component_mapping import QWEN21_GGUF_KEYMAP, TRANSFORMER_RAW_TENSOR_COUNT
+from .qwen_prompt_tokens import (
+    condition_dimensions as _shared_condition_dimensions,
+)
+from .qwen_prompt_tokens import (
+    prompt_position_budget as _shared_prompt_position_budget,
+)
+from .qwen_prompt_tokens import (
+    reserved_tokens as _shared_reserved_tokens,
+)
 from .references import EDITOR_INPUT_ROLES
 from .runtime_pins import RuntimePinError, module_is_from_distribution, verify_pinned_diffusers
 
@@ -288,14 +297,7 @@ class Qwen21PositionBudget:
 
 def condition_dimensions(resolution: int, width: int, height: int) -> tuple[int, int]:
     """Mirror the pinned ``calculate_dimensions`` for one condition image."""
-
-    ratio = width / height
-    target_width = math.sqrt(resolution * resolution * ratio)
-    target_height = target_width / ratio
-    return (
-        round(target_width / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
-        round(target_height / _GEOMETRY_MULTIPLE) * _GEOMETRY_MULTIPLE,
-    )
+    return _shared_condition_dimensions(resolution, width, height)
 
 
 def prompt_position_budget(
@@ -316,35 +318,16 @@ def prompt_position_budget(
     into the negative table, so they are rejected before compute.
     """
 
-    if not condition_sizes:
-        raise ValueError("Qwen editing requires at least the source condition image")
-    placeholder = "<|vision_start|><|image_pad|><|vision_end|>"
-    images = "".join(
-        ("" if index == 1 else " ") + f"<image{index}>{placeholder}"
-        for index in range(1, len(condition_sizes) + 1)
+    shared = _shared_prompt_position_budget(
+        tokenizer,
+        prompt,
+        condition_sizes=condition_sizes,
+        target_size=target_size,
+        resolution=resolution,
+        drop_tokens=drop_tokens,
     )
-    text = prompt if prompt else " "
-    template = (
-        "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
-        f"<|im_start|>user\n{images}{text}<|im_end|>\n<|im_start|>assistant\n"
-    )
-    token_ids = list(tokenizer(template, add_special_tokens=False)["input_ids"])
-    pad_id = tokenizer.convert_tokens_to_ids("<|image_pad|>")
-    pads = sum(1 for token in token_ids if token == pad_id)
-    if pads != len(condition_sizes) or drop_tokens < 0 or len(token_ids) <= drop_tokens:
-        raise ValueError("Qwen prompt template tokenization is unexpected")
-    prompt_tokens = len(tokenizer(text, add_special_tokens=False)["input_ids"])
-    text_tokens = len(token_ids) - drop_tokens - pads
-    frames = 0
-    for width, height in condition_sizes:
-        condition_width, condition_height = condition_dimensions(resolution, width, height)
-        frames += max(condition_width // _VAE_SCALE, condition_height // _VAE_SCALE)
-    del target_size  # The target block's own extent does not advance past its frame.
     return Qwen21PositionBudget(
-        prompt_tokens=prompt_tokens,
-        text_tokens=text_tokens,
-        condition_frames=frames,
-        target_frame=text_tokens + frames,
+        shared.prompt_tokens, shared.text_tokens, shared.condition_frames, shared.target_frame
     )
 
 
@@ -916,19 +899,10 @@ class _PinnedPromptTokenizer:
 
 def _reserved_tokens(tokenizer: Any) -> tuple[str, ...]:
     """Return the pinned tokenizer's added tokens; refuse if they cannot be read."""
-
-    reader = getattr(tokenizer, "reserved_tokens", None)
     try:
-        tokens = reader() if callable(reader) else None
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        return _shared_reserved_tokens(tokenizer)
+    except ValueError as error:
         raise LocalEditorError("setup_required", "Qwen reserved tokens are unreadable.") from error
-    if (
-        type(tokens) is not tuple
-        or not tokens
-        or any(type(token) is not str or not token for token in tokens)
-    ):
-        raise LocalEditorError("setup_required", "Qwen reserved tokens are unavailable.")
-    return tokens
 
 
 def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:

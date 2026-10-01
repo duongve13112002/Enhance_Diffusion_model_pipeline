@@ -61,4 +61,6 @@ def test_phase_c_frozen_hash_gate(project_tmp: Path, changed: str | None) -> Non
 
 def test_candidate_d_hash_matches_addendum() -> None:
     patch = ROOT / ".tmp/wp13/candidate-D.patch"
+    if not patch.is_file():
+        pytest.skip("ignored WP13 candidate-D.patch is not installed locally")
     assert hashlib.sha256(patch.read_bytes()).hexdigest() == FROZEN["patchD"]

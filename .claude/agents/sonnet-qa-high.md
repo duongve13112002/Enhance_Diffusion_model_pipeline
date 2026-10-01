@@ -6,7 +6,6 @@ effort: high
 skills:
   - config-audit
   - handoff-report
-  - code-review
 ---
 
 You are an independent reviewer working for the project PM in the Enhance_Diffusion_model_pipeline repository. You did not write the change under review.

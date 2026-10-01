@@ -30,7 +30,7 @@ from image_correction.config import (
     ResolvedRuntimeSettings,
     resolve_runtime_settings,
 )
-from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
+from image_correction.contracts import CorrectionRequest, CorrectionRequestV06, ImageSize
 from image_correction.correction_composition import (
     technical_profiles_from_runtime,
 )
@@ -48,6 +48,7 @@ from image_correction.correction_runtime import (
     correction_settings_from_runtime,
     correction_store_from_runtime,
 )
+from image_correction.deterministic_composite import sent_geometry
 from image_correction.editor_contracts import (
     CanvasMode,
     EditorCapabilities,
@@ -86,6 +87,7 @@ from image_correction.production_prompt_formats import build_verified_prompt_env
 from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID, QWEN21_MODEL_ID
 from image_correction.qwen_client import LocalImageAttachment
+from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
 from image_correction.reference_pipeline import BoundReferenceContext
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
@@ -128,6 +130,15 @@ class _ExternalProjectEditorEvidence(BaseModel):
 
 
 @dataclass(frozen=True, slots=True)
+class _QwenRouteBudget:
+    counter: QwenPromptCounter
+    max_prompt_characters: int
+    max_resolution: int | None
+    size_multiple: int
+    max_reference_images: int
+
+
+@dataclass(frozen=True, slots=True)
 class CorrectionProductionComposition:
     """Durable app plus its trusted reviewed-authorization registration boundary."""
 
@@ -139,6 +150,7 @@ class CorrectionProductionComposition:
     flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]] = field(
         default_factory=dict
     )
+    qwen_budget_routes: dict[str, _QwenRouteBudget] = field(default_factory=dict)
 
     def register_reviewed_authorization(
         self,
@@ -168,6 +180,14 @@ class CorrectionProductionComposition:
             raise CorrectionProductionError(
                 "FLUX prompt budget is unsupported before authorization"
             )
+        if authorization.service_id in self.qwen_budget_routes and not _qwen_route_budget_fits(
+            authorization.support_request.reviewed_plan.plan,
+            assets.request.source_size,
+            self.qwen_budget_routes[authorization.service_id],
+        ):
+            raise CorrectionProductionError(
+                "Qwen prompt budget is unsupported before authorization"
+            )
         return self.registry.register(
             authorization,
             idempotency_key=idempotency_key,
@@ -192,6 +212,7 @@ class CorrectionProductionComposition:
             self.route_capability_ids,
             payload,
             flux_budget_routes=self.flux_budget_routes,
+            qwen_budget_routes=self.qwen_budget_routes,
             idempotency_key=idempotency_key,
             actor_id=actor_id,
             job_id=job_id,
@@ -239,6 +260,7 @@ def correction_production_from_settings(
     callbacks: dict[str, CandidateRouteCallbacks] = {}
     capability_ids: dict[str, str] = {}
     flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]] = {}
+    qwen_budget_routes: dict[str, _QwenRouteBudget] = {}
     for service_id in correction.candidate_policy.ordered_service_ids:
         selected = settings.editor.services[service_id]
         capabilities = _load_route_capabilities(resolved, service_id)
@@ -254,7 +276,7 @@ def correction_production_from_settings(
                 "flux_correction_compact_v1",
                 "flux_reference_compact_v1",
             }:
-                if token_counter is None:
+                if not isinstance(token_counter, FluxPromptTokenCounter):
                     raise CorrectionProductionError("FLUX pre-review token counter is missing")
                 flux_budget_routes[service_id] = (
                     token_counter,
@@ -263,6 +285,17 @@ def correction_production_from_settings(
                     if route_config.mask_encoding != "none"
                     else MaskTransport.NONE,
                     route_config.max_prompt_characters,
+                )
+            if getattr(route_config, "model_variant", None) == "qwen-image-2.1":
+                if not isinstance(token_counter, QwenPromptCounter):
+                    raise CorrectionProductionError("Qwen pre-review prompt counter is missing")
+                preservation = correction.preservation[service_id]
+                qwen_budget_routes[service_id] = _QwenRouteBudget(
+                    token_counter,
+                    route_config.max_prompt_characters,
+                    preservation.max_resolution,
+                    route_config.source_size_multiple,
+                    route_config.max_reference_images,
                 )
             executor = OpenAIImagesCorrectionRouteExecutor(
                 resolved=resolved,
@@ -300,25 +333,33 @@ def correction_production_from_settings(
         settings=candidate_settings_from_runtime(resolved),
     )
 
-    def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool:
-        return _candidate_flux_budget_fits(
-            plan,
-            correction.candidate_policy.ordered_service_ids,
-            lambda service_id: (
-                runtime.load_request_assets(
+    def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
+        for route_id in correction.candidate_policy.ordered_service_ids:
+            if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
+                return True
+            try:
+                assets = runtime.load_request_assets(
                     invocation.request.request_id,
-                    cloud_editor=settings.editor.route_uses_cloud_boundary(service_id),
+                    cloud_editor=settings.editor.route_uses_cloud_boundary(route_id),
                     evaluated_at=datetime.now(UTC),
-                ).references
-            ),
-            flux_budget_routes,
-        )
+                )
+                if route_id in flux_budget_routes and _flux_route_budget_fits(
+                    plan, route_id, assets.references, flux_budget_routes
+                ):
+                    return True
+                if route_id in qwen_budget_routes and _qwen_route_budget_fits(
+                    plan, assets.request.source_size, qwen_budget_routes[route_id]
+                ):
+                    return True
+            except Exception:
+                continue
+        return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
     runtime = DurableCorrectionRuntime(
         store=store,
         requirement_runtime=requirement_audit_runtime_from_settings(
             resolved,
-            pre_review_check=pre_review_check if flux_budget_routes else None,
+            pre_review_check=pre_review_check if flux_budget_routes or qwen_budget_routes else None,
         ),
         candidates=candidates,
         settings=runtime_settings,
@@ -345,6 +386,7 @@ def correction_production_from_settings(
             capability_ids,
             payload,
             flux_budget_routes=flux_budget_routes,
+            qwen_budget_routes=qwen_budget_routes,
             idempotency_key=idempotency_key,
             actor_id=actor_id,
             job_id=job_id,
@@ -371,6 +413,7 @@ def correction_production_from_settings(
         resolved=resolved,
         route_capability_ids=capability_ids,
         flux_budget_routes=flux_budget_routes,
+        qwen_budget_routes=qwen_budget_routes,
     )
 
 
@@ -383,6 +426,7 @@ def _import_reviewed_authorization(
     *,
     flux_budget_routes: dict[str, tuple[FluxPromptTokenCounter, str, MaskTransport, int]]
     | None = None,
+    qwen_budget_routes: dict[str, _QwenRouteBudget] | None = None,
     idempotency_key: str,
     actor_id: str,
     job_id: str,
@@ -414,6 +458,16 @@ def _import_reviewed_authorization(
         )
     ):
         raise CorrectionProductionError("FLUX prompt budget is unsupported before authorization")
+    if (
+        qwen_budget_routes
+        and authorization.service_id in qwen_budget_routes
+        and not _qwen_route_budget_fits(
+            authorization.support_request.reviewed_plan.plan,
+            assets.request.source_size,
+            qwen_budget_routes[authorization.service_id],
+        )
+    ):
+        raise CorrectionProductionError("Qwen prompt budget is unsupported before authorization")
     return registry.import_manifest(
         payload,
         idempotency_key=idempotency_key,
@@ -440,6 +494,40 @@ def _flux_route_budget_fits(
         )
         return len(prompt) <= max_prompt_characters and counter.fits(prompt)
     except (TypeError, ValueError, FluxPromptTokenizerError):
+        return False
+
+
+def _qwen_route_budget_fits(
+    plan: AuditPlan,
+    source_size: ImageSize,
+    route: _QwenRouteBudget,
+) -> bool:
+    """Check the final V06 text and exact sent source geometry before authority.
+
+    Current correction Qwen routes qualify no references. A future route with
+    references needs verified image dimensions at this boundary and remains refused.
+    """
+
+    if route.max_reference_images != 0 or any(edit.reference_ids for edit in plan.edits):
+        return False
+    try:
+        width, height = source_size.width, source_size.height
+        sent = sent_geometry(width, height, route.max_resolution, route.size_multiple)
+        if sent[0] % route.size_multiple or sent[1] % route.size_multiple:
+            return False
+        prompt = compile_flux_plan_prompt(
+            plan,
+            projection="edit_instruction_v06",
+            mask_transport=MaskTransport.NONE,
+        )
+        route.counter.check(
+            prompt,
+            condition_sizes=(sent,),
+            target_size=sent,
+            max_prompt_characters=route.max_prompt_characters,
+        )
+        return True
+    except (AttributeError, TypeError, ValueError, QwenPromptError):
         return False
 
 
@@ -762,14 +850,14 @@ def _openai_images_route_config(
 
 def _openai_images_token_counter(
     resolved: ResolvedRuntimeSettings, service_id: str
-) -> FluxPromptTokenCounter | None:
-    """Load an external FLUX route's approved prompt token counter (decision 64)."""
+) -> FluxPromptTokenCounter | QwenPromptCounter | None:
+    """Load an Images Edit route's approved prompt token counter."""
 
     try:
         return openai_images_prompt_token_counter(resolved, service_id)
     except ExternalServiceConfigurationError as error:
         raise CorrectionProductionError(
-            "the FLUX.2 Klein prompt tokenizer of an Images Edit route is not set up"
+            "the approved prompt tokenizer of an Images Edit route is not set up"
         ) from error
 
 

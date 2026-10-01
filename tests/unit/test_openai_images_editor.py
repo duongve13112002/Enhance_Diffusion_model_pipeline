@@ -622,7 +622,8 @@ async def test_valid_native_mask_reference_request_uses_ordered_memory_tuples() 
 @pytest.mark.asyncio
 async def test_evidence_bound_instruction_only_fixed_canvas_profile() -> None:
     selected_evidence = evidence(
-        model_variant="qwen-image-2.1",
+        model_variant="operator-declared",
+        data_boundary="third_party",
         mask_transport=MaskTransport.NONE,
         reference_support=ReferenceSupport.NONE,
         max_reference_images=0,
@@ -667,7 +668,8 @@ async def test_evidence_bound_instruction_only_fixed_canvas_profile() -> None:
 @pytest.mark.asyncio
 async def test_evidence_bound_explicit_canvas_profile() -> None:
     selected_evidence = evidence(
-        model_variant="qwen-image-2.1",
+        model_variant="operator-declared",
+        data_boundary="third_party",
         mask_transport=MaskTransport.NONE,
         reference_support=ReferenceSupport.NONE,
         max_reference_images=0,

@@ -50,6 +50,7 @@ from image_correction.openai_images_editor import (
     openai_images_capabilities_from_config,
 )
 from image_correction.qwen_client import CredentialProvider
+from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
 from image_correction.reference_downscale import ReferenceCap
 from image_correction.reviewed_authorizations import (
     ReviewedExecutionAuthorization,
@@ -182,7 +183,7 @@ class OpenAIImagesCorrectionRouteExecutor:
         sam_client_factory: Callable[[], Sam3ExternalClient],
         credential_provider: CredentialProvider,
         adapter_factory: AdapterFactory = AsyncOpenAIImagesEditorAdapter,
-        prompt_token_counter: FluxPromptTokenCounter | None = None,
+        prompt_token_counter: FluxPromptTokenCounter | QwenPromptCounter | None = None,
     ) -> None:
         if (
             isinstance(config, OpenAIImagesEditConfig)
@@ -212,6 +213,7 @@ class OpenAIImagesCorrectionRouteExecutor:
             or config.source_size_multiple != images.source_size_multiple
             or config.max_input_pixels != images.max_input_pixels
             or config.prompt_projection != images.prompt_projection
+            or config.qwen_prompt_contract != images.qwen_prompt_contract
             or config.reference_max_pixels != images.reference_max_pixels
             or config.reference_max_aspect_error != images.reference_max_aspect_error
             or config.max_raw_reference_pixels != images.max_raw_reference_pixels
@@ -272,15 +274,30 @@ class OpenAIImagesCorrectionRouteExecutor:
             raise OpenAIImagesCorrectionRouteError("Images Edit route factories are invalid")
         # Decision 64: an external FLUX.2 Klein route counts every prompt with its approved
         # tokenizer before transport; a missing or foreign counter is a setup error here.
-        if config.requires_prompt_token_guard != (prompt_token_counter is not None) or (
-            prompt_token_counter is not None
-            and (
-                not isinstance(prompt_token_counter, FluxPromptTokenCounter)
-                or prompt_token_counter.model_variant != config.model_variant
-                or config.flux_prompt_contract is None
-                or prompt_token_counter.limit != config.flux_prompt_contract.max_tokens
-                or prompt_token_counter.manifest_sha256
-                != config.flux_prompt_contract.manifest_sha256
+        if (
+            config.requires_prompt_token_guard != (prompt_token_counter is not None)
+            or (
+                prompt_token_counter is not None
+                and not isinstance(
+                    prompt_token_counter, (FluxPromptTokenCounter, QwenPromptCounter)
+                )
+            )
+            or (
+                isinstance(prompt_token_counter, QwenPromptCounter)
+                and (
+                    config.qwen_prompt_contract is None
+                    or prompt_token_counter.contract != config.qwen_prompt_contract
+                )
+            )
+            or (
+                isinstance(prompt_token_counter, FluxPromptTokenCounter)
+                and (
+                    prompt_token_counter.model_variant != config.model_variant
+                    or config.flux_prompt_contract is None
+                    or prompt_token_counter.limit != config.flux_prompt_contract.max_tokens
+                    or prompt_token_counter.manifest_sha256
+                    != config.flux_prompt_contract.manifest_sha256
+                )
             )
         ):
             raise OpenAIImagesCorrectionRouteError(
@@ -431,7 +448,7 @@ class OpenAIImagesCorrectionRouteExecutor:
                             )
                             fits = (
                                 len(prompt) <= self._config.max_prompt_characters
-                                and self._prompt_token_counter is not None
+                                and isinstance(self._prompt_token_counter, FluxPromptTokenCounter)
                                 and (self._prompt_token_counter.fits(prompt))
                             )
                         except (TypeError, ValueError, FluxPromptTokenizerError):
@@ -442,6 +459,37 @@ class OpenAIImagesCorrectionRouteExecutor:
                                 capability_id=request.capabilities.capability_id,
                                 status=EditorResultStatus.UNSUPPORTED,
                                 reason_codes=("flux_prompt_budget_unsupported",),
+                            )
+                    if self._config.model_variant == "qwen-image-2.1":
+                        try:
+                            counter = self._prompt_token_counter
+                            if not isinstance(counter, QwenPromptCounter):
+                                raise ValueError("Qwen prompt counter is unavailable")
+                            sizes = [
+                                (
+                                    request.source.descriptor.size.width,
+                                    request.source.descriptor.size.height,
+                                ),
+                                *(
+                                    (
+                                        reference.image.descriptor.size.width,
+                                        reference.image.descriptor.size.height,
+                                    )
+                                    for reference in request.references
+                                ),
+                            ]
+                            counter.check(
+                                instruction.text,
+                                condition_sizes=sizes,
+                                target_size=sizes[0],
+                                max_prompt_characters=self._config.max_prompt_characters,
+                            )
+                        except (QwenPromptError, ValueError):
+                            return EditorResult(
+                                request_id=request.request_id,
+                                capability_id=request.capabilities.capability_id,
+                                status=EditorResultStatus.UNSUPPORTED,
+                                reason_codes=("qwen_prompt_budget_unsupported",),
                             )
                     config = self._config.model_copy(
                         update={"request_timeout_seconds": float(bounded)}

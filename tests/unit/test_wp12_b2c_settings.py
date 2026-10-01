@@ -216,10 +216,17 @@ def test_prompt_tokenizer_path_accepts_a_non_default_project_path(project_root: 
             None,
             "project-local prompt tokenizer",
         ),
-        # No other model variant has a FLUX tokenizer.
+        # P3: a Qwen route now requires its processor path; omitting it is refused.
         (
             DEV,
             ("openai_images_routes", "qwen-image-images-edit"),
+            None,
+            "project-local prompt tokenizer",
+        ),
+        # No other model variant has a prompt tokenizer.
+        (
+            DEV,
+            ("openai_images_routes", "sdxl-images-edit"),
             FOUR_B_TOKENIZER,
             "project-local prompt tokenizer",
         ),

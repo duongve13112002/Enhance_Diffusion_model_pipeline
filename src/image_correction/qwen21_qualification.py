@@ -147,6 +147,7 @@ from .qwen21_editor import (
     QWEN21_RUNTIME_REVISION,
     Qwen21BackendConfig,
 )
+from .qwen_prompt_contract import QwenPromptContract
 from .qwen_smoke import _gpu_memory_snapshot
 from .references import ReferenceRole
 from .resource_envelope import (
@@ -190,6 +191,8 @@ _ARTIFACT_MANIFESTS = (
 )
 BASE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
+    "qwen_prompt_contract.py",
+    "qwen_prompt_tokens.py",
     "qwen21_editor.py",
     "qwen21_artifacts.py",
     "qwen21_component_mapping.py",
@@ -203,6 +206,8 @@ BASE_IMPLEMENTATION_FILES = (
 )
 SERVICE_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
+    "qwen_prompt_contract.py",
+    "qwen_prompt_tokens.py",
     "editor_service.py",
     "images_edit_endpoint.py",
     "editor_process.py",
@@ -213,6 +218,8 @@ SERVICE_IMPLEMENTATION_FILES = (
 )
 HTTP_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
+    "qwen_prompt_contract.py",
+    "qwen_prompt_tokens.py",
     "flux_correction_prompt.py",
     "flux_prompt_preflight.py",
     "flux_prompt_contract.py",
@@ -963,7 +970,9 @@ def _run_live_qualification(
     for name, data in zip(reference_files, reference_bytes, strict=True):
         _write_new_bytes(output / name, data)
     config_sha256 = _base_config_sha256(backend, process_config)
-    capabilities = _base_capabilities(config_sha256, local.reference_hard_limit, references_enabled)
+    capabilities = _base_capabilities(
+        config_sha256, local.reference_hard_limit, references_enabled, local.qwen_prompt_contract
+    )
     size = ImageSize(width=width, height=height)
     adapter = EditorProcessAdapter(process_config)
     gpu_id = local.gpu_ids[0]
@@ -1159,7 +1168,7 @@ def _run_service_qualification(
         raise Qwen21QualificationError("Qwen service output must be empty")
     base = validate_qwen21_qualification_report(resolved, base_path)
     base_sha256 = _sha256(_read_bounded(base_path))
-    capabilities = _service_base_capabilities(base, base_sha256)
+    capabilities = _service_base_capabilities(base, base_sha256, local.qwen_prompt_contract)
     source_bytes = _read_run_file(paths.root, base_path.parent / base.source_file)
     size = ImageSize(width=base.source_width, height=base.source_height)
     requests = tuple(
@@ -1489,6 +1498,7 @@ def load_qwen21_route_binding(
         concurrency_mode=ConcurrencyMode.MICRO_BATCH,
         max_concurrent_requests=2,
         raw_candidate_output=True,
+        qwen_prompt_contract=local.qwen_prompt_contract,
         concurrency_evidence=ConcurrencyEvidence(
             binding=binding,
             mode=ConcurrencyMode.MICRO_BATCH,
@@ -2195,7 +2205,10 @@ def _reference_support(limit: int) -> ReferenceSupport:
 
 
 def _base_capabilities(
-    config_sha256: str, hard_limit: int, references_enabled: bool
+    config_sha256: str,
+    hard_limit: int,
+    references_enabled: bool,
+    prompt_contract: QwenPromptContract | None = None,
 ) -> EditorCapabilities:
     limit = hard_limit if references_enabled else 0
     return EditorCapabilities(
@@ -2214,11 +2227,14 @@ def _base_capabilities(
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        qwen_prompt_contract=prompt_contract,
     )
 
 
 def _service_base_capabilities(
-    base: Qwen21QualificationReport, base_sha256: str
+    base: Qwen21QualificationReport,
+    base_sha256: str,
+    prompt_contract: QwenPromptContract | None,
 ) -> EditorCapabilities:
     return EditorCapabilities(
         capability_id=f"qwen21-capacity-one-{base_sha256[:24]}",
@@ -2236,6 +2252,7 @@ def _service_base_capabilities(
         concurrency_mode=ConcurrencyMode.CAPACITY_ONE,
         max_concurrent_requests=1,
         raw_candidate_output=True,
+        qwen_prompt_contract=prompt_contract,
     )
 
 

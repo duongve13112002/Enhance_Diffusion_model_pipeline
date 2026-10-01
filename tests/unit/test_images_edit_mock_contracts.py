@@ -45,6 +45,11 @@ from image_correction.openai_images_editor import (
     openai_images_capabilities_from_config,
 )
 from image_correction.openai_transport_safety import FORBIDDEN_AMBIENT_OPENAI_VARIABLES
+from image_correction.qwen_prompt_contract import (
+    QWEN_PROCESSOR_FILES_SHA256,
+    QWEN_PROCESSOR_MANIFEST_SHA256,
+    QwenPromptContract,
+)
 from tests.support.images_edit_mocks import (
     OPENAI_REFERENCE,
     SGLANG_DIFFUSION_QWEN_IMAGE_2_1,
@@ -60,6 +65,18 @@ from tests.support.images_edit_mocks import (
 )
 
 DUMMY_KEY = "test-owned-dummy-images-key"
+
+# The approved Qwen descriptor. P3 still refuses the SGLang mapping with it, so these
+# values never reach a tokenizer.
+QWEN_TEST_CONTRACT = QwenPromptContract(
+    processor_repository="Qwen/Qwen-Image-2.1",
+    processor_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
+    processor_manifest_sha256=QWEN_PROCESSOR_MANIFEST_SHA256,
+    processor_files_sha256=QWEN_PROCESSOR_FILES_SHA256,
+    algorithm_revision="qwen21-raw-template-rope-v1",
+    max_prompt_tokens=2048,
+    condition_resolution=1024,
+)
 
 # Per-runtime route identity used only by these tests; the example profiles carry the
 # operator-facing values.
@@ -210,6 +227,9 @@ def route_config(
             "backend_extension_policy": "forbid",
             "prompt_projection": route_projection(evidence),
             "flux_prompt_contract": evidence.flux_prompt_contract,
+            "qwen_prompt_contract": (
+                QWEN_TEST_CONTRACT if spec["model_variant"] == "qwen-image-2.1" else None
+            ),
             # QA P3-3 and decision 63: a FLUX.2 Klein reference route declares its cap and
             # raw ceiling (here the whole 1 MP input budget); every other route declares null.
             "reference_max_pixels": flux_cap,
@@ -347,32 +367,16 @@ async def test_vllm_omni_input_cap_is_enforced_by_adapter_and_mock() -> None:
     assert "At most 4 images are supported by this model." in str(caught.value)
 
 
-@pytest.mark.asyncio
-async def test_sglang_receives_source_only_without_mask_or_strength() -> None:
-    spec = RUNTIMES["sglang_diffusion"]
-    with running_mock(
-        SGLANG_DIFFUSION_QWEN_IMAGE_2_1,
-        served_model=spec["model"],
-        expected_api_key=DUMMY_KEY,
-        candidate_factory=paint_box_candidate((1, 1, 3, 3)),
-    ) as mock:
-        config = route_config("sglang_diffusion", mock.base_url)
-        capabilities = openai_images_capabilities_from_config(config)
-        request = request_for(capabilities, seed=99)
-        result = await run_edit(config, request)
+def test_sglang_qwen_route_is_refused_until_its_prompt_algorithm_is_qualified() -> None:
+    """P3 (N047): SGLang's Qwen prompt/position algorithm is unqualified.
 
-    assert result.status is EditorResultStatus.COMPLETED, result.reason_codes
-    received = only_request(mock)
-    assert [part.filename for part in received.image_parts()] == ["000-source.png"]
-    fields = received.fields()
-    assert fields["seed"] == ["99"]
-    assert "strength" not in fields and "mask" not in fields
-    assert not received.files("mask")
-    # ``model`` and ``stream`` are sent by the adapter but are not SGLang route fields in
-    # N030's table; FastAPI does not bind undeclared form parts (mock assumption).
-    assert mock.unbound_fields(received) == {"model", "stream"}
-    # SGLang's response carries extra top-level fields that the adapter ignores safely.
-    assert result.candidate is not None and result.candidate.descriptor.size.width == 4
+    Even with a well-formed descriptor the adapter configuration refuses the mapping, so no
+    SGLang Qwen transport can exist and its former wire-level checks have nothing to reach.
+    The SGLang mock profile assumptions stay pinned below for a future qualified mapping.
+    """
+
+    with pytest.raises(ValidationError, match="Qwen prompt algorithm mapping is unsupported"):
+        route_config("sglang_diffusion", "http://127.0.0.1:9/v1")
 
 
 @pytest.mark.asyncio
@@ -425,7 +429,8 @@ async def test_binary_mask_on_an_alpha_endpoint_is_rejected_by_the_server() -> N
     assert only_request(mock).files("mask")[0].data == request.native_mask.image.data
 
 
-@pytest.mark.parametrize("runtime", ["vllm_omni", "sglang_diffusion"])
+# SGLang Qwen routes are refused at configuration since P3; only vLLM-Omni reaches HTTP.
+@pytest.mark.parametrize("runtime", ["vllm_omni"])
 @pytest.mark.parametrize(
     ("status", "reason"),
     [
@@ -552,14 +557,16 @@ async def test_seed_not_on_allowlist_and_unknown_extension_never_reach_transport
 
 @pytest.mark.asyncio
 async def test_two_requests_overlap_on_one_mock() -> None:
-    spec = RUNTIMES["sglang_diffusion"]
+    spec = RUNTIMES["vllm_omni"]
     with running_mock(
-        SGLANG_DIFFUSION_QWEN_IMAGE_2_1, served_model=spec["model"], expected_api_key=DUMMY_KEY
+        VLLM_OMNI_FLUX2_KLEIN, served_model=spec["model"], expected_api_key=DUMMY_KEY
     ) as mock:
         mock.default_fault = MockFault(kind="delay", delay_seconds=0.3)
-        config = route_config("sglang_diffusion", mock.base_url)
+        config = route_config("vllm_omni", mock.base_url)
         request = request_for(openai_images_capabilities_from_config(config))
-        async with AsyncOpenAIImagesEditorAdapter(config, lambda: DUMMY_KEY) as adapter:
+        async with AsyncOpenAIImagesEditorAdapter(
+            config, lambda: DUMMY_KEY, prompt_token_counter=counter_for(config)
+        ) as adapter:
             import asyncio
 
             results = await asyncio.gather(
@@ -591,14 +598,15 @@ def test_mock_assumptions_are_documented_not_invented() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sglang_geometry_rule_refuses_the_source_before_transport() -> None:
-    # N030: the SGLang Qwen-Image-2.1 validation stage requires sides divisible by 32. The
-    # 4x3 fixture violates it, so the adapter refuses before any request; nothing resizes.
-    spec = RUNTIMES["sglang_diffusion"]
+async def test_source_geometry_rule_refuses_the_source_before_transport() -> None:
+    # N030's SGLang rule is a size multiple of 32. SGLang Qwen routes are refused since P3,
+    # so the generic adapter rule is exercised on a vLLM-Omni route with the same multiple.
+    # The 4x3 fixture violates it, so the adapter refuses before any request; nothing resizes.
+    spec = RUNTIMES["vllm_omni"]
     with running_mock(
-        SGLANG_DIFFUSION_QWEN_IMAGE_2_1, served_model=spec["model"], expected_api_key=DUMMY_KEY
+        VLLM_OMNI_FLUX2_KLEIN, served_model=spec["model"], expected_api_key=DUMMY_KEY
     ) as mock:
-        config = route_config("sglang_diffusion", mock.base_url, source_size_multiple=32)
+        config = route_config("vllm_omni", mock.base_url, source_size_multiple=32)
         capabilities = openai_images_capabilities_from_config(config)
         result = await run_edit(config, request_for(capabilities))
 

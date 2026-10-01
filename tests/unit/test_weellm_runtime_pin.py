@@ -247,7 +247,14 @@ def test_images_edit_profile_refuses_a_weellm_label_other_than_the_pin(
     assert route["runtime_revision"] == f"weellm:{WEELLM_REVISION}"
     route["runtime_revision"] = label
 
-    with pytest.raises(ValidationError, match=WEELLM_LABEL_REFUSAL):
+    # P3: the Qwen prompt mapping binds the exact WeeLLM pin, so it refuses a Qwen route's
+    # stale label before the generic label rule runs; both refuse the same profile.
+    refusal = (
+        "Qwen prompt algorithm mapping is unsupported"
+        if route_id == "qwen-image-images-edit"
+        else WEELLM_LABEL_REFUSAL
+    )
+    with pytest.raises(ValidationError, match=refusal):
         RuntimeSettings.model_validate(payload)
 
 

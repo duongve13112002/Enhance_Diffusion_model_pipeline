@@ -948,6 +948,8 @@ def _build_report(
 
 # Artifact-bound: every module whose bytes the service concurrency evidence binds.
 SERVICE_IMPLEMENTATION_FILES = (
+    "qwen_prompt_contract.py",
+    "qwen_prompt_tokens.py",
     "concurrency.py",
     "editor_concurrency_smoke.py",
     "editor_contracts.py",

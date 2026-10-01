@@ -157,7 +157,7 @@ def requirement_audit_runtime_from_settings(
     async_managed_client_context_builder: AsyncManagedClientContextBuilder | None = None,
     gemini_client_factory: GeminiClientFactory | None = None,
     secret_loader: SecretLoader | None = None,
-    pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool] | None = None,
+    pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
 ) -> RequirementAuditRuntime:
     """Compose the non-executable planner/audit gate without starting a service.
 

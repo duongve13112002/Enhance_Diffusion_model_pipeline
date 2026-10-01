@@ -23,9 +23,9 @@ from image_correction.deterministic_composite import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+# The SGLang Qwen example refuses validation since P3 (tests/support/tracked_profiles.py).
 COMPOSITE_PROFILES = {
     "configs/dev.yaml": {"flux2-klein-images-edit", "sdxl-images-edit", "qwen-image-images-edit"},
-    "configs/external-sglang-qwen-image-2-1.example.yaml": None,
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": None,
     "configs/external-vllm-omni-flux2-klein.example.yaml": None,
 }
@@ -39,7 +39,6 @@ NATIVE_PROFILES = (
 # Managed routes write untagged PNGs; external runtimes are not qualified (P3-A).
 COMPOSITE_COLOR = {
     "configs/dev.yaml": "untagged",
-    "configs/external-sglang-qwen-image-2-1.example.yaml": "undeclared",
     "configs/external-vllm-omni-flux2-klein-9b.example.yaml": "undeclared",
     "configs/external-vllm-omni-flux2-klein.example.yaml": "undeclared",
 }

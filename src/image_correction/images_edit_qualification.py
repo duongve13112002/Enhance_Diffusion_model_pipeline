@@ -1747,6 +1747,11 @@ def build_capability_evidence(
         or plan_binding.prompt_projection not in capabilities.flux_prompt_projections
     ):
         raise ImagesEditQualificationError("listener FLUX prompt capability differs")
+    if plan_binding.model_variant == "qwen-image-2.1" and (
+        capabilities.qwen_prompt_contract != plan_binding.qwen_prompt_contract
+        or plan_binding.prompt_projection != "edit_instruction_v06"
+    ):
+        raise ImagesEditQualificationError("listener Qwen prompt capability differs")
     if projection != (plan_binding.prompt_projection if references else None):
         # Decision 54: the evidence names the projection its reference edit exercised.
         raise ImagesEditQualificationError("exercised reference prompt projection differs")
@@ -1755,7 +1760,11 @@ def build_capability_evidence(
             evidence_revision=(
                 OPENAI_IMAGES_EDIT_EVIDENCE_REVISION
                 if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
-                else "openai_images_edit_probe_v4"
+                else (
+                    "openai_images_edit_probe_v6"
+                    if plan_binding.model_variant == "qwen-image-2.1"
+                    else "openai_images_edit_probe_v4"
+                )
             ),
             report_sha256=report_sha256,
             protocol=plan_binding.protocol,
@@ -1799,9 +1808,11 @@ def build_capability_evidence(
             prompt_projection=(
                 plan_binding.prompt_projection
                 if plan_binding.model_variant in FLUX_IMAGES_MODEL_VARIANTS
+                or plan_binding.model_variant == "qwen-image-2.1"
                 else None
             ),
             flux_prompt_contract=plan_binding.flux_prompt_contract,
+            qwen_prompt_contract=plan_binding.qwen_prompt_contract,
             managed_listener_budget=listener_budget,
         )
     except ValueError as error:

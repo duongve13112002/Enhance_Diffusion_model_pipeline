@@ -122,6 +122,11 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     local["qwen_image"]["use_kv_cache"] = True
     local["qwen_image"]["condition_resolution"] = 768
     local["qwen_image"]["max_prompt_tokens"] = 1024
+    local["qwen_prompt_contract"]["condition_resolution"] = 768
+    local["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
+    route = payload["editor"]["openai_images_routes"]["qwen-image-images-edit"]
+    route["qwen_prompt_contract"]["condition_resolution"] = 768
+    route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
     local["inference_steps"] = 12
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     settings = resolved.settings.editor.local_services["qwen-image"]

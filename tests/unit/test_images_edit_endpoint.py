@@ -69,6 +69,11 @@ from image_correction.qwen21_editor import (
     QWEN21_REVISION,
     QWEN21_RUNTIME_REVISION,
 )
+from image_correction.qwen_prompt_contract import (
+    QWEN_PROCESSOR_FILES_SHA256,
+    QWEN_PROCESSOR_MANIFEST_SHA256,
+    QwenPromptContract,
+)
 from image_correction.references import ReferenceRole
 
 KEY = "images-edit-test-key-0123456789abcdef"
@@ -207,6 +212,15 @@ def _qwen_capabilities(max_references: int = 2) -> EditorCapabilities:
         mask_execution_evidence=None,
         reference_support=ReferenceSupport.MULTIPLE,
         max_reference_images=max_references,
+        qwen_prompt_contract=QwenPromptContract(
+            processor_repository="Qwen/Qwen-Image-2.1",
+            processor_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
+            processor_manifest_sha256=QWEN_PROCESSOR_MANIFEST_SHA256,
+            processor_files_sha256=QWEN_PROCESSOR_FILES_SHA256,
+            algorithm_revision="qwen21-raw-template-rope-v1",
+            max_prompt_tokens=2048,
+            condition_resolution=1024,
+        ),
     )
     return EditorCapabilities.model_validate(payload)
 

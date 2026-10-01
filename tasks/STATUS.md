@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-10-01 P3 execution under Claude PM (decisions 103-104)
+
+- **Constraint, reported per section 13:** `gpt-6.1-sol` is rejected through the Codex companion for this ChatGPT-account login (HTTP 400, "not supported when using Codex with a ChatGPT account"), and `codex debug models` lists only `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` and older models. The Codex config default is `gpt-6.1-sol`, so a call without `--model` also fails. Until the user changes the login or model, the PM uses GPT-6 Sol (`gpt-6-sol`) as the Codex tier-2 model and always passes `--model`. The B3 security QA runs with GPT-6 Sol, task `task-muouo51y-bfbw81`, and its brief records the substitution.
+- **Constraint:** agent definitions that preloaded `code-review` crashed on the skill's shell preamble (bash quoting EOF). The preload was removed from `opus-qa-high`, `sonnet-qa-medium` and `sonnet-qa-high`, but definitions reload only at session start, so this session runs the Opus 5.5 B3 QA as a general-purpose agent with the `opus` model, told to read `config-audit` and `handoff-report` itself.
+- **Usage economy (user, 2026-10-01):** several agents are allowed, but never spam them. The PM does small work directly and relaunches an agent only after fixing the cause of its failure.
+- **B3 independent QA (agent-reviewed, 30/30 frozen hashes verified by both):** GPT-6 Sol QA and Claude Opus 5.5 QA both returned NOT READY.
+  - F1 (P1 from Sol, P2 from Opus): a test-mode public CA bundle can resolve into the temporary private `.secrets`, directly or through a junction.
+  - F2 (P2, Opus): 12 copied-source mutants that drop per-consumer credential-context propagation or guards all survive the author's tests.
+  - F3 and F4 (P3): a duck-typed context falls back to canonical keys, and the anonymous qualifier refuses test mode only when the plan is built.
+  - F5 is a design input for the later TLS-aware qualifier.
+  - Author Attempt 2 (GPT-6 Sol, tier 2, task `task-muovqwbw-8zokim`) is fixing F1-F4 in the author worktree; refreeze and fresh QA follow.
+- **CI recovery (Luna, easy; reviewed by Sonnet 5.5, agent-reviewed):** workflows now use a 40-minute Python timeout, docs-only `paths-ignore`, a separate path-filtered frontend workflow and cancel-in-progress concurrency. The three artifact-dependent tests skip only when their named artifact is absent. Sonnet found one P2, a dropped tokenizer-override assertion, which the PM restored during the merge into main. The author's 56 worktree full-suite failures were worktree-environment failures: they need a worktree-owned `.venv`. `test_operator_review_registers_only_current_exact_evidence` passes in the canonical checkout.
+- **Qwen P3 integration (PM, in progress):** the 40-file candidate (base `490978c`, hashes verified) was applied to main. Three docs/task overlaps were merged three-way, keeping main's N048 row. Both QA nits were fixed: the capacity-one docstring now says v6, and the loader docstring and diagnostic are model-neutral. Four stale expectations in `tests/unit/test_wp12_b2d_settings.py` (outside the candidate; the author ran focused tests only) were updated to the approved P3 behavior: the shared FLUX/Qwen guard message, the Qwen listener identity refusal, and a guarded Qwen counter or a setup error. Ruff lint/format pass; 284 focused tests pass with 1 symlink skip. The canonical full suite is running.
+
 ## 2026-10-01 multi-agent policy update
 
 The user approved a new routing, review and advisory policy (decision 101): Sonnet 5.5 and GPT-6.1 Sol replace Sonnet 5 and GPT-6 Sol, there are tiered attempt budgets, and the review is both cross-family and same-family. AGENTS.md and CLAUDE.md section 13 and `.claude/agents/` were updated. The GitHub Actions quota has recovered (decision 102), so CI runs again. The P3 state below is unchanged: B3 independent security QA and Qwen integration are next, under the new policy.

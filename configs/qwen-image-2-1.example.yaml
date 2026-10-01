@@ -157,6 +157,14 @@ editor:
   openai_images_routes: {}
   local: &qwen_editor
     backend: qwen_image_2_1
+    qwen_prompt_contract:
+      processor_repository: Qwen/Qwen-Image-2.1
+      processor_revision: b3179ad355be050328e483a9dfdd9e60cd62adfa
+      processor_manifest_sha256: c6abd8954c582b2ac3bbb893c71dc37fbd8d9686dc5eed675d14ffe6b763e949
+      processor_files_sha256: 9f2ca3b54d21b3f0dc117be2d26bddd37661e98bb2c355d916b014f0537780ea
+      algorithm_revision: qwen21-raw-template-rope-v1
+      max_prompt_tokens: 2048
+      condition_resolution: 1024
     model_package_id: qwen-image-2.1-weellm-components-v1
     model_family: qwen_image
     model_variant: qwen_image_2_1

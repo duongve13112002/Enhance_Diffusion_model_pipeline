@@ -137,10 +137,11 @@ def test_vllm_omni_examples_declare_the_compact_projection_and_cap(profile: str)
             {"reference_max_pixels": 262_144},
             "unsupported for qwen-image-2.1",
         ),
+        # P3: the Qwen route's own V06 rule now refuses a FLUX projection first.
         (
             "qwen-image-images-edit",
             {"prompt_projection": "flux_reference_compact_v1"},
-            "compact FLUX reference projection is required by",
+            "Qwen Images Edit route requires V06 instruction projection",
         ),
     ],
 )

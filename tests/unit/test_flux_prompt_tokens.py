@@ -523,6 +523,8 @@ def test_the_guard_never_imports_torch_or_transformers(
 
 
 def test_an_editor_serve_binding_counts_before_transport(project_root: Path) -> None:
+    if not (project_root / REAL_TOKENIZER).is_dir():
+        pytest.skip("the approved FLUX.2 Klein 4B tokenizer is not installed locally")
     resolved = load_runtime_settings(
         "configs/r1-private-flux-evaluation.example.yaml", project_root
     )

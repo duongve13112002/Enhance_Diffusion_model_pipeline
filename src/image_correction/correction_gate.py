@@ -152,7 +152,7 @@ class RequirementAuditCoordinator:
         *,
         planner: RequirementPlannerService,
         auditor: AuditExecutor,
-        pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool] | None = None,
+        pre_review_check: Callable[[AuditPlan, CorrectionGateInvocation], bool | str] | None = None,
     ) -> None:
         if not isinstance(planner, RequirementPlannerService):
             raise TypeError("gate planner must be a RequirementPlannerService")
@@ -263,7 +263,7 @@ class RequirementAuditCoordinator:
             if fits is not True:
                 return _blocked(
                     invocation.request.request_id,
-                    "flux_prompt_budget_unsupported",
+                    fits if type(fits) is str else "flux_prompt_budget_unsupported",
                     ledger=ledger,
                     audit_plan_sha256=plan_sha256,
                 )

@@ -32,6 +32,7 @@ from image_correction.external_openai_services import (
     managed_listener_for,
     openai_images_prompt_token_counter,
 )
+from image_correction.qwen_prompt_tokens import QwenPromptCounter
 
 ROOT = Path(__file__).resolve().parents[2]
 DEV = "configs/dev.yaml"
@@ -39,7 +40,7 @@ R1_PRIVATE = "configs/r1-private-flux-evaluation.example.yaml"
 VLLM_OMNI = "configs/external-vllm-omni-flux2-klein.example.yaml"
 FLUX_ROUTE = "flux2-klein-images-edit"
 FOUR_B_TOKENIZER = "./models/editors/flux2-klein-native-mask/components/tokenizer"
-GUARD_MESSAGE = "FLUX Images Edit routes require a project-local prompt tokenizer"
+GUARD_MESSAGE = "FLUX and Qwen Images Edit routes require a project-local prompt tokenizer"
 
 
 def _raw(profile: str) -> dict[str, Any]:
@@ -87,13 +88,16 @@ def test_a_relabelled_external_flux_binding_still_needs_its_tokenizer(
 
 
 def test_a_flux_binding_to_a_managed_listener_of_another_backend_needs_its_tokenizer() -> None:
-    """A FLUX.2 Klein binding aimed at the managed Qwen listener is not exempt."""
+    """A FLUX.2 Klein binding aimed at the managed Qwen listener is not exempt.
+
+    Since P3 the Qwen listener's prompt identity check refuses the foreign binding first.
+    """
 
     payload = _raw(DEV)
     qwen_url = payload["editor"]["local_services"]["qwen-image"]["base_url"]
     payload["editor"]["openai_images_routes"][FLUX_ROUTE]["base_url"] = qwen_url
     with pytest.raises(
-        ValidationError, match="Images Edit binding differs from its managed editor endpoint"
+        ValidationError, match="Qwen route prompt identity differs from its managed listener"
     ):
         _validate(payload)
 
@@ -112,35 +116,49 @@ def test_managed_flux_listener_serves_follows_the_listener_backend(project_root:
     assert not managed_flux_listener_serves(qwen_binding, listener)
 
 
+def _with_flux_binding(dev: Any, project_root: Path, **updates: Any) -> Any:
+    # Test double: an unvalidated copy, as a caller bypassing the schema would build.
+    editor = dev.settings.editor
+    routes = dict(editor.openai_images_routes)
+    changed = {**routes, FLUX_ROUTE: routes[FLUX_ROUTE].model_copy(update=updates)}
+    settings = dev.settings.model_copy(
+        update={"editor": editor.model_copy(update={"openai_images_routes": changed})}
+    )
+    return resolve_runtime_settings(settings, project_root)
+
+
 def test_the_runtime_guard_repeats_the_configuration_rule(project_root: Path) -> None:
     """Defensive: a binding that skipped validation still cannot compose unguarded."""
 
     dev = load_runtime_settings(DEV, project_root)
-    editor = dev.settings.editor
-    routes = dict(editor.openai_images_routes)
-
-    def with_binding(**updates: Any) -> Any:
-        # Test double: an unvalidated copy, as a caller bypassing the schema would build.
-        changed = {**routes, FLUX_ROUTE: routes[FLUX_ROUTE].model_copy(update=updates)}
-        settings = dev.settings.model_copy(
-            update={"editor": editor.model_copy(update={"openai_images_routes": changed})}
-        )
-        return resolve_runtime_settings(settings, project_root)
-
-    assert openai_images_prompt_token_counter(dev, FLUX_ROUTE) is not None
-    assert (
-        openai_images_prompt_token_counter(
-            with_binding(prompt_tokenizer_path=FOUR_B_TOKENIZER), FLUX_ROUTE
-        )
-        is not None
-    )
     with pytest.raises(ExternalServiceConfigurationError, match="requires prompt_tokenizer_path"):
         openai_images_prompt_token_counter(
-            with_binding(base_url="http://127.0.0.1:8199/v1", prompt_tokenizer_path=None),
+            _with_flux_binding(
+                dev, project_root, base_url="http://127.0.0.1:8199/v1", prompt_tokenizer_path=None
+            ),
             FLUX_ROUTE,
         )
-    # A non-FLUX binding never loads a counter.
-    assert openai_images_prompt_token_counter(dev, "qwen-image-images-edit") is None
+    # P3: a Qwen-Image binding is guarded too. With the approved processor installed it
+    # loads the exact counter; without it the binding is a setup error, never unguarded.
+    try:
+        qwen_counter = openai_images_prompt_token_counter(dev, "qwen-image-images-edit")
+    except ExternalServiceConfigurationError as error:
+        assert "approved Qwen prompt processor is not set up" in str(error)
+    else:
+        assert isinstance(qwen_counter, QwenPromptCounter)
+    # A binding of a model family without a prompt guard never loads a counter.
+    assert openai_images_prompt_token_counter(dev, "sdxl-images-edit") is None
+
+
+def test_the_runtime_guard_counts_with_the_approved_tokenizer(project_root: Path) -> None:
+    """The real profile, and an explicit tokenizer override, compose their counter."""
+
+    if not (project_root / FOUR_B_TOKENIZER.removeprefix("./")).is_dir():
+        pytest.skip("the approved FLUX.2 Klein 4B tokenizer is not installed locally")
+    dev = load_runtime_settings(DEV, project_root)
+    assert openai_images_prompt_token_counter(dev, FLUX_ROUTE) is not None
+    overridden = _with_flux_binding(dev, project_root, prompt_tokenizer_path=FOUR_B_TOKENIZER)
+    assert openai_images_prompt_token_counter(overridden, FLUX_ROUTE) is not None
 
 
 def test_the_listener_reference_cap_field_is_bound_by_the_named_source_limit() -> None:
