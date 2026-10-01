@@ -442,8 +442,22 @@ These are user-confirmed requirements, answered in chat.
     - **Advisory:** the PM consults Astra or Fable only on a high-impact, hard-to-reverse decision after its own analysis, once per decision. Astra is used when the question needs code reading or web search, Fable when it needs reasoning only. Answers are recorded as advice, not as user decisions.
     - **Capability check (2026-10-01):** a Luna probe ran web search successfully. A Sonnet 5.5 agent has WebSearch, WebFetch, shell, browser and subagent tools. Routing therefore follows usage balance and these rules, not an assumed capability gap.
     - **In-flight work:** in-flight WPs (B3 security QA, Qwen integration) adopt this policy. Attempts already spent count toward the matching tier.
-    - **Pending check:** agent definitions now pin exact model IDs. This session loads agent definitions only at start, so the new `sonnet-qa-high` and `fable-advisor-high` definitions and full-ID parsing must be verified at the next session start. If a full ID is rejected, revert to the host alias and report it to the user.
+    - **Full-ID check, verified 2026-10-01:** after the definitions reloaded, `sonnet-qa-high` (frontmatter `model: claude-sonnet-5-5`) reported Claude Sonnet 5.5, `claude-sonnet-5-5`. Exact-ID frontmatter works.
 102. **GitHub Actions quota recovered (user, 2026-10-01).** CI and the Linux CPU suite run again for every push. Report their real results, not `not_run`. Claude and Codex usage are also fully available.
+103. **CI cost policy (user, 2026-10-01).**
+    - **Docs-only commits:** a push that changes only documentation (`tasks/`, `docs/`, `*.md` including AGENTS.md/CLAUDE.md, `.claude/`) skips the Python job. The PM checks the AGENTS.md/CLAUDE.md byte equality locally instead.
+    - **Frontend job:** it runs only when `frontend/**` changes.
+    - **Concurrency:** a newer run cancels a superseded in-progress run on the same ref.
+    - **Push batching:** pushes are batched at milestone ends.
+    - **Checking a run:** the PM waits once for each run to complete and then reads it. No repeated polling.
+    - **First run under the new quota:** run 36798261655 for `71145c3` failed. Ubuntu had 3 tests that depend on ignored local artifacts (FLUX tokenizer under `models/`, `.tmp/wp13/candidate-D.patch`). Windows hit `timeout-minutes: 15` and was cancelled. Both are fixed in the CI-recovery task.
+104. **PM role, concurrency and autonomy (user, 2026-10-01).**
+    - **PM:** Claude is PM again. This supersedes the Codex-PM role of the 2026-09-28 continuation plan.
+    - **Concurrency:** up to 4 delegated agents may run at once (for example 2 Codex and 2 Claude) on independent work. The GPU always has a single owner.
+    - **Autonomy:** the PM continues P3 to P8 without stopping and reports briefly at each phase end. It stops only for a `BLOCKED` task, a product-semantics decision (semantics, thresholds, edit permissions) or before deleting something.
+    - **WP10:** the PM reviews and registers the WP10 packet as agent-reviewed; the packet author never approves.
+    - **Cleanup:** the old worktrees (`flux-budget-a3`, `flux-budget-qa2`, `wp13`) and the two unused duplicate `.venv` directories may be removed once their content is verified to be in `main`.
+    - **Pending briefs:** the pending P3 briefs are committed.
 
 ## 2026-09-27 R2 WP13 phase A done: diagnosis, frozen held-out set, scorer, Qwen-only runner, candidate patches
 

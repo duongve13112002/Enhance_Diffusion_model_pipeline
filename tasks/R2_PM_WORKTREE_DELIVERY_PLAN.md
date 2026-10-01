@@ -1,5 +1,12 @@
 # R2 continuation: PM-controlled isolated-worktree delivery
 
+> **2026-10-01 overrides (STATUS decisions 101-104):**
+> - Claude is PM again.
+> - Model routing, attempt ladders and review follow AGENTS.md section 13, not the Luna/Sol/Astra text below.
+> - Up to 4 delegated agents may run at once on independent work.
+> - GitHub Actions is available again, so the "Local gates while GitHub Actions is unavailable" section is historical. CI runs at batched milestone pushes and is read once per run.
+> - The phase order and acceptance specifics below still apply.
+
 ## Status and authority
 
 - Date: 2026-09-28. The user started this continuation after reviewing the plan. P1 is accepted after Sol Attempt 3 and fresh independent QA3; P2 local integration gates passed (5,055 tests, 28 skips, 87.64% coverage). Git delivery precedes the approved P3 Qwen work; GPU work remains gated by final source freeze.

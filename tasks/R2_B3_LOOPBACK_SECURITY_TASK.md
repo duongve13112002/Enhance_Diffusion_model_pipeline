@@ -6,7 +6,7 @@
 - **Responsible role:** Security/runtime Developer; PM owns policy and integration; fresh independent security QA is mandatory.
 - **Task difficulty and assigned model:** Hard, GPT-6 Sol (`gpt-6-sol`).
 - **Reasoning effort and reason:** High; configuration, path containment, TLS and inbound/outbound credential consumers must agree without weakening ordinary deployment.
-- **Skills:** `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md`. PM corrected discovery during implementation and required full reads before further edits/handoff; do not retroactively claim preload at assignment. The completed pre-edit impact table remains required.
+- **Preloaded skills:** Not loaded at the original assignment. PM corrected discovery during implementation and required complete reads of `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md` before further edits/handoff; the author confirmed both reads. The completed pre-edit impact table remains required.
 - **Objective:** Let the later B3 smoke use dummy TLS/service credentials under an owned project-local `.tmp` root while all production credentials retain the existing `.secrets` policy.
 - **Current status:** User explicitly selected a separate loopback-only test mode with security QA. Qwen early-preflight implementation runs in another worktree. No B3 service or GPU run has started.
 - **What was already done:** Luna's read-only inventory and PM source inspection confirmed the direct `.secrets` schema/loader boundary. Changing the whole project root would alter managed-path evidence hashes and require additional qualification. See `R2_B3_WP8_PREREQUISITES.md`. The user clarified that project Python may load/use real credentials normally; agents still must not inspect/display/log their contents. That clarification does not authorize extra cloud calls.
@@ -30,6 +30,10 @@
 
 PM verified that `ModelSetupSettings.hf_token_file` is currently a non-null string. To represent the already-required no-provider-credential test mode, allow explicit null while preserving normal profile/default behavior. Skip its resolution when null; an explicit `use_hf_token=true` bootstrap path must refuse a missing token before any read/acquisition. Inventory all callers and add normal-mode regression plus nullable/flag failure tests. This does not authorize a provider call or change acquisition permissions.
 
+### Inspection amendment: selective evidence projections
+
+PM approved conditional test-mode/root binding in affected SDXL/FLUX/Qwen service and HTTP configuration projections plus the served Images Edit report/validator. Inventory the exact files and include cross-mode/root mismatch tests; preserve normal-mode hash material where feasible, and do not rewrite historical reports. Coordinate overlap with the Qwen author through PM. `images_edit_qualification.select_served_binding` currently supports only keyless plaintext loopback, and its report says `credential_loaded: false`: keep test mode explicitly refused by that anonymous runner. Extending it to TLS needs a separately reviewed concrete design; do not silently change its security semantics or label anonymous evidence as TLS evidence. The later B3 run needs a TLS-aware driver and fresh authentic endpoint evidence. This boundary task still makes no model-backed B3 claim.
+
 ### Configuration impact
 
 | Value / behavior | Source of truth / validation | Example and override/failure requirement |
@@ -41,6 +45,7 @@ PM verified that `ModelSetupSettings.hf_token_file` is currently a non-null stri
 | Provider/acquisition exclusion | Existing policy, model setup, HF token, Gemini and diagnostic settings | Cloud/provider/network/download/HF token configuration refused in test mode before loading credentials |
 | Explicit absent HF token | `model_setup.hf_token_file: str | None`; resolver and bootstrap consumers | Null resolves no credential; explicit token-use flag with null refuses before read/network; normal configured/default profile remains unchanged |
 | Context propagation / identity | Existing resolved credential paths, service/client factories and relevant configuration hashes | Same logical filename in two roots stays isolated concurrently; missing/mismatched/bypassed context denied; normal profile has unchanged origin |
+| Selective service/HTTP evidence context | SDXL/FLUX/Qwen service/HTTP hash projections, served Images Edit report and validator | Enabled mode/root mismatches rejected, normal material preserved where applicable; anonymous qualifier refuses test mode rather than emitting false credential evidence |
 | Credential/TLS limits, ownership, lifecycle | Existing SecretLoader/key grammar/ACL/size/TLS verification and service limits | Keep current rejection tests; dummy valid/invalid TLS/key, wrong-key 401, plaintext refusal, bounded server teardown; no new operational defaults |
 
 Model/backend/format, weights, tokenizer, inference settings, GPU/CPU/RAM limits, batching/concurrency, retry/deadline, warm-pool policy and normal artifact directories are unchanged. If unavoidable, return a proposal before modifying them.
