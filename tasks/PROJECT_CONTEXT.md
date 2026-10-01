@@ -1,5 +1,27 @@
 # Project Context Snapshot
 
+## R2 D5 Attempt 2 candidate (2026-10-01)
+
+- **Objective/state:** REVIEWING source candidate / BLOCKED for native Windows
+  launcher acceptance and Linux CPU CI; two Attempt 1 reviews were NOT READY.
+  Worktree branch codex/d5-linux-containment-20261001, unchanged HEAD b677008.
+- **Completed:** retained failed-launch handles, half-close/terminal proof, owner
+  persistence after errors/absolute escalation window, bounded reason diagnostics,
+  total stop/startup deadlines, fd/pipe and telemetry fixes, negative guard tests,
+  nested Linux CI case and FLUX/Qwen runner override tests. Windows Job branches
+  remain unchanged in behavior. No new setting; row-by-row audit in D5 task.
+- **Evidence:** requested four-file focused selection retains the known absent
+  .venv native test failure; Linux process cases remain not_run locally. Final
+  exact counts/commands, mutation table and hashes are in the task/manifest.
+- **Risks:** D-state ancestors can retain an unverified guardian indefinitely.
+  Source/mock checks do not prove Linux syscall behavior. Known concrete stale
+  report/authorization paths are in STATUS; complete registry census is not_run.
+- **Next:** PM fresh Sol/Opus re-review, approved native launcher and Ubuntu CPU
+  CI, then separately authorized fresh live evidence; never rebind old evidence.
+  Other process-group Linux paths are outside D5. Full suite was not repeated.
+- **Boundary:** no installs, network, GPU/provider calls or Git delivery. Initial
+  PM D3 edits remain untouched and are labelled separately in the freeze.
+
 ## 2026-10-01 policy update (read with the checkpoint below)
 
 - **Routing:** the multi-agent policy changed (STATUS decision 101; AGENTS.md/CLAUDE.md section 13).

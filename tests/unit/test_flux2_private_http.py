@@ -827,29 +827,25 @@ def test_owned_server_teardown_escalates_and_allows_fresh_restart(
     assert second.reaped and events[-3:] == ["job_terminated", "reaped-102", "closed-102"]
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux process group only")
-def test_linux_group_teardown_uses_owned_group_without_shell(
+def test_linux_teardown_requires_subreaper_proof_with_mock_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import image_correction.flux2_private_http as module
 
-    killed: list[tuple[int, object]] = []
-    monkeypatch.setattr(
-        module.os,
-        "killpg",
-        lambda pid, signum: killed.append((pid, signum)),
-        raising=False,
-    )
+    stopped: list[float] = []
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
 
     class Process:
         pid = 207
 
-        def wait(self, timeout: float) -> int:
-            assert timeout == 2.5
-            return 0
+        def stop(self, *, timeout: float) -> None:
+            stopped.append(timeout)
 
+    monkeypatch.setattr(module, "LinuxOwnedProcess", Process)
     module._stop_owned(Process(), None, 2.5)
-    assert killed == [(207, module.signal.SIGTERM)]
+    assert stopped == [2.5]
+    with pytest.raises(FluxHttpError, match="lacks subreaper ownership"):
+        module._stop_owned(SimpleNamespace(pid=207), None, 2.5)
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="requires Linux procfs")
@@ -928,12 +924,15 @@ def test_linux_tracker_counts_new_session_child_and_rejects_lingering_teardown(
         server.wait(timeout=5.0)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="Linux-only fail-closed topology")
-def test_linux_http_live_qualification_is_unsupported_before_gpu(
-    project_root: Path, monkeypatch: pytest.MonkeyPatch
+def test_linux_http_setup_failure_refuses_before_gpu_with_mock_kernel(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch, linux_guardian_setup_failure
 ) -> None:
     import image_correction.flux2_private_http as module
+    from image_correction.sam3_process_ownership import ProcessOwnershipError
 
+    monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(module, "project_editor_python", lambda _root: Path(sys.executable))
+    linux_guardian_setup_failure()
     resolved = load_runtime_settings(
         "configs/r1-private-flux-evaluation.example.yaml", project_root
     )
@@ -947,7 +946,9 @@ def test_linux_http_live_qualification_is_unsupported_before_gpu(
         "_gpu_sample",
         lambda *_a: (_ for _ in ()).throw(AssertionError("GPU probe must not run")),
     )
-    with pytest.raises(FluxHttpError, match="cross-session process containment"):
+    with pytest.raises(
+        ProcessOwnershipError, match="PR_SET/GET_CHILD_SUBREAPER support and permission"
+    ):
         module.run_flux_http_qualification(
             resolved,
             config_path=project_root / "configs/dev.yaml",
@@ -1452,6 +1453,7 @@ def test_report_publication_rejects_staging_substitution(
         "report_validation",
         "spawn_failure",
         "spawn_rollback_failure",
+        "linux_startup_exit",
     ),
 )
 def test_injected_http_runner_failure_reaps_child_without_live_report(
@@ -1579,7 +1581,7 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
             self.stopped = False
 
         def poll(self) -> int | None:
-            if failure_stage in {"startup_exit", "cli_startup_exit"}:
+            if failure_stage in {"startup_exit", "cli_startup_exit", "linux_startup_exit"}:
                 return 1
             return 0 if self.stopped else None
 
@@ -1591,6 +1593,32 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
 
     monkeypatch.setattr(module, "WindowsJob", Job)
     child = Process()
+    spawn_arguments: dict[str, object] = {}
+    if failure_stage == "linux_startup_exit":
+        qualification = actual.settings.editor.services["flux2-klein"].http_qualification
+        route = actual.settings.editor.services["flux2-klein"]
+        actual.settings.editor.services["flux2-klein"] = route.model_copy(
+            update={
+                "http_qualification": type(qualification).model_validate(
+                    {
+                        **qualification.model_dump(),
+                        "startup_timeout_seconds": 7.3,
+                        "teardown_timeout_seconds": 0.82,
+                    }
+                )
+            }
+        )
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(module, "check_linux_ownership_setup", lambda *_a: None)
+        monkeypatch.setattr(module, "LinuxOwnedProcess", Process)
+
+        def linux_spawn(**kwargs):
+            spawn_arguments.update(kwargs)
+            events.append("spawn_attempt")
+            return child
+
+        monkeypatch.setattr(Process, "spawn", linux_spawn, raising=False)
+        child.cleanup_verified = True
     monkeypatch.setattr(
         module.subprocess,
         "Popen",
@@ -1739,7 +1767,15 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
                 seed_a=3,
                 seed_b=5,
             )
-    if failure_stage.startswith("spawn_"):
+    if failure_stage == "linux_startup_exit":
+        assert events == ["spawn_attempt", "stopped"]
+        assert spawn_arguments["startup_timeout_seconds"] == 7.3
+        assert spawn_arguments["shutdown_seconds"] == pytest.approx(0.41)
+        assert spawn_arguments["kill_seconds"] == pytest.approx(0.41)
+        # The served editor's lease-holding compute guardians deposit with this root.
+        assert spawn_arguments["lease_custody"] is True
+        assert "inherit_fds" not in spawn_arguments
+    elif failure_stage.startswith("spawn_"):
         assert events == ["job_created", "spawn_attempt", "helper_rollback", "job_closed"]
     else:
         assert events == ["job_created", "spawn_attempt", "stopped", "job_closed"]

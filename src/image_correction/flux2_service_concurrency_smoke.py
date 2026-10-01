@@ -674,6 +674,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "editor_service.py",
     "images_edit_endpoint.py",
     "editor_process.py",
+    "linux_process_ownership.py",
     "editor_worker.py",
     "concurrency.py",
     "editor_contracts.py",

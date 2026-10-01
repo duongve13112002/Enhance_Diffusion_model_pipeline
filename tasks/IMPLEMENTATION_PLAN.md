@@ -1217,3 +1217,44 @@ Close QA6's defect class across all durable authorization fields. Inventory both
 3. Make the model-bound maximum and selected lower token ceiling, projection revision and exact tokenizer/template repository, revision, manifest and file hashes explicit in FLUX route and listener settings. Advertise the same descriptor in capability evidence and reject mismatch. Update each FLUX-bearing example/profile; historical qualification remains stale and is not rebound.
 4. Add CPU tests for job-f fit, complete mandatory coverage, overlong check A and B, descriptor mismatch, non-default override and missing/changed artifact. Run copied-source mutations of the early refusal and preservation guard, then the full suite with a fresh project-local basetemp, Ruff check/format and configured mypy.
 5. Update N046 and its index, editor/prompt/contract documents, and the task's row-by-row configuration audit, stale inventory and four-part handoff. Self-review the diff and report without editing protected state or publishing.
+
+## R2 D5 Attempt 1 implementation plan (2026-10-01)
+
+- Add `linux_process_ownership.py`: a single-threaded dedicated subreaper per
+  owned tree, enabled and verified before launching any work. A private socket
+  detects caller death; workers cannot inherit its supervisor endpoint.
+- Adopt orphaned/session-escaping descendants. Signal only unreaped direct
+  children, whose PIDs cannot be reused; reap repeatedly until `ECHILD`, with
+  configured TERM and KILL deadlines. Report proof over bounded internal IPC.
+  Missing Linux primitives/procfs, malformed IPC or incomplete cleanup fail closed.
+- Route `editor_process.py`, FLUX HTTP and Qwen HTTP through this adapter on Linux;
+  preserve Windows Job creation, signalling and cleanup. Include the new module
+  in each affected qualification hash scope and import-closure test inventory.
+- Reuse validated startup/shutdown/kill/HTTP teardown settings; no mechanism
+  selector or cgroup path is necessary for a mandatory safety boundary.
+- Add Windows-runnable mock-contract failure/configuration tests and skip-guarded
+  Linux real-process tests for setsid, double fork, SIGTERM refusal and caller death.
+- Run focused ownership/editor/qualifier suites, Ruff check/format, strict mypy
+  for win32 and Linux, then one full CPU suite. Linux real-process/GPU validation
+  is `not_run` locally and remains a CI/host gate.
+- Update design evidence, documentation, status/context and the brief audit;
+  freeze every difference from `b677008` in `.tmp/review/candidate-manifest.json`.
+  PM owns independent review and Git delivery; do not commit or push.
+
+## R2 D5 Attempt 2 plan (2026-10-01)
+
+1. Preserve failed-launch handles; half-close owner writes and require done/reaped
+   plus guardian exit zero. Pin unhealthy adapter state and refusal of reuse.
+2. Keep the guardian alive on enumeration, signalling and deadline failures;
+   enforce an absolute initial TERM/KILL window, emit unverified, continue owning
+   and SIGKILL/reaping direct children until ECHILD. Record D-state limits.
+3. Carry bounded prerequisite codes and test real handshake error mapping through
+   both qualifier preflight paths. Bound all stop blocking steps by one deadline.
+4. Pin negative completeness/proof/argv/fd/parser/bound guards, both HTTP runner
+   configuration call sites, and nested Linux guardians. Keep Windows branches.
+5. Run the four requested focused files (retain known native launcher failure),
+   Ruff check/format, flake8 and both mypy platforms; rerun/adapt reviewer harness
+   anchors to the new code and tracked tests, preserving original artifacts.
+6. Update N050/docs/context/stale path inventory/configuration audit and report;
+   refreeze exact candidate SHA-256. Full suite, Linux real processes, GPU,
+   providers, installs and Git publication are not_run or prohibited here.

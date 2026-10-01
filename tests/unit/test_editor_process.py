@@ -117,8 +117,8 @@ class FixtureProcess(EditorProcessAdapter):
         )
         return [str(executable), "-c", _FIXTURE_PROGRAM, self.mode, str(generation)]
 
-    def _start(self) -> subprocess.Popen[bytes] | WindowsOwnedProcess:
-        process = super()._start()
+    def _start(self, *, deadline: float | None = None):
+        process = super()._start(deadline=deadline)
         self.children.append(process)
         return process
 

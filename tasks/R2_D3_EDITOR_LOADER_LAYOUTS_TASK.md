@@ -4,7 +4,7 @@
 
 - **Task name:** R2-D3 editor loader layouts.
 - **Responsible role:** AI Engineer.
-- **Task difficulty and assigned model:** moderately hard. Tier 2, Codex GPT-6 Sol (`gpt-6-sol`; GPT-6.1 Sol is unavailable to this login). Sonnet 5.5 (`sonnet-implementer-high`) is the second tier-2 model if Sol uses its two attempts.
+- **Task difficulty and assigned model:** moderately hard. Tier 2, Codex GPT-6.1 Sol (`gpt-6.1-sol`), launched through the Codex desktop app CLI 0.159.2. Sonnet 5.5 (`sonnet-implementer-high`) is the second tier-2 model if Sol uses its two attempts.
 - **Reasoning effort and reason:** high. The change touches evidence-bound model identity and checkpoint closure, where a silent misload breaks qualified routes.
 - **Preloaded skills:** `config-audit`, `handoff-report` (read `.claude/skills/*/SKILL.md` yourself).
 - **Objective:** close audit item D3 (`tasks/R2_CAPABILITY_AUDIT_REPORT.md`). AGENTS.md section 10 and the user-confirmed requirement in N011 say self-hosted editor loading must accept a complete Diffusers repository/snapshot layout and an architecture-specific single-file component layout (supported safetensors and GGUF). Today `src/image_correction/editor_model_packages.py` registers runtime adapters only for the FLUX.2 Klein 4B GGUF component bundle (`flux2_klein_gguf_descriptor`, line 534) and the Qwen-Image-2.1 component package. `schema_only_editor_model_packages()` (line 649) refuses every other layout.

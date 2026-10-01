@@ -1582,6 +1582,7 @@ def test_http_runner_publishes_a_report_its_validator_accepts(
         q.validate_qwen21_http_report(served, binding)
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
 def test_http_runner_records_a_server_that_exits_before_readiness(
     project_root: Path,
     project_tmp: Path,
@@ -1589,6 +1590,8 @@ def test_http_runner_records_a_server_that_exits_before_readiness(
     qwen_resolved: Any,
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
+    linux_guardian_setup_failure,
+    platform: str,
 ) -> None:
     _payload, bound, _base_path, _service_path = _bound_qwen_route(
         project_root, project_tmp, run_dir, qwen_resolved, monkeypatch, http_output="failed"
@@ -1597,6 +1600,32 @@ def test_http_runner_records_a_server_that_exits_before_readiness(
     jobs = _fake_http_boundary(
         monkeypatch, project_tmp, bound, binding, _FakeServedProcess(exit_code=3)
     )
+    spawn_arguments: dict[str, Any] = {}
+    if platform == "linux":
+        qualification = bound.settings.editor.services["qwen-image"].http_qualification
+        route = bound.settings.editor.services["qwen-image"]
+        bound.settings.editor.services["qwen-image"] = route.model_copy(
+            update={
+                "http_qualification": type(qualification).model_validate(
+                    {
+                        **qualification.model_dump(),
+                        "startup_timeout_seconds": 6.7,
+                        "teardown_timeout_seconds": 0.94,
+                    }
+                )
+            }
+        )
+        process = _FakeServedProcess(exit_code=3)
+        process.cleanup_verified = True
+        monkeypatch.setattr(q, "sys", SimpleNamespace(platform="linux"))
+        monkeypatch.setattr(q, "check_linux_ownership_setup", lambda *_a: None)
+        monkeypatch.setattr(q, "LinuxOwnedProcess", _FakeServedProcess)
+
+        def linux_spawn(**kwargs):
+            spawn_arguments.update(kwargs)
+            return process
+
+        monkeypatch.setattr(_FakeServedProcess, "spawn", linux_spawn, raising=False)
     arguments: dict[str, Any] = {
         "config_path": Path("configs/dev.yaml"),
         "route_id": "qwen-image",
@@ -1612,12 +1641,33 @@ def test_http_runner_records_a_server_that_exits_before_readiness(
     )
     assert failure["error_reason"] == "Qwen HTTP server exited before readiness"
     assert failure["process_reaped"] is True and failure["resource_returned"] is True
-    assert jobs[0].closed
+    if platform == "linux":
+        assert not jobs
+        assert spawn_arguments["startup_timeout_seconds"] == 6.7
+        assert spawn_arguments["shutdown_seconds"] == pytest.approx(0.47)
+        assert spawn_arguments["kill_seconds"] == pytest.approx(0.47)
+        # The served editor's lease-holding compute guardians deposit with this root.
+        assert spawn_arguments["lease_custody"] is True
+        assert "inherit_fds" not in spawn_arguments
+    else:
+        assert jobs[0].closed
     assert not (project_root / run_dir / "failed" / q.HTTP_REPORT).exists()
     with pytest.raises(q.Qwen21QualificationError, match="prompt or seeds"):
         q.run_qwen21_http_qualification(bound, **{**arguments, "seed_a": -1})
     monkeypatch.setattr(q, "sys", SimpleNamespace(platform="linux"))
-    with pytest.raises(q.Qwen21QualificationError, match="cross-session"):
+    from image_correction.sam3_process_ownership import ProcessOwnershipError
+
+    monkeypatch.setattr(q, "project_editor_python", lambda _root: Path(sys.executable))
+    linux_guardian_setup_failure()
+    from image_correction.linux_process_ownership import LinuxOwnedProcess
+
+    monkeypatch.setattr(q, "LinuxOwnedProcess", LinuxOwnedProcess)
+    from image_correction.linux_process_ownership import check_linux_ownership_setup
+
+    monkeypatch.setattr(q, "check_linux_ownership_setup", check_linux_ownership_setup)
+    with pytest.raises(
+        ProcessOwnershipError, match="PR_SET/GET_CHILD_SUBREAPER support and permission"
+    ):
         q.run_qwen21_http_qualification(bound, **arguments)
 
 

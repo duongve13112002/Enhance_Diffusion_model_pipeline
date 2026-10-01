@@ -55,6 +55,32 @@ GpuSharingMode = Literal["dedicated", "host_lease"]
 GPU_LEASE_CONFLICT_STATUS = 503
 GPU_LEASE_CONFLICT_CODE = "gpu_lease_conflict"
 
+# Safety-bound: Linux filesystem types whose ``flock`` is emulated, client-local or
+# not coherent between holders. A lease directory there would not give the host-local,
+# inherited exclusion this module promises, so it is refused rather than trusted.
+_NETWORK_FILESYSTEMS = frozenset(
+    {
+        "9p",
+        "afs",
+        "beegfs",
+        "ceph",
+        "cifs",
+        "fuse.glusterfs",
+        "fuse.sshfs",
+        "gfs2",
+        "glusterfs",
+        "gpfs",
+        "lustre",
+        "ncpfs",
+        "nfs",
+        "nfs4",
+        "ocfs2",
+        "smb3",
+        "smbfs",
+    }
+)
+_MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
+
 
 class GpuLeaseError(RuntimeError):
     """A GPU lease could not be taken or released; never exposes the lease path."""
@@ -132,6 +158,7 @@ class GpuLease:
         self.gpu_ids = gpu_ids
         self._handles = handles
         self._released = False
+        self._shared_with_child = False
         self._lock = threading.Lock()
 
     @property
@@ -139,16 +166,37 @@ class GpuLease:
         with self._lock:
             return self._released
 
+    def inheritable_descriptors(self) -> tuple[int, ...]:
+        """Return the lock descriptors a Linux owner process may inherit.
+
+        ``flock`` locks belong to the open file description, so a guardian that inherits
+        these descriptors keeps the exclusion after the service exits, until the guardian
+        itself has reaped the tree and exited. Once shared, ``release`` closes this
+        process's copies without an explicit unlock, so a still-living inheritor keeps
+        the lock instead of having it dropped under it. Windows byte-range locks are not
+        inheritable (the Job kills the tree with the service), so nothing is shared there.
+        """
+
+        with self._lock:
+            if self._released:
+                raise GpuLeaseError("GPU lease is already released")
+            if sys.platform == "win32":
+                return ()
+            self._shared_with_child = True
+            return tuple(self._handles)
+
     def release(self) -> None:
         with self._lock:
             if self._released:
                 return
             self._released = True
             handles, self._handles = self._handles, []
+            shared = self._shared_with_child
         errors: list[BaseException] = []
         for descriptor in handles:
             try:
-                _unlock_file(descriptor)
+                if not shared:
+                    _unlock_file(descriptor)
             except OSError as error:
                 errors.append(error)
             finally:
@@ -347,6 +395,56 @@ def earliest_deadline(deadlines: Iterable[float | None]) -> float | None:
     return min(bounded) if bounded else None
 
 
+def _read_mountinfo() -> str:
+    with open("/proc/self/mountinfo", encoding="utf-8", errors="surrogateescape") as handle:
+        return handle.read()
+
+
+def mount_filesystem_type(target: str, mountinfo: str) -> str:
+    """Return the filesystem type of the mount that contains absolute POSIX ``target``.
+
+    The longest containing mount point wins; for equal mount points the later line
+    (the overmount) wins. Any malformed line or a missing match is an error.
+    """
+
+    if not target.startswith("/"):
+        raise ValueError("mount lookup requires an absolute POSIX path")
+    best: str | None = None
+    found: str | None = None
+    for line in mountinfo.splitlines():
+        left, separator, right = line.partition(" - ")
+        fields = left.split()
+        kinds = right.split()
+        if not separator or len(fields) < 5 or not kinds:
+            raise ValueError("mountinfo line is malformed")
+        point = _MOUNT_ESCAPE.sub(lambda match: chr(int(match.group(1), 8)), fields[4])
+        prefix = point.rstrip("/") + "/"
+        if (target == point or target.startswith(prefix) or point == "/") and (
+            best is None or len(point) >= len(best)
+        ):
+            best, found = point, kinds[0]
+    if found is None:
+        raise ValueError("no mount contains the GPU lease directory")
+    return found
+
+
+def require_local_lease_directory(directory: Path) -> None:
+    """Refuse a Linux lease directory on a known network or cluster filesystem.
+
+    An unreadable or malformed mount table fails closed: locality is then unproven.
+    """
+
+    try:
+        kind = mount_filesystem_type(directory.as_posix(), _read_mountinfo())
+    except (OSError, ValueError) as error:
+        raise ValueError("GPU lease directory filesystem cannot be verified as local") from error
+    if kind in _NETWORK_FILESYSTEMS:
+        raise ValueError(
+            f"GPU lease directory must be on a local filesystem, not {kind}: flock there "
+            "does not give host-local, inherited exclusion"
+        )
+
+
 def gpu_lease_manager_from_settings(
     project_paths: object, sharing: Any | None
 ) -> GpuLeaseManager | None:
@@ -359,6 +457,8 @@ def gpu_lease_manager_from_settings(
     if not isinstance(project_paths, ProjectPaths):
         raise ValueError("GPU lease requires resolved project paths")
     directory = project_paths.resolve(str(sharing.lease_directory), approved_directories={".tmp"})
+    if sys.platform == "linux":
+        require_local_lease_directory(directory)
     return GpuLeaseManager(
         GpuLeasePolicy(
             mode=sharing.mode,

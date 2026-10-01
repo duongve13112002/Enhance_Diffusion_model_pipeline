@@ -6,7 +6,6 @@ import json
 import math
 import os
 import shutil
-import signal
 import subprocess
 import sys
 import threading
@@ -37,6 +36,11 @@ from .flux2_editor import (
     Flux2BackendConfig,
     Flux2KleinNativeMaskBackend,
 )
+from .linux_process_ownership import (
+    FIRST_INHERITABLE_DESCRIPTOR,
+    LinuxLaunchError,
+    LinuxOwnedProcess,
+)
 from .local_editor import (
     BackendCompatibilityKey,
     EditorWorkItem,
@@ -58,7 +62,6 @@ from .sam3_process_ownership import (
     ProcessOwnershipError,
     WindowsJob,
     WindowsOwnedProcess,
-    linux_process_group_ids,
 )
 
 
@@ -273,7 +276,9 @@ class EditorProcessAdapter:
             self._admission = SdxlDiffusersBackend(config.backend)
         self._state_lock = threading.RLock()
         self._batch_lock = threading.Lock()
-        self._process: subprocess.Popen[bytes] | WindowsOwnedProcess | None = None
+        self._process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess | None = (
+            None
+        )
         self._job: WindowsJob | None = None
         self._log: BinaryIO | None = None
         self._io_thread: threading.Thread | None = None
@@ -283,6 +288,10 @@ class EditorProcessAdapter:
         self._closed = False
         self._reaped = False
         self._cleanup_verified = True
+        # Linux only: a guardian may exist that this adapter does not hold an owner for.
+        self._launch_unverified = False
+        # Host GPU lease descriptors the next Linux guardian inherits (see the setter).
+        self._inherited_descriptors: tuple[int, ...] = ()
         self._exit_code: int | None = None
         self._exit_reason: str | None = None
         self._escalated = False
@@ -299,6 +308,26 @@ class EditorProcessAdapter:
         """Return the longest batch budget: worker startup plus inference."""
 
         return self.config.startup_timeout_seconds + self.config.request_timeout_seconds
+
+    def bind_gpu_lease_descriptors(self, descriptors: Sequence[int]) -> None:
+        """Hand the held host GPU lease descriptors to the next Linux guardians.
+
+        The owning service calls this after it takes a slot's lease and clears it with an
+        empty sequence after a verified release. The guardian inherits the lock, so a
+        service that exits or is restarted before the tree is proven reaped cannot free
+        the GPU for a replacement. Windows Job ownership kills the tree with the service
+        and ignores the binding.
+        """
+
+        values = tuple(descriptors)
+        # Descriptors 0-2 become standard streams in the guardian; a lock there
+        # would silently stop being held, so it is refused at binding time.
+        if any(type(value) is not int or value < FIRST_INHERITABLE_DESCRIPTOR for value in values):
+            raise ValueError(
+                "editor GPU lease descriptors must be integers above the standard streams (>= 3)"
+            )
+        with self._state_lock:
+            self._inherited_descriptors = values
 
     def prepare_admission(self) -> None:
         """Load CPU-only admission state before the first request; spawns no child."""
@@ -326,7 +355,7 @@ class EditorProcessAdapter:
 
     def snapshot(self) -> EditorProcessSnapshot:
         with self._state_lock:
-            alive = self._process is not None and self._process.poll() is None
+            alive = self._process is not None and _owner_alive(self._process)
             return EditorProcessSnapshot(
                 generation=self._generation,
                 generations_reaped=self._generations_reaped,
@@ -347,8 +376,10 @@ class EditorProcessAdapter:
         with self._state_lock:
             if self._job is not None:
                 return self._job.process_ids()
-            if self._process is not None and self._process.poll() is None:
-                return linux_process_group_ids(self._process.pid)
+            if isinstance(self._process, LinuxOwnedProcess):
+                return self._process.process_ids()
+            if self._process is not None and sys.platform == "linux":
+                raise ProcessOwnershipError("editor Linux child lacks subreaper ownership")
             return ()
 
     def _enforce_process_memory(self) -> int | None:
@@ -377,8 +408,14 @@ class EditorProcessAdapter:
         if deadline <= now or deadline > now + budget + 0.01:
             raise ServiceDeadlineError("editor batch deadline is invalid or expired")
         with self._batch_lock:
-            process = self._start()
-            spawned_at = time.monotonic()
+            if sys.platform == "linux":
+                spawned_at = time.monotonic()
+                process = self._start(
+                    deadline=min(deadline, spawned_at + self.config.startup_timeout_seconds)
+                )
+            else:
+                process = self._start()
+                spawned_at = time.monotonic()
             ready = threading.Event()
             completed = threading.Event()
             progressed = threading.Event()
@@ -553,7 +590,9 @@ class EditorProcessAdapter:
             json.dumps(launch, separators=(",", ":")),
         ]
 
-    def _start(self) -> subprocess.Popen[bytes] | WindowsOwnedProcess:
+    def _start(
+        self, *, deadline: float | None = None
+    ) -> subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess:
         with self._state_lock:
             if self._closed or not self._healthy or self._process is not None:
                 raise LocalEditorError("cleanup_failed", "Editor worker ownership is unhealthy.")
@@ -575,6 +614,8 @@ class EditorProcessAdapter:
             self._exit_code = None
             self._exit_reason = None
             self._escalated = False
+            # Linux: set only once every argument is built and spawn is about to run.
+            spawn_entered = False
             try:
                 if sys.platform == "win32":
                     self._job = WindowsJob()
@@ -593,21 +634,51 @@ class EditorProcessAdapter:
                     )
                     self._ownership = "windows_job_kill_on_close"
                 else:
-                    self._process = subprocess.Popen(
-                        self._command(self._generation),
+                    startup_bound = self.config.startup_timeout_seconds
+                    if deadline is not None:
+                        startup_bound = min(startup_bound, deadline - time.monotonic())
+                        if startup_bound <= 0:
+                            raise ServiceDeadlineError(
+                                "editor batch deadline expired before Linux launch"
+                            )
+                    argv = self._command(self._generation)
+                    spawn_entered = True
+                    self._process = LinuxOwnedProcess.spawn(
+                        argv=argv,
                         cwd=self.config.project_root,
                         env=environment,
                         stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=self._log,
-                        shell=False,
-                        bufsize=0,
-                        close_fds=True,
-                        start_new_session=True,
+                        startup_timeout_seconds=startup_bound,
+                        shutdown_seconds=self.config.shutdown_seconds,
+                        kill_seconds=self.config.kill_seconds,
+                        inherit_fds=self._inherited_descriptors,
                     )
-                    self._ownership = "linux_session_parent_death"
+                    self._ownership = "linux_subreaper_guardian"
                 return self._process
-            except BaseException:
+            except BaseException as error:
+                if sys.platform == "linux":
+                    self._ownership = "linux_subreaper_guardian"
+                    if isinstance(error, LinuxLaunchError):
+                        # spawn reports every failure, even before a guardian exists,
+                        # as a LinuxLaunchError whose owner says what must be retained.
+                        guardian_may_exist = error.owner is not None and not error.cleanup_verified
+                        self._process = error.owner if guardian_may_exist else None
+                    else:
+                        # An error before spawn cannot leave a guardian and recovers like
+                        # the Windows path. spawn lets only an interrupt escape unchanged,
+                        # and only once cleanup is verified; any other exception escaping
+                        # it is unexpected, so a guardian may exist that is not held.
+                        guardian_may_exist = spawn_entered and not isinstance(
+                            error, (KeyboardInterrupt, SystemExit)
+                        )
+                    if guardian_may_exist:
+                        self._healthy = False
+                        self._cleanup_verified = False
+                        self._exit_reason = "startup_failed"
+                        self._launch_unverified = self._process is None
+                        raise
                 self._stop("startup_failed", graceful=False)
                 raise
 
@@ -648,38 +719,39 @@ class EditorProcessAdapter:
             process = self._process
             if process is None and self._cleanup_verified:
                 return
+            if process is None and self._launch_unverified:
+                raise LocalEditorError(
+                    "cleanup_failed", "Editor failed launch has no verified cleanup proof."
+                )
             self._exit_reason = reason
             try:
                 if process is not None:
                     if graceful:
                         with suppress(subprocess.TimeoutExpired):
                             process.wait(timeout=self.config.shutdown_seconds)
+                    if isinstance(process, LinuxOwnedProcess):
+                        self._escalated = process.poll() is None
+                        process.stop()
                     if process.poll() is None:
                         self._escalated = True
                         if self._job is not None:
                             self._job.terminate()
                         elif sys.platform == "linux":
-                            with suppress(ProcessLookupError):
-                                os.killpg(process.pid, signal.SIGTERM)
+                            raise ProcessOwnershipError(
+                                "editor Linux child lacks subreaper ownership"
+                            )
                         else:
                             process.terminate()
                         try:
                             process.wait(timeout=self.config.kill_seconds)
                         except subprocess.TimeoutExpired:
-                            if sys.platform == "linux":
-                                with suppress(ProcessLookupError):
-                                    os.killpg(process.pid, signal.SIGKILL)
-                            else:
-                                process.kill()
+                            process.kill()
                             process.wait(timeout=self.config.kill_seconds)
                     self._exit_code = process.wait(timeout=self.config.kill_seconds)
                     if not self._reaped:
                         self._generations_reaped += 1
                     self._reaped = True
-                    if sys.platform == "linux":
-                        with suppress(ProcessLookupError):
-                            os.killpg(process.pid, signal.SIGKILL)
-                if isinstance(process, WindowsOwnedProcess):
+                if isinstance(process, (WindowsOwnedProcess, LinuxOwnedProcess)):
                     process.close()
                 if self._job is not None:
                     self._job.close()
@@ -707,6 +779,24 @@ class EditorProcessAdapter:
                 ) from error
             if reason == "completed" and self._exit_code != 0 and not self._escalated:
                 raise LocalEditorError("runtime_failed", "Editor child exited abnormally.")
+
+
+def _owner_alive(
+    process: subprocess.Popen[bytes] | WindowsOwnedProcess | LinuxOwnedProcess,
+) -> bool:
+    """Report liveness; a Linux owner that refuses to certify is never reported dead.
+
+    Only the Linux guardian has a permanent unverified state to report conservatively.
+    Every other owner, including a Windows Job process, propagates its polling errors
+    exactly as before.
+    """
+
+    if not isinstance(process, LinuxOwnedProcess):
+        return process.poll() is None
+    try:
+        return process.poll() is None
+    except ProcessOwnershipError:
+        return True
 
 
 def _process_tree_rss_bytes(process_ids: Sequence[int]) -> int | None:

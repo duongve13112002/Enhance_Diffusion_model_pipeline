@@ -15,6 +15,85 @@ import pytest
 
 
 @pytest.fixture
+def linux_guardian_setup_failure(monkeypatch: pytest.MonkeyPatch):
+    """Run the real guardian main/handshake with mocked kernel and Popen boundaries."""
+    import socket
+    import subprocess
+    import sys
+
+    import image_correction.linux_process_ownership as module
+
+    real_socketpair = socket.socketpair
+
+    def install(reason: str = "prctl_unavailable") -> None:
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux"))
+        pair = real_socketpair()
+        monkeypatch.setattr(module.socket, "AF_UNIX", 1, raising=False)
+        monkeypatch.setattr(module.socket, "SOCK_SEQPACKET", 5, raising=False)
+        monkeypatch.setattr(module.socket, "socketpair", lambda *_a: pair)
+
+        def popen(*_a, **_kw):
+            def prctl(option, argument, *_rest):
+                if option == module.PR_GET_CHILD_SUBREAPER:
+                    argument._obj.value = 0 if reason == "subreaper_not_set" else 1
+                return 0
+
+            with monkeypatch.context() as context:
+                context.setattr(module.socket, "socket", lambda **_kw: pair[1])
+                context.setattr(
+                    module.argparse.ArgumentParser,
+                    "parse_args",
+                    lambda _self: SimpleNamespace(
+                        control_fd=pair[1].fileno(),
+                        shutdown_seconds=0.17,
+                        kill_seconds=0.29,
+                        argv=json.dumps([sys.executable]),
+                        lease_fds="[]",
+                        deposit_fd=None,
+                        lease_custody=False,
+                    ),
+                )
+                if reason == "prctl_unavailable":
+
+                    def unavailable(*_a, **_kw):
+                        raise OSError("test-owned kernel denies prctl")
+
+                    context.setattr(module.ctypes, "CDLL", unavailable)
+                else:
+                    context.setattr(
+                        module.ctypes, "CDLL", lambda *_a, **_kw: SimpleNamespace(prctl=prctl)
+                    )
+                if reason == "worker_spawn_failed":
+                    # Prerequisites pass; the guardian's own worker Popen fails.
+                    def failing_worker(*_a, **_kw):
+                        raise OSError("test-owned worker exec failure")
+
+                    context.setattr(module, "_direct_children", lambda: ())
+                    context.setattr(module.signal, "signal", lambda *_a: None)
+                    context.setattr(module.subprocess, "Popen", failing_worker)
+                else:
+                    context.setattr(
+                        module,
+                        "_direct_children",
+                        lambda: (_ for _ in ()).throw(PermissionError("test-owned procfs denied")),
+                    )
+                context.setattr(module, "_reap", lambda *_a: (True, 0))
+                assert module.main() == 0
+            return SimpleNamespace(
+                pid=123,
+                stdin=None,
+                stdout=None,
+                returncode=0,
+                wait=lambda timeout=None: 0,
+                poll=lambda: 0,
+            )
+
+        monkeypatch.setattr(subprocess, "Popen", popen)
+
+    return install
+
+
+@pytest.fixture
 def stub_served_runtime_metadata(
     monkeypatch: pytest.MonkeyPatch, project_root: Path
 ) -> dict[str, str | None]:

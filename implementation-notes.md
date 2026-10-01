@@ -2102,3 +2102,184 @@ Attempt 3 (Claude Sonnet 5.5) answers the Attempt 2 re-reviews. One helper, `out
 ## 2026-10-01: B3 integration into main (PM)
 
 Both independent re-reviews of Attempt 3 returned READY (Opus 5.5 and GPT-6 Sol, agent-reviewed). The PM re-verified the 39 frozen hashes and merged the candidate three-way from base `c552c5a` on top of the Qwen P3 integration. Both sides of the import conflicts were kept, and `external_openai_services.py` dropped the `SecretLoader` import that neither side still used. The B3 design-input note moved from N048 to [N049](docs/note/N049-b3-loopback-qualifier-design-input.md), because main already had an N048. The Opus P3-A3-1 edge, a typed context whose settings drop test mode after resolution, is now pinned by a tracked test. That test fails if the helper's normal branch returns `None` (mutant x27). The brief's field name was corrected (P3-A3-2). Live keyed B3 qualification, the TLS-aware Images Edit qualifier and Linux CI remain pending.
+
+## 2026-10-01 R2 D5 Attempt 1 Linux ownership candidate
+
+Selected one isolated subreaper guardian per owned HTTP/compute tree; no global
+parent subreaper, cgroup writes or polling-only fallback. EOF detects caller death;
+direct unreaped child identities remain stable under the sole reaper. Completion
+requires ECHILD, worker status, terminal IPC proof and guardian exit. Configuration
+impact was completed before runtime changes; existing worker and HTTP lifecycle
+budgets are reused. N050 records alternatives, source/API evidence and Linux gates.
+New module inclusion stales affected base/service/HTTP/served evidence; no old
+report or authorization was rebound. Ruff/type checks and mock contracts are
+reported in the task. The worktree has no `.venv` launcher; native Windows tests
+that require it are an environment blocker until a permitted shared-environment
+test launcher is supplied. No dependency change, installation or canonical
+checkout write was made. PM owns independent QA and Git delivery.
+
+Final D5 mock contracts passed 28 tests with four Linux real-process cases not_run.
+Focused ownership/qualification/hash scope aggregate passed 167 (six skips, one
+native launcher excluded after an environment failure). Exactly one full CPU run
+failed: 5264 passed, 64 failed, 47 skipped, 14 errors, three warnings in 587.12 s.
+The missing worktree `.venv` / strict prefix expectations and absent Qwen processor
+artifacts block acceptance. Both mypy platforms pass (151 source files); Ruff
+check/format pass (361 formatted files). The task remains BLOCKED for validation,
+with a frozen candidate for review; no success or Linux live claim is made.
+
+
+## 2026-10-01 R2 D5 Attempt 2 review corrections
+
+Both independent Attempt 1 reviews returned NOT READY. Failed-launch ownership is
+now retained; done/reaped and guardian exit zero precede cleanup verification.
+An unverified adapter cannot launch a second tree or recertify an empty stop.
+Errors/deadline expiry retain the sole subreaper until ECHILD, with cached unreaped
+direct-child identities and preserved worker status. Bounded reason codes preserve
+prctl/procfs setup diagnostics. Stop and startup use absolute total deadlines;
+worker fds exclude control and guardian stdin/stdout detach after worker launch.
+Guardians are excluded from RSS telemetry. No new operational setting was added.
+N050 records D-state/outstanding-owner limitations. Existing hash scopes include
+the new module; exact closure checks pass. Concrete known stale reports and
+authorization filenames are in STATUS; no stored bytes or bindings changed.
+The task completion report records final tests, equivalent mutants, probes,
+configuration audit and open OS acceptance gates. No full-suite repeat or Git
+delivery; model/provider/network/GPU/live Linux execution is not_run.
+
+
+## 2026-10-01 R2 D5 Attempt 3 review corrections
+
+Opus P1-A/P3-A/P3-B and Sol F1-F6 are corrected. Decision: the caller-side proof is a
+permanent latch, so no later terminal frame can recertify a stream that already
+failed; rejected alternative: draining until a clean `done` (it hides real guardian
+faults). Consequence: a latched owner needs a service restart; N050 records this
+availability tradeoff. Guardian cleanup reports its first error even if ECHILD
+follows, pre-launch EOF and setup refusal require ECHILD, and one absolute deadline
+covers stop and wait. Editor launch failures before `spawn` recover like Windows;
+only an unverified or unexpected post-spawn failure keeps the adapter unhealthy.
+Interrupts are re-raised unchanged after verified cleanup. No new operational
+setting was added and Windows Job paths, `sam3_process_ownership.py` and
+`editor_worker.py` are unchanged. Changed files: `linux_process_ownership.py`,
+`editor_process.py`, `tests/conftest.py`, `test_linux_process_ownership.py`, N050,
+STATUS and the D5 task. Evidence is mock/unit only; Linux real-process execution
+and Ubuntu CI are not_run, and the 13 `.venv`-dependent editor-process tests are
+blocked by the absent worktree `.venv`.
+
+## 2026-10-01 R2 D5 Attempt 4 review corrections
+
+Sol's cross-family review of Attempt 3 (NOT READY, 24 hashes intact) found a P1 and two
+P2 defects. Decision for the P1: the guardian inherits the service's host GPU lease
+descriptors (`inherit_fds`, guardian only; the worker gets `close_fds=True`), so the
+lock outlives a restarting service until the guardian has proven ECHILD and exited.
+A restart that races it gets the existing bounded `GpuLeaseConflictError` or
+`GpuLeaseTimeoutError`. Rejected alternatives: a durable on-disk admission interlock
+(a second state store that can itself go stale) and holding the exclusion only in the
+service (the Attempt 3 behavior, which the review reproduced with native locks). The
+lease gains `inheritable_descriptors()`, which releases by close only once shared,
+because an explicit unlock would drop the lock for the guardian too. The exclusion
+exists only for services with a `gpu_sharing` profile. Decision for N2: typed reply
+accounting plus strict `ids`, `stopping` and `ready` schemas, so an unexpected or
+invalid reply latches the owner permanently. Decision for N3: alive-on-latch
+reporting is limited to the Linux owner; Windows `WAIT_FAILED` propagates as on base.
+No new operational setting was added; Windows Job paths, `sam3_process_ownership.py`
+and `editor_worker.py` are unchanged. Changed files: `linux_process_ownership.py`,
+`editor_process.py`, `gpu_lease.py`, `editor_service.py`,
+`tests/unit/test_linux_process_ownership.py`, `tests/unit/test_gpu_lease.py`, N050,
+STATUS and the D5 task. `gpu_lease.py` and `editor_service.py` were already in stale
+editor, HTTP, served and Qwen scopes; no new scope is affected. Evidence is
+mock, unit and native-lock tests on Windows; Linux real-process execution and Ubuntu
+CI are not_run, and the 13 `.venv`-dependent editor-process tests are blocked by the
+absent worktree `.venv`.
+
+## 2026-10-01 R2 D5 Attempt 5 review corrections
+
+Fresh Sol and Opus reviews of Attempt 4 (NOT READY, 27 hashes intact) found two P1 and
+two P2 defects plus Opus P3 items. Attempt 5 is tier 3 (Claude Opus 5.5).
+
+Decision for A4-N1 (P1, nested cleanup released the GPU early): a lease custody
+protocol rather than a lease in the HTTP guardian or an on-disk interlock. Both HTTP
+runners spawn their guardian with `lease_custody=True`. Every compute guardian below
+it deposits `SCM_RIGHTS` duplicates of its lease descriptors before launching compute
+and withdraws them only after its own ECHILD. The root keeps any deposit that was not
+withdrawn until its own ECHILD. Rejected: a runner-level lease (the runner does not
+choose GPUs and would hold them for the whole served lifetime); sparing lease-holding
+children from SIGKILL (insufficient, and cleanup becomes unbounded); a durable
+interlock file (a second persistent state store). Consequence: a failed withdrawal
+over-extends the exclusion until the root exits; it never shortens it.
+
+Decision for A4-N2 (P1): validate `kind` as a string first, latch any exception
+raised during classification, and require exact pre-launch refusal and `done` key
+sets. Decision for A4-N3 (P2): the guardian exits 1 after reaping whenever supervision
+or cleanup failed, an unexpected pre-launch child existed, or a pre-launch refusal was
+not delivered. Decision for A4-N4 (P2): refuse lease descriptors 0-2 at adapter binding
+and spawn instead of duplicating them, because a duplicate would not be owned or
+released by the lease object. Opus P3-2: refuse known network or cluster lease
+directories on Linux from `/proc/self/mountinfo`, failing closed when the table is
+unreadable. Opus P3-3: N050 wording and heading fixed. `poll()` now takes its lock
+within the kill bound.
+
+No new operational setting was added and `config.py` is unchanged. Windows Job paths,
+`sam3_process_ownership.py` and `editor_worker.py` are unchanged. Changed files:
+`linux_process_ownership.py`, `editor_process.py`, `gpu_lease.py`,
+`flux2_private_http.py`, `qwen21_qualification.py`, `tests/conftest.py`, the ownership,
+lease, FLUX and Qwen unit tests, N050 and its index, the GPU and editor guides, STATUS,
+lessons and the D5 task. Every changed source file was already in the stale editor,
+HTTP, served and Qwen hash scopes. Evidence is Windows mock, native-lock and
+custody-seam tests, probes and copied-source mutants. Linux real-process execution
+(five new skip-guarded tests) and Ubuntu CI are not_run.
+
+## 2026-10-01 R2 D5 Attempt 6 review corrections
+
+GPT-6.1 Sol's review of Attempt 5 (NOT READY) found three P1 and two P2 defects plus
+P3 audit-row issues. Attempt 6 is tier 3, attempt 2 of 3 (Claude Opus 5.5).
+
+Decision for A5-N1 (P1, `RecursionError` from `json.loads` bypassed the latch): bound
+nesting structurally before decoding (`MAX_FRAME_NESTING = 2`, the depth of the deepest
+valid frame) and latch every `Exception` from decoding or classification. Rejected:
+catching only `RecursionError` (other decoder failures would still escape) and raising
+the recursion limit (moves the threshold, and a deep frame still costs CPU). Decision
+for A5-N2 (P1, the same failure in custody escaped cleanup and retention and leaked
+descriptors): the custody root matches exact deposit bytes with a regular expression
+and never JSON-decodes depositor input; every custody path turns any `Exception` into
+a refusal with unconditional descriptor cleanup; `_pause` and the cleanup handler
+catch every `Exception`. Decision for A5-N3 (P1): after the deposit acknowledgement
+and before `Popen`, a pending stop signal or caller EOF raises the new pre-launch
+reason `launch_abandoned`; `main` proves ECHILD before releasing custody. Decision for
+A5-N4 (P2): pacing comes from sleeping the rest of an absolute quantum, never from a
+`select` timeout, and one tick serves at most one message per readable custody socket.
+Decision for A5-N5 (P2): one absolute deadline across the deposit send, its retries and
+the acknowledgement, and across the withdrawal send and reply. The send uses the
+per-call `MSG_DONTWAIT` flag, because the shared upward endpoint's open file
+description must keep its blocking mode for the other guardians. Rejected: a socket
+timeout on the upward endpoint (it sets `O_NONBLOCK` on the shared description) and a
+`select` for writability (it would add another pacing path to reason about).
+
+No new operational setting was added and `config.py` is unchanged. Windows Job paths,
+`sam3_process_ownership.py` and `editor_worker.py` are unchanged. Changed files:
+`linux_process_ownership.py`, the ownership unit tests, N050 and its index, lessons and
+the D5 task. `linux_process_ownership.py` was already in the stale editor, HTTP, served
+and Qwen hash scopes, so the stale-evidence list in STATUS is unchanged. Evidence is
+Windows mock contracts with real socket pairs and descriptors, the reviewer probes rerun
+in bounded subprocesses and copied-source mutants. Linux real-process execution (three
+new skip-guarded tests) and Ubuntu CI are not_run.
+
+## 2026-10-01 R2 D5 Attempt 7 review corrections
+
+GPT-6.1 Sol's review of Attempt 6 (NOT READY) accepted every A5 and earlier finding as
+resolved except A5-N5, which remained open through one P2 (A6-N1), and found one P3
+(A6-N2). Attempt 7 is tier 3, attempt 3 of 3 (Claude Opus 5.5), a narrow fix.
+
+Decision for A6-N1: call `sendmsg` directly with `SCM_RIGHTS` ancillary data and the
+per-call `MSG_DONTWAIT` flag. CPython 3.12's `socket.send_fds` accepts `flags` but drops
+it (installed `Lib/socket.py`), so the Attempt 6 deposit send still blocked on a full
+queue. Rejected: setting the upward endpoint non-blocking or giving it a timeout (it is
+an open file description shared with other guardians). The A6 flag test stubbed the
+wrapper and was replaced by socket-object `sendmsg` spies plus the installed wrapper
+compiled verbatim. The Linux full-queue test now runs in an owned child with a hard
+timeout. `recv_fds` also drops flags but is called without any, after `select`
+readiness; this was checked and left unchanged. A6-N2: N050 now gives the frame cap as
+128 KiB.
+
+Changed files: `linux_process_ownership.py`, the ownership unit tests, N050 and its index,
+lessons and the D5 task. `config.py` and every profile are unchanged; the STATUS stale list
+is unchanged because the source was already in the stale scopes. Linux real-process
+execution and Ubuntu CI are not_run.
