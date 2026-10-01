@@ -36,7 +36,11 @@
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
   - **Audit remedies in progress (2026-10-01):**
-    - The PM did D1 and D4 directly on branch `pm/d1d4-20261001`, commit `72b4a5f`; see [R2_D1_D4_PM_TASK.md](R2_D1_D4_PM_TASK.md). Focused tests pass. The commit is not merged or reviewed yet.
+    - The PM did D1 and D4 directly on branch `pm/d1d4-20261001`, commit `72b4a5f`; see [R2_D1_D4_PM_TASK.md](R2_D1_D4_PM_TASK.md).
+      - **First GPT-6.1 Sol cross-family review (agent-reviewed): NOT READY, no P0/P1.** Findings: the 14-image limit belongs in the protocol-bound class, not artifact-bound; `docs/editors.md` contradicted itself on the rights gate; the N018/N027 index rows were not updated; the CI skip guards were broader than genuine absence; the B3 overlap was not proven.
+      - The PM fixed all four in `4c2a6d6` (branch) and `7f9ab81` (main). The narrow Sol 6.1 re-review returned READY for both.
+      - Merged into main as `3533e93`.
+      - Canonical full suite on the merge: 5,339 passed, 31 skipped (symlink privilege, platform guards), 1 failed. The failure was `test_qwen21_routes.py::test_reference_enabled_qwen_route_is_refused_for_correction`, which still matched the pre-D4 refusal text. The PM fixed that match; the file passes 23/23. Ruff and mypy are clean.
     - D2 (Gemini reference evidence; [brief](R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md); the PM runs the at-most-6 live calls afterwards), D3 (loader layouts) and D5 (Linux containment) each run as GPT-6.1 Sol tier-2 Attempt 1 in their own worktrees (`codex/d2-gemini-refs-20261001`, `codex/d3-loaders-20261001`, `codex/d5-linux-containment-20261001`).
     - The TLS-aware B3 qualifier brief is ready ([R2_B3_TLS_QUALIFIER_TASK.md](R2_B3_TLS_QUALIFIER_TASK.md)) and starts when an agent slot frees.
   - **CI run 36815978732 on `87b5ee5` failed (both OSes):**
@@ -47,6 +51,21 @@
       - the concurrency test now interleaves 16 loads on 4 threads, with the same alternating-context assertion.
     - Locally, with the processor present, the three files pass: 229 passed, 1 symlink skip. Ruff is clean.
     - The production ACL probe and its timeout are unchanged. The skip branch is exercised only by CI, and the next push reads CI once.
+    - Corrected after review in `7f9ab81`:
+      - `tests/support/artifact_presence.artifact_absent` uses `lstat`, so only `FileNotFoundError` skips; a regular file or dangling link fails;
+      - the B3 test holds both contexts at a bounded barrier at the load boundary.
+  - **Audit-remedy review results (agent-reviewed):**
+    - D5 Attempt 1: GPT-6.1 Sol and Opus 5.5 both NOT READY.
+      - P1: a failed launch is reported as verified cleanup.
+      - P1/P2: the guardian exits with cleanup unresolved.
+      - P2: lost setup-error reasons, a stop that overruns its deadline, unpinned proof checks, and missing runner call-site configuration tests.
+      - GPT-6.1 Sol Attempt 2 is running.
+    - D2 Attempt 1: GPT-6.1 Sol NOT READY with three P1 findings.
+      - A second ledger or a reset reopens the six-call budget.
+      - The four-reference matrix varies only slot 1.
+      - The D2 implementation hash omits the ledger's imports.
+      - The Opus 5.5 review is running. No live Gemini call has been spent.
+    - D3 Attempt 1: GPT-6.1 Sol review running; the Opus 5.5 review is queued.
 
 - **Constraint, reported per section 13:** `gpt-6.1-sol` is rejected through the Codex companion for this ChatGPT-account login (HTTP 400, "not supported when using Codex with a ChatGPT account"), and `codex debug models` lists only `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` and older models. The Codex config default is `gpt-6.1-sol`, so a call without `--model` also fails. Until the user changes the login or model, the PM uses GPT-6 Sol (`gpt-6-sol`) as the Codex tier-2 model and always passes `--model`. The B3 security QA runs with GPT-6 Sol, task `task-muouo51y-bfbw81`, and its brief records the substitution.
   - **Resolved later on 2026-10-01:** the rejection came from the old npm Codex CLI (0.157.1) that the companion plugin and its brokers use. The Codex desktop app's bundled CLI (0.159.2, under `%LOCALAPPDATA%\OpenAI\Codex\bin\`) accepts `gpt-6.1-sol` on the same login; a one-line probe returned OK. From now on the PM launches Codex work with that binary through `codex exec -m gpt-6.1-sol` as a background task, without changing the global npm install. Work already run with GPT-6 Sol keeps that recorded model name.

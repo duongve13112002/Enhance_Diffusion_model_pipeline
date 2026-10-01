@@ -649,5 +649,5 @@ def test_reference_enabled_qwen_route_is_refused_for_correction(project_root: Pa
         evaluation_only=True,
     )
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
-    with pytest.raises(CorrectionProductionError, match="reference inputs are not approved"):
+    with pytest.raises(CorrectionProductionError, match="only through a served Images Edit route"):
         _load_route_capabilities(resolved, "qwen-image")

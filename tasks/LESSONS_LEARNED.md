@@ -605,6 +605,7 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** The Qwen P3 candidate passed its author's focused tests and independent QA. The first canonical full suite after integration still failed 32 tests outside the candidate: profile sweeps, mock contracts, and validator-order message checks.
 - **Root cause:** The candidate made a tracked example deliberately invalid and added validators that fire earlier. Author and QA scoped their runs to the candidate's own tests, and nobody ran the tests that load every tracked profile until integration.
 - **Prevention:** Run the full suite, or at least every test that sweeps `configs/*.yaml` or matches validation messages, when a candidate changes validation, validator order, or any tracked profile. List each intentionally invalid tracked profile in `tests/support/tracked_profiles.py` with its exact refusal, instead of letting profile sweeps fail or silently skip it.
+- **Recurrence (2026-10-01, D4):** the PM reworded two refusal messages and updated the two tests it knew about. Neither the PM nor the reviewer grepped for the old text, and a third test in `test_qwen21_routes.py` failed only in the canonical full suite. Before changing any error message, grep all of `tests/` for the old wording.
 
 ## 2026-10-01: Preserve normal-mode client factory context shapes
 
