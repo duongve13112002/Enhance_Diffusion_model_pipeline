@@ -352,6 +352,7 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
         2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.
         3. **D7:** option A, implement the asset-region and conflict mutations. A read-only design pass runs first; the user then decides its open questions.
+           - Design done. User answers: an open conflict refuses the bundle freeze (409); normalized box regions only; the same curator approves; conflicts are registered by hand. The design is in [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         4. **Order:** P4a, then D6, then D7, then P4b, so that every hash-scope change lands before the one GPU requalification.
         5. **D2:** the user asked for a root-cause investigation instead of more calls (N051). After reading it, the user chose the **two-reference experiment, at most 2 calls**:
            - Steps: a reviewed fixture and runner revision, then a diagonal two-reference baseline, then one intervention. Three references are tried only if that passes.
