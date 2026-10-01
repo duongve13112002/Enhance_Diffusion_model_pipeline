@@ -133,6 +133,7 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
         id="r1",
         kind=SimpleNamespace(value="count"),
         depends_on=(),
+        binding_evidence=None,
         source=SimpleNamespace(start=0, end=8, excerpt="Two cups"),
     )
 
@@ -141,6 +142,7 @@ def test_record_keeps_exact_segments_dependencies_and_one_repair() -> None:
 
     ledger = SimpleNamespace(
         status=SimpleNamespace(value="complete"),
+        planner_payload_version=None,
         requirements=[requirement],
         diagnostics=[],
         planner_attempts=[attempt("normal"), attempt("repair")],

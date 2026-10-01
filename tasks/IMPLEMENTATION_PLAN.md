@@ -70,6 +70,10 @@ Risks: external listener settings are report provenance, not a locally owned ser
 strict decoding and evidence digest binding precede use. Source edits stale dependent
 served/HTTP/reviewed evidence; no rebinding. No new dependencies or deployment defaults.
 
+## R2 planner binding Attempt 1 (2026-10-01)
+
+Implement the inspected [binding task plan](R2_PLANNER_BINDING_TASK.md#plan-attempt-1): payload v3 indexed same-segment entity dependencies, precise schema/domain refusals, source grounding and conservative inference cross-checks; legacy v2 serialization/inference; prompt V11/wire v4; shared Gemini validation; WP13 producer/scorer evidence support. Configuration changes: none; existing budgets remain validated/profile-owned. Tests cover every new guard, oracle, legacy fixtures and budgets with copied-source mutations. Focused suites, evidence scopes, Ruff and win32 mypy only. Document stale hash scopes, preserve evidence, freeze candidate hashes, hand off in REVIEWING for PM reviews/integration. No network/GPU/provider/Git mutation.
+
 ## 2026-09-29 continuation checkpoint (no scope change)
 
 Use [HANDOFF_20260929_P3_CHECKPOINT.md](HANDOFF_20260929_P3_CHECKPOINT.md) for the latest state and the ordered recovery steps. Qwen is independently CPU/source-reviewed but unmerged; B3 author is complete and awaits independent security QA. Retain the approved delivery order and finish all hash-affecting source changes, including any necessary TLS-aware B3 qualifier, before combined GPU qualification. This update records handoff state only; it does not implement or authorize a new runtime capability.

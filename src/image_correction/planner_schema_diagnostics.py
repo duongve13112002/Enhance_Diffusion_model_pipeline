@@ -47,9 +47,18 @@ _SAFE_FIELDS = frozenset(
         "segment",
         "excerpt",
         "non_visual",
+        "depends_on",
     }
 )
 _ROOT_CODES: dict[str, PlannerSchemaCode] = {
+    "planner_binding_version": "binding_version",
+    "planner_binding_duplicate": "binding_duplicate",
+    "planner_binding_self": "binding_self",
+    "planner_binding_range": "binding_range",
+    "planner_binding_cycle": "binding_cycle",
+    "planner_binding_kind": "binding_kind",
+    "planner_binding_target_kind": "binding_target_kind",
+    "planner_binding_segment": "binding_segment",
     "planner_duplicate_unresolved_reason": "duplicate_unresolved_reason",
     "planner_complete_without_requirements": "complete_without_requirements",
     "planner_complete_with_unresolved_reasons": "complete_with_unresolved_reasons",

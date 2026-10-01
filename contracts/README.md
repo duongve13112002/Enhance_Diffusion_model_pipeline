@@ -1,5 +1,7 @@
 # Application Contracts
 
+The [requirement planner contract](REQUIREMENT_PLANNER.md) now advertises payload v3 / wire v4 with verified reply-local entity bindings. V2 replies preserve inference and serialized ledger hashes. Binding conflicts fail closed; Gemini uses the same local validator. Application wire 0.5/0.6 is unchanged. This extension is CPU/source evidence only; historical planner and affected qualification evidence must not be rebound.
+
 Read [the architecture](../docs/architecture.md), [the data model](DATA_MODEL.md), and [AuditPlan](AUDIT_PLAN.md) before implementing adapters.
 
 The field names in these documents define the application interface, not a vendor API. Schema 0.5 remains supported without semantic changes. Sprint 6 adds an explicit additive schema 0.6 request with hash-bound prompt-evidence identities and an optional frozen `reference_bundle_v1` identity. A 0.5 request without a bundle does not activate retrieval implicitly. Runtime prompts remain V06.

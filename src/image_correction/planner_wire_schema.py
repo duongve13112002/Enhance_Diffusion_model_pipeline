@@ -1,7 +1,8 @@
 """Versioned, per-request JSON Schema for requirement-planner replies.
 
 The schema is deliberately small so that a grammar-constrained local model can
-satisfy it: providers return segment indices, kinds and verbatim excerpts only.
+satisfy it: providers return segment indices, kinds, verbatim excerpts and
+optional zero-based entity references within the same reply.
 The local ``RequirementPlannerPayload`` model and source binding remain the
 final authority for every invariant a grammar cannot express.
 """
@@ -19,7 +20,7 @@ from image_correction.requirement_ledger import (
     PLANNER_PAYLOAD_CONTRACT_VERSION,
 )
 
-PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v3"
+PLANNER_WIRE_SCHEMA_REVISION = "requirement-planner-wire-v4"
 
 
 def _canonical_bytes(value: object) -> bytes:
@@ -105,6 +106,15 @@ def project_requirement_planner_wire_schema(
                         "kind": {
                             "type": "string",
                             "enum": [item.value for item in RequirementKind],
+                        },
+                        "depends_on": {
+                            "type": "array",
+                            "maxItems": MAX_LEDGER_REQUIREMENTS,
+                            "items": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": MAX_LEDGER_REQUIREMENTS - 1,
+                            },
                         },
                     },
                 },

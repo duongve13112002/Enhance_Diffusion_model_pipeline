@@ -366,14 +366,34 @@ def locate_excerpt(
     found = text.find(excerpt)
     if found >= 0:
         return segment.start + found, segment.start + found + len(excerpt)
-    runs = _ALNUM_RUN.findall(excerpt)
-    if not runs:
+    pattern = _excerpt_pattern(excerpt)
+    if pattern is None:
         return None
-    pattern = re.compile(r"[\W_]*".join(re.escape(run) for run in runs), re.IGNORECASE)
     match = pattern.search(text)
     if match is None:
         return None
     return segment.start + match.start(), segment.start + match.end()
+
+
+def _excerpt_pattern(excerpt: str) -> re.Pattern[str] | None:
+    runs = _ALNUM_RUN.findall(excerpt)
+    if not runs:
+        return None
+    return re.compile(r"[\W_]*".join(re.escape(run) for run in runs), re.IGNORECASE)
+
+
+def excerpt_is_ambiguous(raw: str, segment: PromptSegment, excerpt: str) -> bool:
+    """Reject multiple eligible occurrences, including normalized and overlapping ones."""
+
+    text = raw[segment.start : segment.end]
+    first = text.find(excerpt)
+    if first >= 0 and text.find(excerpt, first + 1) >= 0:
+        return True
+    pattern = _excerpt_pattern(excerpt)
+    if pattern is None:
+        return False
+    match = pattern.search(text)
+    return match is not None and pattern.search(text, match.start() + 1) is not None
 
 
 def excerpt_units(text: str) -> int:
@@ -423,6 +443,7 @@ __all__ = [
     "DECLARED_KIND_KEYS",
     "PromptSegment",
     "PromptSegmentationError",
+    "excerpt_is_ambiguous",
     "excerpt_units",
     "locate_excerpt",
     "segment_prompt",

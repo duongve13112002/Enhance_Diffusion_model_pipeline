@@ -94,6 +94,309 @@ def test_complete_binding_and_alternative_span() -> None:
     assert result["gold_mandatory_recall_by_kind"]["count"]["recall"] == 1
 
 
+def test_explicit_standalone_binding_checks_gold_and_missing_target() -> None:
+    gold, run = documents()
+    short = item("two", "count", "Two", binding={"role": "entity", "targets": ["cups"]})
+    gold["cases"][0]["gold"][1] = short
+    row = run["cases"][0]
+    row["planner_payload_version"] = "3"
+    row["requirements"][1] = actual(short, depends=["cups"]) | {
+        "binding_evidence": "explicit_no_inference"
+    }
+    assert scorer.score(gold, run)["cases"][0]["binding_results"]["two"] == "passed"
+    row["requirements"][1]["depends_on"] = ["table"]
+    assert scorer.score(gold, run)["cases"][0]["binding_results"]["two"] == "failed"
+    row["requirements"][1]["depends_on"] = []
+    row["requirements"] = [entry for entry in row["requirements"] if entry["id"] != "cups"]
+    row["requirements"][-1]["depends_on"] = ["table"]
+    assert scorer.score(gold, run)["cases"][0]["binding_results"]["two"] == "missing_target"
+
+
+def test_v3_omitted_standalone_binding_is_scorable_and_missing() -> None:
+    gold, run = documents()
+    short = item("two", "count", "Two", binding={"role": "entity", "targets": ["cups"]})
+    gold["cases"][0]["gold"][1] = short
+    row = run["cases"][0]
+    row["planner_payload_version"] = "3"
+    row["requirements"][1] = actual(short)
+    result = scorer.score(gold, run)["cases"][0]
+    assert result["binding_results"]["two"] == "failed"
+    assert "two" in {entry["id"] for entry in result["missing_gold"]}
+    row["planner_payload_version"] = "invalid"
+    with pytest.raises(ValueError, match="unsupported planner payload version"):
+        scorer.score(gold, run)
+
+
+@pytest.mark.parametrize("scope", ["cross_segment", "non_entity"])
+def test_v3_unsupported_gold_binding_stays_unscorable(scope: str) -> None:
+    gold, run = documents()
+    count = item("two", "count", "Two", binding={"role": "entity", "targets": ["table"]})
+    cups = item("cups", "entity", "cups")
+    table = {
+        "id": "table",
+        "kind": "entity",
+        "segment_index": 1,
+        "excerpt": "Table",
+        "start": 10,
+        "end": 15,
+    }
+    prompt = "Two cups. Table."
+    if scope == "non_entity":
+        count["binding"]["targets"] = ["cups"]
+        cups["kind"] = "global"
+    gold["cases"][0].update(prompt=prompt, gold=[count, cups, table])
+    run["cases"][0].update(
+        planner_payload_version="3",
+        requirements=[
+            actual(count) | {"binding_evidence": "explicit_no_inference"},
+            actual(cups),
+            actual(table),
+        ],
+    )
+    result = scorer.score(gold, run)["cases"][0]
+    assert result["binding_results"]["two"] == "unscorable"
+    assert "two" not in {entry["id"] for entry in result["missing_gold"]}
+
+
+@pytest.mark.parametrize(
+    "rule", ["evidence", "kind", "duplicate", "self", "target_kind", "inference", "label"]
+)
+def test_explicit_scorer_evidence_refusals(rule: str) -> None:
+    gold, run = documents()
+    row = run["cases"][0]
+    row["planner_payload_version"] = "3"
+    count = row["requirements"][1]
+    count["binding_evidence"] = "explicit_agrees"
+    if rule in {"evidence", "target_kind"}:
+        count.update(actual(item("two", "count", "Two"), depends=["cups"]))
+        count["binding_evidence"] = "explicit_no_inference"
+    if rule == "evidence":
+        count["binding_evidence"] = "invented"
+    elif rule == "kind":
+        count["kind"] = "global"
+    elif rule == "duplicate":
+        count["depends_on"] = ["cups", "cups"]
+    elif rule == "self":
+        count["depends_on"] = ["two"]
+    elif rule == "target_kind":
+        count["depends_on"] = ["sit"]
+    elif rule == "inference":
+        count["depends_on"] = ["table"]
+    elif rule == "label":
+        count["binding_evidence"] = "explicit_no_inference"
+    with pytest.raises(ValueError, match="explicit binding"):
+        scorer.score(gold, run)
+
+
+@pytest.mark.parametrize("evidence", [None, [], 1])
+def test_scorer_rejects_non_string_binding_evidence(evidence: object) -> None:
+    gold, run = documents()
+    run["cases"][0]["requirements"][1] = actual(item("two", "count", "Two"), depends=["cups"]) | {
+        "binding_evidence": evidence
+    }
+    with pytest.raises(ValueError, match="invalid explicit binding evidence"):
+        scorer.score(gold, run)
+
+
+def test_scorer_refuses_actual_cross_segment_binding() -> None:
+    gold, run = documents()
+    run["cases"][0]["planner_payload_version"] = "3"
+    count = item("two", "count", "Two")
+    cups = item("cups", "entity", "cups")
+    table = {
+        "id": "table",
+        "kind": "entity",
+        "segment_index": 1,
+        "excerpt": "Table",
+        "start": 10,
+        "end": 15,
+    }
+    gold["cases"][0].update(prompt="Two cups. Table.", gold=[count, cups, table])
+    run["cases"][0]["requirements"] = [
+        actual(count, depends=["table"]) | {"binding_evidence": "explicit_no_inference"},
+        actual(cups),
+        actual(table),
+    ]
+    with pytest.raises(ValueError, match="explicit binding requires same-segment entities"):
+        scorer.score(gold, run)
+
+
+@pytest.mark.parametrize("rule", ["cycle", "self", "duplicate", "kind", "target_kind", "segment"])
+def test_v3_graph_is_checked_without_item_evidence(rule: str) -> None:
+    gold, run = documents()
+    row = run["cases"][0]
+    row["planner_payload_version"] = "3"
+    cups, count, table, relation = row["requirements"]
+    if rule == "cycle":
+        cups["depends_on"] = ["table"]
+        table["depends_on"] = ["cups"]
+    elif rule == "self":
+        cups["depends_on"] = ["cups"]
+    elif rule == "duplicate":
+        count["depends_on"] = ["cups", "cups"]
+    elif rule == "kind":
+        cups["depends_on"] = ["table"]
+    elif rule == "target_kind":
+        count["depends_on"] = [relation["id"]]
+    else:
+        prompt = "Two cups. Table."
+        gold["cases"][0].update(prompt=prompt)
+        row["requirements"] = [
+            actual(item("two", "count", "Two"), depends=["table"]),
+            actual(item("cups", "entity", "cups")),
+            {
+                "id": "table",
+                "kind": "entity",
+                "segment_index": 1,
+                "excerpt": "Table",
+                "start": 10,
+                "end": 15,
+                "depends_on": [],
+            },
+        ]
+        # Direct validation isolates the actual graph from the unrelated gold spans.
+    assert all("binding_evidence" not in entry for entry in row["requirements"])
+    with pytest.raises(ValueError, match="explicit binding"):
+        scorer._validate_actual(gold["cases"][0], row)
+    if rule == "cycle":
+        with pytest.raises(ValueError, match="acyclic"):
+            scorer.score(gold, run)
+
+
+def test_item_binding_evidence_requires_v3_row_provenance() -> None:
+    gold, run = documents()
+    row = run["cases"][0]
+    row["requirements"][1]["binding_evidence"] = "explicit_agrees"
+    with pytest.raises(ValueError, match="requires planner payload v3"):
+        scorer.score(gold, run)
+    row["planner_payload_version"] = "3"
+    assert scorer.score(gold, run)["cases"][0]["strict_complete"]
+    row["requirements"][1].pop("binding_evidence")
+    assert scorer.score(gold, run)["cases"][0]["strict_complete"]
+
+
+@pytest.mark.parametrize("rule", ["standalone", "wrong_contained", "extra", "missing"])
+def test_v3_item_without_evidence_must_equal_span_inference(rule: str) -> None:
+    gold, run = documents()
+    row = run["cases"][0]
+    row["planner_payload_version"] = "3"
+    count, relation = row["requirements"][1], row["requirements"][3]
+    # Control: the structurally inferred graph needs no item evidence.
+    assert scorer._validate_actual(gold["cases"][0], row)
+    if rule == "standalone":
+        # "Two" contains no entity, so a nonempty graph is explicit and needs provenance.
+        row["requirements"][1] = actual(item("two", "count", "Two"), depends=["cups"])
+    elif rule == "wrong_contained":
+        count["depends_on"] = ["table"]
+    elif rule == "extra":
+        count["depends_on"] = ["cups", "table"]
+    else:
+        relation["depends_on"] = ["cups"]
+    assert all("binding_evidence" not in entry for entry in row["requirements"])
+    with pytest.raises(ValueError, match="explicit binding without evidence"):
+        scorer._validate_actual(gold["cases"][0], row)
+    with pytest.raises(ValueError, match="explicit binding without evidence"):
+        scorer.score(gold, run)
+
+
+def test_unversioned_row_keeps_legacy_structural_validation() -> None:
+    gold, run = documents()
+    row = run["cases"][0]
+    row["requirements"][1] = actual(item("two", "count", "Two"), depends=["cups"])
+    assert scorer._validate_actual(gold["cases"][0], row)
+
+
+def test_dependent_with_the_span_of_an_entity_does_not_infer_that_entity() -> None:
+    gold, run = documents()
+    row = run["cases"][0]
+    row["planner_payload_version"] = "3"
+    row["requirements"][1] = actual(item("two", "count", "cups"))
+    assert scorer._validate_actual(gold["cases"][0], row)
+
+
+RELATION_PROMPT = "A cup on the table."
+
+
+def relation_documents(
+    depends: list[str],
+    *,
+    version: str | None,
+    evidence: str | None = None,
+    targets: tuple[str, ...] = ("cup", "table"),
+) -> tuple[dict, dict]:
+    def span(item_id: str, kind: str, excerpt: str) -> dict:
+        start = RELATION_PROMPT.index(excerpt)
+        return {
+            "id": item_id,
+            "kind": kind,
+            "segment_index": 0,
+            "excerpt": excerpt,
+            "start": start,
+            "end": start + len(excerpt),
+        }
+
+    entities = [span("cup", "entity", "cup"), span("table", "entity", "table")]
+    relation = span("on", "relation", "on the table")
+    reply = relation | {"depends_on": depends}
+    if evidence is not None:
+        reply["binding_evidence"] = evidence
+    gold_relation = relation | {"binding": {"role": "participants", "targets": list(targets)}}
+    row: dict = {
+        "id": "case",
+        "ledger_status": "complete",
+        "qwen_call_count": 1,
+        "issue_codes": [],
+        "repair_used": False,
+        "max_atomic_excerpt_units": 4,
+        "requirements": [*(entity | {"depends_on": []} for entity in entities), reply],
+    }
+    if version is not None:
+        row["planner_payload_version"] = version
+    case = {
+        "id": "case",
+        "format": "natural_language",
+        "prompt": RELATION_PROMPT,
+        "gold": [*entities, gold_relation],
+    }
+    return (
+        {"schema": "planner-gold-wp13-v2", "cases": [case]},
+        {"schema": "planner-run-wp13-v1", "cases": [row]},
+    )
+
+
+@pytest.mark.parametrize(
+    ("version", "evidence"), [("3", None), ("3", "explicit_agrees"), (None, None)]
+)
+def test_relation_span_with_entity_leaves_outside_participant_unscorable(
+    version: str | None, evidence: str | None
+) -> None:
+    # The ledger accepts only the entities inside the span, so "cup" is unreachable.
+    gold, run = relation_documents(["table"], version=version, evidence=evidence)
+    result = scorer.score(gold, run)["cases"][0]
+    assert result["binding_results"]["on"] == "unscorable"
+    assert result["unscorable_bindings"] == ["on"]
+    assert result["effective_complete"] and result["strict_complete"]
+    assert not result["missing_gold"]
+
+
+@pytest.mark.parametrize("evidence", [None, "explicit_agrees"])
+def test_v3_relation_naming_outside_participant_is_refused(evidence: str | None) -> None:
+    gold, run = relation_documents(["cup", "table"], version="3", evidence=evidence)
+    with pytest.raises(ValueError, match="explicit binding"):
+        scorer.score(gold, run)
+
+
+def test_relation_span_with_all_gold_targets_inside_still_passes() -> None:
+    gold, run = relation_documents(
+        ["table"], version="3", evidence="explicit_agrees", targets=("table",)
+    )
+    assert scorer.score(gold, run)["cases"][0]["binding_results"]["on"] == "passed"
+    run["cases"][0]["requirements"][2]["depends_on"] = []
+    run["cases"][0]["requirements"][2].pop("binding_evidence")
+    run["cases"][0].pop("planner_payload_version")
+    assert scorer.score(gold, run)["cases"][0]["binding_results"]["on"] == "failed"
+
+
 @pytest.mark.parametrize("status", ["complete", "failed"])
 def test_missing_qwen_call_count_invalidates_comparison(status: str) -> None:
     gold, run = documents()

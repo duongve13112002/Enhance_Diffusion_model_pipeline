@@ -48,6 +48,10 @@ reviewer mutations are killed with passing copied-source controls. Additional re
 mutations and exact results are in `R2_B3_TLS_QUALIFIER_TASK.md`. Fresh Sol/Opus review and
 PM canonical full-suite acceptance remain required; no environment repairs/full suite here.
 
+## R2 planner binding Attempt 1 (2026-10-01)
+
+REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and Gemini/WP13 support are implemented. Final focused checks: 662 passed/1 unavailable-converter skip; Ruff/format and win32 mypy passed; 41/41 guard mutants killed. Configuration audit and stale inventory are in `R2_PLANNER_BINDING_TASK.md`; candidate hashes are frozen under `.tmp/review/`. No evidence was rebound. Fresh independent reviews, canonical integration tests, real tokenizer/grammar verification and P5 live qualification remain pending.
+
 ## 2026-10-01 P3 execution under Claude PM (decisions 103-104)
 
 - **Future feature, requested by the user, not in Plan R2; requirements are under clarification and nothing is approved:** add image generation. Use the enhanced prompt when one exists, otherwise the original prompt. Retrieve the objects the prompt names from the knowledge database and combine them as generation conditions. Targets are Qwen-Image-2.1 and FLUX.2 Klein, plus Ideogram 4.5 if its weights are released. It starts after Plan R2 finishes. AGENTS.md/CLAUDE.md section 10 currently keeps generation separate from this repository, so the scope change needs an explicit user decision.

@@ -189,6 +189,33 @@ normal formula/scope definitions still compare identical to base. No evidence re
 PM's canonical post-integration full suite is the acceptance gate; no worktree environment
 repair, install, full suite, model/GPU/provider/network call or Git delivery is performed.
 
+## 2026-10-02: R2 planner binding accepted after Attempt 3
+
+Attempt 2 (GPT-6.1 Sol) fixed two problems: service rebuilds lost the payload-version provenance, and duplicate entity mentions collapsed into one binding. Ambiguous explicit endpoints now refuse before deduplication with `planner_binding_ambiguous`.
+
+Attempt 3 (Sonnet 5.5) fixed the WP13 scorer:
+- every v3 row gets inference and graph validation, with or without item evidence;
+- when a reply span contains an entity, only the gold participants inside the span count.
+
+**PM decision (2026-10-02, conservative, pending user review):** the ledger keeps refusing explicit endpoints outside a span that contains an entity. A relation such as `on the table` with gold `[cup, table]` is therefore inexpressible and scores `unscorable`, as on legacy rows. Ten frozen-gold relation items move from `failed` to `unscorable`, so P5 must report `unscorable_bindings` separately. The open user question is whether the ledger should accept such a superset.
+
+Reviews:
+- Attempt 3 has two READY delta reviews (fresh GPT-6.1 Sol and Sonnet 5.5).
+- Sonnet's legacy differential over 182 variants shows no change for legacy rows.
+- Residual P3s:
+  - two scorer guard tests: an identical-span scoring gate and non-dependent kinds;
+  - in-word substring ambiguity (`hat` in `that`). P5 measures its rate.
+
+No live, quality or score-gain claim is made.
+
+## 2026-10-01: R2 planner binding design (Attempt 1)
+
+The approved extension uses zero-based requirement-array indexes scoped to one immutable reply, not model-owned durable IDs. Cross-segment bindings are refused for this revision. Optional ledger evidence distinguishes explicit binding agreement from absent span inference; absent metadata is omitted so v2 ledger dumps/hashes retain their old shape. Contradictory duplicates and inference conflicts block the ledger rather than reattaching an attribute. Gemini uses the same local validator. Configuration budgets stay unchanged; CPU contract evidence makes no planner-quality claim. See the [task plan and impact](tasks/R2_PLANNER_BINDING_TASK.md#plan-attempt-1).
+
+V3 ledgers also retain `planner_payload_version`, so the normalized scorer can distinguish an omitted binding in an expressive v3 reply from historical v2 unscorable structure. Missing same-segment entity bindings now fail v3 scoring; unsupported cross-segment/non-entity scopes remain unscorable. Diagnostic tests now answer the advertised v3 schema, while dedicated v2 tests preserve historical parsing. Current frozen fixture byte hashes are pinned without edits: tuning `79267aa77ecaa10b37d693f6bcd8931f9d09482bda2bca4717e94302b36ff0ea`, held-out `2813e95fd95e2974b2e01b88220e32fd7f9ab5120e17a4fd03ecaa891cd05aef`.
+
+Mutation evidence: two preliminary runs exposed masked durable/scorer target checks and an ambiguous harness anchor. Tracked standalone negative controls now isolate those guards; Attempt 1 reported a 41/41 copied-source mutant run, but its result artifact was lost and that claim is not relied on; Attempt 2 regenerated a 10-mutant set and Attempt 3 adds targeted scorer mutants (`.tmp/pb-a3/`). Compact request text bounds grew by 676 UTF-8 bytes relative to base V09; this does not qualify actual tokenizer/chat framing or repair-history capacity. [N044](docs/note/N044-wp13-phase-c-atomic-decomposition.md), the [contract](contracts/REQUIREMENT_PLANNER.md) and the task's stale inventory distinguish the new CPU capability from historical live evidence.
+
 ## 2026-09-29: quota-conscious durable P3 handoff
 
 The user requested a checkpoint for the next agent/model. PM created `tasks/HANDOFF_20260929_P3_CHECKPOINT.md` and linked it from the authoritative snapshot, status and plan. Freshly inspected Qwen QA report and B3 author-task hashes match the final documentation-only corrections. Qwen is READY only for CPU/source integration; B3 has author evidence but no independent security verdict. Both runtime candidates remain uncommitted in separate worktrees; main/origin at inspection was `444aa4a`. The handoff preserves local recovery paths, pending PM briefs, reference/TLS/evidence limitations, the shared read-only environment, opaque credential use and the exact next work order. No runtime settings changed and no inference, dependency installation or tests were repeated for this documentation task.

@@ -1,4 +1,4 @@
-"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v3)."""
+"""Offline contracts for the per-request planner wire schema (requirement-planner-wire-v4)."""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def _schema(indices: list[int] | None = None, texts: list[str] | None = None) ->
 def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
     schema = _schema()
     item = schema["properties"]["requirements"]["items"]
-    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v3"
+    assert PLANNER_WIRE_SCHEMA_REVISION == "requirement-planner-wire-v4"
     assert schema["required"] == ["contract_version", "stage", "requirements", "non_visual"]
     assert schema["additionalProperties"] is False
     assert item["properties"]["segment"]["enum"] == [0, 2]
@@ -46,10 +46,16 @@ def test_schema_admits_only_listed_segments_kinds_and_required_fields() -> None:
         "negative",
     ]
     assert item["required"] == ["segment", "excerpt", "kind"]
-    assert list(item["properties"]) == ["segment", "excerpt", "kind"]
+    assert list(item["properties"]) == ["segment", "excerpt", "kind", "depends_on"]
     assert schema["properties"]["requirements"]["minItems"] == 1
     assert "offset" not in json.dumps(schema)
-    assert "depends_on" not in json.dumps(schema)
+    assert item["properties"]["depends_on"]["items"] == {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 511,
+    }
+    assert item["properties"]["depends_on"]["maxItems"] == 512
+    assert schema["properties"]["contract_version"]["const"] == "3"
 
 
 def test_schema_sha_binds_revision_and_changes_with_request_segments() -> None:
@@ -102,7 +108,7 @@ def test_excerpt_pattern_ignores_control_whitespace_and_requires_text() -> None:
         excerpt_character_pattern(["\n\t"])
 
 
-def test_every_grammar_shaped_reply_is_accepted_by_the_local_model() -> None:
+def test_legacy_reply_remains_accepted_by_the_local_model() -> None:
     reply = {
         "contract_version": "2",
         "stage": "requirement_planning",
@@ -118,6 +124,21 @@ def test_every_grammar_shaped_reply_is_accepted_by_the_local_model() -> None:
     ):
         with pytest.raises(ValidationError):
             RequirementPlannerPayload.model_validate({**reply, **mutation})
+
+
+def test_new_grammar_shaped_reply_has_versioned_explicit_binding() -> None:
+    reply = {
+        "contract_version": "3",
+        "stage": "requirement_planning",
+        "non_visual": [],
+        "requirements": [
+            {"segment": 0, "excerpt": "car", "kind": "entity"},
+            {"segment": 0, "excerpt": "red", "kind": "attribute", "depends_on": [0]},
+        ],
+    }
+    parsed = RequirementPlannerPayload.model_validate(reply)
+    assert parsed.contract_version == _schema()["properties"]["contract_version"]["const"]
+    assert parsed.requirements[1].depends_on == (0,)
 
 
 def test_pinned_python_converter_compiles_segment_enum_and_character_class_when_available() -> None:

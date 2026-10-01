@@ -178,6 +178,7 @@ def reply(body: dict[str, Any], status: int = 200) -> Callable[[httpx.Request], 
 def valid_payload(*, complete: bool = True, bad_source: bool = False) -> str:
     """Cover all original source units with their requirements for downstream audit tests."""
     raw = json.loads(incomplete_coverage_payload(complete=complete, bad_source=bad_source))
+    raw["contract_version"] = "3"
     if complete and not bad_source:
         raw["requirements"][1]["excerpt"] = "A red fox"
         raw["requirements"][2]["excerpt"] = "with exactly two tails"

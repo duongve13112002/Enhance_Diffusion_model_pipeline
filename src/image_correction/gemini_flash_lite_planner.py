@@ -52,7 +52,7 @@ _SCHEMA_FIELD_PATH = re.compile(
     r"max_items|min_items|additional_properties|property_ordering|nullable|default|"
     r"contract_version|stage|requirements|coverage_complete|unresolved_reasons|"
     r"kind|text|source_excerpt|source_start|source_end|source_locator|"
-    r"depends_on_indices|segment|excerpt|non_visual))*"
+    r"depends_on_indices|depends_on|segment|excerpt|non_visual))*"
 )
 _UNKNOWN_FIELD_MESSAGE = re.compile(
     r"Unknown name [\"'](?P<name>[A-Za-z_][A-Za-z0-9_]{0,63})[\"'] "
@@ -334,6 +334,8 @@ def _provider_response_json_schema() -> dict[str, Any]:
     """Project the local contract into the documented JSON Schema subset."""
 
     schema = RequirementPlannerPayload.model_json_schema()
+    # New calls advertise only v3; local validation still accepts historical v2.
+    schema["properties"]["contract_version"] = {"type": "string", "const": "3"}
     definitions = schema.get("$defs", {})
     if not isinstance(definitions, dict):
         raise ValueError("Gemini planner schema definitions must be an object")

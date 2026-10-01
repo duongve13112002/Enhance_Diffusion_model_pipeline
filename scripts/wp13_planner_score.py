@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_INPUT_BYTES = 8_000_000  # Safety-bound evaluation input limit.
 ATOMIC_KINDS = {"entity", "attribute", "count"}
 ADVISORY_ISSUES = {"segment_invalid", "excerpt_not_found", "words_uncovered"}
+# Protocol-bound: the kinds that may state a property of or relation between entities.
+DEPENDENT_KINDS = frozenset({"attribute", "count", "identity", "relation", "event", "negative"})
 
 
 def project_file(value: str, *, area: str, must_exist: bool) -> Path:
@@ -105,7 +108,21 @@ def _validate_gold(case: dict[str, Any]) -> list[dict[str, Any]]:
     return gold
 
 
+def _contained_entity_ids(item: dict[str, Any], actual: list[dict[str, Any]]) -> set[str]:
+    """Return same-segment entities strictly inside the item span (the ledger rule)."""
+    return {
+        target["id"]
+        for target in actual
+        if target["kind"] == "entity"
+        and target["segment_index"] == item["segment_index"]
+        and item["start"] <= target["start"] < target["end"] <= item["end"]
+        and (item["start"], item["end"]) != (target["start"], target["end"])
+    }
+
+
 def _validate_actual(case: dict[str, Any], row: dict[str, Any]) -> list[dict[str, Any]]:
+    if "planner_payload_version" in row and row["planner_payload_version"] != "3":
+        raise ValueError("unsupported planner payload version")
     prompt, segments = _source(case)
     actual = _items(row.get("requirements"), f"requirements for {case['id']}")
     ids = [item.get("id") for item in actual]
@@ -122,6 +139,48 @@ def _validate_actual(case: dict[str, Any], row: dict[str, Any]) -> list[dict[str
         depends = item.get("depends_on")
         if not isinstance(depends, list) or any(dep not in ids for dep in depends):
             raise ValueError("run requirement dependency is unknown")
+        if row.get("planner_payload_version") == "3" and (
+            len(depends) != len(set(depends)) or item["id"] in depends
+        ):
+            raise ValueError(
+                "explicit binding dependencies must be unique and not self-referential"
+            )
+    if row.get("planner_payload_version") == "3":
+        try:
+            TopologicalSorter({item["id"]: item["depends_on"] for item in actual}).prepare()
+        except CycleError as error:
+            raise ValueError("explicit binding graph must be acyclic") from error
+    for item in actual:
+        depends = item["depends_on"]
+        evidence = item.get("binding_evidence")
+        if "binding_evidence" in item:
+            if not isinstance(evidence, str) or evidence not in {
+                "explicit_agrees",
+                "explicit_no_inference",
+            }:
+                raise ValueError("invalid explicit binding evidence")
+            if row.get("planner_payload_version") != "3":
+                raise ValueError("explicit binding evidence requires planner payload v3")
+        if row.get("planner_payload_version") == "3" and (depends or "binding_evidence" in item):
+            if item["kind"] not in DEPENDENT_KINDS:
+                raise ValueError("explicit binding dependent kind is incompatible")
+            targets = [candidate for candidate in actual if candidate["id"] in depends]
+            if any(
+                target["kind"] != "entity" or target["segment_index"] != item["segment_index"]
+                for target in targets
+            ):
+                raise ValueError("explicit binding requires same-segment entities")
+        if row.get("planner_payload_version") != "3":
+            continue
+        inferred = _contained_entity_ids(item, actual) if item["kind"] in DEPENDENT_KINDS else set()
+        if "binding_evidence" not in item:
+            # Without provenance a v3 item can only carry the structural inference.
+            if set(depends) != inferred:
+                raise ValueError("explicit binding without evidence must equal span inference")
+        elif (inferred and inferred != set(depends)) or (
+            (evidence == "explicit_agrees") != bool(inferred)
+        ):
+            raise ValueError("explicit binding evidence conflicts with span inference")
     return actual
 
 
@@ -160,6 +219,7 @@ def _binding_result(
     gold: list[dict[str, Any]],
     actual: list[dict[str, Any]],
     matched: dict[int, int],
+    explicit_wire: bool = False,
 ) -> str:
     binding = item.get("binding")
     if binding is None:
@@ -172,16 +232,26 @@ def _binding_result(
     target_replies = [
         actual[matched[index]] if index in matched else gold[index] for index in target_indices
     ]
-    # The ledger derives depends_on only for entities strictly contained in the
-    # same source segment and requirement span. Other scopes have no wire field.
+    # A v3 span without entities can name same-segment entity targets outside it. When the
+    # span contains an entity the ledger accepts only the contained entities, so gold
+    # participants outside the span are inexpressible. Old records keep structural
+    # inference; cross-segment/non-entity scopes cannot bind.
+    explicit = (explicit_wire or "binding_evidence" in reply) and not _contained_entity_ids(
+        reply, actual
+    )
     expressible = {
         target["id"]
         for target in target_replies
         if target["kind"] == "entity"
         and target["segment_index"] == reply["segment_index"]
-        and reply["start"] <= target["start"] < target["end"] <= reply["end"]
-        and (reply["start"], reply["end"]) != (target["start"], target["end"])
-        and reply["kind"] in {"attribute", "count", "identity", "relation", "event", "negative"}
+        and (
+            explicit
+            or (
+                reply["start"] <= target["start"] < target["end"] <= reply["end"]
+                and (reply["start"], reply["end"]) != (target["start"], target["end"])
+            )
+        )
+        and reply["kind"] in DEPENDENT_KINDS
     }
     if any(index not in matched and gold[index]["id"] in expressible for index in target_indices):
         return "missing_target"
@@ -235,7 +305,14 @@ def score(gold_document: dict[str, Any], run_document: dict[str, Any]) -> dict[s
             actual = _validate_actual(case, row)
         matched, extra = _match(gold, actual)
         binding = {
-            index: _binding_result(item, actual[matched[index]], gold, actual, matched)
+            index: _binding_result(
+                item,
+                actual[matched[index]],
+                gold,
+                actual,
+                matched,
+                explicit_wire=row is not None and row.get("planner_payload_version") == "3",
+            )
             for index, item in enumerate(gold)
             if index in matched
         }

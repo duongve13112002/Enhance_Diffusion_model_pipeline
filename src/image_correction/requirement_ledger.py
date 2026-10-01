@@ -18,11 +18,13 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from image_correction.audit_plan import RequirementKind
 from image_correction.contracts import RegistryId, Sha256Digest
 from image_correction.prompt_segments import (
     PromptSegment,
+    excerpt_is_ambiguous,
     excerpt_units,
     locate_excerpt,
     segment_prompt,
@@ -53,6 +55,14 @@ PlannerSchemaCode = Literal[
     "source_offset_order",
     "duplicate_dependency_index",
     "other_validation",
+    "binding_version",
+    "binding_duplicate",
+    "binding_self",
+    "binding_range",
+    "binding_cycle",
+    "binding_kind",
+    "binding_target_kind",
+    "binding_segment",
 ]
 
 
@@ -211,6 +221,10 @@ class LedgerRequirement(LedgerModel):
     depends_on: Annotated[
         tuple[RegistryId, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
+    # Protocol evidence, omitted on old ledgers to preserve their serialized hashes.
+    binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @field_validator("text")
     @classmethod
@@ -231,6 +245,9 @@ class RequirementLedger(LedgerModel):
     """Canonical mandatory obligations whose IDs are application-owned and stable."""
 
     contract_version: Literal["2"]
+    planner_payload_version: Literal["3"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     stage: Literal["requirement_ledger"] = "requirement_ledger"
     ledger_id: RegistryId
     original_prompt_id: RegistryId
@@ -252,9 +269,19 @@ class RequirementLedger(LedgerModel):
     @classmethod
     def upgrade_v1_for_review(cls, value: Any) -> Any:
         if isinstance(value, dict) and value.get("contract_version") == "1":
-            v1_fields = set(cls.model_fields) - {"coverage_verdict", "upgraded_from_version"}
+            v1_fields = set(cls.model_fields) - {
+                "coverage_verdict",
+                "upgraded_from_version",
+                "planner_payload_version",
+            }
             if set(value) - v1_fields:
                 raise ValueError("v1 ledger contains fields outside the v1 schema")
+            legacy_requirements = value.get("requirements")
+            if isinstance(legacy_requirements, (list, tuple)) and any(
+                isinstance(item, dict) and "binding_evidence" in item
+                for item in legacy_requirements
+            ):
+                raise ValueError("v1 ledger requirement contains fields outside the v1 schema")
             return {
                 **value,
                 "contract_version": "2",
@@ -291,6 +318,44 @@ class RequirementLedger(LedgerModel):
                 raise ValueError("ledger requirement dependency is unknown")
             graph[item.id] = item.depends_on
         _require_acyclic(graph)
+        by_id = {item.id: item for item in self.requirements}
+        for item in self.requirements:
+            if item.binding_evidence is None:
+                continue
+            if self.planner_payload_version != "3":
+                raise ValueError("explicit binding evidence requires planner payload v3")
+            if item.kind not in _DEPENDENT_KINDS:
+                raise ValueError("explicit binding evidence requires a dependent kind")
+            segment_locator = item.source.locator.rpartition("[")[0]
+            targets = [by_id[target] for target in item.depends_on]
+            if any(
+                target.kind is not RequirementKind.ENTITY
+                or target.source.locator.rpartition("[")[0] != segment_locator
+                for target in targets
+            ):
+                raise ValueError("explicit binding evidence requires same-segment entity targets")
+            if (
+                item.source.start is None
+                or item.source.end is None
+                or any(
+                    target.source.start is None or target.source.end is None for target in targets
+                )
+            ):
+                raise ValueError("explicit binding evidence requires exact source offsets")
+            inferred = {
+                other.id
+                for other in self.requirements
+                if other.kind is RequirementKind.ENTITY
+                and other.source.locator.rpartition("[")[0] == segment_locator
+                and other.source.start is not None
+                and other.source.end is not None
+                and item.source.start <= other.source.start < other.source.end <= item.source.end
+                and (item.source.start, item.source.end) != (other.source.start, other.source.end)
+            }
+            if (inferred and inferred != set(item.depends_on)) or (
+                (item.binding_evidence == "explicit_agrees") != bool(inferred)
+            ):
+                raise ValueError("explicit binding evidence conflicts with span inference")
         if self.status is LedgerStatus.COMPLETE:
             if not self.requirements:
                 raise ValueError("a complete ledger requires at least one requirement")
@@ -318,7 +383,7 @@ class RequirementLedger(LedgerModel):
         return hashlib.sha256(encoded).hexdigest()
 
 
-PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["2"] = "2"
+PLANNER_PAYLOAD_CONTRACT_VERSION: Literal["3"] = "3"
 
 
 class PlannerRequirementItem(LedgerModel):
@@ -327,6 +392,11 @@ class PlannerRequirementItem(LedgerModel):
     segment: StrictInt = Field(ge=0)
     kind: RequirementKind
     excerpt: Annotated[str, Field(min_length=1, max_length=MAX_LEDGER_TEXT, repr=False)]
+    # Protocol-bound zero-based references into this reply's requirements array.
+    # None means inference; an explicit empty tuple is cross-checked as an assertion.
+    depends_on: tuple[StrictInt, ...] | None = Field(
+        default=None, max_length=MAX_LEDGER_REQUIREMENTS, exclude_if=lambda value: value is None
+    )
 
     @field_validator("excerpt")
     @classmethod
@@ -346,11 +416,11 @@ class PlannerNonVisualItem(LedgerModel):
 class RequirementPlannerPayload(LedgerModel):
     """Strict planner reply shared by local and external planner providers.
 
-    Providers never emit offsets, identifiers or dependencies: the application
-    owns segmentation, source spans, stable IDs and the dependency graph.
+    The application owns offsets and durable IDs. V3 permits reply-local entity
+    references; v2 keeps historical span-containment inference.
     """
 
-    contract_version: Literal["2"] = PLANNER_PAYLOAD_CONTRACT_VERSION
+    contract_version: Literal["2", "3"] = "2"
     stage: Literal["requirement_planning"] = "requirement_planning"
     requirements: Annotated[
         tuple[PlannerRequirementItem, ...], Field(max_length=MAX_LEDGER_REQUIREMENTS)
@@ -359,6 +429,45 @@ class RequirementPlannerPayload(LedgerModel):
         tuple[PlannerNonVisualItem, ...], Field(default=(), max_length=MAX_LEDGER_REQUIREMENTS)
     ]
 
+    @model_validator(mode="after")
+    def validate_bindings(self) -> Self:
+        if self.contract_version == "2" and any(
+            "depends_on" in item.model_fields_set for item in self.requirements
+        ):
+            raise PydanticCustomError("planner_binding_version", "bindings require payload v3")
+        graph: dict[str, tuple[str, ...]] = {}
+        for index, item in enumerate(self.requirements):
+            dependencies = item.depends_on or ()
+            if len(dependencies) != len(set(dependencies)):
+                raise PydanticCustomError("planner_binding_duplicate", "duplicate binding index")
+            if index in dependencies:
+                raise PydanticCustomError("planner_binding_self", "self binding is forbidden")
+            if any(target < 0 or target >= len(self.requirements) for target in dependencies):
+                raise PydanticCustomError("planner_binding_range", "binding index is out of range")
+            graph[str(index)] = tuple(str(target) for target in dependencies)
+        try:
+            _require_acyclic(graph)
+        except ValueError as error:
+            raise PydanticCustomError(
+                "planner_binding_cycle", "binding cycle is forbidden"
+            ) from error
+        for item in self.requirements:
+            if item.depends_on and item.kind not in _DEPENDENT_KINDS:
+                raise PydanticCustomError(
+                    "planner_binding_kind", "dependent kind cannot bind entities"
+                )
+            for target_index in item.depends_on or ():
+                target = self.requirements[target_index]
+                if target.kind is not RequirementKind.ENTITY:
+                    raise PydanticCustomError(
+                        "planner_binding_target_kind", "binding target must be an entity"
+                    )
+                if target.segment != item.segment:
+                    raise PydanticCustomError(
+                        "planner_binding_segment", "cross-segment binding is unsupported"
+                    )
+        return self
+
 
 PlannerIssueCode = Literal[
     "segment_invalid",
@@ -366,11 +475,23 @@ PlannerIssueCode = Literal[
     "segment_uncovered",
     "segment_not_atomic",
     "words_uncovered",
+    "binding_unbound",
+    "binding_ambiguous",
+    "binding_duplicate_conflict",
+    "binding_inference_conflict",
 ]
-# A segment without any atomic requirement is an omission or a catch-all and blocks
-# the ledger. The other issues are advisory: an unmatched excerpt is never bound,
-# and uncovered words are typically grammatical; both remain visible to review.
-BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset({"segment_uncovered", "segment_not_atomic"})
+# Missing atomic coverage and explicit binding refusals block the ledger. Other
+# unmatched excerpts and uncovered words remain advisory and visible to review.
+BLOCKING_PLANNER_ISSUES: frozenset[str] = frozenset(
+    {
+        "segment_uncovered",
+        "segment_not_atomic",
+        "binding_unbound",
+        "binding_ambiguous",
+        "binding_duplicate_conflict",
+        "binding_inference_conflict",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -395,6 +516,8 @@ class BoundRequirement:
     start: int
     end: int
     provider_authored: bool
+    explicit_dependencies: tuple[tuple[int, int, RequirementKind], ...] | None = None
+    binding_evidence: Literal["explicit_agrees", "explicit_no_inference"] | None = None
 
 
 def planner_segments(
@@ -526,11 +649,28 @@ def resolve_planner_payload(
             )
             atomic[segment.index].append((segment.start, segment.end))
             covering[segment.index].append((segment.start, segment.end))
-    for requirement in payload.requirements:
+    reply_spans: dict[int, tuple[int, int, RequirementKind]] = {}
+    binding_endpoints = {
+        endpoint
+        for index, requirement in enumerate(payload.requirements)
+        if requirement.depends_on is not None
+        for endpoint in (index, *requirement.depends_on)
+    }
+    for index, requirement in enumerate(payload.requirements):
         located = _locate(raw, by_index, requirement.segment, requirement.excerpt, issues)
         if located is None:
             continue
         segment, start, end = located
+        if index in binding_endpoints and excerpt_is_ambiguous(raw, segment, requirement.excerpt):
+            issues.append(
+                PlannerIssue(
+                    "binding_ambiguous",
+                    requirement.segment,
+                    "Explicit binding endpoint matches multiple source occurrences.",
+                )
+            )
+            continue
+        reply_spans[index] = (start, end, requirement.kind)
         # Identical duplicates describe the same obligation and are merged.
         bound.setdefault(
             (start, end, requirement.kind),
@@ -539,6 +679,64 @@ def resolve_planner_payload(
         covering[segment.index].append((start, end))
         if excerpt_units(raw[start:end]) <= max_atomic_excerpt_units:
             atomic[segment.index].append((start, end))
+    declared_bindings: dict[
+        tuple[int, int, RequirementKind], tuple[tuple[int, int, RequirementKind], ...] | None
+    ] = {}
+    for index, requirement in enumerate(payload.requirements):
+        targets = requirement.depends_on
+        if targets is not None and (
+            index not in reply_spans or any(target not in reply_spans for target in targets)
+        ):
+            issues.append(
+                PlannerIssue(
+                    "binding_unbound",
+                    requirement.segment,
+                    "Explicit binding lacks an exact source-bound item.",
+                )
+            )
+            continue
+        if index not in reply_spans:
+            continue
+        key = reply_spans[index]
+        dependencies = (
+            None if targets is None else tuple(sorted({reply_spans[target] for target in targets}))
+        )
+        if key in declared_bindings and declared_bindings[key] != dependencies:
+            issues.append(
+                PlannerIssue(
+                    "binding_duplicate_conflict",
+                    requirement.segment,
+                    "Duplicate obligation has contradictory binding declarations.",
+                )
+            )
+            continue
+        declared_bindings[key] = dependencies
+        item = bound[key]
+        if dependencies is None or item.kind not in _DEPENDENT_KINDS:
+            continue
+        # Compare every structurally inferred entity, including partial relation scopes.
+        inferred = tuple(
+            other_key
+            for other_key, other in bound.items()
+            if other.kind is RequirementKind.ENTITY
+            and other.segment.index == item.segment.index
+            and item.start <= other.start
+            and other.end <= item.end
+            and (other.start, other.end) != (item.start, item.end)
+        )
+        if inferred and set(inferred) != set(dependencies):
+            issues.append(
+                PlannerIssue(
+                    "binding_inference_conflict",
+                    requirement.segment,
+                    "Explicit binding disagrees with span-contained entities.",
+                )
+            )
+        bound[key] = replace(
+            item,
+            explicit_dependencies=dependencies,
+            binding_evidence="explicit_agrees" if inferred else "explicit_no_inference",
+        )
     non_visual: dict[int, list[tuple[int, int]]] = {item.index: [] for item in segments}
     for declared in payload.non_visual:
         located = _locate(raw, by_index, declared.segment, declared.excerpt, issues)
@@ -611,7 +809,11 @@ def ledger_from_planner_payload(
     diagnostics = [
         LedgerDiagnostic(
             code=f"planner_{code}",
-            message="The planner reply left a prompt segment without an atomic requirement.",
+            message=(
+                "The planner reply has an unresolved explicit binding refusal."
+                if code.startswith("binding_")
+                else "The planner reply left a prompt segment without an atomic requirement."
+            ),
         )
         for code in dict.fromkeys(item.code for item in issues if item.blocking)
     ]
@@ -625,12 +827,15 @@ def ledger_from_planner_payload(
     return _ledger(
         original,
         enhanced,
-        requirements=list(requirements),
+        requirements=[]
+        if any(item.code.startswith("binding_") for item in issues)
+        else list(requirements),
         diagnostics=diagnostics,
         attempts=attempts,
         provider_id=provider_id,
         extraction_method=extraction_method,
         coverage_verdict=coverage_verdict,
+        planner_payload_version="3" if payload.contract_version == "3" else None,
     )
 
 
@@ -699,6 +904,7 @@ def _ledger(
     provider_id: str | None,
     extraction_method: ExtractionMethod,
     coverage_verdict: CoverageVerdict,
+    planner_payload_version: Literal["3"] | None = None,
 ) -> RequirementLedger:
     raw = original.raw_content
     minted: list[tuple[BoundRequirement, str, str]] = []
@@ -707,6 +913,7 @@ def _ledger(
         text = raw[item.start : item.end]
         minted.append((item, locator, _requirement_id(original.sha256, locator, item.kind, text)))
     ledger_requirements: list[LedgerRequirement] = []
+    minted_ids = {(item.start, item.end, item.kind): item_id for item, _, item_id in minted}
     for item, locator, requirement_id in minted:
         # A dependent requirement relies on each entity whose span it strictly contains
         # in the same segment: a structural derivation that needs no vocabulary.
@@ -720,6 +927,8 @@ def _ledger(
             and other.end <= item.end
             and (other.start, other.end) != (item.start, item.end)
         )
+        if item.explicit_dependencies is not None:
+            depends_on = tuple(dict.fromkeys(minted_ids[key] for key in item.explicit_dependencies))
         text = raw[item.start : item.end]
         ledger_requirements.append(
             LedgerRequirement(
@@ -738,11 +947,13 @@ def _ledger(
                     provider_id=provider_id if item.provider_authored else None,
                 ),
                 depends_on=depends_on,
+                binding_evidence=item.binding_evidence,
             )
         )
     complete = bool(ledger_requirements) and not diagnostics
     return RequirementLedger(
         contract_version=LEDGER_CONTRACT_VERSION,
+        planner_payload_version=planner_payload_version,
         ledger_id=_ledger_id(original.sha256),
         original_prompt_id=original.prompt_id,
         original_prompt_sha256=original.sha256,
