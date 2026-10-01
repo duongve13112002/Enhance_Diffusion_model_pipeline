@@ -1,5 +1,194 @@
 # Implementation Notes and Decision Log
 
+## 2026-10-02: B3 TLS qualifier Attempt 6 accepted (decoded scan, one deadline, owned closure)
+
+Claude Opus 5.5 (`opus-implementer-high`, tier 3, attempt 2 of 4) fixed the PM-merged list:
+three reproduced findings from the GPT-6.1 Sol review of Attempt 5, and three P3s from Opus.
+- **Decoded scan.**
+  - The credential scan now runs over every decoded JSON key and string value of a keyed
+    success body, so escaped spellings of the key are refused before any client decodes them.
+  - The decode errors in `_call_edit` are raised after the handler finishes, so they carry no
+    cause or context.
+- **Charset.** A 2xx charset other than `utf-8` is refused.
+- **Total deadline.**
+  - `_owned_https_transport` requires a validated `total_timeout_seconds`. It comes from
+    existing settings: `request_timeout_seconds` for edits, and the service-info
+    `timeout_seconds` (the runner's teardown budget). No new operator setting was added.
+  - `_open_connection` replaces `socket.create_connection`, which gave each resolved address
+    the full timeout. The write loop is owned by the transport.
+  - The interim-response bound of 8 is safety-bound.
+- **Closure.** Owned sockets and streams close in `finally`, and cancellation still propagates.
+- **Rejected:** `Connection: close`, because it breaks the capacity-one 429 behaviour.
+  Fail-fast on permanent readiness refusals was not implemented (optional).
+
+Evidence:
+- Author:
+  - the 4 focused files gave 371 passed; the 1 failure was an expected behaviour change, and
+    that test was updated;
+  - 10/10 targeted mutants are killed;
+  - flake8, ruff and mypy pass.
+- Fresh GPT-6.1 Sol review: READY. Nine files (including the keyless, capacity-one and loopback
+  suites) gave 750 passed and 1 skipped; 2 own mutants were killed.
+- Fresh Opus 5.5 review: READY, with 21 probes and 3 own mutants, all killed.
+- Residuals (non-blocking notes):
+  - the content-type check is not ASCII-only (`re.ASCII`);
+  - the decoded scan of a hostile body close to the 24 MiB limit can run for seconds after the
+    deadline;
+  - name lookup is unbounded (loopback IP literals only);
+  - one reasoned garbage-collection window on cancellation.
+- Not run: Linux execution, and GPU, provider or cloud calls.
+- The DEBUG refusal is user-confirmed (decision 113).
+
+## 2026-10-01: B3 TLS qualifier Attempt 5 (own the keyed wire and the whole body)
+
+Claude Opus 5.5 (`opus-implementer-high`, tier 3 Attempt 1 of 3, effort high) closed the two
+GPT-6.1 Sol P1 findings on Attempt 4. Decisions and reasons:
+
+- **Body errors (Sol P1-1).** The boundary caught protocol errors only while the head was
+  returned; body chunks were parsed later, and `h11` quotes an illegal chunk-size line in its
+  error. The boundary now reads every body inside `handle_request` (error bodies up to 64 KiB,
+  SDK success bodies up to the binding's `max_response_bytes`, service-info up to its 4 MiB
+  protocol bound) and reduces any head, body, close or timeout failure to a fixed category
+  raised after the handler has finished. A success body must be identity-encoded strict UTF-8
+  without NUL and carry no spelling of the key; both clients now send
+  `Accept-Encoding: identity`, and the head allowlist accepts only `identity`.
+- **Logging race (Sol P1-2).** A read-only check before a request cannot protect a pool library
+  that decides to trace when each operation starts. Keyed requests now use an owned HTTP/1.1
+  transport over `socket`, `ssl` (the binding's verifying CA context) and the pure `h11` parser,
+  which logs nothing, so the guarantee holds for the whole keyed operation without touching
+  process-wide logging. Keyless normal-mode clients keep the pool libraries. Rejected:
+  per-request re-checks (same race), logger holds or filters (the rejected Attempt 3 state), a
+  child process per keyed operation (lifecycle cost for no extra guarantee).
+- **DEBUG refusal kept** as the PM's provisional operator policy (pending user review); its
+  message now says it is policy, and confidentiality no longer depends on it.
+- **Dependency.** `h11==0.16.0` is now a direct pin in `requirements.txt` (the version already
+  locked and installed through httpcore); no installation was needed.
+- **Behaviour changes.** Wrong-CA and connection failures of keyed requests carry fixed texts
+  (`CERTIFICATE_VERIFY_FAILED` is kept in the TLS text); the SDK client asks for identity bodies;
+  a compressed or non-UTF-8 success body is refused; keyed requests open one TLS connection each.
+- **Intermittent focused failure** (`test_tls_runner_publishes_fresh_report_consumed_by_another_run`
+  in the Sol A4 run): see the task file Attempt 5 section for the evidence and conclusion.
+
+Results, commands, mutants and the configuration audit are in
+[the task file](tasks/R2_B3_TLS_QUALIFIER_TASK.md) (Attempt 5). Evidence classes: unit and
+mock_contract with real loopback TLS listeners and backend doubles only; no GPU, model or
+provider call. Formulas: the v6/v3 and v7/v4 definitions compare identical (25/25).
+
+## 2026-10-01: B3 TLS qualifier Attempt 4 (sanitise at the data boundary)
+
+Claude Sonnet 5.5 (`sonnet-implementer-high`, tier 2 Attempt 4, effort high) closed the GPT-6.1
+Sol NOT READY review of Attempt 3 (two P1, one P2). Decisions and reasons:
+
+- **No process-global logging control.** The Attempt 3 record factory, WARNING holds, SDK
+  response hook and per-record redaction were bypassed (factory replaced during a scope, a late
+  child DEBUG logger, structured `extra`) and they damaged unrelated logging. A program that does
+  not own the process cannot police what third-party code logs. All of it is removed; the module
+  only reads logging state (AST test). Rejected alternative: patching each bypass, because each
+  patch keeps process-global mutation.
+- **Boundary transport.** The listener's answer is untrusted text. Both HTTP clients now sit on a
+  `BaseTransport` wrapper that forwards only an allowlisted head (a plain-identifier
+  `x-request-id`, else `unrecognized-request-id`), refuses redirects and malformed heads with
+  fixed errors raised outside `except` blocks (no credential-bearing cause or context), gives the
+  SDK a fixed error body with an allowlisted code and makes a non-2xx service-info a fixed
+  refusal. The verifying TLS context belongs on the inner transport (a client built over an
+  explicit transport ignores its own `verify`).
+- **Typed projection.** The qualifier persists no raw `service-info`. `project_service_info`
+  rebuilds it from exact key sets and kinds that a test compares with the service's real
+  dataclasses and snapshots; free-text fields are typed then dropped; any document carrying the
+  key as a literal, reversed, percent, hex or base64 copy is refused. Report fields and the
+  failure record are re-typed and scanned before they are written. Consequence: reports lose
+  `lifecycle.ownership`, `resource_envelope`, `exit_reason` and worker `ownership` text.
+- **Beyond the PM direction, reversible.** `httpcore`/`httpcore2` log the raw response head at
+  DEBUG below any wrapper (confirmed experimentally) and the project does not control that
+  logger. A keyed run therefore refuses to send, and the runner refuses to start, while such a
+  logger would emit DEBUG (a root logger at DEBUG trips it). Rejected alternatives: forcing the
+  loggers' level (the removed global mutation) and ignoring the residual (a credential
+  disclosure path). The PM may drop the refusal and document the residual instead.
+- **Claims corrected.** The Attempt 3 statement that every record is protected is withdrawn in
+  the task audit and in deployment section 10; the docs now say what is enforced (data reaching
+  the loggers above the transport is sanitised; the pool library's DEBUG tracing is refused, not
+  controlled).
+- **Behaviour change.** A non-2xx service-info raises `httpx.TransportError` with a fixed message
+  (was `httpx.HTTPStatusError`); the readiness loop still retries.
+
+Results (CPU unit and mock_contract only, real loopback TLS with backend doubles): 836 focused
+tests pass (one existing Windows symlink-privilege skip); Ruff, format and win32 mypy pass; 25
+normal formula definitions are identical to base; 31 new mutants killed with passing controls;
+the reviewers' mutant runners were rerun (16 + 3 killed; the Opus A2 broad replay killed 22 of 23 replayed mutants, N5 being the documented equivalent mutant, with N6 and N7 not_run because the PM stopped the replay).
+The Sol A3 probes show their defects absent (eight fail with `AttributeError` because they call
+the removed internals; three run through and show the defect absent). No evidence was rebound;
+P3-A2-3 is unchanged. Research: N049; lesson recorded in `tasks/LESSONS_LEARNED.md`.
+
+## 2026-10-01: B3 TLS qualifier Attempt 3 review remediation
+
+Claude Sonnet 5.5 (`sonnet-implementer-high`, tier 2 Attempt 3, effort high) closed the
+PM-adjudicated Attempt 2 re-review findings. Decisions and reasons:
+
+- **Reflected credentials in logs.** The pinned `openai` 3.13.0 client logs the response
+  `x-request-id` at DEBUG and `httpcore2` traces response headers, so a verified loopback
+  endpoint that reflects the token could place it in a log record. Redaction at the values the
+  qualifier stores was not enough. Four layers now apply: a response hook for SDK responses, a
+  reference-counted record-factory redaction, SDK and transport loggers held at WARNING for the
+  extent of a request (this also covers an encoded copy), and recursive service-info redaction.
+  Rejected alternative: only raising the logger levels, because a handler attached to a specific
+  logger or a foreign factory change would then reopen the leak; only the factory, because an
+  encoded copy of the value cannot be recognized. Each layer has its own disabling test.
+- **Evidence mode.** A normal external correction profile has no managed listener and never loads
+  the sibling report, so it accepted unchanged B3 evidence. The mode is now a field of the
+  digest-bound evidence (`loopback_test_security_schema`, set only by the B3 runner). Rejected
+  alternative: checking the sibling report only, because a missing report would hide B3
+  provenance. Consequence: B3 evidence produced before this change lacks the field and is
+  refused by a B3 consumer; it is stale anyway because the qualifier source changed.
+- **CA identity.** The unique DER set of the bundle must equal the loaded trust anchors, so a
+  repeated valid CA is accepted and omitted anchors, CA:FALSE entries, added certificates and
+  malformed PEM remain refused.
+- **Batch outcomes.** Service-info `outcome` values pass a fixed allowlist (`completed`,
+  `failed`, `cleanup_failed` and `LocalEditorError` codes); anything else is recorded as
+  `unrecognized_batch_outcome`.
+- **Self-referential listener checks.** The recorded producer listener of a B3 external consumer
+  is bound by the evidence digest and supplies its own service identity. The budget check and
+  the `managed_local` check each have a rehashed-tamper composition test; `managed_local` is a
+  defense-in-depth layer that the budget-only test did not kill.
+
+Rows 1-16 of the Attempt 3 audit in `tasks/R2_B3_TLS_QUALIFIER_TASK.md` classify every retained
+literal. Results (CPU unit and mock_contract only, loopback TLS with backend doubles): 698 focused tests pass (one existing Windows symlink-privilege skip);
+Ruff, format and win32 mypy pass; 25 normal formula definitions are identical to base; the new
+mutants and the reviewers' mutants have no survivors except the two Opus-documented equivalent
+mutants (N5, N7). Probes that asserted the old defects now fail as expected (the reviewers' defect probes now fail as expected).
+No evidence was rebound; P3-A2-3 is unchanged. The PM's canonical full suite after integration
+remains the acceptance gate. Existing implementation-bound served, FLUX HTTP, Qwen HTTP and
+dependent registry evidence stays stale until requalified. Research: N049.
+
+## 2026-10-01: B3 TLS qualifier Attempt 2 review remediation
+
+PM decision (agent-reviewed, conservative choice): wire external B3 correction consumers,
+retaining the original consumer claims. `correction_production_from_settings` preflights
+all declared Images Edit routes. `external_openai_services` loads the evidence-bound
+sibling TLS report even without a local managed listener; its strict recorded listener
+supplies authorized service ID/settings, while the consumer supplies route, endpoint,
+key and CA. Both identity roles, source/runtime, budget and served configuration are
+checked. No producer private file is loaded or ownership implied. Capacity-one diagnostic
+preflight does not remove the existing candidate-policy restriction.
+
+SDK error codes are allowlisted before exceptions/artifacts retain them; unknown values
+become `unrecognized_error_code`. Single/concurrent regressions inspect actual failures,
+DEBUG logs and rendered exception chains. B3 failure schema follows the selected TLS kind.
+CA inventory count must equal the PEM certificate count, refusing CA:FALSE additions;
+DER order/wrapping semantics remain. Both role CA fields are honestly documented as the
+qualifier binding's selected trust bundle, checked against the served chain by the live
+handshake. The key grammar is protocol-bound. Listener preflight/teardown uses bind_host,
+including ::1; tracked tests cover actual IPv6 sockets and runner wiring.
+
+SDK wrong-CA, tampered-plan and plaintext service-info regressions close M6/M8/M10.
+The reviewers' unchanged disclosure/CA probes assert obsolete defects, so their failures
+after remediation are recorded explicitly, not called a passing probe suite. The Opus
+managed-listener probe remains structurally true but no longer proves skipped validation.
+Results are recorded in `tasks/R2_B3_TLS_QUALIFIER_TASK.md` and fresh `.tmp/a2-*` outputs.
+Ruff/format pass across src/tests; win32 mypy passes in 150 source files. All 25 reviewed
+normal formula/scope definitions still compare identical to base. No evidence rebinding.
+PM's canonical post-integration full suite is the acceptance gate; no worktree environment
+repair, install, full suite, model/GPU/provider/network call or Git delivery is performed.
+
 ## 2026-09-29: quota-conscious durable P3 handoff
 
 The user requested a checkpoint for the next agent/model. PM created `tasks/HANDOFF_20260929_P3_CHECKPOINT.md` and linked it from the authoritative snapshot, status and plan. Freshly inspected Qwen QA report and B3 author-task hashes match the final documentation-only corrections. Qwen is READY only for CPU/source integration; B3 has author evidence but no independent security verdict. Both runtime candidates remain uncommitted in separate worktrees; main/origin at inspection was `444aa4a`. The handoff preserves local recovery paths, pending PM briefs, reference/TLS/evidence limitations, the shared read-only environment, opaque credential use and the exact next work order. No runtime settings changed and no inference, dependency installation or tests were repeated for this documentation task.
@@ -2102,3 +2291,43 @@ Attempt 3 (Claude Sonnet 5.5) answers the Attempt 2 re-reviews. One helper, `out
 ## 2026-10-01: B3 integration into main (PM)
 
 Both independent re-reviews of Attempt 3 returned READY (Opus 5.5 and GPT-6 Sol, agent-reviewed). The PM re-verified the 39 frozen hashes and merged the candidate three-way from base `c552c5a` on top of the Qwen P3 integration. Both sides of the import conflicts were kept, and `external_openai_services.py` dropped the `SecretLoader` import that neither side still used. The B3 design-input note moved from N048 to [N049](docs/note/N049-b3-loopback-qualifier-design-input.md), because main already had an N048. The Opus P3-A3-1 edge, a typed context whose settings drop test mode after resolution, is now pinned by a tracked test. That test fails if the helper's normal branch returns `None` (mutant x27). The brief's field name was corrected (P3-A3-2). Live keyed B3 qualification, the TLS-aware Images Edit qualifier and Linux CI remain pending.
+
+## 2026-10-01 B3 TLS qualifier Attempt 1: design
+
+Read N049 and the B3 briefs. Absolute credential roots cannot define cross-run served authority.
+Keep loopback_test_security_identity unchanged for other evidence; the served qualifier uses separate
+producer and consumer records binding canonical DER CA fingerprints, opaque token fingerprints,
+service ID and endpoint identity. Only security path fields are excluded from test-mode settings
+comparisons; their loaded identities replace filename equality. Existing normal-mode schemas/hash
+formulas stay intact, while changed source necessarily stales old implementation-bound evidence.
+Environment: canonical read-only Python 3.12 environment, worktree import asserted; openai 3.13.0,
+httpx 0.28.1, cryptography 50.0.1. Existing local outbound TLS and SDK clients confirm verify/context
+arguments; stdlib SSLContext.get_ca_certs(binary_form=True) gives DER bytes for canonical fingerprinting.
+P3-A2-3 behavior is untouched. All TLS material and service keys used by tests are generated dummy data.
+
+### B3 qualifier transport and fixture corrections
+
+Source inspection of create_editor_app confirmed two existing schemes: Images Edit uses Bearer,
+service-info uses the raw service key. The qualifier now follows both; no server/auth protocol changes.
+The publication test uses the real configured capacity/host-local lease metadata and the real app's
+key checks, plus a CPU recording backend and in-process owned-job double. Initial fixture mismatch
+failures were corrected in tests, keeping the production served settings checks intact. Copied-source
+controls include the two pinned requirement files so Git provenance lookup is bound to the copied tree.
+Normal context fixtures without loopback_test_security remain compatible. See LESSONS_LEARNED.md.
+
+### B3 qualifier final evidence and blocker
+
+Final focused selection: 267 passed in 378.45 s, including five identity comparison
+mutants killed across producer/consumer roles; nine corrected old B3/fixture cases
+also passed. Source/test Ruff and formatting pass (360 Python files), mypy passes
+(150 source files). Exactly one full CPU suite: 5276 passed, 64 failed, 14 setup errors,
+45 skipped, 3 warnings in 817.69 s. Existing worker/CLI code requires root .venv,
+which is absent here and rejects junction targets outside the resolved worktree root.
+The shared canonical environment works for the selected command/source but does not
+satisfy those separate launcher contracts. The approved Qwen processor directory is
+also absent; its existing fixture and mutation controls fail. A focused existing editor
+process case independently reproduces the missing-path error in 0.73 s. No unrelated
+source, launcher policy, environment, skipped test or historical report was changed to
+hide this. A base full suite was not separately run, so no baseline-wide equivalence is
+claimed. State is BLOCKED at mandatory full-suite acceptance; PM owns prerequisite
+resolution and new QA. Detailed commands/counts/audit and stale scopes are in the task.

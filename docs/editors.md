@@ -537,3 +537,48 @@ Independent jobs run through a bounded dynamic queue under device/provider capac
 ## Worker startup and inference deadlines
 
 Every managed editor route (`editor.local` and each `editor.local_services.<id>`, including SDXL, FLUX.2 Klein and Qwen-Image-2.1 routes) declares `worker_startup_timeout_seconds` next to `request_deadline_seconds`. The transient child imports its runtime, loads the model and places it on the device, then sends one `ready` frame before it runs the batch. The parent bounds spawn-to-ready by the startup deadline and ready-to-result by the request deadline; both are also bounded by the caller's absolute deadline. A startup overrun returns HTTP 504 `startup_timed_out` (`WorkerStartupTimeoutError`), distinct from the inference `deadline_exceeded`, and a result that arrives without a prior `ready` frame is a protocol error. The RSS watchdog stays active in both phases. The service admission deadline, the HTTP endpoint deadline, the project-editor client timeout and the qualification clients all use the derived `end_to_end_deadline_seconds` (startup plus request; request only for an external route, whose startup value must be `null`). An external route's `request_deadline_seconds` is the remote end-to-end budget and must include the remote service's own cold start; `configs/external-editor.example.yaml` uses 480 s. Startup plus request must not exceed 3,600 s, and `correction.service.candidate_timeout_seconds` must cover `support_timeout_seconds` plus the largest ordered route end-to-end deadline plus `cleanup_timeout_seconds`; configuration loading rejects a profile that violates either rule. Service evidence records `last_startup_seconds` and `last_inference_seconds` per worker slot. R2 WP5 measured 7.9 s startup and 24.6 s inference for the SDXL service batch, and 14.3 s startup and 75.9 s inference for the FLUX 1536x1024 service batch. The R2 WP4 re-qualification after the shared-file edits measured 8.2 s and 28.8 s for SDXL (`runs/r2-wp4-sdxl-service/`), and 16.0 s and 88.3 s for FLUX (`runs/r2-wp4-flux-service/`). R2 WP12-B1 measured 8.3 s and 25.7 s for SDXL at the 100 ms batch window (`runs/r2-wp12b1/sdxl-service-4/`). R2 WP4 measured 11.7 s startup and 352.5 s inference for the Qwen-Image-2.1 1024x1024 two-request service batch (`runs/r2-wp4-qwen-service-v3/`). R2 WP4 also added a load-time rule: `correction.service.job_timeout_seconds` must be at least `planning_timeout_seconds` plus the number of ordered candidate routes times `candidate_timeout_seconds`. That rule is necessary but not sufficient: it does not bound queue waits, resource-domain gate or lease waits, or teardown overlap, so profiles keep a non-zero margin above it.
+
+## B3 TLS/key-aware served evidence
+
+Explicit loopback_test_security profiles qualify the owned Images Edit listener through
+verified HTTPS and scoped dummy Bearer credentials using the existing qualifier CLI.
+The report has separate producer/consumer CA and service-key fingerprints, endpoint,
+service ID and mode. Matching bytes can authorize consumption across distinct temporary
+run IDs and security filenames; all non-security settings and implementation/runtime
+bindings still match exactly. Both roles must match the consumer's loaded identity.
+The B3 `correction-serve` composition checks every declared Images Edit route, including
+external and capacity-one diagnostic bindings, against the evidence-bound sibling report.
+Missing or normal-mode reports fail before route execution. The report's strictly decoded
+listener supplies the authorized service ID; the consumer independently configures route,
+endpoint, outbound key and CA. It does not open the producer's private files. The existing
+policy still refuses ordering capacity-one routes as correction candidates.
+Both role CA fields describe the qualifier's outbound trust bundle; they do not fingerprint
+the served certificate chain. The listener's configured chain/key is preflighted and the
+verified live handshake checks trust. The unique DER certificates of a bundle must equal the
+unique trust anchors OpenSSL loaded: a repeated valid CA is accepted, while CA:FALSE trust
+additions, other added or omitted anchors and malformed PEM blocks are refused.
+Unknown SDK error codes are fixed/redacted before exceptions or artifacts; B3 failures
+use the B3 schema. Port preflight/teardown uses the configured loopback address, including ::1.
+The qualifier sanitises the listener's untrusted answer at the data boundary: a transport
+under both HTTP clients forwards an allowlisted response head (a plain-identifier
+`x-request-id`, else `unrecognized-request-id`), refuses redirects, malformed heads and
+non-2xx service-info with fixed errors, and gives the SDK a fixed error body with an
+allowlisted code. The same transport reads each body in full: a hostile body (illegal
+chunk, truncated, stalled or oversized, not identity-encoded strict UTF-8, or reflecting the
+key) is a fixed refusal without a credential-bearing cause or context. `service-info` is
+persisted only as a typed, allowlisted projection (free
+text dropped, unknown keys and any key spelling refused, a fixed `recent_batches[].outcome`
+allowlist), and the report and failure record are scanned before they are written. The
+qualifier does not change process-wide logging. Keyed requests run over an owned HTTP/1.1
+transport (`socket`, `ssl`, `h11`) that emits no log record, so the pool libraries' DEBUG
+traces never see a keyed response at any point of the run. A keyed run still refuses to send
+(and the runner refuses to start) while those loggers would emit DEBUG records, as a
+conservative operator policy pending user review.
+Normal v6/v3 reports and test-mode v7/v4 TLS reports never cross modes, and neither does
+capability evidence: B3 publishes `loopback_test_security_schema` in its evidence, a
+normal external runtime refuses marked evidence and a B3 consumer refuses unmarked
+evidence (normal evidence bytes are unchanged). See deployment.md
+section 10 and N049 for exact schemas and setup. Old evidence bytes are immutable, but
+source changes require fresh qualification and invalidate dependent authorizations.
+CPU TLS/backend-double results do not demonstrate model editing, visual quality, GPU
+performance, cross-host deployment or public authentication. P3-A2-3 remains out of scope.

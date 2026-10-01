@@ -52,10 +52,13 @@ import hashlib
 import importlib.metadata
 import io
 import json
+import logging
 import math
 import os
 import platform
+import re
 import socket
+import ssl
 import subprocess
 import sys
 import threading
@@ -65,9 +68,10 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
+from typing import Any, NoReturn
+from urllib.parse import quote, unquote, urlsplit
 
+import h11
 import httpx
 from PIL import Image, ImageChops, ImageStat
 
@@ -81,7 +85,7 @@ from .config import (
     OpenAIImagesEditorSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
-    loopback_test_security_identity,
+    project_service_secret_loader,
     resolve_runtime_settings,
     validate_weellm_runtime_label,
 )
@@ -136,14 +140,19 @@ from .flux_reference_prompt import (
     FLUX_REFERENCE_PROMPT_PROJECTION,
     compile_flux_reference_instruction,
 )
-from .image_headers import read_encoded_image_header
+from .image_headers import EncodedImageHeader, read_encoded_image_header
 from .images_edit_served_evidence import (
+    LOOPBACK_SERVED_SECURITY_SCHEMA,
     MAX_REPORT_BYTES,
     MICRO_BATCH_IMPLEMENTATION_FILES,
     MICRO_BATCH_REPORT_SCHEMA_VERSION,
     MICRO_BATCH_REPORT_TEST,
     REPORT_NAME,
+    ServedReportError,
+    loopback_served_security_report,
+    require_loopback_served_transport,
     served_runtime_identity,
+    tls_report_schema_version,
 )
 from .images_edit_served_evidence import (
     implementation_files_sha256 as _files_sha256,
@@ -162,6 +171,7 @@ from .openai_images_editor import (
     managed_listener_budget,
 )
 from .openai_transport_safety import reject_ambient_openai_configuration
+from .outbound_tls import client_verify, resolve_ca_bundle
 from .qwen_client import validate_base_url
 from .qwen_smoke import _gpu_memory_snapshot, _process_rss_bytes
 from .r1_cli_manifests import runtime_settings_sha256
@@ -218,6 +228,52 @@ GEOMETRY_PROBE_MULTIPLES = ((1, 1), (1, 2))
 NON_MULTIPLE_PROBE_SHORTFALL_PIXELS = 1
 # Protocol-bound: the capped FLUX.2 Klein listener refuses these before admission with 422.
 _REFERENCE_REFUSAL_STATUS = 422
+# Protocol-bound: only these endpoint refusal codes may enter qualification records.
+_QUALIFICATION_ERROR_CODES = frozenset(
+    {
+        "model_mismatch",
+        "mask_invalid",
+        "mask_geometry_mismatch",
+        "mask_unsupported",
+        "size_mismatch",
+        "reference_limit_exceeded",
+        "reference_too_large",
+        "reference_geometry_mismatch",
+        "reference_size_not_multiple",
+        "overloaded",
+    }
+)
+_UNRECOGNIZED_ERROR_CODE = "unrecognized_error_code"
+# Protocol-bound: the batch outcomes a served editor listener reports in ``service-info``
+# (``editor_service``: ``completed``, ``failed``, ``cleanup_failed`` or the code of a
+# ``LocalEditorError`` its adapter raised). Any other string is replaced before it can enter a
+# qualification record, because the listener's answer is not trusted free text (R2 B3).
+_SERVICE_BATCH_OUTCOMES = frozenset(
+    {
+        "completed",
+        "failed",
+        "cleanup_failed",
+        "capability_mismatch",
+        "deadline_exceeded",
+        "flux_non_finite_mask_blend",
+        "incompatible_batch",
+        "invalid_image",
+        "invalid_mask",
+        "invalid_output",
+        "invalid_request",
+        "lifecycle_reuse_unsupported",
+        "output_too_large",
+        "prompt_too_long",
+        "request_too_large",
+        "resource_limited",
+        "runtime_failed",
+        "setup_required",
+        "unsupported",
+        "unsupported_backend",
+        "unsupported_runtime",
+    }
+)
+_UNRECOGNIZED_BATCH_OUTCOME = "unrecognized_batch_outcome"
 # Test-only probe content (WP12-B2d QA P3-7): the uniform probe references carry geometry
 # only; every probe that uses them is refused, or checked, before any pixel matters.
 # Mid-grey is neither the black nor the white of a mask.
@@ -268,7 +324,7 @@ class EndpointProbe:
     poll_seconds: float
     max_response_bytes: int
     max_image_pixels: int
-    api_key: str
+    api_key: str = field(repr=False)
     references: tuple[bytes, ...] = ()
     served_reference_limit: int = 0
     # The binding's projection of the reference edit's prompt; None without references.
@@ -279,6 +335,7 @@ class EndpointProbe:
     # and its ``reference_size_not_multiple`` refusal (WP12-B2e).
     listener_reference_cap: int | None = None
     listener_size_multiple: int | None = None
+    tls_ca_bundle: Path | None = None
 
     @property
     def native_mask(self) -> bool:
@@ -323,6 +380,7 @@ class ImagesEditQualificationPlan:
     gpu_ids: tuple[int, ...]
     probe: EndpointProbe
     references: tuple[ReferenceInput, ...] = ()
+    security_report: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +424,16 @@ class ExerciseResult:
         return None if self.reference_prompt is None else self.reference_prompt["projection"]
 
 
+def _service_batch_outcome(value: object) -> str | None:
+    """Keep only a fixed served batch outcome; replace any other reflected or free text."""
+
+    if value is None:
+        return None
+    if isinstance(value, str) and value in _SERVICE_BATCH_OUTCOMES:
+        return value
+    return _UNRECOGNIZED_BATCH_OUTCOME
+
+
 @dataclass(slots=True)
 class CaseTimings:
     """Serving-side timings of what completed since the previous service-info reading.
@@ -390,7 +458,7 @@ class CaseTimings:
             batches.append(
                 {
                     "size": len(ids),
-                    "outcome": batch.get("outcome"),
+                    "outcome": _service_batch_outcome(batch.get("outcome")),
                     "batch_seconds": round(float(batch["ended_monotonic"]) - started, 3),
                     "admission_to_start_seconds": [
                         round(started - float(value), 3)
@@ -451,16 +519,12 @@ def select_served_binding(
 ) -> tuple[OpenAIImagesEditorSettings, LocalEditorSettings]:
     """Return the route's Images Edit binding and the one managed listener it targets.
 
-    Only a self-hosted, keyless, plaintext loopback binding with a PNG source-size canvas
-    is in scope: the driver owns that listener and speaks to it without credentials. A
+    Normal mode qualifies keyless plaintext loopback; explicit B3 mode requires verified
+    HTTPS and scoped dummy keys. Both require a PNG source-size canvas. A
     WeeLLM listener must be a named ``local_services`` route, as ``editor-serve`` needs.
     """
 
-    if settings.loopback_test_security is not None:
-        raise ImagesEditQualificationError(
-            "the anonymous Images Edit qualification runner cannot use loopback test security"
-        )
-
+    test_mode = settings.loopback_test_security is not None
     editor = settings.editor
     route = editor.services.get(route_id)
     if route is None or route.protocol != "openai_images_edit" or not route.enabled:
@@ -471,8 +535,8 @@ def select_served_binding(
     if (
         binding.data_boundary != "self_hosted"
         or binding.allow_remote_endpoint
-        or binding.service_api_key_file is not None
-        or binding.tls_ca_bundle_file is not None
+        or (not test_mode and binding.service_api_key_file is not None)
+        or (not test_mode and binding.tls_ca_bundle_file is not None)
     ):
         raise ImagesEditQualificationError(
             "only a self-hosted keyless loopback Images Edit binding is qualified here"
@@ -504,13 +568,18 @@ def select_served_binding(
     api = local.service
     if (
         api is None
-        or api.tls.mode != "none"
-        or api.inbound_api_key_file is not None
+        or (not test_mode and api.tls.mode != "none")
+        or (not test_mode and api.inbound_api_key_file is not None)
         or local.images_edit is None
     ):
         raise ImagesEditQualificationError(
             "managed listener must serve Images Edit over plaintext loopback without a key"
         )
+    if test_mode:
+        try:
+            require_loopback_served_transport(binding, local)
+        except ServedReportError as error:
+            raise ImagesEditQualificationError(str(error)) from None
     if local.images_edit.mask_encoding != binding.mask_encoding or not set(
         binding.extension_fields
     ).issubset(local.images_edit.extension_fields):
@@ -683,6 +752,22 @@ def plan_images_edit_qualification(
         + local.worker_kill_seconds
     )
     assert local.gpu_ids is not None
+    security_report = loopback_served_security_report(resolved, binding, local)
+    api_key = OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY
+    ca_bundle = None
+    if security_report is not None:
+        assert binding.service_api_key_file is not None
+        api_key = project_service_secret_loader(resolved).load(binding.service_api_key_file).value
+        ca_bundle = resolve_ca_bundle(
+            paths,
+            binding.tls_ca_bundle_file,
+            forbidden_secret_root=resolved.service_credential_root,
+        )
+        if (
+            hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+            != security_report["consumer"]["service_key_sha256"]
+        ):
+            raise ImagesEditQualificationError("test credential changed during planning")
     probe = EndpointProbe(
         base_url=validate_base_url(binding.base_url, allow_remote_endpoint=False),
         model=binding.model,
@@ -700,7 +785,8 @@ def plan_images_edit_qualification(
         poll_seconds=poll_milliseconds / 1_000,
         max_response_bytes=binding.max_response_bytes,
         max_image_pixels=min(binding.max_output_pixels, local.max_image_pixels),
-        api_key=OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
+        api_key=api_key,
+        tls_ca_bundle=ca_bundle,
         references=tuple(reference_bytes),
         served_reference_limit=served_reference_limit(local),
         reference_prompt_projection=projection,
@@ -722,6 +808,7 @@ def plan_images_edit_qualification(
         gpu_ids=tuple(local.gpu_ids),
         probe=probe,
         references=tuple(reference_inputs),
+        security_report=security_report,
     )
 
 
@@ -1030,25 +1117,1051 @@ def analyze_round(
     )
 
 
-def fetch_service_info(service_base_url: str, timeout_seconds: float) -> dict[str, Any]:
-    """Read ``service-info`` with a bounded body; the listener checks no key."""
+# Protocol-bound: the only response headers that reach any HTTP client library of the qualifier;
+# a listener's other headers are untrusted text and are dropped at the transport.
+_FORWARDED_RESPONSE_HEADERS = frozenset({"content-type", "content-length", "content-encoding"})
+# Protocol-bound: the header the pinned SDK logs; it is kept only as a plain identifier.
+_REQUEST_ID_HEADER = "x-request-id"
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,128}")
+_UNRECOGNIZED_REQUEST_ID = "unrecognized-request-id"
+# Protocol-bound: grammars of the forwarded headers; any other value is a malformed response.
+# A success ``Content-Type`` may name no charset or ``utf-8`` only: the HTTP clients decode text
+# with the charset the endpoint names, and any other one (``utf-7``, ``unicode_escape``) could
+# rebuild a credential from bytes the UTF-8 scan saw as harmless.
+_CONTENT_TYPE_PATTERN = re.compile(
+    r"[a-z0-9][a-z0-9.+-]{0,63}/[a-z0-9][a-z0-9.+-]{0,63}(?:; ?charset=utf-8)?",
+    re.IGNORECASE,
+)
+_CONTENT_LENGTH_PATTERN = re.compile(r"[0-9]{1,12}")
+# Protocol-bound: both qualifier clients ask for ``Accept-Encoding: identity``, so the body
+# bytes the boundary scans are the bytes the client parses; no content decoder runs above it.
+_ACCEPT_ENCODING = "identity"
+_CONTENT_ENCODINGS = frozenset({_ACCEPT_ENCODING})
+# Parser-bound: how much of an endpoint error body the boundary reads to find its fixed code.
+_MAX_ERROR_BODY_BYTES = 64 * 1024
+# Protocol-bound: the fixed text of the error body that replaces every endpoint error body.
+_REFUSED_ERROR_MESSAGE = "The endpoint refused the request."
+# Protocol-bound: fixed texts of transport refusals; none ever quotes the endpoint.
+_REDIRECT_REFUSED = "the endpoint answered with a redirect, which the qualifier refuses"
+_MALFORMED_RESPONSE = "the endpoint sent a malformed HTTP response"
+_OVERSIZED_RESPONSE = "the endpoint's response body exceeds its bound"
+_REFLECTED_RESPONSE = "the endpoint's response body carries the request credential"
+_RESPONSE_TIMEOUT = "the endpoint did not answer within the request timeout"
+_RECEIVE_FAILED = "the endpoint's response could not be read"
+_CONNECT_TIMEOUT = "the endpoint did not accept the connection within the connect timeout"
+_CONNECT_FAILED = "the endpoint could not be reached"
+_TLS_VERIFICATION_FAILED = (
+    "the endpoint's TLS certificate failed verification (CERTIFICATE_VERIFY_FAILED)"
+)
+_SEND_FAILED = "the request could not be sent to the endpoint"
+_PLAINTEXT_REFUSED = "a keyed qualifier request requires HTTPS"
+_TRACING_REFUSED = (
+    "transport tracing is enabled: a keyed run refuses to start or send while httpcore or "
+    "httpcore2 DEBUG logging is enabled (conservative operator policy)"
+)
+# Every fixed refusal text above; an inner transport error whose text is not one of these is
+# reduced to its category's fixed text (``_transport_refusal``).
+_FIXED_TRANSPORT_MESSAGES = frozenset(
+    {
+        _REDIRECT_REFUSED,
+        _MALFORMED_RESPONSE,
+        _OVERSIZED_RESPONSE,
+        _REFLECTED_RESPONSE,
+        _RESPONSE_TIMEOUT,
+        _RECEIVE_FAILED,
+        _CONNECT_TIMEOUT,
+        _CONNECT_FAILED,
+        _TLS_VERIFICATION_FAILED,
+        _SEND_FAILED,
+        _PLAINTEXT_REFUSED,
+        _TRACING_REFUSED,
+    }
+)
+# Protocol-bound: socket read size of the owned keyed transport (httpcore reads 64 KiB too).
+_RECEIVE_CHUNK_BYTES = 64 * 1024
+# Safety-bound: interim (1xx) responses the owned keyed transport accepts before the final head.
+# A request never sends ``Expect``, so a real listener sends at most a few ``103 Early Hints``;
+# an endless stream of them is a malformed response, not progress.
+_MAX_INFORMATIONAL_RESPONSES = 8
+# Protocol-bound: the connection-pool libraries the keyless clients use. Their DEBUG traces log
+# the raw response head; keyed requests never pass through them (``_owned_https_transport``),
+# and a keyed run still refuses to start or send while one of their loggers would emit DEBUG,
+# as a conservative operator policy. The check only reads logging state; it never changes it.
+_TRACING_LOGGER_ROOTS = ("httpcore", "httpcore2")
+# Parser-bound limits of the typed service-info projection.
+_MAX_INFO_INTEGER = 1 << 62
+_MAX_INFO_NUMBER = 1e15
+_MAX_INFO_ITEMS = 4_096
+_MAX_INFO_REQUEST_IDS = 1_024
+_MAX_GPU_ID = 99
+# Protocol-bound: request identifiers the served listener mints (``images-edit-<uuid>``).
+_SERVICE_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+_INFO_INT = "int"
+_INFO_NUMBER = "number"
+_INFO_BOOL = "bool"
+_INFO_OPTIONAL_INT = "int|null"
+_INFO_OPTIONAL_NUMBER = "number|null"
+_INFO_SIGNED_OPTIONAL_INT = "signed int|null"
+# Protocol-bound: the typed shape of the served ``service-info`` document, from
+# ``editor_service.create_editor_app`` and the snapshots it embeds. A listener that sends any
+# other key or kind is refused; the qualifier persists nothing it did not type here.
+_INFO_REQUIRED_KEYS = frozenset(
+    {
+        "schema_version",
+        "request_schema_versions",
+        "service",
+        "status",
+        "model_resident",
+        "capabilities",
+        "capacity",
+        "active_endpoint_requests",
+        "concurrency",
+        "gpu_lease",
+        "lifecycle",
+        "images_edit",
+        "recent_batches",
+    }
+)
+_INFO_OPTIONAL_KEYS = frozenset({"server_pid", "reference_max_concurrent_requests"})
+_INFO_STATUSES = frozenset({"configured", "closed"})
+_INFO_CAPACITY_SPEC: dict[str, Any] = {
+    "max_image_bytes": _INFO_INT,
+    "max_image_pixels": _INFO_INT,
+    "max_request_body_bytes": _INFO_INT,
+    "max_output_bytes": _INFO_INT,
+    "max_queue_size": _INFO_INT,
+    "max_batch_size": _INFO_INT,
+    "max_concurrent_requests": _INFO_INT,
+    "batch_window_seconds": _INFO_NUMBER,
+    "request_deadline_seconds": _INFO_NUMBER,
+    "worker_count": _INFO_INT,
+    "worker_startup_timeout_seconds": _INFO_NUMBER,
+    "shutdown_timeout_seconds": _INFO_NUMBER,
+    "reference_evaluation_enabled": _INFO_BOOL,
+    "reference_hard_limit": _INFO_INT,
+    "reference_soft_limit": _INFO_INT,
+    "reference_overflow_mode": frozenset({"strict", "warning"}),
+    "max_total_reference_pixels": _INFO_INT,
+}
+_INFO_CONCURRENCY_SPEC: dict[str, Any] = dict.fromkeys(
+    (
+        "admitted",
+        "completed",
+        "rejected",
+        "active_batches",
+        "queue_depth",
+        "worker_count",
+        "max_active_batches",
+        "max_batch_size",
+    ),
+    _INFO_INT,
+)
+_INFO_GPU_LEASE_SPEC: dict[str, Any] = {
+    "mode": frozenset({"dedicated", "host_lease"}),
+    "lease_timeout_seconds": _INFO_OPTIONAL_NUMBER,
+    "waiting": _INFO_INT,
+    "acquired_total": _INFO_INT,
+    "timeouts_total": _INFO_INT,
+    "conflicts_total": _INFO_INT,
+}
+_INFO_GPU_LEASE_LIST_KEYS = frozenset({"held_gpu_ids", "slot_gpu_ids"})
+_INFO_WORKER_SPEC: dict[str, Any] = {
+    "slot": _INFO_INT,
+    "generation": _INFO_INT,
+    "generations_reaped": _INFO_INT,
+    "compute_child_alive": _INFO_BOOL,
+    "compute_child_reaped": _INFO_BOOL,
+    "cleanup_verified": _INFO_BOOL,
+    "healthy": _INFO_BOOL,
+    "termination_escalated": _INFO_BOOL,
+    "io_worker_alive": _INFO_BOOL,
+    "exit_code": _INFO_SIGNED_OPTIONAL_INT,
+    "last_startup_seconds": _INFO_OPTIONAL_NUMBER,
+    "last_inference_seconds": _INFO_OPTIONAL_NUMBER,
+}
+# The two free-text worker fields are required and typed, then dropped, never persisted.
+_INFO_WORKER_DROPPED_KEYS = frozenset({"ownership", "exit_reason"})
+_INFO_LIFECYCLE_KEYS = frozenset(
+    {"ownership", "resource_envelope", "healthy", "cleanup_verified", "workers"}
+)
+_INFO_BATCH_KEYS = frozenset(
+    {
+        "slot",
+        "request_ids",
+        "started_monotonic",
+        "ended_monotonic",
+        "outcome",
+        "admitted_monotonic",
+    }
+)
 
-    with (
-        httpx.Client(follow_redirects=False, trust_env=False, timeout=timeout_seconds) as client,
-        client.stream(
-            "GET", f"{service_base_url}/service-info", headers={"Accept-Encoding": "identity"}
-        ) as response,
+
+class ServiceInfoRefusedError(ImagesEditQualificationError, ValueError):
+    """A served ``service-info`` reading was refused; the message names only the field."""
+
+
+def _refuse(field_name: str) -> NoReturn:
+    raise ServiceInfoRefusedError(f"service-info {field_name} is invalid")
+
+
+def _base64_forms(raw: bytes) -> set[str]:
+    """Spellings of ``raw`` in standard and URL-safe base64 at each of the three alignments."""
+
+    forms: set[str] = set()
+    for offset, lead in enumerate((0, 2, 3)):
+        padded = b"\x00" * offset + raw + b"\x00\x00"
+        for encoder in (base64.b64encode, base64.urlsafe_b64encode):
+            encoded = encoder(padded).decode("ascii").rstrip("=")
+            # The leading and trailing characters mix in the padding bytes; drop them.
+            forms.add(encoded[lead:-4])
+    return forms
+
+
+def _credential_forms(secrets: Sequence[str]) -> tuple[str, ...]:
+    """Lowercase spellings under which a reflected credential would still be recognizable."""
+
+    forms: set[str] = set()
+    for secret in secrets:
+        for text in (secret, f"Bearer {secret}"):
+            raw = text.encode("utf-8")
+            forms.update(
+                {
+                    text,
+                    text[::-1],
+                    quote(text, safe=""),
+                    raw.hex(),
+                    "".join(f"%{byte:02x}" for byte in raw),
+                }
+            )
+            forms.update(_base64_forms(raw))
+    return tuple(sorted({form.lower() for form in forms if form}))
+
+
+def _carries_credential(text: str, forms: Sequence[str]) -> bool:
+    """Whether ``text`` holds the credential, or a percent-decoded copy of it, in any form."""
+
+    if not forms:
+        return False
+    lowered, decoded = text.lower(), unquote(text).lower()
+    return any(form in lowered or form in decoded for form in forms)
+
+
+def _forwarded_headers(headers: Any, forms: Sequence[str]) -> list[tuple[str, str]] | None:
+    """Keep the allowlisted response headers, or ``None`` when one of them is malformed."""
+
+    kept: list[tuple[str, str]] = []
+    for name, value in headers.multi_items():
+        lowered = name.lower()
+        if lowered == _REQUEST_ID_HEADER:
+            usable = _REQUEST_ID_PATTERN.fullmatch(value) and not _carries_credential(value, forms)
+            kept.append((lowered, value if usable else _UNRECOGNIZED_REQUEST_ID))
+        elif lowered in _FORWARDED_RESPONSE_HEADERS:
+            if _carries_credential(value, forms):
+                return None
+            if lowered == "content-type":
+                valid = _CONTENT_TYPE_PATTERN.fullmatch(value) is not None
+            elif lowered == "content-length":
+                valid = _CONTENT_LENGTH_PATTERN.fullmatch(value) is not None
+            else:
+                valid = value.strip().lower() in _CONTENT_ENCODINGS
+            if not valid:
+                return None
+            kept.append((lowered, value))
+    return kept
+
+
+def _transport_refusal(http: Any, error: BaseException) -> Exception:
+    """A fresh fixed exception for a transport or body failure; it never holds ``error``.
+
+    An error raised while the endpoint's head or body is parsed can quote the bytes the
+    endpoint sent (``h11`` formats an illegal chunk-size line with its byte repr). Only the
+    error's category survives: a fixed text of this module is kept, any other text becomes
+    the category's fixed text. Callers raise the result after their handler has finished, so
+    it has no cause and no context.
+    """
+
+    text = str(error) if isinstance(error, http.TransportError) else ""
+    if isinstance(error, http.ConnectTimeout):
+        kind: Any = http.ConnectTimeout
+        fallback = _CONNECT_TIMEOUT
+    elif isinstance(error, http.TimeoutException):
+        kind, fallback = http.ReadTimeout, _RESPONSE_TIMEOUT
+    elif isinstance(error, http.ConnectError):
+        kind, fallback = http.ConnectError, _CONNECT_FAILED
+    else:
+        kind, fallback = http.TransportError, _MALFORMED_RESPONSE
+    message = text if text in _FIXED_TRANSPORT_MESSAGES else fallback
+    return kind(message)  # type: ignore[no-any-return]
+
+
+def _close_quietly(stream: Any) -> None:
+    try:
+        stream.close()
+    except Exception:  # closing an untrusted stream must not surface its error
+        return
+
+
+def _drain(http: Any, stream: Any, limit: int) -> tuple[bytes, Exception | None]:
+    """Read the body (at most one receive chunk past ``limit``) and always close the stream.
+
+    It never raises ``Exception``: a failure is returned as a fixed refusal
+    (``_transport_refusal``) for the caller to raise, so neither this frame's partial body nor
+    the original error reaches the raised exception. The stream is closed in ``finally``, so a
+    cancellation (``KeyboardInterrupt`` or any other ``BaseException``) still releases it
+    while it propagates.
+    """
+
+    received = bytearray()
+    refusal: Exception | None = None
+    try:
+        try:
+            for chunk in stream:
+                received.extend(chunk)
+                if len(received) > limit:
+                    break
+        except Exception as error:  # every body error is reduced to a category
+            refusal = _transport_refusal(http, error)
+    finally:
+        try:
+            stream.close()
+        except Exception as error:
+            refusal = refusal or _transport_refusal(http, error)
+    if refusal is not None:
+        return b"", refusal
+    return bytes(received), None
+
+
+def _json_strings(document: Any) -> Iterator[str]:
+    """Every object key and string value of a document parsed with ``object_pairs_hook=list``.
+
+    An object is a list of ``(key, value)`` tuples and an array a list, so every key of every
+    object, duplicates included, is visited. The walk is iterative: depth is bounded by the
+    parser alone.
+    """
+
+    pending: list[Any] = [document]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, list | tuple):
+            pending.extend(item)
+
+
+def _success_body_problem(body: bytes, limit: int, forms: Sequence[str]) -> str | None:
+    """The fixed refusal for a success body the clients may not parse, or ``None``.
+
+    The body must fit its bound, be strict UTF-8 without NUL (so ``json.loads`` can only
+    decode it as the UTF-8 text scanned here, never as UTF-16 or UTF-32) and carry no
+    spelling of the request credential. A keyed body (``forms`` not empty) must also be one
+    JSON document, and every decoded key and string value is scanned too: JSON escapes
+    (``\\uXXXX``, ``\\/``) rebuild text that the serialized bytes do not contain, and the
+    clients parse exactly this document with the same ``json`` decoder.
+    """
+
+    if len(body) > limit:
+        return _OVERSIZED_RESPONSE
+    if b"\x00" in body:
+        return _MALFORMED_RESPONSE
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        return _MALFORMED_RESPONSE
+    if _carries_credential(text, forms):
+        return _REFLECTED_RESPONSE
+    if not forms:
+        return None
+    try:
+        document = json.loads(text, object_pairs_hook=list)
+    except (ValueError, RecursionError):
+        return _MALFORMED_RESPONSE
+    if any(_carries_credential(item, forms) for item in _json_strings(document)):
+        return _REFLECTED_RESPONSE
+    return None
+
+
+def _refused_error_body(raw: bytes) -> bytes:
+    """The fixed error body the SDK sees: an allowlisted code, else the sentinel, no free text."""
+
+    code = _UNRECOGNIZED_ERROR_CODE
+    try:
+        document = json.loads(raw) if len(raw) <= _MAX_ERROR_BODY_BYTES else None
+    except (ValueError, RecursionError):
+        document = None
+    error = document.get("error") if isinstance(document, dict) else None
+    candidate = error.get("code") if isinstance(error, dict) else None
+    if isinstance(candidate, str) and candidate in _QUALIFICATION_ERROR_CODES:
+        code = candidate
+    return json.dumps({"error": {"code": code, "message": _REFUSED_ERROR_MESSAGE}}).encode("ascii")
+
+
+def _transport_tracing_enabled() -> bool:
+    """Whether any pool-library logger would emit a DEBUG trace (read-only, no mutation)."""
+
+    names = set(_TRACING_LOGGER_ROOTS)
+    names.update(
+        name
+        for name in tuple(logging.root.manager.loggerDict)
+        if name.partition(".")[0] in _TRACING_LOGGER_ROOTS
+    )
+    return any(logging.getLogger(name).isEnabledFor(logging.DEBUG) for name in names)
+
+
+def _boundary_transport(
+    http: Any, inner: Any, secrets: Sequence[str], *, error_bodies: bool, max_body_bytes: int
+) -> Any:
+    """Wrap ``inner`` so the endpoint's untrusted response is reduced before any library.
+
+    The qualifier talks to a listener whose answer is untrusted text: it can echo the key it
+    received. This transport sits between the wire transport and the client library, so the
+    SDK, the HTTP client and every logger above it see only: an allowlisted header set, a
+    ``x-request-id`` that is a plain identifier not carrying the credential, no reason phrase,
+    and, for an error status, a fixed JSON body (``error_bodies=True``, the SDK client) or a
+    fixed refusal (the service-info client). The whole body is read here, inside this call:
+    a success body is forwarded only when it fits ``max_body_bytes``, is identity-encoded
+    strict UTF-8 under no charset or ``utf-8``, and carries no spelling of the credential;
+    a keyed body must also be one JSON document whose decoded keys and strings carry none.
+    Every failure of the head or the body (redirect, malformed head, illegal chunk, truncated
+    or oversized body, invalid encoding, timeout) is a fixed refusal raised outside any
+    exception handler, so no credential-bearing exception is kept as a cause or context. The
+    inner stream is closed on every exit, cancellation included. ``http`` is ``httpx`` or
+    ``httpx2``.
+    """
+
+    forms = _credential_forms(secrets)
+
+    class BoundaryTransport(http.BaseTransport):  # type: ignore[misc]
+        def handle_request(self, request: Any) -> Any:
+            if forms and _transport_tracing_enabled():
+                raise http.TransportError(_TRACING_REFUSED)
+            response: Any = None
+            refusal: Exception | None = None
+            try:
+                response = inner.handle_request(request)
+            except Exception as error:  # reduced to a fixed category below
+                refusal = _transport_refusal(http, error)
+            if refusal is not None:
+                raise refusal
+            status = response.status_code
+            stream = response.stream
+            headers: list[tuple[str, str]] | None = None
+            if status < 300:
+                try:
+                    headers = _forwarded_headers(response.headers, forms)
+                except BaseException:
+                    # Nothing owns the stream yet; release it before the error propagates.
+                    _close_quietly(stream)
+                    raise
+            response = None
+            if 300 <= status < 400:
+                _close_quietly(stream)
+                raise http.TransportError(_REDIRECT_REFUSED)
+            if status >= 400:
+                raw, refusal = _drain(http, stream, _MAX_ERROR_BODY_BYTES)
+                if refusal is not None:
+                    raise refusal
+                if not error_bodies:
+                    raise http.TransportError(f"the endpoint answered HTTP {status}")
+                return http.Response(
+                    status,
+                    headers={"content-type": "application/json"},
+                    content=_refused_error_body(raw),
+                )
+            if headers is None:
+                _close_quietly(stream)
+                raise http.TransportError(_MALFORMED_RESPONSE)
+            body, refusal = _drain(http, stream, max_body_bytes)
+            if refusal is not None:
+                raise refusal
+            problem = _success_body_problem(body, max_body_bytes, forms)
+            if problem is not None:
+                del body
+                raise http.TransportError(problem)
+            # The length is the body's own; a stream (not ``content``) keeps raw iteration.
+            kept = [(name, value) for name, value in headers if name != "content-length"]
+            kept.append(("content-length", str(len(body))))
+            return http.Response(status, headers=kept, stream=http.ByteStream(body))
+
+        def close(self) -> None:
+            inner.close()
+
+    return BoundaryTransport()
+
+
+class _TotalDeadlineError(TimeoutError):
+    """The total deadline of one keyed exchange passed; it never carries endpoint data."""
+
+
+def _remaining(deadline: float, phase: Any) -> float:
+    """Seconds left before ``deadline``, capped by the phase timeout; raises once it passed."""
+
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise _TotalDeadlineError
+    return left if phase is None else min(left, float(phase))
+
+
+def _open_connection(host: str, port: int, budget: Callable[[], float]) -> socket.socket:
+    """Connect to the first resolved address that accepts; each attempt gets ``budget()``.
+
+    ``socket.create_connection`` gives every resolved address the full timeout, so a name with
+    several addresses could outlive the exchange's total deadline; here every attempt takes
+    the remaining budget and an expired budget ends the loop. Name resolution itself is not
+    bounded (an IP literal, as every loopback test endpoint, needs none). Every socket that
+    does not connect is closed, also on a ``BaseException``.
+    """
+
+    timed_out = False
+    for family, kind, proto, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        sock = socket.socket(family, kind, proto)
+        try:
+            sock.settimeout(budget())
+            sock.connect(address)
+        except _TotalDeadlineError:
+            sock.close()
+            raise
+        except OSError as error:
+            sock.close()
+            timed_out = isinstance(error, TimeoutError)
+            continue
+        except BaseException:
+            sock.close()
+            raise
+        return sock
+    if timed_out:
+        raise TimeoutError("connect timed out")
+    raise ConnectionError("no address accepted the connection")
+
+
+def _owned_https_transport(http: Any, context: Any, *, total_timeout_seconds: float) -> Any:
+    """The wire transport of keyed requests: one verified TLS connection per request.
+
+    ``httpcore`` and ``httpcore2`` trace the raw response head to their DEBUG loggers before
+    any wrapper sees it, and those loggers are process-wide state that another thread can
+    enable at any moment, so no check made before a request can keep a keyed head out of
+    them. Keyed requests therefore never pass through a pool library: this transport speaks
+    HTTP/1.1 itself over ``socket`` and ``ssl`` with the pure ``h11`` parser, none of which
+    logs. It verifies the peer with ``context`` (``client_verify``: ``CERT_REQUIRED`` and
+    hostname checking), never uses a proxy and never follows anything.
+
+    One exchange has one monotonic deadline, ``total_timeout_seconds`` after the request
+    reaches this transport (the caller's configured timeout of that route). It bounds connect,
+    the TLS handshake, every write, the head, at most ``_MAX_INFORMATIONAL_RESPONSES`` interim
+    responses and every body read; each blocking call waits at most the lesser of the remaining
+    deadline and its phase timeout from the request's ``timeout`` extension, so a listener
+    that drips bytes inside each phase timeout still cannot outlive the deadline.
+
+    The connection is owned by this call until the response stream takes it, and the stream
+    closes it at the end of the body, on any error and on cancellation; every other exit of
+    this call, ``BaseException`` included, closes it here. Every socket, TLS and parser failure
+    becomes a fixed exception raised outside its handler. ``http`` is ``httpx`` or ``httpx2``.
+    """
+
+    if (
+        not isinstance(context, ssl.SSLContext)
+        or context.verify_mode != ssl.CERT_REQUIRED
+        or not context.check_hostname
     ):
-        response.raise_for_status()
+        raise ImagesEditQualificationError("a keyed transport needs a verifying TLS context")
+    if (
+        isinstance(total_timeout_seconds, bool)
+        or not isinstance(total_timeout_seconds, int | float)
+        or not math.isfinite(total_timeout_seconds)
+        or total_timeout_seconds <= 0
+    ):
+        raise ImagesEditQualificationError("a keyed transport needs a finite positive deadline")
+    total = float(total_timeout_seconds)
+
+    def refusal_for(stage: str, error: BaseException) -> Exception:
+        if isinstance(error, TimeoutError):
+            if stage == "connect":
+                return http.ConnectTimeout(_CONNECT_TIMEOUT)  # type: ignore[no-any-return]
+            if stage == "send":
+                return http.WriteTimeout(_RESPONSE_TIMEOUT)  # type: ignore[no-any-return]
+            return http.ReadTimeout(_RESPONSE_TIMEOUT)  # type: ignore[no-any-return]
+        if isinstance(error, ssl.SSLCertVerificationError):
+            return http.ConnectError(_TLS_VERIFICATION_FAILED)  # type: ignore[no-any-return]
+        if stage == "connect":
+            return http.ConnectError(_CONNECT_FAILED)  # type: ignore[no-any-return]
+        if stage == "send":
+            return http.WriteError(_SEND_FAILED)  # type: ignore[no-any-return]
+        if isinstance(error, OSError):
+            return http.ReadError(_RECEIVE_FAILED)  # type: ignore[no-any-return]
+        return http.RemoteProtocolError(_MALFORMED_RESPONSE)  # type: ignore[no-any-return]
+
+    def next_event(sock: Any, connection: h11.Connection, deadline: float, phase: Any) -> Any:
+        while True:
+            # The deadline also bounds events h11 already holds in its buffer.
+            _remaining(deadline, None)
+            event = connection.next_event()
+            if event is not h11.NEED_DATA:
+                return event
+            sock.settimeout(_remaining(deadline, phase))
+            # An empty read is the end of the stream; h11 then decides if the body is complete.
+            connection.receive_data(sock.recv(_RECEIVE_CHUNK_BYTES))
+
+    def send(
+        sock: Any, connection: h11.Connection, event: Any, deadline: float, phase: Any
+    ) -> None:
+        # ``SSLSocket.sendall`` restarts the timeout for every partial write, so the loop is
+        # owned here and every write waits only for what is left of the deadline.
+        pending = memoryview(connection.send(event) or b"")
+        while len(pending):
+            sock.settimeout(_remaining(deadline, phase))
+            pending = pending[sock.send(pending) :]
+
+    class OwnedResponseStream(http.SyncByteStream):  # type: ignore[misc]
+        def __init__(
+            self, sock: Any, connection: h11.Connection, deadline: float, phase: Any
+        ) -> None:
+            self._sock: Any = sock
+            self._connection = connection
+            self._deadline = deadline
+            self._phase = phase
+
+        def __iter__(self) -> Iterator[bytes]:
+            try:
+                while self._sock is not None:
+                    event: Any = None
+                    refusal: Exception | None = None
+                    try:
+                        event = next_event(
+                            self._sock, self._connection, self._deadline, self._phase
+                        )
+                    except Exception as error:  # reduced to a fixed category
+                        refusal = refusal_for("receive", error)
+                    if refusal is not None:
+                        raise refusal
+                    if isinstance(event, h11.Data):
+                        yield bytes(event.data)
+                    elif isinstance(event, h11.EndOfMessage):
+                        return
+                    else:
+                        raise http.RemoteProtocolError(_MALFORMED_RESPONSE)
+            finally:
+                # End of body, an error, an abandoned iteration or a cancellation.
+                self.close()
+
+        def close(self) -> None:
+            sock, self._sock = self._sock, None
+            if sock is not None:
+                _close_quietly(sock)
+
+    class OwnedHttpsTransport(http.BaseTransport):  # type: ignore[misc]
+        def handle_request(self, request: Any) -> Any:
+            deadline = time.monotonic() + total
+            url = request.url
+            if url.scheme != "https":
+                raise http.UnsupportedProtocol(_PLAINTEXT_REFUSED)
+            timeouts = request.extensions.get("timeout") or {}
+            connect, write, read = (timeouts.get(name) for name in ("connect", "write", "read"))
+            connection = h11.Connection(our_role=h11.CLIENT)
+            sock: Any = None
+            stream: Any = None
+            try:
+                event: Any = None
+                refusal: Exception | None = None
+                stage = "connect"
+                try:
+                    sock = _open_connection(
+                        url.host, url.port or 443, lambda: _remaining(deadline, connect)
+                    )
+                    # The handshake waits at most the connect phase within the deadline.
+                    sock.settimeout(_remaining(deadline, connect))
+                    sock = context.wrap_socket(sock, server_hostname=url.host)
+                    stage = "send"
+                    head = h11.Request(
+                        method=request.method,
+                        target=url.raw_path,
+                        headers=list(request.headers.raw),
+                    )
+                    send(sock, connection, head, deadline, write)
+                    for chunk in request.stream:
+                        send(sock, connection, h11.Data(data=chunk), deadline, write)
+                    send(sock, connection, h11.EndOfMessage(), deadline, write)
+                    stage = "receive"
+                    event = next_event(sock, connection, deadline, read)
+                    interim = 0
+                    while isinstance(event, h11.InformationalResponse):
+                        interim += 1
+                        if interim > _MAX_INFORMATIONAL_RESPONSES:
+                            event = None
+                            break
+                        event = next_event(sock, connection, deadline, read)
+                except Exception as error:  # reduced to a fixed category below
+                    refusal = refusal_for(stage, error)
+                if refusal is None and not isinstance(event, h11.Response):
+                    refusal = http.RemoteProtocolError(_MALFORMED_RESPONSE)
+                if refusal is not None:
+                    raise refusal
+                owner = OwnedResponseStream(sock, connection, deadline, read)
+                response = http.Response(
+                    event.status_code,
+                    headers=[(bytes(name), bytes(value)) for name, value in event.headers],
+                    stream=owner,
+                )
+                stream = owner
+                return response
+            finally:
+                # Until the response stream owns it, the connection is closed here on every
+                # exit: a refusal, a ``KeyboardInterrupt`` or any other ``BaseException``.
+                if stream is None and sock is not None:
+                    _close_quietly(sock)
+
+        def close(self) -> None:
+            """Nothing is pooled: each response stream owns and closes its connection."""
+
+    return OwnedHttpsTransport()
+
+
+def _info_value(value: Any, kind: Any, field_name: str) -> Any:
+    if isinstance(kind, frozenset):
+        if not isinstance(value, str) or value not in kind:
+            _refuse(field_name)
+        return value
+    if kind in {_INFO_OPTIONAL_INT, _INFO_OPTIONAL_NUMBER, _INFO_SIGNED_OPTIONAL_INT}:
+        if value is None:
+            return None
+        kind = {
+            _INFO_OPTIONAL_INT: _INFO_INT,
+            _INFO_OPTIONAL_NUMBER: _INFO_NUMBER,
+            _INFO_SIGNED_OPTIONAL_INT: "signed int",
+        }[kind]
+    if kind == _INFO_BOOL:
+        if type(value) is not bool:
+            _refuse(field_name)
+        return value
+    if kind in {_INFO_INT, "signed int"}:
+        lowest = -_MAX_INFO_INTEGER if kind == "signed int" else 0
+        if type(value) is not int or not lowest <= value <= _MAX_INFO_INTEGER:
+            _refuse(field_name)
+        return value
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int | float)
+        or not math.isfinite(value)
+        or not 0 <= value <= _MAX_INFO_NUMBER
+    ):
+        _refuse(field_name)
+    return value
+
+
+def _info_exact(
+    value: Any, spec: Mapping[str, Any], field_name: str, *, extra: frozenset[str] = frozenset()
+) -> dict[str, Any]:
+    """Return the typed fields of ``value`` after requiring its keys to be exactly the spec's."""
+
+    if not isinstance(value, Mapping) or set(value) != set(spec) | extra:
+        _refuse(field_name)
+    return {key: _info_value(value[key], kind, f"{field_name}.{key}") for key, kind in spec.items()}
+
+
+def _info_gpu_ids(value: Any, field_name: str) -> list[int]:
+    if not isinstance(value, list) or len(value) > _MAX_GPU_ID + 1:
+        _refuse(field_name)
+    ids = [_info_value(item, _INFO_INT, field_name) for item in value]
+    if any(item > _MAX_GPU_ID for item in ids):
+        _refuse(field_name)
+    return ids
+
+
+def _project_gpu_lease(value: Any) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    projected = _info_exact(
+        value, _INFO_GPU_LEASE_SPEC, "gpu_lease", extra=_INFO_GPU_LEASE_LIST_KEYS
+    )
+    projected["held_gpu_ids"] = _info_gpu_ids(value["held_gpu_ids"], "gpu_lease.held_gpu_ids")
+    slots = value["slot_gpu_ids"]
+    if not isinstance(slots, Mapping) or len(slots) > _MAX_GPU_ID + 1:
+        _refuse("gpu_lease.slot_gpu_ids")
+    projected["slot_gpu_ids"] = {}
+    for key, ids in slots.items():
+        if not isinstance(key, str) or not key.isascii() or not key.isdigit() or len(key) > 4:
+            _refuse("gpu_lease.slot_gpu_ids")
+        projected["slot_gpu_ids"][key] = _info_gpu_ids(ids, "gpu_lease.slot_gpu_ids")
+    return projected
+
+
+def _project_lifecycle(value: Any) -> dict[str, Any]:
+    if not isinstance(value, Mapping) or set(value) != _INFO_LIFECYCLE_KEYS:
+        _refuse("lifecycle")
+    if value["ownership"] != "project_managed" or not (
+        value["resource_envelope"] is None or isinstance(value["resource_envelope"], Mapping)
+    ):
+        _refuse("lifecycle")
+    workers = value["workers"]
+    if not isinstance(workers, list) or len(workers) > _MAX_INFO_ITEMS:
+        _refuse("lifecycle.workers")
+    projected_workers = []
+    for item in workers:
+        projected = _info_exact(
+            item, _INFO_WORKER_SPEC, "lifecycle.workers", extra=_INFO_WORKER_DROPPED_KEYS
+        )
+        if not isinstance(item["ownership"], str) or not (
+            item["exit_reason"] is None or isinstance(item["exit_reason"], str)
+        ):
+            _refuse("lifecycle.workers")
+        projected_workers.append(projected)
+    return {
+        "healthy": _info_value(value["healthy"], _INFO_BOOL, "lifecycle.healthy"),
+        "cleanup_verified": _info_value(
+            value["cleanup_verified"], _INFO_BOOL, "lifecycle.cleanup_verified"
+        ),
+        "workers": projected_workers,
+    }
+
+
+def _project_batches(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or len(value) > _MAX_INFO_ITEMS:
+        _refuse("recent_batches")
+    projected = []
+    for batch in value:
+        if not isinstance(batch, Mapping) or set(batch) != _INFO_BATCH_KEYS:
+            _refuse("recent_batches")
+        ids, admitted = batch["request_ids"], batch["admitted_monotonic"]
+        if (
+            not isinstance(ids, list)
+            or not 1 <= len(ids) <= _MAX_INFO_REQUEST_IDS
+            or not all(
+                isinstance(item, str) and _SERVICE_REQUEST_ID_PATTERN.fullmatch(item)
+                for item in ids
+            )
+            or not isinstance(admitted, list)
+            or len(admitted) > _MAX_INFO_REQUEST_IDS
+            or not isinstance(batch["outcome"], str)
+        ):
+            _refuse("recent_batches")
+        projected.append(
+            {
+                "slot": _info_value(batch["slot"], _INFO_INT, "recent_batches.slot"),
+                "request_ids": list(ids),
+                "started_monotonic": _info_value(
+                    batch["started_monotonic"], _INFO_NUMBER, "recent_batches.started_monotonic"
+                ),
+                "ended_monotonic": _info_value(
+                    batch["ended_monotonic"], _INFO_NUMBER, "recent_batches.ended_monotonic"
+                ),
+                "outcome": _service_batch_outcome(batch["outcome"]),
+                "admitted_monotonic": [
+                    _info_value(item, _INFO_NUMBER, "recent_batches.admitted_monotonic")
+                    for item in admitted
+                ],
+            }
+        )
+    return projected
+
+
+def _project_images_edit(value: Any, capabilities: EditorCapabilities) -> dict[str, Any] | None:
+    """Rebuild the advertised endpoint from its two route settings and the typed capability."""
+
+    if value is None:
+        return None
+    from .images_edit_endpoint import ImagesEditEndpointConfig
+
+    fields = value.get("extension_fields") if isinstance(value, Mapping) else None
+    mask_encoding = value.get("mask_encoding") if isinstance(value, Mapping) else None
+    if (
+        not isinstance(fields, list)
+        or len(fields) > len(_EXTENSION_FIELDS)
+        or not all(isinstance(item, str) for item in fields)
+        or not isinstance(mask_encoding, str)
+    ):
+        _refuse("images_edit")
+    try:
+        rebuilt: dict[str, Any] | None = ImagesEditEndpointConfig(
+            mask_encoding=mask_encoding,  # type: ignore[arg-type]
+            extension_fields=frozenset(fields),
+        ).advertisement(capabilities)
+    except ValueError:
+        rebuilt = None
+    if rebuilt is None or rebuilt != value:
+        _refuse("images_edit")
+    return rebuilt
+
+
+def project_service_info(info: Mapping[str, Any], *, secrets: Sequence[str] = ()) -> dict[str, Any]:
+    """Project an untrusted ``service-info`` document onto the typed fields the qualifier uses.
+
+    Every persisted value is a boolean, a bounded number, a member of a fixed set, an
+    identifier of a fixed grammar or the value of a validated project model; no endpoint text
+    is copied through. Unknown keys and invalid kinds are refused with a fixed message that
+    names only the field. A reflected credential, in any spelling ``_credential_forms``
+    knows, makes the whole document refused. The result keeps the keys the qualifier, its
+    report and its evidence consumers read.
+    """
+
+    if not isinstance(info, Mapping):
+        _refuse("document")
+    keys = set(info)
+    if (
+        not keys.issuperset(_INFO_REQUIRED_KEYS)
+        or not keys <= _INFO_REQUIRED_KEYS | _INFO_OPTIONAL_KEYS
+    ):
+        _refuse("document")
+    versions = info["request_schema_versions"]
+    if (
+        info["schema_version"] != "0.1"
+        or info["service"] != "local-editor"
+        or not isinstance(versions, list)
+        or not versions
+        or not all(item in {"0.1", "0.2"} for item in versions)
+    ):
+        _refuse("schema")
+    try:
+        capabilities = EditorCapabilities.model_validate(info["capabilities"])
+    except ValueError:
+        capabilities = None
+    if capabilities is None:
+        _refuse("capabilities")
+    projected: dict[str, Any] = {
+        "status": _info_value(info["status"], _INFO_STATUSES, "status"),
+        "model_resident": _info_value(info["model_resident"], _INFO_BOOL, "model_resident"),
+        "capabilities": capabilities.model_dump(mode="json"),
+        "capacity": _info_exact(info["capacity"], _INFO_CAPACITY_SPEC, "capacity"),
+        "active_endpoint_requests": _info_value(
+            info["active_endpoint_requests"], _INFO_INT, "active_endpoint_requests"
+        ),
+        "concurrency": _info_exact(info["concurrency"], _INFO_CONCURRENCY_SPEC, "concurrency"),
+        "gpu_lease": _project_gpu_lease(info["gpu_lease"]),
+        "lifecycle": _project_lifecycle(info["lifecycle"]),
+        "images_edit": _project_images_edit(info["images_edit"], capabilities),
+        "recent_batches": _project_batches(info["recent_batches"]),
+    }
+    if "server_pid" in info:
+        projected["server_pid"] = _info_value(info["server_pid"], _INFO_INT, "server_pid")
+    if "reference_max_concurrent_requests" in info:
+        projected["reference_max_concurrent_requests"] = _info_value(
+            info["reference_max_concurrent_requests"],
+            _INFO_INT,
+            "reference_max_concurrent_requests",
+        )
+    if _carries_credential(json.dumps(projected, sort_keys=True), _credential_forms(secrets)):
+        _refuse("document")
+    return projected
+
+
+def _probe_secrets(probe: EndpointProbe) -> tuple[str, ...]:
+    """The credential a keyed (B3) probe sends; a keyless loopback probe holds none."""
+
+    return () if probe.tls_ca_bundle is None else (probe.api_key,)
+
+
+def served_report_views(
+    before: Mapping[str, Any], after: Mapping[str, Any], *, secrets: Sequence[str] = ()
+) -> dict[str, Any]:
+    """The service-derived fields a report may carry, re-typed from the readings it holds.
+
+    The runner persists these and nothing else of the service's answers. Each field is
+    validated again here, so a reading that carries more than ``project_service_info`` kept
+    (a replaced fetch, a changed projection) fails closed instead of reaching the report.
+    """
+
+    try:
+        capabilities = EditorCapabilities.model_validate(before.get("capabilities"))
+    except ValueError:
+        capabilities = None
+    if capabilities is None:
+        _refuse("capabilities")
+    lifecycle: Any = after.get("lifecycle")
+    persisted = _info_exact(
+        lifecycle,
+        {"healthy": _INFO_BOOL, "cleanup_verified": _INFO_BOOL},
+        "lifecycle",
+        extra=frozenset({"workers"}),
+    )
+    workers = lifecycle["workers"]
+    if not isinstance(workers, list) or len(workers) > _MAX_INFO_ITEMS:
+        _refuse("lifecycle.workers")
+    persisted["workers"] = [
+        _info_exact(item, _INFO_WORKER_SPEC, "lifecycle.workers") for item in workers
+    ]
+    views = {
+        "served": {
+            "capabilities": capabilities.model_dump(mode="json"),
+            "capacity": _info_exact(before.get("capacity"), _INFO_CAPACITY_SPEC, "capacity"),
+            "images_edit": _project_images_edit(before.get("images_edit"), capabilities),
+            "gpu_lease": _project_gpu_lease(before.get("gpu_lease")),
+            # Every reading that named its serving process was checked against the job.
+            "server_pid_checked": "server_pid" in before,
+        },
+        "scheduler_after": _info_exact(
+            after.get("concurrency"), _INFO_CONCURRENCY_SPEC, "concurrency"
+        ),
+        "lifecycle_after": persisted,
+    }
+    if _carries_credential(json.dumps(views, sort_keys=True), _credential_forms(secrets)):
+        _refuse("document")
+    return views
+
+
+def _checked_json(document: Mapping[str, Any], secrets: Sequence[str]) -> bytes:
+    """Serialize a record only if it carries the service credential in no known spelling."""
+
+    encoded = _json_bytes(document)
+    if _carries_credential(encoded.decode("utf-8"), _credential_forms(secrets)):
+        raise ImagesEditQualificationError("a qualification record would carry the credential")
+    return encoded
+
+
+def fetch_service_info(
+    service_base_url: str, timeout_seconds: float, *, probe: EndpointProbe | None = None
+) -> dict[str, Any]:
+    """Read bounded service-info and return its typed projection.
+
+    In B3 mode the read uses the qualifier's own TLS bundle and key over the owned keyed
+    transport, which never passes the listener's answer to a pool library's logger. The client
+    sits on the boundary transport, so a redirect, an error status or a malformed body is a
+    fixed transport refusal and no response head or body of the listener reaches an
+    exception, a log record or the result.
+    """
+
+    headers = {"Accept-Encoding": _ACCEPT_ENCODING}
+    bundle = None if probe is None else probe.tls_ca_bundle
+    secrets: tuple[str, ...] = ()
+    if bundle is not None:
+        if urlsplit(service_base_url).scheme != "https":
+            raise ImagesEditQualificationError("test service-info requires HTTPS")
+        assert probe is not None
+        # Protocol-bound: service-info uses project-editor raw-key authentication;
+        # the Images Edit SDK uses Bearer authentication on its separate endpoint.
+        headers["Authorization"] = probe.api_key
+        secrets = (probe.api_key,)
+    # A keyed read's total deadline is this read's configured timeout (the runner passes the
+    # teardown budget), the same value as its per-phase timeouts.
+    inner = (
+        httpx.HTTPTransport(verify=client_verify(None), trust_env=False)
+        if bundle is None
+        else _owned_https_transport(
+            httpx, client_verify(bundle), total_timeout_seconds=timeout_seconds
+        )
+    )
+    transport = _boundary_transport(
+        httpx, inner, secrets, error_bodies=False, max_body_bytes=MAX_SERVICE_INFO_BYTES
+    )
+    with (
+        httpx.Client(
+            transport=transport,
+            follow_redirects=False,
+            trust_env=False,
+            timeout=timeout_seconds,
+        ) as client,
+        client.stream("GET", f"{service_base_url}/service-info", headers=headers) as response,
+    ):
+        if response.status_code != 200:
+            raise ServiceInfoRefusedError("service-info is invalid")
         payload = bytearray()
         for chunk in response.iter_raw(chunk_size=65_536):
             payload.extend(chunk)
             if len(payload) > MAX_SERVICE_INFO_BYTES:
-                raise ValueError("service-info exceeded its protocol bound")
-    result = json.loads(payload)
+                raise ServiceInfoRefusedError("service-info exceeded its protocol bound")
+    try:
+        result = json.loads(payload)
+    except (ValueError, RecursionError):
+        result = None
     if not isinstance(result, dict):
-        raise ValueError("service-info is invalid")
-    return result
+        raise ServiceInfoRefusedError("service-info is invalid")
+    return project_service_info(result, secrets=secrets)
 
 
 def require_owned_server(
@@ -1091,13 +2204,43 @@ def _settled(
         time.sleep(poll_seconds)
 
 
-def _openai_client(probe: EndpointProbe) -> Any:
+def _openai_client(probe: EndpointProbe, *, _inner_transport: Any = None) -> Any:
+    """Build the SDK client over the response boundary; ``_inner_transport`` is a test seam."""
+
+    import httpx2
     import openai
     from openai import DefaultHttpxClient, OpenAI
 
     if f"openai-{openai.__version__}" != OPENAI_SDK_REVISION:
         raise ImagesEditQualificationError("installed OpenAI SDK revision is not the pinned one")
     reject_ambient_openai_configuration()
+    # The verifying TLS context belongs to the inner transport: a client built over an explicit
+    # transport ignores its own ``verify`` argument. A keyed probe uses the owned transport,
+    # which never hands the listener's answer to a pool library's logger.
+    if _inner_transport is not None:
+        inner = _inner_transport
+    elif probe.tls_ca_bundle is None:
+        inner = httpx2.HTTPTransport(
+            verify=client_verify(None),
+            trust_env=False,
+            limits=openai.DEFAULT_CONNECTION_LIMITS,
+        )
+    else:
+        # A keyed edit's total deadline is the binding's ``request_timeout_seconds``, the
+        # same value the client and ``_call_edit`` use as the per-phase timeout.
+        inner = _owned_https_transport(
+            httpx2,
+            client_verify(probe.tls_ca_bundle),
+            total_timeout_seconds=probe.request_timeout_seconds,
+        )
+    boundary = _boundary_transport(
+        httpx2,
+        inner,
+        () if probe.tls_ca_bundle is None else (probe.api_key,),
+        error_bodies=True,
+        # The binding's whole-response byte budget, as the correction adapter applies it.
+        max_body_bytes=probe.max_response_bytes,
+    )
     return OpenAI(
         api_key=probe.api_key,
         admin_api_key="",
@@ -1107,9 +2250,9 @@ def _openai_client(probe: EndpointProbe) -> Any:
         base_url=probe.base_url,
         timeout=probe.request_timeout_seconds,
         max_retries=0,
-        default_headers={},
+        default_headers={"Accept-Encoding": _ACCEPT_ENCODING},
         default_query={},
-        http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False),
+        http_client=DefaultHttpxClient(follow_redirects=False, trust_env=False, transport=boundary),
     )
 
 
@@ -1156,7 +2299,11 @@ def _call_edit(
     try:
         response = client.images.edit(**kwargs)
     except openai.APIStatusError as error:
-        code = error.code if isinstance(error.code, str) else None
+        code = (
+            error.code
+            if isinstance(error.code, str) and error.code in _QUALIFICATION_ERROR_CODES
+            else _UNRECOGNIZED_ERROR_CODE
+        )
         return error.status_code, code, None, time.monotonic() - started
     elapsed = time.monotonic() - started
     data = getattr(response, "data", None)
@@ -1165,14 +2312,23 @@ def _call_edit(
     encoded = data[0].b64_json
     if len(encoded) > probe.max_response_bytes:
         raise ImagesEditQualificationError("endpoint response exceeds the binding bound")
+    # A decoder error can quote the endpoint's text (``b64decode`` of a non-ASCII string keeps a
+    # ``UnicodeEncodeError`` holding it as context), so each fixed error is raised after its
+    # handler has finished: no cause, no context, nothing of the endpoint's text.
+    candidate: bytes | None = None
     try:
         candidate = base64.b64decode(encoded, validate=True)
-    except (binascii.Error, ValueError) as error:
-        raise ImagesEditQualificationError("endpoint response is not base64") from error
+    except (binascii.Error, ValueError):
+        candidate = None
+    if candidate is None:
+        raise ImagesEditQualificationError("endpoint response is not base64")
+    header: EncodedImageHeader | None = None
     try:
         header = read_encoded_image_header(candidate, max_image_pixels=probe.max_image_pixels)
-    except ValueError as error:
-        raise ImagesEditQualificationError("endpoint candidate is not an image") from error
+    except ValueError:
+        header = None
+    if header is None:
+        raise ImagesEditQualificationError("endpoint candidate is not an image")
     if header.media_type != "image/png" or (header.width, header.height) != (
         probe.width,
         probe.height,
@@ -2156,7 +3312,7 @@ def _gpu_returned(
     )
 
 
-def port_is_free(port: int, timeout_seconds: float) -> bool:
+def port_is_free(port: int, timeout_seconds: float, *, host: str = "127.0.0.1") -> bool:
     """Return True only when a loopback TCP connection to ``port`` is actively refused.
 
     A timeout or any other error is an unknown state and counts as in use (fail closed).
@@ -2164,14 +3320,14 @@ def port_is_free(port: int, timeout_seconds: float) -> bool:
     retries, so callers pass the teardown budget rather than a short poll interval.
     """
 
-    return _probe_port(port, timeout_seconds) == "refused"
+    return _probe_port(port, timeout_seconds, host=host) == "refused"
 
 
-def _probe_port(port: int, timeout_seconds: float) -> str:
+def _probe_port(port: int, timeout_seconds: float, *, host: str = "127.0.0.1") -> str:
     """Classify one loopback connect as ``refused``, ``accepted`` or an error class name."""
 
     try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout_seconds):
+        with socket.create_connection((host, port), timeout=timeout_seconds):
             return "accepted"
     except ConnectionRefusedError:
         return "refused"
@@ -2180,7 +3336,7 @@ def _probe_port(port: int, timeout_seconds: float) -> str:
 
 
 def wait_for_port_release(
-    port: int, timeout_seconds: float, poll_seconds: float
+    port: int, timeout_seconds: float, poll_seconds: float, *, host: str = "127.0.0.1"
 ) -> tuple[bool, int, str]:
     """Poll until ``port`` is refused or the deadline passes; return (released, attempts, last).
 
@@ -2194,7 +3350,7 @@ def wait_for_port_release(
     while True:
         attempts += 1
         remaining = deadline - time.monotonic()
-        last = _probe_port(port, max(remaining, poll_seconds))
+        last = _probe_port(port, max(remaining, poll_seconds), host=host)
         if last == "refused":
             return True, attempts, last
         if time.monotonic() + poll_seconds >= deadline:
@@ -2243,6 +3399,12 @@ def verify_served_exercise(
     service left resident or a served backend other than the listener's fails closed.
     """
 
+    # The same typed views the report persists: a reading that carries more fails here.
+    served_report_views(
+        exercise.service_info_before,
+        exercise.service_info_after,
+        secrets=_probe_secrets(plan.probe),
+    )
     after = exercise.service_info_after
     scheduler = after["concurrency"]
     strict = [
@@ -2301,6 +3463,39 @@ def timing_summary(exercise: ExerciseResult, inference_steps: int | None) -> dic
     }
 
 
+def _require_plan_security(
+    resolved: ResolvedRuntimeSettings, plan: ImagesEditQualificationPlan
+) -> dict[str, Any] | None:
+    """Revalidate the actual transport against current B3 credentials before use."""
+
+    if not isinstance(plan, ImagesEditQualificationPlan):
+        raise ImagesEditQualificationError("qualification requires a validated plan")
+    current = loopback_served_security_report(resolved, plan.binding, plan.local)
+    if current != plan.security_report:
+        raise ImagesEditQualificationError("test security identity changed since planning")
+    if current is None:
+        if plan.probe.tls_ca_bundle is not None:
+            raise ImagesEditQualificationError("normal qualification cannot use test TLS")
+        return None
+    selected_binding, selected_local = select_served_binding(resolved.settings, plan.route_id)
+    if selected_binding != plan.binding or selected_local != plan.local:
+        raise ImagesEditQualificationError("test qualification plan differs from the profile")
+    expected_bundle = resolve_ca_bundle(
+        resolved.project_paths,
+        plan.binding.tls_ca_bundle_file,
+        forbidden_secret_root=resolved.service_credential_root,
+    )
+    if (
+        plan.probe.tls_ca_bundle != expected_bundle
+        or hashlib.sha256(plan.probe.api_key.encode("utf-8")).hexdigest()
+        != current["consumer"]["service_key_sha256"]
+        or plan.probe.base_url != current["consumer"]["base_url"]
+        or plan.service_base_url != current["producer"]["base_url"]
+    ):
+        raise ImagesEditQualificationError("test qualification transport differs from its identity")
+    return current
+
+
 def run_images_edit_qualification(
     resolved: ResolvedRuntimeSettings,
     plan: ImagesEditQualificationPlan,
@@ -2310,10 +3505,9 @@ def run_images_edit_qualification(
 ) -> dict[str, Any]:
     """Run the owned endpoint, publish the report and evidence, and return a summary."""
 
-    if resolved.settings.loopback_test_security is not None:
-        raise ImagesEditQualificationError(
-            "loopback test security needs a TLS/key-aware qualification runner"
-        )
+    security_report = _require_plan_security(resolved, plan)
+    if security_report is not None and _transport_tracing_enabled():
+        raise ImagesEditQualificationError(_TRACING_REFUSED)
     if sys.platform != "win32":
         raise ImagesEditQualificationError(
             "live Images Edit qualification needs Windows Job ownership of editor-serve"
@@ -2327,7 +3521,8 @@ def run_images_edit_qualification(
         raise ImagesEditQualificationError(
             f"binding runtime revision is not the pinned {_runtime_name(local.backend)}"
         )
-    if not port_is_free(plan.port, plan.teardown_timeout_seconds):
+    assert local.service is not None
+    if not port_is_free(plan.port, plan.teardown_timeout_seconds, host=local.service.bind_host):
         raise ImagesEditQualificationError("the listener port is already in use")
     paths = resolved.project_paths
     try:
@@ -2392,7 +3587,13 @@ def run_images_edit_qualification(
 
         def fetch() -> dict[str, Any]:
             check_alive()
-            info = fetch_service_info(plan.service_base_url, plan.teardown_timeout_seconds)
+            info = (
+                fetch_service_info(
+                    plan.service_base_url, plan.teardown_timeout_seconds, probe=plan.probe
+                )
+                if security_report is not None
+                else fetch_service_info(plan.service_base_url, plan.teardown_timeout_seconds)
+            )
             require_owned_server(info, owned_job.process_ids(), required=weellm)
             return info
 
@@ -2443,7 +3644,10 @@ def run_images_edit_qualification(
         if log is not None:
             log.close()
     endpoint_gone, endpoint_attempts, endpoint_last = wait_for_port_release(
-        plan.port, plan.teardown_timeout_seconds, plan.probe.poll_seconds
+        plan.port,
+        plan.teardown_timeout_seconds,
+        plan.probe.poll_seconds,
+        host=local.service.bind_host,
     )
     after_gpu = _gpu_boards(plan.gpu_ids)
     return_deadline = time.monotonic() + plan.teardown_timeout_seconds
@@ -2458,9 +3662,11 @@ def run_images_edit_qualification(
     ):
         _write_new(
             output / FAILURE_NAME,
-            _json_bytes(
+            _checked_json(
                 {
-                    "schema_version": mode.schema_version,
+                    "schema_version": mode.schema_version
+                    if security_report is None
+                    else tls_report_schema_version(mode.schema_version),
                     "passed": False,
                     "error_type": type(failure).__name__ if failure is not None else "teardown",
                     # Only this module's fixed messages are kept; other text may carry detail.
@@ -2491,7 +3697,8 @@ def run_images_edit_qualification(
                     else {str(k): v for k, v in sorted(sampler.gpu_peak_mib.items())},
                     "gpu_case_peak_used_mib": None if sampler is None else sampler.case_peaks(),
                     "host_cpu": None if sampler is None else sampler.cpu_summary(),
-                }
+                },
+                _probe_secrets(plan.probe),
             ),
         )
         raise ImagesEditQualificationError("Images Edit qualification failed") from failure
@@ -2499,15 +3706,22 @@ def run_images_edit_qualification(
     assert local.batch_window_milliseconds is not None
     before_info = exercise.service_info_before
     capabilities = EditorCapabilities.model_validate(before_info["capabilities"])
+    served_views = served_report_views(
+        before_info, exercise.service_info_after, secrets=_probe_secrets(plan.probe)
+    )
     gap_summary = arrival_gap_summary(exercise.rounds, local.batch_window_milliseconds)
     width, height = plan.probe.width, plan.probe.height
     report = {
-        "schema_version": mode.schema_version,
+        "schema_version": (
+            mode.schema_version
+            if security_report is None
+            else tls_report_schema_version(mode.schema_version)
+        ),
         "evidence_type": "http_gpu_live",
         "test": mode.test,
         "passed": True,
         "cloud_called": False,
-        "credential_loaded": False,
+        "credential_loaded": security_report is not None,
         "route_id": plan.route_id,
         "listener_mode": local.concurrency_mode,
         "binding": plan.binding.model_dump(mode="json"),
@@ -2517,16 +3731,7 @@ def run_images_edit_qualification(
         else listener_budget.model_dump(mode="json"),
         "service_id": plan.service_id,
         "service_base_url": plan.service_base_url,
-        "served": {
-            "capabilities": before_info["capabilities"],
-            "capacity": before_info["capacity"],
-            "images_edit": before_info["images_edit"],
-            "gpu_lease": before_info.get("gpu_lease"),
-            # Every reading that named its serving process was checked against the job.
-            "server_pid_checked": "server_pid" in before_info,
-        },
-        "scheduler_after": exercise.service_info_after["concurrency"],
-        "lifecycle_after": exercise.service_info_after["lifecycle"],
+        **served_views,
         "profile": {
             "config_file": config_file.relative_to(paths.root).as_posix(),
             "config_file_sha256": hashlib.sha256(config_file.read_bytes()).hexdigest(),
@@ -2594,10 +3799,11 @@ def run_images_edit_qualification(
         "finished_utc": datetime.now(UTC).isoformat(),
         "wall_seconds": round(time.monotonic() - started, 3),
     }
-    test_identity = loopback_test_security_identity(resolved)
-    if test_identity is not None:
-        report["loopback_test_security"] = test_identity
-    encoded = _json_bytes(report)
+    if _require_plan_security(resolved, plan) != security_report:
+        raise ImagesEditQualificationError("test security identity changed during qualification")
+    if security_report is not None:
+        report["loopback_test_security"] = security_report
+    encoded = _checked_json(report, _probe_secrets(plan.probe))
     if len(encoded) > MAX_REPORT_BYTES:
         raise ImagesEditQualificationError("report exceeds its protocol bound")
     report_sha256 = _write_new(output / REPORT_NAME, encoded)
@@ -2608,9 +3814,13 @@ def run_images_edit_qualification(
         report_sha256=report_sha256,
         listener_budget=listener_budget,
     )
-    evidence_sha256 = _write_new(
-        output / EVIDENCE_NAME, _json_bytes(evidence.model_dump(mode="json"))
-    )
+    evidence_document = evidence.model_dump(mode="json")
+    if security_report is None:
+        # Normal evidence keeps its historical bytes: the provenance key exists only in B3.
+        del evidence_document["loopback_test_security_schema"]
+    else:
+        evidence_document["loopback_test_security_schema"] = LOOPBACK_SERVED_SECURITY_SCHEMA
+    evidence_sha256 = _write_new(output / EVIDENCE_NAME, _json_bytes(evidence_document))
     return {
         "status": "passed",
         "report": (output / REPORT_NAME).relative_to(paths.root).as_posix(),

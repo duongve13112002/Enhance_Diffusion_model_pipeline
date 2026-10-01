@@ -30,6 +30,8 @@ from image_correction.flux_prompt_tokens import (
 )
 from image_correction.images_edit_served_evidence import (
     ServedReportError,
+    require_evidence_security_mode,
+    validate_loopback_external_served_report,
     validate_served_report,
 )
 from image_correction.openai_embeddings import (
@@ -228,6 +230,18 @@ def openai_images_config_from_settings(
         evidence_path,
         expected_sha256=settings.capability_evidence_sha256,
     )
+    # Mode isolation in both directions for every binding, managed or external: the
+    # digest-bound evidence names its test mode, so a normal external runtime that has no
+    # project report cannot compose B3 evidence and a B3 profile cannot compose normal evidence.
+    try:
+        require_evidence_security_mode(
+            evidence,
+            test_mode=getattr(resolved.settings, "loopback_test_security", None) is not None,
+        )
+    except ServedReportError as error:
+        raise ExternalServiceConfigurationError(
+            f"OpenAI Images Edit capability evidence crosses test and normal modes: {error}"
+        ) from None
     editor = resolved.settings.editor
     listener = managed_listener_for(editor, settings.base_url)
     if listener is not None and evidence.managed_listener_budget != managed_listener_budget(
@@ -251,6 +265,21 @@ def openai_images_config_from_settings(
                 binding=settings,
                 listener=listener,
                 credential_context=resolved,
+            )
+        except ServedReportError as error:
+            raise ExternalServiceConfigurationError(
+                f"OpenAI Images Edit served qualification report is stale or invalid: {error}"
+            ) from None
+    elif getattr(resolved.settings, "loopback_test_security", None) is not None:
+        # B3 correction profiles use external bindings exclusively. They still must
+        # consume the producer's report, using their own scoped outbound key and CA.
+        try:
+            validate_loopback_external_served_report(
+                resolved=resolved,
+                evidence_path=evidence_path,
+                evidence=evidence,
+                service_id=service_id,
+                binding=settings,
             )
         except ServedReportError as error:
             raise ExternalServiceConfigurationError(

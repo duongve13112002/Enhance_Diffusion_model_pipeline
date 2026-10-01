@@ -477,7 +477,7 @@ def test_sdxl_service_hash_binds_two_test_credential_roots(tmp_path: Path) -> No
     assert _service_config_sha256(one) != _service_config_sha256(two)
 
 
-def test_anonymous_images_edit_qualifier_refuses_test_mode(tmp_path: Path) -> None:
+def test_test_mode_qualifier_still_requires_an_images_edit_route(tmp_path: Path) -> None:
     from image_correction.images_edit_qualification import (
         ImagesEditQualificationError,
         select_served_binding,
@@ -485,7 +485,7 @@ def test_anonymous_images_edit_qualifier_refuses_test_mode(tmp_path: Path) -> No
 
     _root(tmp_path, "b3-one")
     settings = RuntimeSettings.model_validate(_profile("editor"))
-    with pytest.raises(ImagesEditQualificationError, match="anonymous"):
+    with pytest.raises(ImagesEditQualificationError, match="enabled openai_images_edit route"):
         select_served_binding(settings, "sdxl-images-edit")
 
 
@@ -498,8 +498,13 @@ def test_served_report_refuses_missing_test_identity(
     resolved = resolve_runtime_settings(
         RuntimeSettings.model_validate(_profile("editor")), tmp_path
     )
-    monkeypatch.setattr(served, "_load_report", lambda *_args: {})
-    with pytest.raises(served.ServedReportError, match="test security identity"):
+    report = {
+        "schema_version": served.MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION,
+        "test": served.MICRO_BATCH_REPORT_TEST,
+        "listener_mode": "micro_batch",
+    }
+    monkeypatch.setattr(served, "_load_report", lambda *_args: report)
+    with pytest.raises(served.ServedReportError, match="test security schema"):
         served.validate_served_report(
             project_paths=resolved.project_paths,
             evidence_path=tmp_path / "runs" / "dummy.json",

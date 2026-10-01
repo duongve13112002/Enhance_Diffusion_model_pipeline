@@ -1,5 +1,83 @@
 # Lessons Learned
 
+## 2026-10-01 A response boundary must own the whole exchange: the body and the wire below it
+
+- **Symptom:** the B3 qualifier leaked a reflected test key for a fifth review in a row. Attempt 4
+  sanitised the response head, but a legal head followed by an illegal chunk-size line raised an
+  `h11` error quoting the endpoint's bytes into `__cause__`/`__context__`, `args` and `repr`, and a
+  read-only DEBUG check before each request lost a race against an operator thread that enabled
+  `httpcore` DEBUG after the check; the pool library then logged the raw head.
+- **Root cause:** each fix covered the layer the last probe hit (logs, then heads) instead of the
+  whole confidentiality boundary. HTTP bodies are read after the head returns, so a head-only
+  `try` cannot cover them; and a check-then-use of process-wide logging state is a race, because
+  the pool library decides whether to trace when each operation starts.
+- **Prevention:** draw the boundary around the complete exchange. Read and validate the whole body
+  inside the boundary call (bounded, identity-encoded, strict UTF-8, no credential spelling) and
+  reduce every head, body, close and timeout error to a fixed category raised after the handler
+  has finished. For credential-bearing requests, own the wire below the boundary with a component
+  that does not log (here `socket`/`ssl`/`h11`) instead of checking a library's logging state.
+  Prove the guarantee for the whole operation, not one moment: test DEBUG enabled between the
+  check and the request and for the entire run, with a positive control that the same sink does
+  capture a pool library's raw head, and test hostile bodies on every client and status class.
+
+## 2026-10-01 Sanitise untrusted responses at the data boundary; never police third-party logging
+
+- **Symptom:** the Attempt 3 qualifier kept a reflected credential out of library logs with a
+  process-wide record factory, WARNING holds on logger roots and an SDK response hook. Sol 6.1
+  bypassed it three ways (a factory replaced during an active scope, a child logger created late
+  at DEBUG, structured `extra` fields), leaked it through an exception (a 302 `Location`) and a
+  percent-encoded body persisted in report fields, and showed that the hold dropped unrelated
+  threads' INFO records and overwrote concurrent operator level changes.
+- **Root cause:** the design tried to control what third-party code logs, which a program that does
+  not own the process cannot do soundly, and it redacted untrusted text by substring, which an
+  encoded copy defeats. The endpoint controlled the data the libraries logged, raised and the
+  qualifier persisted.
+- **Prevention:** never mutate process-global logging state (factory, levels, handlers, hooks) from
+  a library or qualifier. Reduce an untrusted response at the transport, before any library sees it:
+  allowlisted headers, grammar-checked identifiers, fixed bodies and fixed refusals raised outside
+  `except` blocks so no credential-bearing cause or context survives. Persist only a typed,
+  exact-key projection of untrusted documents, never the document or free text, and reject
+  encoded forms (percent, hex, base64 at each alignment) of a credential rather than matching only
+  its literal. A wrapper cannot hide what lower layers log (httpcore2 DEBUG traces the raw head),
+  so refuse to run, read-only, while such tracing is enabled and document it as a limit. Test
+  with a real reflecting HTTPS endpoint through the real runner, and test that the removed global
+  state stays removed.
+
+## 2026-10-01 Redact reflected credentials at every layer the libraries log, and bind evidence mode in the evidence
+
+- **Symptom:** after Attempt 2 allowlisted SDK error codes, an independent review showed that
+  a verified loopback endpoint can reflect the received token into `x-request-id`, which the
+  pinned `openai` client logs at DEBUG and the `httpcore2` transport traces. A second review
+  showed that a normal external correction profile accepted unchanged B3 report-bound evidence,
+  a repeated valid CA made a valid bundle refuse, and two checks of a self-referential
+  recorded listener had no killing test.
+- **Root cause:** redaction covered only the values the qualifier itself stored, not records
+  that third-party libraries create while it runs. Mode isolation lived in a sibling report that
+  a normal external runtime never loads, so the check could not fire. A PEM block count was used
+  as a proxy for a set comparison. Checks over data the same artifact supplies cannot be tested
+  by changing the other side of the comparison; the test must tamper and rehash the artifact.
+- **Prevention:** inspect which library logs what at DEBUG before claiming a credential is
+  not logged, and test with a reflecting endpoint at DEBUG for single and concurrent requests.
+  Use independent layers (response hook, record redaction, logger level) and disable each layer in
+  turn in tests, including an encoded copy that substring redaction cannot recognize. Put a
+  digest-bound mode marker in the evidence a consumer loads, and test both directions through the
+  real composition path. Compare unique DER sets, not counts. Give every check of
+  self-referential data a rehashed-tamper composition test or classify it as a redundant layer.
+
+## 2026-10-01 Direct validator fixtures do not prove real B3 correction composition
+
+- **Symptom:** initial Attempt 2 composition tests failed before the intended consumer
+  check: the direct-validator helper did not write its evidence file, SDXL selected a
+  FLUX-only capability fixture, Qwen needed v6 prompt-contract evidence, and the existing
+  candidate policy forbade ordering its capacity-one diagnostic route.
+- **Root cause:** a parsed-evidence validator fixture was reused as a complete correction
+  service without reconciling the loader, capability/configuration and routing contracts.
+- **Prevention:** serialize real evidence bytes and bind their exact digest; choose the
+  fixture's actual backend, protocol revision and prompt contract. Use validated external
+  correction settings and the real serve composition. Test diagnostic preflight separately
+  from candidate eligibility, preserve the capacity-one restriction and never weaken runtime
+  checks to fit a synthetic fixture. Keep source frozen during the final suite/mutation runs.
+
 ## 2026-09-28: Discover repository skills, not only host-exposed skills
 
 - **Symptom:** PM briefs said no applicable project skill was exposed, although section 13 names checked-in skills under `.claude/skills/`.
@@ -603,3 +681,48 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** B3 Attempt 2's first broad regression failed in SAM, then Qwen, because existing normal-mode client factory tests pass a `SimpleNamespace` without `service_credential_root`.
 - **Root cause:** The new private-CA exclusion read the optional test credential root directly from a context that previously required only `settings` and `project_paths`. Fixing one consumer exposed the next one.
 - **Prevention:** Search all consumers and existing test context shapes before threading a new optional context field through client factories. Run the single affected regression first, then the broad selection; retain strict authority checks where test mode is actually enabled.
+
+## 2026-10-01 B3 qualifier: use the real endpoint auth and complete fixture configuration
+
+- **Symptom:** a keyed CPU test initially authenticated service-info through a generic Bearer wrapper,
+  while the deployed editor app checks a raw Authorization key there. A publication fixture then
+  passed the driver but failed consumption because its generic capacity and absent GPU-lease metadata
+  did not equal the selected profile. A normal context fixture also lacked the optional B3 setting.
+- **Root cause:** the anonymous test helper had not previously modeled the actual keyed app or a
+  profile-complete report; adding a generic middleware made the transport test unrealistically permissive.
+- **Prevention:** inspect each endpoint's exact authentication convention. Construct tests with
+  create_editor_app(authorization_value=...) and the same inbound TLS wrapper as production, derive
+  capacity and host-local lease configuration from the selected profile, and validate the published
+  report through a separate consumer. Preserve legacy normal SimpleNamespace shapes with explicit
+  optional-field access. Keep source frozen while a test process is reading it. No runtime gate was
+  relaxed to accommodate the fixture failures.
+
+## 2026-10-01 Shared interpreter selection does not satisfy root-venv worker contracts
+
+- **Symptom:** the B3 TLS qualifier's 267 focused tests and static checks passed through
+  the canonical read-only interpreter, but the full worktree suite failed in existing
+  worker/CLI checks resolving <worktree>/.venv and in absent approved Qwen processor fixtures.
+- **Root cause:** PYTHONPATH and an explicit parent interpreter select the worktree source,
+  but older worker/environment guards independently require the resolved project-root venv.
+  A clean worktree also does not inherit ignored processor assets.
+- **Prevention:** preflight those independent contracts and required pinned CPU fixtures before
+  promising a full worktree gate. Do not create a second compatible environment, junction
+  escape, hidden fallback, wider timeout or test skip to reconcile them. Record the exact
+  failing command and hand the scope/environment conflict to PM; retain the full failure
+  counts and distinguish a tested isolated candidate from accepted integrated source.
+
+## 2026-10-02: Confidentiality and timeout fixes that guard the wrong layer
+
+- **Symptom:** the B3 TLS qualifier needed six attempts. Confidentiality and timeout findings
+  kept coming back: each round found another escaped spelling of the key or another phase
+  that could stall.
+- **Root cause:** each attempt scanned or bounded the bytes on the wire. The leak and the stall
+  were in what the downstream client decodes (JSON escapes, charsets) and in the operation as
+  a whole (per-phase socket timeouts restart, and `SSLSocket.sendall` restarts its own).
+- **Prevention:**
+  - Scan exactly the values the downstream decoder produces, with the same decoder, and refuse
+    the inputs on which the two decoders differ.
+  - Give every network exchange a single monotonic deadline that covers connect, handshake,
+    writes and reads.
+  - Close owned sockets and streams in `finally`, so cancellation cannot skip the close.
+  - Ask the first review to probe these three classes together.

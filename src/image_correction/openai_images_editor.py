@@ -260,6 +260,11 @@ class OpenAIImagesEditCapabilityEvidence(BaseModel):
     prompt_projection: PromptProjection | None = None
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
+    # Protocol-bound test-mode provenance (R2 B3): set only by the loopback test qualifier to
+    # the security schema its sibling report binds. Every normal evidence file omits it, so
+    # historical evidence keeps its exact bytes; a normal consumer refuses a file that names
+    # it and a test-mode consumer refuses one that does not (images_edit_served_evidence).
+    loopback_test_security_schema: Literal["images_edit_loopback_security_v1"] | None = None
     # Required key: the budgets of a managed WeeLLM listener, null for any other runtime.
     managed_listener_budget: ManagedListenerBudget | None
 

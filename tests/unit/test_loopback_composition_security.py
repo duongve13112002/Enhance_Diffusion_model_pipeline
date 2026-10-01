@@ -1017,7 +1017,7 @@ def _served(monkeypatch: pytest.MonkeyPatch, resolved: Any, report: dict) -> Non
     )
 
 
-def test_p7_served_report_tampered_and_cross_mode_identity(
+def test_p7_legacy_served_identity_and_cross_mode_are_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from image_correction import images_edit_served_evidence as served
@@ -1027,12 +1027,17 @@ def test_p7_served_report_tampered_and_cross_mode_identity(
     one = _resolved(tmp_path, "editor", "b3-one")
     two = _resolved(tmp_path, "editor", "b3-two")
     identity_two = cfg.loopback_test_security_identity(two)
-    with pytest.raises(served.ServedReportError, match="differs"):
-        _served(monkeypatch, one, {"loopback_test_security": identity_two})
+    report_kind = {
+        "schema_version": served.MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION,
+        "test": served.MICRO_BATCH_REPORT_TEST,
+        "listener_mode": "micro_batch",
+    }
+    with pytest.raises(served.ServedReportError, match="security schema"):
+        _served(monkeypatch, one, {**report_kind, "loopback_test_security": identity_two})
     tampered = dict(cfg.loopback_test_security_identity(one))
     tampered["mode"] = "temporary_credentials_v2"
-    with pytest.raises(served.ServedReportError, match="differs"):
-        _served(monkeypatch, one, {"loopback_test_security": tampered})
+    with pytest.raises(served.ServedReportError, match="security schema"):
+        _served(monkeypatch, one, {**report_kind, "loopback_test_security": tampered})
     raw = _profile("editor")
     raw["loopback_test_security"] = None
     normal = resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
@@ -1040,7 +1045,7 @@ def test_p7_served_report_tampered_and_cross_mode_identity(
         _served(
             monkeypatch,
             normal,
-            {"loopback_test_security": cfg.loopback_test_security_identity(one)},
+            {**report_kind, "loopback_test_security": cfg.loopback_test_security_identity(one)},
         )
 
 
@@ -1052,7 +1057,7 @@ def test_p7_identity_records_absolute_root(tmp_path: Path) -> None:
     assert Path(identity["credential_project_root"]).is_absolute()
 
 
-def test_images_edit_runner_refuses_test_mode_before_plan_or_process(tmp_path: Path) -> None:
+def test_images_edit_runner_requires_a_validated_plan_before_a_process(tmp_path: Path) -> None:
     from image_correction.images_edit_qualification import (
         ImagesEditQualificationError,
         run_images_edit_qualification,
@@ -1060,7 +1065,7 @@ def test_images_edit_runner_refuses_test_mode_before_plan_or_process(tmp_path: P
 
     _root(tmp_path, "b3-one")
     resolved = _resolved(tmp_path, "editor")
-    with pytest.raises(ImagesEditQualificationError, match="TLS/key-aware"):
+    with pytest.raises(ImagesEditQualificationError, match="validated plan"):
         run_images_edit_qualification(
             resolved, object(), config_path=tmp_path / "configs" / "missing.yaml"
         )

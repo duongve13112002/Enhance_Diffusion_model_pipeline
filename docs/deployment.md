@@ -427,10 +427,119 @@ must be `null`; a token-requesting bootstrap fails before a read. Public CA bund
 remain on the normal `tls/` path and peer/hostname verification stays enabled.
 The validator and outbound TLS resolver reject CA paths spelled under, or resolving
 through a junction or symlink into, either the canonical or active run `.secrets/`.
-The separate TLS/key-aware Images Edit qualifier must resolve the editor/consumer
-run-root identity issue documented in [N049](note/N049-b3-loopback-qualifier-design-input.md).
+The TLS/key-aware Images Edit qualifier uses the same CLI and existing route settings.
+In an editor service profile, add the selected `openai_images_edit` service route and
+its `editor.openai_images_routes.<route-id>` binding from the matching full profile.
+Set the binding and managed listener `base_url` to the same literal-loopback HTTPS URL;
+set `allow_remote_endpoint: false`, binding `service_api_key_file` to a logical
+`.secrets/<dummy-key>` and binding `tls_ca_bundle_file` to the generated public CA bundle.
+The listener must have `bind_host: 127.0.0.1` (or `::1`), `allow_remote_bind: false`,
+`proxy_headers_enabled: false`, `tls.mode: service` and an explicit inbound dummy key.
+The qualifier presents the key as a Bearer token for Images Edit and as the raw
+Authorization value for the project-editor service-info endpoint,
+verifies the CA and hostname, disables redirects/environment proxies, and owns teardown.
+It uses only the selected run's credentials and never falls back to normal credentials.
+
+Test mode emits `images_edit_served_qualification_v7_loopback_tls_v1` (micro-batch)
+or `images_edit_capacity_one_qualification_v4_loopback_tls_v1` (capacity-one). Their
+`loopback_test_security` object uses `images_edit_loopback_security_v1` and separate
+`producer` and `consumer` records. Each records the mode, service ID, exact normalized
+endpoint URL, sorted SHA-256 fingerprints of the complete trusted DER CA certificate
+set, and SHA-256 of the loaded service token. The unique DER certificates the bundle spells
+out must equal the unique trust anchors the verifying context loaded: a repeated valid CA is
+the same trust set and is accepted, while an omitted anchor (a self-signed CA:FALSE entry), an
+added certificate or a malformed or unbalanced PEM block is refused. Both role CA
+fields come from the qualifier binding's configured outbound trust bundle, not from the
+listener's certificate chain. The producer's configured chain/key is preflighted and the
+live verified HTTPS handshake proves that the selected trust accepts the served chain.
+No private TLS key or credential root is
+an identity field. The producer's inbound key and qualifier's outbound key must match.
+The correction consumer re-loads its own configured key/CA and compares every identity
+field in both roles. In B3, `correction-serve` preflights every declared Images Edit route,
+including external bindings and diagnostic capacity-one routes. It requires the evidence's
+hash-bound sibling served report, strictly validates the recorded producer listener and
+compares its service ID, URL, source/runtime, served configuration and budget. The service
+ID is authorized by that hash-bound listener record; the consumer route/endpoint, trust
+and key are independently configured. No producer credential/TLS private file is loaded
+on the correction host. A missing report or normal-mode report is refused before route
+execution. This does not make capacity-one routes eligible for ordered correction candidates.
+Separate run IDs, CA paths, credential filenames and machine paths
+do not prevent a match; other settings, runtime/source hashes and report bytes still must match.
+Only security filenames are omitted from test-mode binding/listener settings comparisons.
+SDK error codes are allowlisted; any other value becomes `unrecognized_error_code` before
+exceptions or failure records retain it. B3 failure records carry the v7/v4 TLS schema.
+The qualifier treats the listener's answer as untrusted text that may echo the key it
+received, and it sanitises that answer at the data boundary instead of policing third-party
+logging. Both of its HTTP clients (the SDK client and the service-info client) run over one
+boundary transport that reduces the response head before any library or logger sees it: only
+`content-type`, `content-length` and `content-encoding` are forwarded, each by a strict
+grammar; `x-request-id` is kept only when it is a plain identifier (`[A-Za-z0-9._-]{1,128}`)
+that carries the key in no known spelling, otherwise it becomes `unrecognized-request-id`;
+the reason phrase is dropped; a redirect, a malformed response head and (for service-info)
+any non-2xx status are fixed refusals raised without a credential-bearing cause or context;
+and for the SDK an error status reaches the client as a fixed body whose only variable part
+is an allowlisted error code (anything else is `unrecognized_error_code`). The boundary also
+reads the whole response body itself (Attempt 5): an error body at most 64 KiB, a success
+body at most the binding's `max_response_bytes` (the SDK, the same whole-response budget the
+correction adapter applies) or the 4 MiB service-info protocol bound. Both clients ask for
+`Accept-Encoding: identity`, and a success body is forwarded only when it is identity-encoded,
+strict UTF-8 without NUL bytes and carries no spelling of the key. An illegal chunk, a
+truncated, stalled or oversized body, an invalid encoding and a reflected key are fixed
+refusals (`TransportError`/`ReadTimeout` with module text only), raised after the failing
+handler has finished, so a parser error that quotes the endpoint's bytes is never a cause or
+context. Keyed (B3) requests use an owned HTTP/1.1 transport (`socket`, `ssl` with the
+binding's verifying CA context, and the pure `h11` parser, pinned in `requirements.txt`): one
+verified connection per request, no proxy, no pool and no library logger below the boundary.
+Four further rules apply. A keyed success body must be one JSON document, and every decoded
+key and string value is scanned too, so a `\uXXXX` or `\/` escape of the key is refused
+before any client parses it. A success `Content-Type` may name no charset or `utf-8` only.
+One keyed exchange has one total deadline: the binding's `request_timeout_seconds` for an
+edit and the read's own timeout (the runner's teardown budget) for service-info. It bounds
+connect, the TLS handshake, every write, the head and every body read, so a listener that
+drips bytes inside each phase timeout still fails at that deadline; at most 8 interim (1xx)
+responses are accepted. The connection is closed on every exit, including cancellation.
+The keyless normal-mode clients keep the pool libraries. The qualifier
+persists no raw `service-info` document: `project_service_info` rebuilds it from exact key
+sets and typed values (booleans, bounded numbers, fixed sets, identifiers of a fixed grammar
+and validated project models), drops free-text fields, refuses unknown keys with a fixed
+message that names only the field, and refuses a document that carries the key as a literal,
+reversed, percent-encoded, hex or base64 copy. The report fields derived from service-info
+(`served`, `scheduler_after`, `lifecycle_after`) are re-typed from those projections, and the
+report and the failure record are scanned for every key spelling before they are written.
+Service-info batch `outcome` values pass a fixed allowlist; anything else is recorded as
+`unrecognized_batch_outcome`.
+What is and is not enforced: the project no longer touches process-wide logging (no record
+factory, no logger level, no hook), so it cannot change an operator's logging; the loggers
+above the transport (`openai`, `httpx`, the qualifier's own) receive only the sanitised head
+and exceptions. The pool libraries (`httpcore`/`httpcore2`) log a raw response head at DEBUG
+below any wrapper, and their loggers are process-wide state another thread may enable at any
+moment, so no check made before a request can protect it. Keyed requests therefore never pass
+through them: the owned transport emits no log record at all, which holds for the whole keyed
+operation whatever the logging configuration is or becomes (tested by enabling DEBUG between
+the check and the request and for the entire run). As a conservative operator policy that
+the PM kept pending user review, a keyed run still refuses to send a request, and the runner
+refuses to start, while any such logger would emit DEBUG records (a read-only check; a root
+logger at DEBUG also trips it, so an operator should leave those loggers above DEBUG during a
+B3 run and may raise `openai` or `httpx` alone); confidentiality no longer depends on it.
+Nothing here protects a record created by code outside the qualifier's own clients, and the
+caller's own frames and request objects necessarily hold the key it sends.
+The qualifier also writes `loopback_test_security_schema` into the capability evidence it
+publishes in B3 mode (normal evidence omits the key, so its bytes are unchanged). Evidence
+never crosses modes in either direction: a normal external runtime refuses marked evidence
+and a B3 consumer refuses unmarked evidence, decided from the digest-bound evidence itself,
+not from a sibling report a normal external profile may not have.
+Port preflight and teardown probe the configured loopback bind address, including `::1`.
+The unsalted service-token fingerprint is limited to high-entropy generated B3 dummy
+keys; reuse outside B3 would require a separately reviewed, domain-labeled HMAC scheme.
+
+Normal mode keeps its v6/v3 report schemas, anonymous transport and hash formulas. Modes
+never accept each other's reports. Old report bytes/hashes must remain untouched; the
+changed qualifier/validator source stales existing implementation-bound served evidence
+and every dependent capability binding/authorization. Requalify after integration; do
+not bypass source checks to retain an obsolete report. See [N049](note/N049-b3-loopback-qualifier-design-input.md).
 This mode proves a local test boundary only; it does not qualify GPU models or
-public authentication. The B3 launcher and live qualification are separate work.
+public authentication. CPU TLS tests use backend/process doubles; the B3 launcher,
+GPU live qualification, independent review and P3-A2-3 decision are separate work.
 
 ## 11. Troubleshooting
 
