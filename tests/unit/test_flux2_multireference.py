@@ -464,7 +464,7 @@ def test_reference_mode_requires_exact_route_and_validated_profile(
     assert (local.reference_soft_limit, local.reference_hard_limit) == (1, 3)
     # R2 WP12-B2 (decision 4): three ordered references at 1536x1024.
     assert local.max_total_reference_pixels == 3 * 1536 * 1024
-    with pytest.raises(CorrectionProductionError, match="not approved for correction routing"):
+    with pytest.raises(CorrectionProductionError, match="only through a served Images Edit"):
         _load_route_capabilities(resolved, "flux2-klein")
     _stubbed_reports(monkeypatch, resolved)
     binding = load_flux_route_binding(resolved, "flux2-klein")
