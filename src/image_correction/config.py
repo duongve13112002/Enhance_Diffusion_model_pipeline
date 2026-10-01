@@ -1528,14 +1528,14 @@ class GeminiEditorSettings(FrozenConfigModel):
 class QwenImageRouteSettings(FrozenConfigModel):
     """Qwen-Image-2.1 component bindings and inference choices (every field explicit)."""
 
-    text_encoder_artifact_repository: str
-    text_encoder_artifact_revision: str
-    text_encoder_artifact_manifest_path: str
-    text_encoder_directory: str
-    vae_artifact_repository: str
-    vae_artifact_revision: str
-    vae_artifact_manifest_path: str
-    vae_directory: str
+    text_encoder_artifact_repository: str | None
+    text_encoder_artifact_revision: str | None
+    text_encoder_artifact_manifest_path: str | None
+    text_encoder_directory: str | None
+    vae_artifact_repository: str | None
+    vae_artifact_revision: str | None
+    vae_artifact_manifest_path: str | None
+    vae_directory: str | None
     # Area side length the pipeline resizes every condition image to (its
     # ``output_resolution``); larger values cost more tokens, VRAM and time.
     condition_resolution: StrictInt = Field(ge=256, le=2_048)
@@ -1548,6 +1548,22 @@ class QwenImageRouteSettings(FrozenConfigModel):
 
     @model_validator(mode="after")
     def require_pinned_components(self) -> QwenImageRouteSettings:
+        component_values = (
+            self.text_encoder_artifact_repository,
+            self.text_encoder_artifact_revision,
+            self.text_encoder_artifact_manifest_path,
+            self.text_encoder_directory,
+            self.vae_artifact_repository,
+            self.vae_artifact_revision,
+            self.vae_artifact_manifest_path,
+            self.vae_directory,
+        )
+        if all(value is None for value in component_values):
+            if self.condition_resolution % 32:
+                raise ValueError("Qwen condition resolution must be a multiple of 32")
+            return self
+        if any(value is None for value in component_values):
+            raise ValueError("Qwen legacy component binding is incomplete")
         if (
             self.text_encoder_artifact_repository,
             self.text_encoder_artifact_revision,
@@ -1617,6 +1633,7 @@ class ManagedImagesEditSettings(FrozenConfigModel):
 # WP12-B2b) is optional in the same way: its absence keeps the micro-batch listener.
 _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
     {
+        "safetensors_package",
         "images_edit",
         "concurrency_mode",
         "flux_prompt_contract",
@@ -1626,7 +1643,54 @@ _LOCAL_EDITOR_OPTIONAL_KEYS = frozenset(
 )
 
 
+class SafetensorsEditorPackageSettings(FrozenConfigModel):
+    """Explicit offline package selection with an immutable reviewed manifest."""
+
+    layout: Literal["complete_diffusers_snapshot", "architecture_components"]
+    snapshot_path: str
+    transformer_path: str | None
+    manifest_path: str
+    manifest_sha256: str
+    source_key_convention: Literal["diffusers", "bfl_flux2", "comfyui"]
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_all_fields(cls, value: object) -> object:
+        if isinstance(value, Mapping) and set(cls.model_fields).difference(value):
+            raise ValueError("safetensors package must declare every setting")
+        return value
+
+    @model_validator(mode="after")
+    def validate_selection(self) -> SafetensorsEditorPackageSettings:
+        for name, directory in (
+            ("snapshot_path", "models"),
+            ("transformer_path", "models"),
+            ("manifest_path", "configs"),
+        ):
+            value = getattr(self, name)
+            if value is None:
+                continue
+            path = PurePosixPath(value.replace("\\", "/"))
+            if (
+                not path.parts
+                or path.is_absolute()
+                or ".." in path.parts
+                or path.parts[0] != directory
+            ):
+                raise ValueError("safetensors package paths must be project-relative")
+        if not re.fullmatch(r"[0-9a-f]{64}", self.manifest_sha256):
+            raise ValueError("safetensors manifest hash must be lowercase SHA-256")
+        snapshot = self.layout == "complete_diffusers_snapshot"
+        if snapshot != (self.transformer_path is None):
+            raise ValueError("only component layouts select a transformer file")
+        if snapshot and self.source_key_convention != "diffusers":
+            raise ValueError("snapshot keys must be Diffusers")
+        return self
+
+
 class LocalEditorSettings(FrozenConfigModel):
+    # Omission retains the existing GGUF route. New layouts have no implicit choices.
+    safetensors_package: SafetensorsEditorPackageSettings | None = None
     backend: Literal["flux2_klein_native_mask", "qwen_image_2_1", "sdxl_inpainting"] | None = None
     flux_prompt_contract: FluxPromptContract | None = None
     qwen_prompt_contract: QwenPromptContract | None = None
@@ -1635,25 +1699,33 @@ class LocalEditorSettings(FrozenConfigModel):
     ] = ()
     model_package_id: (
         Literal[
-            "flux2-klein-4b-distilled-native-mask-gguf-v1", "qwen-image-2.1-weellm-components-v1"
+            "flux2-klein-4b-distilled-native-mask-gguf-v1",
+            "qwen-image-2.1-weellm-components-v1",
+            "flux2-klein-4b-distilled-safetensors-snapshot-v1",
+            "flux2-klein-4b-distilled-safetensors-components-v1",
+            "qwen-image-2.1-safetensors-snapshot-v1",
+            "qwen-image-2.1-safetensors-components-v1",
         ]
         | None
     ) = None
     model_family: Literal["flux2", "qwen_image"] | None = None
     model_variant: Literal["flux2_klein_4b_distilled", "qwen_image_2_1"] | None = None
     model_task: Literal["native_mask_edit", "reference_edit"] | None = None
-    model_package_layout: Literal["architecture_components"] | None = None
-    model_primary_format: Literal["gguf"] | None = None
+    model_package_layout: (
+        Literal["architecture_components", "complete_diffusers_snapshot"] | None
+    ) = None
+    model_primary_format: Literal["gguf", "safetensors"] | None = None
     model_quantization_profile: (
         Literal[
             "transformer-q4-k-m-text-encoder-q5-k-m",
             "transformer-q4-k-m-text-encoder-int8-convrot-vae-f32",
+            "bfloat16",
         ]
         | None
     ) = None
-    model_source_key_convention: Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl"] | None = (
-        None
-    )
+    model_source_key_convention: (
+        Literal["bfl_flux2", "diffusers_qwen21_comfy_qwen3vl", "diffusers", "comfyui"] | None
+    ) = None
     model_package_support_status: Literal["implemented"] | None = None
     deployment_mode: Literal["managed_local", "external"] = "managed_local"
     external_protocol: Literal["project_editor_v1"] | None = None
@@ -1841,12 +1913,75 @@ class LocalEditorSettings(FrozenConfigModel):
             )
             or self.weellm_revision != WEELLM_REVISION
             or self.qwen_image is None
+            or self.qwen_image.text_encoder_directory is None
         ):
             raise ValueError("Qwen-Image-2.1 editor requires the approved component package")
         # The pinned pipeline has no strength and the adapter sends no negative prompt,
         # so neither a guidance scale nor a strength can be honoured (N033).
         if self.guidance_scale is not None or self.strength is not None:
             raise ValueError("Qwen-Image-2.1 editor has no guidance or strength control")
+
+    def _validate_safetensors_binding(
+        self,
+        identity: tuple[object, ...],
+        artifacts: tuple[object, ...],
+        legacy: tuple[object, ...],
+    ) -> None:
+        package = self.safetensors_package
+        assert package is not None
+        flux = self.backend == "flux2_klein_native_mask"
+        if self.backend not in WEELLM_EDITOR_BACKENDS:
+            raise ValueError("safetensors layouts support only Klein 4B and Qwen-Image-2.1")
+        prefix = "flux2-klein-4b-distilled" if flux else "qwen-image-2.1"
+        suffix = "snapshot" if package.layout == "complete_diffusers_snapshot" else "components"
+        expected = (
+            f"{prefix}-safetensors-{suffix}-v1",
+            "flux2" if flux else "qwen_image",
+            "flux2_klein_4b_distilled" if flux else "qwen_image_2_1",
+            "native_mask_edit" if flux else "reference_edit",
+            package.layout,
+            "safetensors",
+            "bfloat16",
+            package.source_key_convention,
+            "implemented",
+        )
+        if identity != expected or any(value is not None for value in artifacts + legacy[:-1]):
+            raise ValueError("safetensors selection cannot claim legacy GGUF artifact bindings")
+        if self.weellm_revision != WEELLM_REVISION:
+            raise ValueError("editor dependency revision must remain pinned")
+        if package.layout == "architecture_components" and package.source_key_convention not in {
+            "diffusers",
+            "bfl_flux2" if flux else "comfyui",
+        }:
+            raise ValueError("single-file key convention does not match the selected family")
+        if not flux and package.source_key_convention != "diffusers":
+            raise ValueError("Qwen ComfyUI provenance is unverified; use official Diffusers files")
+        if self.weellm_prefetch or self.weellm_cache_to_ram:
+            raise ValueError("materialized Diffusers loading cannot use streaming controls")
+        if flux and self.qwen_image is not None:
+            raise ValueError("FLUX cannot select Qwen inference settings")
+        if not flux and (
+            self.qwen_image is None or self.guidance_scale is not None or self.strength is not None
+        ):
+            raise ValueError(
+                "Qwen safetensors requires its inference settings without guidance/strength"
+            )
+        if not flux:
+            assert self.qwen_image is not None
+            if any(
+                getattr(self.qwen_image, name) is not None
+                for name in (
+                    "text_encoder_artifact_repository",
+                    "text_encoder_artifact_revision",
+                    "text_encoder_artifact_manifest_path",
+                    "text_encoder_directory",
+                    "vae_artifact_repository",
+                    "vae_artifact_revision",
+                    "vae_artifact_manifest_path",
+                    "vae_directory",
+                )
+            ):
+                raise ValueError("Qwen safetensors companions belong to its package manifest")
 
     def _validate_reference_pixel_cap(self) -> None:
         """Require the per-reference cap exactly on a managed FLUX.2 Klein reference listener.
@@ -1949,6 +2084,10 @@ class LocalEditorSettings(FrozenConfigModel):
     def validate_deployment_and_limits(self) -> LocalEditorSettings:
         from image_correction.qwen_client import validate_base_url
 
+        if self.safetensors_package is not None and (
+            self.deployment_mode != "managed_local" or self.backend not in WEELLM_EDITOR_BACKENDS
+        ):
+            raise ValueError("safetensors package requires a supported managed editor")
         validate_base_url(self.base_url, allow_remote_endpoint=self.allow_remote_endpoint)
         if self.end_to_end_deadline_seconds > EDITOR_END_TO_END_LIMIT_SECONDS:
             raise ValueError("editor worker startup plus request deadline exceeds 3600 s")
@@ -2102,6 +2241,10 @@ class LocalEditorSettings(FrozenConfigModel):
                     raise ValueError("SDXL editor requires only its approved snapshot")
                 if any(value is not None for value in flux_execution):
                     raise ValueError("SDXL editor cannot claim WeeLLM execution settings")
+            elif self.safetensors_package is not None:
+                self._validate_safetensors_binding(
+                    package_identity, local_artifacts, flux_artifacts
+                )
             elif self.backend == "qwen_image_2_1":
                 self._validate_qwen_image_binding(package_identity, local_artifacts)
             elif (
@@ -2148,7 +2291,7 @@ class LocalEditorSettings(FrozenConfigModel):
                 assert self.weellm_vram_reserve_gb is not None
                 if self.weellm_vram_budget_gb - self.weellm_vram_reserve_gb < 1:
                     raise ValueError("WeeLLM editor VRAM reserve leaves no streaming capacity")
-            if self.backend == "flux2_klein_native_mask":
+            if self.backend == "flux2_klein_native_mask" and self.safetensors_package is None:
                 assert self.transformer_gguf_path is not None
                 assert self.text_encoder_gguf_path is not None
                 if (
@@ -2278,6 +2421,7 @@ class LocalEditorSettings(FrozenConfigModel):
                     self.guidance_scale,
                     self.strength,
                     self.qwen_image,
+                    self.safetensors_package,
                     self.gpu_sharing,
                 )
             ):
@@ -2661,7 +2805,7 @@ _FLUX_ROUTE_EXPLICIT_FIELDS = frozenset(
 # Managed-only provider identities that an external route may never claim: the current
 # WeeLLM provider and its retired R1 private-evaluation label (protocol-bound).
 MANAGED_ONLY_EDITOR_PROVIDER_IDS = frozenset(
-    {"weellm_diffusers", "weellm_diffusers_private_evaluation"}
+    {"weellm_diffusers", "weellm_diffusers_private_evaluation", "diffusers_local"}
 )
 
 

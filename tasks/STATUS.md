@@ -2075,3 +2075,25 @@ Each update must include status, date, changed files, actual evidence and blocke
 - **What passed:** the Qwen concurrency smoke (overlap 4.35 s); binding and composition checks (35 and 14 OK); full suite 5019 passed, 28 skipped. GPU memory was 0 MiB afterwards.
 - **Finding:** a correction-route-to-FLUX integration defect. The editor instruction is not budgeted for the listener's token limit, and nothing checks the length before the single-use authorization is consumed. The FLUX qualification prompts were short, which hid it.
 - **Next:** a CPU diagnosis, Codex `task-mukt4jse-6efrjz`, then a scoped fix task. Any source fix re-stales the editor evidence, so one combined GPU re-run (editor reports plus WP10) follows the fix.
+
+### R2 D3 Attempt 1 — IMPLEMENTING (2026-10-01)
+
+Codex implementer in codex/d3-loaders-20261001 at b677008; decision 106, offline CPU synthetic fixtures only. Configuration impact is recorded in R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md. Existing GGUF behavior and evidence remain distinct; new safetensors routes require independent review and live qualification. No commit/push authorized.
+### R2 D3 Attempt 1 — BLOCKED for release (2026-10-01)
+
+Offline source candidate implemented and frozen in codex/d3-loaders-20261001 (HEAD/base b677008). Focused loader/service suites: 374 passed, 6 skipped; D3 synthetic/meta suite: 74 passed; source/evidence-scope suite: 47 passed; Ruff check/format and mypy (151 source files) pass. Single full suite: 5313 passed, 64 failed, 45 skipped, 14 errors, 3 warnings (584.57 s, exit 1). Worktree-local .venv/processor prerequisites are missing; no environment duplication, asset download or baseline rerun occurred. PM must review the frozen manifest/task audit, dispatch independent reviews, resolve the shared-environment test contract and qualify new identities separately. Existing evidence bytes and GGUF artifact identities remain unchanged; affected source-scope evidence is stale and is not rebound. No Git delivery or live inference occurred.
+### R2 D3 Attempt 2 — TESTING (2026-10-01)
+
+Repairs are implemented with real tiny pinned tied serialization, unique storage, independent RAM/VRAM/reserve admission and missing guard tests. New safetensors identities are worker-only: listener/factories return qualification_required until P4 qualification tooling supports them. Qwen ComfyUI is refused pending official provenance. Existing GGUF evidence gates remain intact. Historical reports are stale and preserved. CPU/static/mutation results and concrete inventories are being finalized in R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md; no Git or live runtime delivery is authorized.
+
+### R2 D3 Attempt 2 — REVIEWING, CPU/source only (2026-10-01)
+
+D3/evidence-scope/managed-server: 165 passed. Final 18-file regression: 569 passed, 10 skipped, 6 known worktree .venv failures. Configuration/profile selection: 394 passed, 11 skipped. Ruff check/format and mypy --platform win32 src (151 files) pass. All 15 Opus mutants and five Sol mutants killed; refreshed-manifest semantic probes pass. New identities remain worker-only, with qualification_required at served startup pending P4; Qwen ComfyUI is refused. The task completion report has the corrected per-value audit and concrete stale scope/report inventory. Existing GGUF routes will refuse until P4 requalification; no old report or authorization was rebound. Fresh independent reviews are still required. No commit/push/stash/merge or live runtime work occurred.
+
+### R2 D3 Attempt 3 — REVIEWING, CPU/source only (2026-10-01)
+
+Claude Sonnet 5.5 (tier 2, attempt 3) repaired the Sol re-review P1 and the residual P3 items: a stored tied alias is admitted only when its payload bytes equal the canonical tensor (`tied_alias_value_mismatch` otherwise); the pinned official FLUX VAE hash is enforced; the early `qualification_required` refusal covers the three route factories; literal classes corrected with an A3 audit. D3/scope/managed-server/private-FLUX 241 passed; 18-file regression 602 passed, 10 skipped, 6 known worktree .venv failures; Ruff/format and win32 mypy clean (151 files); 20 earlier mutants and 19 new mutants all killed. Stale-evidence scopes unchanged. Fresh independent reviews are still required; no live load, GPU, provider call, download, commit or push occurred.
+
+### R2 D3 Attempt 4 — REVIEWING, CPU/source only (2026-10-01)
+
+Claude Sonnet 5.5 (tier 2, attempt 4, final tier-2 slot) answered the Sol re-review of Attempt 3: a stored tied alias containing NaN is refused with `tied_alias_nan_payload` (the pinned loader ties only when `torch.equal` holds), by a streamed BF16/F16/F32 scan that carries bytes across chunk boundaries; the Qwen package now verifies the approved F32 VAE pin (size plus streaming SHA-256) and refuses any other VAE until P4. Both reviewers are required for Attempt 4. No live load, GPU, provider call, download, commit or push occurred. Test counts, mutants and the manifest are in the D3 task report.

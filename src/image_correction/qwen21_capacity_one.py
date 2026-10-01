@@ -171,10 +171,12 @@ def qwen21_capacity_one_service_from_settings(
     from .editor_service import (
         EditorManagedService,
         _registry_factory_from_settings,
+        _require_route_layout_qualification,
         editor_resource_envelope_from_settings,
         editor_service_config_from_settings,
     )
 
+    _require_route_layout_qualification(resolved, local_route_id)
     binding = load_qwen21_capacity_one_binding(resolved, local_route_id)
     local = resolved.settings.editor.local_for_route(local_route_id)
     if (

@@ -603,3 +603,26 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** B3 Attempt 2's first broad regression failed in SAM, then Qwen, because existing normal-mode client factory tests pass a `SimpleNamespace` without `service_credential_root`.
 - **Root cause:** The new private-CA exclusion read the optional test credential root directly from a context that previously required only `settings` and `project_paths`. Fixing one consumer exposed the next one.
 - **Prevention:** Search all consumers and existing test context shapes before threading a new optional context field through client factories. Run the single affected regression first, then the broad selection; retain strict authority checks where test mode is actually enabled.
+
+## 2026-10-01 D3: validate fixture paths and family-specific headers before reusing a parser
+
+- Symptom: the first D3 fixtures used an incorrect manifest-marker name and guessed example filename; the Qwen-specific parser later rejected the existing FLUX VAE's I64 scalar buffer.
+- Root cause: fixture construction preceded checking the actual marker/profile names and the full dtype/buffer contract of the other family.
+- Prevention: inspect the selected manifest schema, exact profile filenames, pinned class state dictionaries and approved header-only dtype metadata before extending a parser across families. Keep the older qualified path unchanged; add a synthetic scalar-buffer regression to the new path. Use script files for PowerShell Python snippets to avoid native -c quoting, and write a trailing newline before appending shell environment assignments.
+## 2026-10-01 D3 Attempt 2: serialized coverage must model tied storage
+
+- Symptom: both reviewers found the genuine Klein text encoder would fail exact state_dict-key coverage; the synthetic mocked shape matrix missed it and double-counted lm_head storage.
+- Root cause: state_dict exposes tied aliases that pinned Transformers save_pretrained intentionally omits. Logical state keys are not independent serialized storage. Guard tests also called helpers directly or failed later manifest checks without proving the guarded path.
+- Prevention: combine validated companion metadata with pinned tied-weight declarations and actual meta parameter identity. Require canonical keys, accept optional aliases with equal shape/dtype and count canonical storage once. Add real tiny pinned serialization cases for every layout without mocking expected-shape derivation. For provenance/identity guards, refresh test-owned outer manifests and call the runtime entry point; for resource guards, isolate RAM, VRAM and reserve. Treat initial dataclass/Pydantic fixture mistakes and mypy narrowing failures as failed development checks until corrected.
+
+## 2026-10-01 D3 Attempt 3: header equality does not prove shared tied storage
+
+- Symptom: a stored tied alias with the canonical's shape and dtype but different values was admitted and counted once; the pinned Transformers loader then keeps two storages, undercounting the admitted footprint.
+- Root cause: shared storage was inferred from meta-model parameter identity plus matching headers, but the loader decides at load time from the stored values (`torch.equal`).
+- Prevention: when memory admission depends on a library-side runtime decision, read the library routine that makes it and prove its precondition from the stored data (here byte equality of the two payloads) before claiming the saving. Test the negative case with real tiny fixtures for each layout, including a budget-boundary case.
+
+## 2026-10-01 D3 Attempt 4: a byte-equality precondition must match the library's value equality
+
+- Symptom: after Attempt 3 proved a stored tied alias byte-identical to its canonical tensor, an identical payload containing NaN still defeated memory admission, because the pinned loader ties only when `torch.equal` is true and NaN is never equal to itself.
+- Root cause: the precondition of the library routine (`torch.equal`) was approximated by byte equality, which differs exactly on values whose equality is not reflexive.
+- Prevention: when proving a library's runtime precondition from stored data, enumerate the values where the library predicate and the proxy disagree (NaN, signed zero) and test each with a real tiny fixture for every dtype, layout and chunk boundary. Also apply every approved pin that already exists for a family (here the Qwen F32 VAE manifest) instead of deferring it silently.

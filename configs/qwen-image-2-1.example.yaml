@@ -316,3 +316,98 @@ editor:
       resource_domain: gpu-0-editors
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
+
+# D3 safetensors examples: merge ONE override below into editor.local.
+# Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json
+# marker, with exact file sizes/hashes and the pinned family repository/revision.
+# All-zero hashes are setup placeholders; they never verify real artifacts.
+# Preserve the official companion bytes from the existing approved metadata manifest.
+# Direct Diffusers single-file keys are also supported: set BOTH convention fields
+# to diffusers. No checkpoint is converted or relabelled on disk.
+# The provider is diffusers_local; runtime is diffusers-0.41.0.dev0-e0118ade2f60-safetensors-v1.
+# Update route/capability model identity and obtain fresh GPU/endpoint/quality evidence;
+# existing GGUF evidence cannot authorize these layouts. Memory/lifecycle settings
+# remain explicit in this profile; materialized weights must fit their RAM/VRAM budgets.
+# D3 complete_diffusers_snapshot override for editor.local (offline; not live qualified).
+# model_package_id: qwen-image-2.1-safetensors-snapshot-v1
+# model_family: qwen_image
+# model_variant: qwen_image_2_1
+# model_task: reference_edit
+# model_package_layout: complete_diffusers_snapshot
+# model_primary_format: safetensors
+# model_quantization_profile: bfloat16
+# model_source_key_convention: diffusers
+# safetensors_package:
+#   layout: complete_diffusers_snapshot
+#   snapshot_path: models/editors/qwen-image-2.1/safetensors-snapshot
+#   transformer_path: null
+#   manifest_path: configs/artifacts/qwen-image-2.1-safetensors-snapshot.json
+#   manifest_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#   source_key_convention: diffusers
+# weellm_prefetch: false
+# artifact_repository: null
+# artifact_revision: null
+# artifact_manifest_path: null
+# model_snapshot_path: null
+# transformer_artifact_repository: null
+# transformer_artifact_revision: null
+# transformer_artifact_manifest_path: null
+# transformer_gguf_path: null
+# text_encoder_artifact_repository: null
+# text_encoder_artifact_revision: null
+# text_encoder_artifact_manifest_path: null
+# text_encoder_gguf_path: null
+# qwen_image:
+#   text_encoder_artifact_repository: null
+#   text_encoder_artifact_revision: null
+#   text_encoder_artifact_manifest_path: null
+#   text_encoder_directory: null
+#   vae_artifact_repository: null
+#   vae_artifact_revision: null
+#   vae_artifact_manifest_path: null
+#   vae_directory: null
+#   condition_resolution: 1024
+#   use_kv_cache: false
+#   max_prompt_tokens: 2048
+
+# D3 architecture_components override for editor.local (offline; not live qualified).
+# model_package_id: qwen-image-2.1-safetensors-components-v1
+# model_family: qwen_image
+# model_variant: qwen_image_2_1
+# model_task: reference_edit
+# model_package_layout: architecture_components
+# model_primary_format: safetensors
+# model_quantization_profile: bfloat16
+# model_source_key_convention: diffusers
+# safetensors_package:
+#   layout: architecture_components
+#   snapshot_path: models/editors/qwen-image-2.1/safetensors-components
+#   transformer_path: models/editors/qwen-image-2.1/safetensors-components/transformer.safetensors
+#   manifest_path: configs/artifacts/qwen-image-2.1-safetensors-components.json
+#   manifest_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#   source_key_convention: diffusers
+# weellm_prefetch: false
+# artifact_repository: null
+# artifact_revision: null
+# artifact_manifest_path: null
+# model_snapshot_path: null
+# transformer_artifact_repository: null
+# transformer_artifact_revision: null
+# transformer_artifact_manifest_path: null
+# transformer_gguf_path: null
+# text_encoder_artifact_repository: null
+# text_encoder_artifact_revision: null
+# text_encoder_artifact_manifest_path: null
+# text_encoder_gguf_path: null
+# qwen_image:
+#   text_encoder_artifact_repository: null
+#   text_encoder_artifact_revision: null
+#   text_encoder_artifact_manifest_path: null
+#   text_encoder_directory: null
+#   vae_artifact_repository: null
+#   vae_artifact_revision: null
+#   vae_artifact_manifest_path: null
+#   vae_directory: null
+#   condition_resolution: 1024
+#   use_kv_cache: false
+#   max_prompt_tokens: 2048

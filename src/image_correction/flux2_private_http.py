@@ -197,6 +197,7 @@ IMPLEMENTATION_FILES = (
     "edit_compiler.py",
     "editor_artifacts.py",
     "editor_model_packages.py",
+    "editor_safetensors.py",
     "editor_smoke.py",
     "gpu_lease.py",
     "host_service_set.py",

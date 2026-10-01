@@ -4,7 +4,7 @@
 
 - **Task name:** R2-D5 Linux containment.
 - **Responsible role:** DevOps / Developer.
-- **Task difficulty and assigned model:** moderately hard, high risk (process lifecycle). Tier 2, Codex GPT-6 Sol (`gpt-6-sol`; GPT-6.1 Sol is unavailable to this login). Sonnet 5.5 (`sonnet-implementer-high`) is the second tier-2 model if Sol uses its two attempts.
+- **Task difficulty and assigned model:** moderately hard, high risk (process lifecycle). Tier 2, Codex GPT-6.1 Sol (`gpt-6.1-sol`), launched through the Codex desktop app CLI 0.159.2. Sonnet 5.5 (`sonnet-implementer-high`) is the second tier-2 model if Sol uses its two attempts.
 - **Reasoning effort and reason:** high. A missed child process leaves GPU memory or a server resident, which AGENTS.md section 8 forbids.
 - **Preloaded skills:** `config-audit`, `handoff-report` (read `.claude/skills/*/SKILL.md` yourself).
 - **Objective:** close audit item D5 (`tasks/R2_CAPABILITY_AUDIT_REPORT.md`). Linux `http_gpu_live` qualification of the FLUX.2 and Qwen-Image-2.1 managed services refuses before setup (`flux2_private_http.py:786`, and the matching Qwen path), because the compute worker starts a new session and PID/starttime polling cannot prove it saw a child that forked and reparented between samples (`docs/editors.md:366`). Windows already uses a Job object (`WindowsJob`). Implement equivalent provable ownership on Linux so the refusal can be lifted.

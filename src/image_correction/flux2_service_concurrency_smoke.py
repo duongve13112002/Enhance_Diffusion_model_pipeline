@@ -678,6 +678,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "concurrency.py",
     "editor_contracts.py",
     "flux2_editor.py",
+    "editor_safetensors.py",
 )
 
 

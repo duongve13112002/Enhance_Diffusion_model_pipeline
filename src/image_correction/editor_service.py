@@ -48,6 +48,10 @@ from .editor_contracts import (
     reference_input_manifest,
 )
 from .editor_process import EditorProcessAdapter, EditorProcessConfig
+from .editor_safetensors import (
+    SafetensorsPackageProof,
+    preflight_safetensors_package,
+)
 from .flux2_artifacts import verify_flux2_artifact_bundle
 from .flux2_editor import (
     FLUX2_BACKEND_ID,
@@ -681,6 +685,7 @@ def editor_service_from_settings(
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None or settings.backend is None:
         raise ValueError("managed local editor backend is not configured")
+    _require_served_layout_qualification(settings)
     expected_backend = _SETTINGS_BACKENDS[settings.backend]
     if capabilities.backend_id != expected_backend:
         raise LocalEditorError(
@@ -730,6 +735,7 @@ def editor_service_for_concurrency_qualification_from_settings(
     settings = resolved.settings.editor.local  # type: ignore[attr-defined]
     if settings is None:
         raise ValueError("local editor is not configured")
+    _require_served_layout_qualification(settings)
     if settings.deployment_mode != "managed_local":
         raise ValueError("external editor deployment has no managed qualification")
     service_config = editor_service_config_from_settings(resolved)
@@ -750,6 +756,24 @@ def editor_service_for_concurrency_qualification_from_settings(
         batch_observer=batch_observer,
         resource_envelope=resource_envelope,
     )
+
+
+def _require_served_layout_qualification(settings: Any) -> None:
+    if getattr(settings, "safetensors_package", None) is not None:
+        raise LocalEditorError(
+            "qualification_required",
+            "Safetensors layouts load only in the worker; "
+            "served routes require identity-specific qualification tooling in P4.",
+        )
+
+
+def _require_route_layout_qualification(resolved: object, route_id: str) -> None:
+    """Refuse a safetensors layout at a route factory before it reads any evidence."""
+
+    editor = resolved.settings.editor  # type: ignore[attr-defined]
+    for settings in (editor.local, editor.local_for_route(route_id)):
+        if settings is not None:
+            _require_served_layout_qualification(settings)
 
 
 def editor_resource_envelope_from_settings(
@@ -833,7 +857,7 @@ def qwen21_bundle_from_settings(paths: Any, settings: Any) -> Qwen21RuntimeBundl
 
 def qwen21_backend_config_from_settings(
     root: Path,
-    bundle: Qwen21RuntimeBundle,
+    bundle: Qwen21RuntimeBundle | SafetensorsPackageProof,
     settings: Any,
     *,
     gpu_id: int | None,
@@ -862,10 +886,18 @@ def qwen21_backend_config_from_settings(
         raise LocalEditorError("setup_required", "Qwen-Image-2.1 settings are incomplete.")
     return Qwen21BackendConfig(
         project_root=root,
-        official_snapshot_path=bundle.official_snapshot,
-        transformer_gguf_path=bundle.transformer_gguf,
-        text_encoder_path=bundle.text_encoder,
-        vae_path=bundle.vae,
+        official_snapshot_path=bundle.snapshot
+        if isinstance(bundle, SafetensorsPackageProof)
+        else bundle.official_snapshot,
+        transformer_gguf_path=(bundle.transformer or bundle.snapshot / "transformer")
+        if isinstance(bundle, SafetensorsPackageProof)
+        else bundle.transformer_gguf,
+        text_encoder_path=bundle.snapshot / "text_encoder"
+        if isinstance(bundle, SafetensorsPackageProof)
+        else bundle.text_encoder,
+        vae_path=bundle.snapshot / "vae"
+        if isinstance(bundle, SafetensorsPackageProof)
+        else bundle.vae,
         device=settings.device,
         dtype=settings.dtype,
         gpu_id=gpu_id,
@@ -891,6 +923,9 @@ def qwen21_backend_config_from_settings(
         reference_soft_limit=settings.reference_soft_limit,
         reference_overflow_mode=settings.reference_overflow_mode,
         max_total_reference_pixels=settings.max_total_reference_pixels,
+        safetensors_package_json=settings.safetensors_package.model_dump_json()
+        if getattr(settings, "safetensors_package", None) is not None
+        else None,
     )
 
 
@@ -929,7 +964,14 @@ def _registry_factory_from_settings(
         assert resource_envelope.effective_device_vram_bytes is not None
         effective_vram_budget_gb = resource_envelope.effective_device_vram_bytes / GIB_BYTES
         effective_ram_budget_gb = resource_envelope.per_worker_host_ram_bytes / GIB_BYTES
-    if settings.backend == "qwen_image_2_1":
+    proof = None
+    qwen_bundle: Qwen21RuntimeBundle | SafetensorsPackageProof
+    if getattr(settings, "safetensors_package", None) is not None:
+        proof = preflight_safetensors_package(
+            paths.root, settings.safetensors_package, settings.backend
+        )
+        qwen_bundle = proof
+    elif settings.backend == "qwen_image_2_1":
         qwen_bundle = qwen21_bundle_from_settings(paths, settings)
     elif settings.backend == "flux2_klein_native_mask":
         configured_flux_paths = (
@@ -984,9 +1026,15 @@ def _registry_factory_from_settings(
             backend_config = Flux2BackendConfig(
                 prompt_max_tokens=settings.flux_prompt_contract.max_tokens,
                 project_root=paths.root,
-                component_snapshot_path=bundle.component_snapshot,
-                transformer_gguf_path=bundle.transformer_gguf,
-                text_encoder_gguf_path=bundle.text_encoder_gguf,
+                component_snapshot_path=proof.snapshot
+                if proof is not None
+                else bundle.component_snapshot,
+                transformer_gguf_path=(proof.transformer or proof.snapshot / "transformer")
+                if proof is not None
+                else bundle.transformer_gguf,
+                text_encoder_gguf_path=proof.snapshot / "text_encoder"
+                if proof is not None
+                else bundle.text_encoder_gguf,
                 device=settings.device,
                 dtype=settings.dtype,
                 gpu_id=gpu_ids[slot],
@@ -1011,6 +1059,9 @@ def _registry_factory_from_settings(
                 reference_soft_limit=settings.reference_soft_limit,
                 reference_overflow_mode=settings.reference_overflow_mode,
                 max_total_reference_pixels=settings.max_total_reference_pixels,
+                safetensors_package_json=settings.safetensors_package.model_dump_json()
+                if getattr(settings, "safetensors_package", None) is not None
+                else None,
             )
         else:
             backend_config = SdxlBackendConfig(

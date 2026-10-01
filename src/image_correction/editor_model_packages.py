@@ -53,6 +53,7 @@ class ModelVariant(StrEnum):
     FLUX2_KLEIN_9B_DISTILLED = "flux2_klein_9b_distilled"
     FLUX2_KLEIN_9B_BASE = "flux2_klein_9b_base"
     QWEN_IMAGE = "qwen_image"
+    QWEN_IMAGE_2_1 = "qwen_image_2_1"
 
 
 class EditorTask(StrEnum):
@@ -60,6 +61,7 @@ class EditorTask(StrEnum):
     INSTRUCTION_EDIT = "instruction_edit"
     EDIT_PLUS = "edit_plus"
     NATIVE_MASK_EDIT = "native_mask_edit"
+    REFERENCE_EDIT = "reference_edit"
 
 
 class PackageLayout(StrEnum):
@@ -115,6 +117,7 @@ class QualificationStatus(StrEnum):
     EVIDENCE_BOUND = "evidence_bound"
     RELEASE_QUALIFIED = "release_qualified"
     NOT_APPLICABLE = "not_applicable"
+    NOT_LIVE_QUALIFIED = "not_live_qualified"
 
 
 class PreflightStatus(StrEnum):
@@ -138,6 +141,8 @@ class PreflightCode(StrEnum):
     MISSING_KEY = "missing_key"
     EXTRA_KEY = "extra_key"
     KEY_SHAPE_MISMATCH = "key_shape_mismatch"
+    TIED_ALIAS_VALUE_MISMATCH = "tied_alias_value_mismatch"
+    TIED_ALIAS_NAN_PAYLOAD = "tied_alias_nan_payload"
 
 
 _VARIANT_FAMILY = {
@@ -146,6 +151,7 @@ _VARIANT_FAMILY = {
     ModelVariant.FLUX2_KLEIN_9B_DISTILLED: ModelFamily.FLUX2,
     ModelVariant.FLUX2_KLEIN_9B_BASE: ModelFamily.FLUX2,
     ModelVariant.QWEN_IMAGE: ModelFamily.QWEN_IMAGE,
+    ModelVariant.QWEN_IMAGE_2_1: ModelFamily.QWEN_IMAGE,
 }
 
 
@@ -534,7 +540,7 @@ class EditorModelPackageRegistry:
 def flux2_klein_gguf_descriptor(
     *, component_path: str, transformer_path: str, text_encoder_path: str
 ) -> ModelPackageDescriptor:
-    """Return the only implemented local package identity in Sprint 5."""
+    """Return the existing evidence-bound Klein GGUF package identity."""
 
     closure = frozenset(
         {
