@@ -65,7 +65,29 @@
       - The four-reference matrix varies only slot 1.
       - The D2 implementation hash omits the ledger's imports.
       - The Opus 5.5 review is running. No live Gemini call has been spent.
-    - D3 Attempt 1: GPT-6.1 Sol review running; the Opus 5.5 review is queued.
+    - D3 Attempt 1: GPT-6.1 Sol and Opus 5.5 both NOT READY (P1: a tied-embedding Klein text encoder is refused; P2: VRAM untested, four surviving guard mutants, no stale-evidence inventory, Qwen ComfyUI provenance, no qualification path). Sol Attempt 2 fixed them; fresh Sol 6.1 re-review running, fresh Opus re-review queued.
+    - D5 Attempt 2 (Sol): the fresh Opus re-review found every Attempt 1 P1/P2 resolved, but a new P1: an error before any guardian exists wedges the adapter for good. The fresh Sol re-review found a new P1: a failure stream can be recertified by a later `done` frame, and the stop deadline is still rebuilt. Both were NOT READY. Attempt 3 is with Claude Sonnet 5.5, the tier-2 second model.
+    - D2 Attempt 2 (Sol): the fresh Sol re-review was NOT READY. P1: correlated A/B inputs let a model that reads one slot qualify four. The fresh Opus re-review was NOT READY with two P2s: a zero-cost failure locks D2 for good, and the evidence binds to OS file identity. Attempt 3 is with Claude Sonnet 5.5; its matrix is a baseline plus one single-slot intervention per slot, 5 calls with 1 reserve.
+      - **PM decision (2026-10-01, conservative and reversible, pending user review):** the D2 evidence loader checks only portable ledger facts: instance ID, recorded call count and witnesses. The OS file-identity check stays on the execution path, so evidence produced on the dev host stays usable on a separate correction host (AGENTS.md section 8).
+    - TLS qualifier Attempt 1: GPT-6.1 Sol and Opus 5.5 both NOT READY.
+      - P1 (Sol): an endpoint-controlled `error.code` can reflect a token into failure artifacts.
+      - P1 (Opus): a B3 correction consumer never validates the TLS report, while the docs claim it does.
+      - P2 (Opus): no test guards TLS verification on the Images Edit SDK client.
+      - **PM decision (2026-10-01, conservative, pending user review):** wire B3 consumer validation rather than narrow the docs.
+      - Sol Attempt 2 is running.
+    - CI run 36820699281 on `1a32a6e`: success on windows-latest and ubuntu-24.04.
+    - Later attempts (2026-10-01):
+      - **D2 Attempt 4** (Sonnet 5.5, final tier-2 attempt): nonce palette, ledger-row membership and POSIX path. The fresh Opus 5.5 re-review is READY with four P3s: overstated "without decoding" wording, a lock read bound that is not a bound, a possibly lingering probe file, and unrecorded cross-host encoder determinism, which needs a CPU check on each target host before spending. The GPT-6.1 Sol re-review accepts every earlier P1/P2. It is NOT READY under the Configuration audit gate on three P3s: an unbounded lock read, an uncleaned probe on unlink failure, and the surviving preflight mutant v8 wrongly called equivalent. Tier 2 is spent, so D2 Attempt 5 (Opus 5.5, tier 3, attempt 1) finished as a narrow fix of all seven P3s. The author reports that both v8 and the lock-slice mutant die and the focused suite has 500 passed. The fix bumps the schema to 5, adds `image_codecs` provenance and adds a zero-cost `--host-check` mode; the Windows `comparison_sha256` is `eb6e23a9...`. The GPT-6.1 Sol review is running, and the fresh Opus review is queued.
+      - **D3 Attempt 4** (Sonnet 5.5, final tier-2 attempt): refuses identical NaN aliases and pins the Qwen F32 VAE. The GPT-6.1 Sol review is READY with one P3: a test docstring states the tie behaviour backwards. It verified 54/54 author mutants and 4/4 of its own killed, 297 focused tests passed, and the 18-file regression had 658 passed and the 6 known `.venv` failures. The fresh Opus 5.5 review is running.
+      - **TLS Attempt 3** (Sonnet 5.5) is running.
+      - **D5 Attempt 5** (Opus 5.5, tier 3, attempt 1): the GPT-6.1 Sol review is NOT READY.
+        - P1: recursive JSON bypasses the parent latch.
+        - P1: recursive custody input unwinds the guardian without ECHILD and leaks received fds.
+        - P1: caller EOF during deposit setup is not rechecked before compute launch.
+        - P2: readable custody traffic removes retention pacing.
+        - P2: the custody deposit send is unbounded.
+        - The Opus review was skipped for economy because P1s were already open.
+        - D5 Attempt 6 (Opus 5.5, tier 3, attempt 2) is running.
 
 - **Constraint, reported per section 13:** `gpt-6.1-sol` is rejected through the Codex companion for this ChatGPT-account login (HTTP 400, "not supported when using Codex with a ChatGPT account"), and `codex debug models` lists only `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna` and older models. The Codex config default is `gpt-6.1-sol`, so a call without `--model` also fails. Until the user changes the login or model, the PM uses GPT-6 Sol (`gpt-6-sol`) as the Codex tier-2 model and always passes `--model`. The B3 security QA runs with GPT-6 Sol, task `task-muouo51y-bfbw81`, and its brief records the substitution.
   - **Resolved later on 2026-10-01:** the rejection came from the old npm Codex CLI (0.157.1) that the companion plugin and its brokers use. The Codex desktop app's bundled CLI (0.159.2, under `%LOCALAPPDATA%\OpenAI\Codex\bin\`) accepts `gpt-6.1-sol` on the same login; a one-line probe returned OK. From now on the PM launches Codex work with that binary through `codex exec -m gpt-6.1-sol` as a background task, without changing the global npm install. Work already run with GPT-6 Sol keeps that recorded model name.
