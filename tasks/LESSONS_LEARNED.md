@@ -765,3 +765,15 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - A test that depends on an environment variable sets it with `monkeypatch`; do not rely on the runner's shell.
   - A runtime import that a new module needs must be pinned in the requirement file CI installs.
   - Before integration, run the new test file once with the offline flags removed, and compare its imports with the CI requirement files.
+
+## 2026-10-01: Review scratch copies filled about 70 GB of the project drive
+
+- **Symptom:** free space on drive D fell from about 325 GB to about 190 GB during Plan R2. `.tmp` had grown to about 74 GB.
+  - One D2 worktree held 24 GB of mutant suites.
+  - The integrated D3 and D5 worktrees held about 20 GB.
+  - `.tmp/tests` held 398,000 old pytest basetemps, 15 GB in total.
+- **Root cause:** every implementer and reviewer copied the source tree for each mutant set and each basetemp, and nobody deleted those copies. The worktrees stayed on disk after integration. Some tests left directories with restricted ACLs, so a later `rmtree` failed with `PermissionError`.
+- **Prevention** (user decision 109, AGENTS.md section 6):
+  - Agents delete their own basetemps, mutant copies and tool caches before handoff, keeping only the reports they cite.
+  - Tests restore directory permissions in teardown.
+  - After a green CI, the PM removes integrated worktrees with `.tmp/pm-scripts/purge_tmp.py`, then checks the free space.

@@ -35,6 +35,11 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 109 (2026-10-01):** delete temporary files as soon as their work is finished.
+    - Added to AGENTS.md and CLAUDE.md section 6, and to the agent prompts.
+    - What prompted it: on drive D, free space fell from about 325 GB to about 190 GB.
+      - Review mutant copies, pytest basetemps and integrated worktrees had grown `.tmp` to about 74 GB.
+      - The PM cleanup on 2026-10-01 removed about 48 GB in its first pass: the integrated d3, d5 and pm-d1d4 worktrees, and the D2 mutant copies. Their reports were kept under `.tmp/pm-archive/`.
   - **User decision 108 (2026-10-01):** the user is away for a long time and delegates decisions to the PM.
     - For a hard, high-impact decision where real doubt remains after the PM's own analysis, the PM may consult an advisor, one consultation per decision: Codex Astra (`gpt-6-astra`) first, as the user prefers, then Fable 5.1.
     - Advisor answers are advisory input, not user decisions.
