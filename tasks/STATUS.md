@@ -353,7 +353,10 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.
         3. **D7:** option A, implement the asset-region and conflict mutations. A read-only design pass runs first; the user then decides its open questions.
         4. **Order:** P4a, then D6, then D7, then P4b, so that every hash-scope change lands before the one GPU requalification.
-        5. **D2:** the user asked for a root-cause investigation instead of more calls. See N051 above. A decision on the 5 remaining calls is pending.
+        5. **D2:** the user asked for a root-cause investigation instead of more calls (N051). After reading it, the user chose the **two-reference experiment, at most 2 calls**:
+           - Steps: a reviewed fixture and runner revision, then a diagonal two-reference baseline, then one intervention. Three references are tried only if that passes.
+           - No automatic retry, and the four-reference baseline is never repeated.
+           - PM scheduling: the revision lands with the other hash-scope changes before P4b, and the live calls run after the last hash-scope merge, so the new D2 report stays current.
       - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
         - The PM recommendations are in each file.
