@@ -340,6 +340,14 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         - No editor listener or Images Edit route composes on `0417ab4`: 71 failures across 28 profiles, because the hash scopes changed.
         - P4 must regenerate the 13 `configs/dev.yaml` editor reports: SDXL ×3, FLUX ×4, Qwen ×4, Qwen 2048 ×2. Historical runs stay untouched.
         - VLM and SAM are left to P5.
+      - **P4 plan (read-only Plan agent, 2026-10-02).** P4 splits into two parts:
+        - **P4a, CPU tooling:** Qwen references in the correction budget and the evidence; the D3 identity check; the SDXL service CLI and the manifest helper; the checkers promoted to `scripts/`.
+        - **P4b, live run:** the 13 reports in the order SDXL, FLUX, Qwen 2048, Qwen 1536 with references, with 5-minute cool-downs. Estimated 1.7 h of GPU time.
+        - **PM decisions pending user review (away policy, reversible):**
+          1. "Count reference positions in the prompt budget" means the existing RoPE-frame counting plus `position_budget` evidence fields. The 2,048-token text cap and the prompt contract revision are unchanged. The alternative, a new prompt revision that charges references to the text cap, is left for the user.
+          2. The Qwen 1536 listener starts at N = 3 references and steps down on thrash. The 2048 listener keeps references disabled.
+          3. Only the 13 `dev.yaml` reports are in scope. Example and evaluation profiles stay historical.
+        - **P4a is running:** Opus 5.5 xhigh, tier 3 attempt 1, worktree `.tmp/worktrees/p4a-tooling-20261002` (base `a1a9aba`). Task file: [R2_P4A_QUALIFICATION_TOOLING_TASK.md](R2_P4A_QUALIFICATION_TOOLING_TASK.md).
       - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
         - The PM recommendations are in each file.
