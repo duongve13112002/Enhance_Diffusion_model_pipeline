@@ -15,6 +15,11 @@ NONCOMPOSABLE_TRACKED_PROFILES: dict[str, str] = {
     ),
 }
 
+# The exact Pydantic error location of each registered refusal; it must be the only error.
+NONCOMPOSABLE_ERROR_LOCATIONS: dict[str, tuple[str, ...]] = {
+    "configs/external-sglang-qwen-image-2-1.example.yaml": ("editor", "openai_images"),
+}
+
 
 def is_noncomposable(path: str) -> bool:
     """Whether a project-relative or absolute profile path is a registered refusal."""
