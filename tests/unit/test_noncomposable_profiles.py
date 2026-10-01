@@ -6,7 +6,9 @@ honest: a listed profile that starts loading, or fails for any additional reason
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 import yaml
@@ -23,15 +25,15 @@ ROOT = Path(__file__).resolve().parents[2]
 SGLANG_QWEN = "configs/external-sglang-qwen-image-2-1.example.yaml"
 
 
-def _is_only_the_recorded_refusal(error: ValidationError, profile: str) -> bool:
-    """True only when the sole validation error is the registered location and message."""
+def _is_only_the_recorded_refusal(errors: Sequence[Mapping[str, Any]], profile: str) -> bool:
+    """True only when the sole validation error is the registered location and exact message."""
 
-    errors = error.errors()
     return (
         len(errors) == 1
         and errors[0]["type"] == "value_error"
         and tuple(errors[0]["loc"]) == NONCOMPOSABLE_ERROR_LOCATIONS[profile]
-        and str(errors[0]["msg"]).endswith(NONCOMPOSABLE_TRACKED_PROFILES[profile])
+        # Pydantic renders a validator's ValueError as "Value error, <message>".
+        and errors[0]["msg"] == f"Value error, {NONCOMPOSABLE_TRACKED_PROFILES[profile]}"
     )
 
 
@@ -46,7 +48,7 @@ def test_registered_profile_refuses_for_exactly_its_recorded_reason(profile: str
         load_runtime_settings(profile, ROOT)
     cause = caught.value.__cause__
     assert isinstance(cause, ValidationError)
-    assert _is_only_the_recorded_refusal(cause, profile), cause.errors()
+    assert _is_only_the_recorded_refusal(cause.errors(), profile), cause.errors()
 
 
 def test_an_additional_invalid_setting_is_not_hidden_by_the_registry() -> None:
@@ -57,7 +59,25 @@ def test_an_additional_invalid_setting_is_not_hidden_by_the_registry() -> None:
     with pytest.raises(ValidationError) as caught:
         RuntimeSettings.model_validate(raw)
     assert caught.value.error_count() == 2
-    assert not _is_only_the_recorded_refusal(caught.value, SGLANG_QWEN)
+    assert not _is_only_the_recorded_refusal(caught.value.errors(), SGLANG_QWEN)
+
+
+def test_a_changed_message_or_location_is_not_accepted() -> None:
+    """Negative controls: the exact message and location are both required."""
+
+    reason = NONCOMPOSABLE_TRACKED_PROFILES[SGLANG_QWEN]
+    exact = {
+        "type": "value_error",
+        "loc": NONCOMPOSABLE_ERROR_LOCATIONS[SGLANG_QWEN],
+        "msg": f"Value error, {reason}",
+    }
+    assert _is_only_the_recorded_refusal([exact], SGLANG_QWEN)
+    assert not _is_only_the_recorded_refusal(
+        [{**exact, "msg": f"Value error, unrelated failure; {reason}"}], SGLANG_QWEN
+    )
+    assert not _is_only_the_recorded_refusal([{**exact, "msg": reason}], SGLANG_QWEN)
+    assert not _is_only_the_recorded_refusal([{**exact, "loc": ("policy",)}], SGLANG_QWEN)
+    assert not _is_only_the_recorded_refusal([{**exact, "type": "bool_type"}], SGLANG_QWEN)
 
 
 def test_registry_matching_is_exact_by_path_suffix() -> None:
