@@ -42,6 +42,13 @@
        - about **5 minutes of cool-down** between runs.
     2. **TLS:** keep the keyed-run refusal when `httpcore` or the root logger could emit DEBUG. This was the PM decision pending review; the user has now confirmed it.
     3. **Old September worktrees:** delete only those whose HEAD is already in main and that have no uncommitted tracked changes. Keep and report the rest.
+       - Result: only `b3-wp8-prereqs-20260928` qualified and was removed.
+       - Kept, because their HEAD is in main but they hold uncommitted tracked edits that differ from main:
+         - `b3-loopback-security*`: 16 files;
+         - `qwen21-preflight*`: 20 files;
+         - `ci-recovery`: 2 files.
+       - Kept: `d62-flaky`, which is not a Git worktree.
+       - The scratch trees of the kept worktrees were purged under decision 109, freeing about 1.5 GB.
     4. **Lean delivery,** added to AGENTS.md and CLAUDE.md section 13 and to every implementer agent definition:
        - the implementer self-reviews against the single-pass checklist before handoff;
        - repository docs are updated once, by the accepted attempt or by the PM at integration;
