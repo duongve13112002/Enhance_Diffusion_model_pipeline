@@ -17,7 +17,6 @@ from test_gemini_editor import (
     FakeInteractions,
     FakeSecretLoader,
     edit_request,
-    instruction_only_request,
     interaction,
 )
 
@@ -45,13 +44,14 @@ def _request(
     *,
     instruction_only: bool = False,
 ) -> EditorRequest:
+    payload = edit_request().model_dump(mode="python")
     if instruction_only:
-        base = instruction_only_request(capabilities)
-    else:
-        payload = edit_request().model_dump(mode="python")
-        payload["capabilities"] = capabilities
-        base = EditorRequest.model_validate(payload)
-    payload = base.model_dump(mode="python")
+        payload["selected_mask_transport"] = MaskTransport.NONE
+        payload["region_guide"] = None
+    payload["capabilities"] = capabilities
+    if capabilities.max_reference_images == 0:
+        payload["references"] = ()
+        payload["edits"][0]["reference_ids"] = ()
     payload["request_id"] = request_id
     return EditorRequest.model_validate(payload)
 

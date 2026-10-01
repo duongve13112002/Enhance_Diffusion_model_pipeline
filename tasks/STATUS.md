@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-10-01 D2 Attempt 4 isolated CPU implementation
+
+`codex/d2-gemini-refs-20261001`, base `0cd0099`, is REVIEWING the [Attempt 4 candidate](R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md) (Sonnet 5.5, tier 2 attempt 4, the last Sonnet attempt). Both Attempt 3 reviews are repaired before the freeze. P1-A: each run draws a nonce that derives which of eight vetted RGB-cube colours every slot carries at baseline and intervention (report schema 4 binds the nonce and palettes; tolerance cap 0.2); the threat model is a stateless provider without fixture knowledge and the evidence is two-state per slot. P1-B: the report, witness and loader bind each call's exact ledger row (logical digest, sequence, state, attempt count), so a forged same-instance ledger is refused; wholesale forgery by an administrator who rebuilds the exact rows is out of scope. P2-C: ledger paths are project-relative POSIX. P3-A: preflight also builds and closes one client and probes the accounting namespace. P3-C/D: tracked tests kill Opus v2 and v10, and the claim wording states its assumptions. PM decision P2-2 stays **pending user review**; record the printed ledger instance ID here at first provisioning. Focused CPU selection 482 passed/one Windows symlink skip; Ruff/format and win32 mypy pass; 79 of 81 adapted Sol/Opus and new Attempt 4 mutants killed (n5 and n6 are equivalent by construction); Opus v8 and v12 are equivalent by construction. Full suite, Linux/CI, live calls and visual review are not_run. Almost any later commit to scoped modules stales a D2 report; renewal needs a new budget decision. Fresh independent reviews and PM integration with 4c2a6d6 remain pending. No provider, GPU, install, canonical ledger, credential-content or Git-delivery action occurred. The refrozen candidate is `.tmp/review/candidate-manifest.json`; the task file holds the audit/handoff.
+
+## 2026-10-01 D2 Attempt 3 isolated CPU implementation (superseded by Attempt 4)
+
+`codex/d2-gemini-refs-20261001`, base `0cd0099`, is REVIEWING the [Attempt 3 candidate](R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md) (Sonnet 5.5, tier 2 attempt 3). Both Attempt 2 re-reviews are repaired. P1: the correlated A/B design is replaced by a baseline plus one single-slot intervention per reference (five calls, one reserved, six total); a slot passes only if its own quadrant follows the new reference and every other quadrant keeps the baseline colour, and the Attempt 2 four-slot claim is withdrawn. P2-1: key and request preflight precede durable state and each witness is written in the adapter's pre-dispatch hook, so a zero-cost failure leaves the allowance usable. P2-2 (PM decision 2026-10-01, conservative and reversible, **pending user review**): the loader checks only portable facts and file identity applies only to execution. P3: provisioning refuses a missing ledger, is atomic and prints the ledger instance ID (**record it here at first provisioning**); lock messages name concurrent/stale/unprovisioned; tracked kill tests added. Focused CPU selection 404 passed/one Windows symlink skip; Ruff/format and win32 mypy pass; 45 of 47 adapted Sol/Opus and new Attempt 3 mutants killed (two redundant loader guards are equivalent by construction). Full suite, Linux/CI, live calls and visual review are not_run. Almost any later commit to scoped modules stales a D2 report; renewal needs a new budget decision. Fresh independent reviews and PM integration with 4c2a6d6 remain pending. No provider, GPU, install, canonical ledger, credential-content or Git-delivery action occurred. Stale evidence inventory is unchanged; preserve bytes. The refrozen candidate is `.tmp/review/candidate-manifest.json`; the task file holds the audit/handoff.
+
+## 2026-10-01 D2 Attempt 2 isolated CPU implementation (superseded by Attempt 3)
+
+`codex/d2-gemini-refs-20261001`, base `0cd0099`, is REVIEWING the [Attempt 2 candidate](R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md). Both independent Attempt 1 NOT READY reviews are repaired: canonical R2 ledger with explicit first provisioning, restart identity/witnesses and exclusive invocation; every-slot A/B metrics; exact 140-module import closure; exercised mask-profile gate; fixture-derived threshold bounds; same-length and early retry refusal tests. Final focused CPU selection: 367 passed/one Windows symlink skip; D2/scope 110 passed; Ruff/format and win32 mypy pass. Sol 4/4 and Opus 18/18 mutants killed after supplemental SDK-drift coverage. Legacy budget probes and changed rollback implementation are refused. Full suite is not_run by explicit instruction; Attempt 1's red full run and missing ignored prerequisites remain historical PM context. Fresh independent reviews, integration with 4c2a6d6 and canonical full/CI/live gates remain pending. No provider, GPU, install, canonical ledger, credential-content or Git-delivery action occurred. Prior Gemini concurrency, FLUX/Qwen HTTP, served micro-batch/capacity-one and Qwen base/service evidence is stale; preserve bytes. The 24-file freeze is `.tmp/review/candidate-manifest.json`; the task contains the complete audit/handoff.
+
 ## 2026-10-01 P3 execution under Claude PM (decisions 103-104)
 
 - **Future feature, requested by the user, not in Plan R2; requirements are under clarification and nothing is approved:** add image generation. Use the enhanced prompt when one exists, otherwise the original prompt. Retrieve the objects the prompt names from the knowledge database and combine them as generation conditions. Targets are Qwen-Image-2.1 and FLUX.2 Klein, plus Ideogram 4.5 if its weights are released. It starts after Plan R2 finishes. AGENTS.md/CLAUDE.md section 10 currently keeps generation separate from this repository, so the scope change needs an explicit user decision.
@@ -174,6 +186,23 @@
           - N3: the inherited invocation-lock unlink can mask the primary error.
         - Sol's Codex session ended with "model at capacity" after the report was written; the report is complete.
         - Tier 3 is spent, so **D2 Attempt 8 is tier 4: Codex GPT-6 Astra, one narrow attempt** on N2, N3 and the sidecar wording, with optional atomic report handling. Fable 5.1 remains as the second tier-4 attempt. No Gemini call has been spent.
+      - **D2 Attempt 8** (Astra, tier 4):
+        - Reviews:
+          - Fresh Opus 5.5: **READY** with P3 notes NB-1 to NB-7.
+          - Fresh GPT-6.1 Sol, delta-only: **READY**, no blocking finding.
+        - The PM verified 24/24 manifest hashes with no delta outside the manifest, committed `8ac3c0e` on the D2 branch and merged it into main.
+          - Documentation conflicts were resolved by keeping both sides, except two cases:
+            - the first `docs/editors.md` paragraph kept main's wording;
+            - the N018 index row took D2's text.
+        - PM integration changes:
+          - NB-1 (call-loop cancellation coverage) is promoted to the tracked test `tests/unit/test_gemini_reference_cancellation.py` (2 passed).
+          - The D2 hash scope (`gemini_reference_smoke.py` module list) adds `editor_safetensors.py` and `linux_process_ownership.py`. They are new transitive imports from the D3 and D5 merges, which the full suite caught: 3 failures in `test_evidence_hash_scopes.py`.
+        - Canonical checks on the merge:
+          - ruff, format, and mypy for win32 and linux all pass.
+          - The full suite gave 6202 passed, 44 skipped and 3 failed (the scope gap above) in 811 s.
+          - After the fix, the scope and D2 files gave 275 passed.
+        - NB-2 to NB-7 and Opus P3-3 remain P3 residuals.
+        - Live D2 (at most 6 Gemini calls on Windows) follows after the push and green CI.
       - **TLS qualifier Attempt 4** (Sonnet 5.5, the final tier-2 attempt) is finished.
         - It replaces the A3 logging guard with sanitisation at the transport and data boundary.
         - Author results: 836 passed, 31 new mutants all killed, and 22 of 23 Opus A2 broad mutants killed (N5 is equivalent). The PM stopped the broad replay because of laptop heat; N6 and N7 are `not_run`.
@@ -2428,3 +2457,9 @@ The candidate manifest is refrozen with the same 27 files. Linux real processes/
 (including the four new custody and closed-stdin tests and the mount-table test), live
 qualification and the registry census remain not_run. Next: fresh Sol 6.1 and Opus 5.5
 review.
+
+D2 Attempt 4: REVIEWING; Attempt 3 review repairs complete (per-run nonce palette, per-call ledger-row binding, POSIX ledger path, client and probe preflight); 482 passed/1 Windows skip; Ruff/format/Windows mypy passed; 79 of 81 adapted Sol/Opus and new Attempt 4 mutants killed (n5, n6 equivalent by construction); no paid calls or canonical ledger access. Superseded Attempt 3 line: REVIEWING; Attempt 2 re-review repairs complete (per-slot interventions, zero-cost preflight, portable loader pending user review, atomic provisioning); 404 passed/1 Windows skip; Ruff/format/Windows mypy passed; 45 of 47 adapted Sol/Opus and new Attempt 3 mutants killed (two redundant loader guards are equivalent by construction); no paid calls or canonical ledger access. Superseded Attempt 2 line: P1/P2/P3 repairs complete. 367 passed/1 Windows skip; D2/scope 110 passed; Ruff/format/Windows mypy passed. Four Sol and 18 Opus mutants killed (m18 supplemental); legacy budget probes and changed rollback source refused. 24-file candidate refrozen; fresh independent reviews, PM integration/full/CI/live gates pending. No paid calls or canonical ledger access.
+
+## D2 Attempt 8
+
+REVIEWING: N2/N3 primary-exception repair, N1 SQLite wording and P3-2 D2 loader guard complete; 537 passed/1 Windows symlink skip, Ruff and win32 mypy pass; 46 original + 17 adapted + 13 new mutants killed, 2 historical equivalents, control 15 passed. Host comparison unchanged; P3-3 remains a documented residual. Six-call allowance untouched; fresh independent review pending. See R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md.

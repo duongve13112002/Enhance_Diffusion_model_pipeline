@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-01: Follow the runtime mapper before overriding an adapter setting
+
+- **Symptom:** D2's first CPU fixture used the dev profile's three transport attempts, which the no-retry harness refused. A repair placed `max_safe_transport_attempts` under `editor.gemini`, and strict configuration rejected the extra field.
+- **Root cause:** The adapter setting is mapped from `correction.cloud_budget.max_safe_transport_attempts`; it is not an application Gemini field. The fixture assumed the adapter and application schemas had the same location.
+- **Prevention:** Inspect `gemini_adapter_settings_from_runtime` and its actual source schema before staging a live or test override. Require the explicit profile value of one and run the real loader/mapper as a CPU preflight; never silently override the retry policy in the harness.
+
 ## 2026-09-28: Discover repository skills, not only host-exposed skills
 
 - **Symptom:** PM briefs said no applicable project skill was exposed, although section 13 names checked-in skills under `.claude/skills/`.
@@ -785,3 +791,53 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - `.tmp/pm-scripts/purge_tmp.py` now loads every `candidate-manifest*.json` of the enclosing worktree and skips any tree holding a bound path.
   - Agents must not list a file in a manifest if it sits under a directory they will delete.
   - Before deleting an active worktree's `.tmp` content, check its manifest.
+
+## 2026-10-01: A per-file cloud budget and single varied slot do not prove global spend or every reference
+
+- Symptom: both D2 Attempt 1 reviewers reproduced reopened budgets with a new/deleted ledger; a double ignoring slots 2-4 still qualified four references. A hand-picked source inventory omitted critical ledger imports. Margin-only and same-length output mutations survived.
+- Root cause: path-selectable local accounting was treated as a global budget; unchanged reference slots were treated as causal evidence; tests mixed size/coverage checks with the guard under test; imports were not independently inventoried.
+- Prevention: bind the canonical profile ledger with durable restart identity/spend witnesses and explicit first provisioning; vary every claimed slot and require per-slot counterfactual metrics; compare the exact independent import closure; isolate each security/evidence guard in a negative control. Add installed SDK drift alongside report-version tampering. Preserve reviewer scripts and logs when replaying them against a changed API.
+
+## 2026-10-01: Changing every input together cannot attribute any one input; spend nothing before zero-cost checks
+
+- Symptom: D2 Attempt 2 swapped all four references between A and B, so a double that read one reference and inferred the whole palette qualified four slots. Separately, a missing key file after the first durable write permanently locked the non-renewable six-call allowance, and the loader refused a byte-identical copy or restored ledger because it compared OS file identity.
+- Root cause: attribution was inferred from a joint change instead of a per-input intervention; durable accounting preceded cheap local checks; a host-specific property (file identity) was treated as portable evidence.
+- Prevention: qualify an input only through a baseline plus a single-input intervention that must change its own output region and leave every other region unchanged, and bind and re-derive the per-input comparison in the loader. Run every zero-cost local check (credential load, request admission) before any durable state, and write each durable witness only at the last point before dispatch. Keep the loader to portable facts and confine host-specific identity to the execution path. Make provisioning atomic and never let it create the budget it guards. Add a tracked kill test for each reviewer mutant and keep margin/threshold comments truthful about what is derived and what is a conservative floor.
+
+## 2026-10-01: A fixed fixture and a count-only ledger check do not make evidence content-blind or bound to its calls
+
+- Symptom: the D2 Attempt 3 reviewers showed that a provider that knew the fixed palette could pass without reading any reference, that a report with a forged ledger instance ID and enough unrelated reservations loaded, that the ledger path was spelled per operating system, and that two guards had no test.
+- Root cause: the expected answer was a constant of the fixture, so it was guessable; the loader compared an instance ID and a count instead of the exact reservations; witness digests were hashes of values anyone could recompute and carried no provenance; a native path string was serialized.
+- Prevention: derive the expected answer from a per-run nonce over a vetted set with a comfortable separation, bind the nonce in the report and re-derive it in the loader; bind each call to its exact ledger row (digest of a nonce-bearing request ID, sequence, state, attempts) and check that row, not an aggregate, and say plainly what a witness file does and does not prove; serialize paths as validated project-relative POSIX; run every cheap local check, including building and closing the client and probing the accounting directory, before durable state; add a tracked kill test for every reviewer mutant and state each claim with its assumptions and threat model.
+
+## 2026-10-01: An audit row must describe enforced behaviour, and an equivalent-mutant claim needs an admission analysis
+
+- Symptom: D2 Attempt 4's audit said the lock record read was bounded to 256 bytes and that the probe file "never remains", and called the first-request-only preflight mutant (v8) equivalent. A reviewer read 4,108 bytes and got "concurrent" for an oversized lock, left a probe behind with an injected unlink failure, and showed that the five requests differ in encoded size (3812/3813 bytes), so v8 spent one call. The named tests still passed. A fourth claim ("cannot be produced without decoding") ignored that the eight swatch encodings are public.
+- Root cause: rows and comments were written from intent (`read_bytes()[:256]` looks bounded; `unlink()` looks like cleanup) and no test exercised the boundary or the failure path. The equivalence claim assumed equal admission properties without measuring the inputs that admission actually checks.
+- Prevention: for every audit row, name a test that would fail if the stated behaviour were removed, and kill a mutant of that exact line before handoff. Bound reads at the stream (`read(limit + 1)`), not by slicing afterwards, and test an oversized input with a valid prefix. Give every create-then-remove step a failure-path test and a precise retained-artifact message. Before calling a mutant equivalent, enumerate the inputs its guard inspects (sizes, counts, encodings) across the whole schedule and write the analysis down; if any input can differ, add a non-default regression instead. State evidence guarantees in terms of what the check actually binds (here: per-slot dependence on uploaded content under a fixture-blind provider), and record encoder/decoder identities when a loader recomputes bytes or metrics on another host.
+
+## 2026-10-01: Recorded provenance must be built before spend, and every defensive branch an audit row names needs its own killing test
+
+- Symptom: two READY reviews of D2 Attempt 5 still found problems. The report's new `image_codecs` provenance was first built after the paid calls, so a provenance failure could discard spent evidence. The loader's drift note could raise and replace the precise refusal. Two audit rows (an exclusive-create probe collision is never removed; a missing `image_codecs` is refused) had no test that failed when that branch was deleted, so reviewer mutants survived the tracked suite. Two wording claims were broader than the evidence ("one in 1680" read per slot; a host-check fingerprint read as proof of codec equivalence).
+- Root cause: the Attempt 4 lesson (kill a mutant of each audited line) was applied to the lines the fix touched, not to every defensive branch and schema constraint named in the new rows. New report fields were treated as plain data, not as a failure point on the post-spend path.
+- Prevention: build and validate every new report field in the zero-cost preflight and pass that object to the report. Keep refusal decorators exception-free, and test that an internal failure keeps the original message and type. For each clause of an audit row, including "never removes X" and "missing field refused", delete or relax the guarding line in a copied-source mutant and confirm that a tracked test kills it. A reviewer's probe file is not a tracked test. Give probabilities with their scope (whole ordered baseline versus a single slot), and call a sampled fingerprint a prerequisite sample, not proof.
+
+## 2026-10-01: Opening a ledger can be a durable write; audit every statement in the post-spend window
+
+- **Symptom.** D2 Attempt 6 moved the codec identity into the "zero-cost preflight", but the preflight still ran after `_new_ledger()`.
+  - The `GeminiCallLedger` constructor commits a write: it bumps `commit_generation` and inserts a commit token. A codec refusal that claimed "no accounting state was written" therefore left a new durable row. Its tracked test checked only reservations, which stayed at zero.
+  - After the spend, the report still re-read 140 source files for `implementation_sha256`. That read, the report build and the report write all sat outside the `failure.json` handler, so a transient read or write error after five paid calls left no failure record. The A6 lesson had covered only new report fields.
+- **Root cause.**
+  - "Opening" was assumed to be read-only. `require_existing=True` prevents creating a database; it does not make opening read-only.
+  - Zero reservations were treated as zero durable writes.
+  - The post-spend audit looked at the changed lines, not at every statement executed after the first reservation.
+- **Prevention.**
+  - Before claiming "no state was written", read the constructor and every call on the path, and assert it with a read-only before/after snapshot of all durable rows (metadata, tokens, reservations). Add a sensitivity control showing that the real open does change that snapshot.
+  - Run zero-cost checks before any object whose construction writes. When a check needs such an object only for its type, split the write-free part into its own class rather than duplicating the checks.
+  - List every statement between the first reservation and the final report write. Compute in the preflight everything that does not depend on the calls. Wrap the rest in a handler that records the spent-call accounting and never replaces the original error, and kill a mutant of each handler.
+
+## 2026-10-01: Failure recording and lock cleanup must preserve the primary under BaseException
+
+- **Symptom:** D2 Attempt 7 repeated an overbroad audit guarantee: cancellation during failure accounting replaced the paid-run error and skipped failure.json; outer lock unlink could also mask it. SQL mode=ro was described as filesystem non-mutating.
+- **Root cause:** testing only ordinary exceptions and treating read-only SQL as a filesystem contract; cleanup was outside the primary-error audit.
+- **Prevention:** exercise ordinary exceptions, BaseException and repeated cancellation while owned work is blocked. Drain owned tasks, chain cancellation without clearing its request, test null accounting and failed writes, and protect outer teardown separately. Test both primary-active and no-primary cleanup. Explicitly distinguish unchanged rows/tokens from SQLite sidecars; never use immutable reads for live WAL accounting.

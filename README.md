@@ -6,6 +6,8 @@ This repository contains the task specification, system design, runtime prompts,
 
 ## Start here
 
+Gemini reference discovery now requires current hash-bound influence evidence. Checked-in routes advertise zero references until the PM runs and binds the approved D2 v4 per-slot intervention qualification (per-run nonce palette; baseline plus one single-slot change per reference, five calls, one reserved) for the same mask profile, canonical ledger instance and adapter settings. The report goes stale after almost any later commit to the hashed scope, so freeze source first. See [the bounded PM runbook](docs/editors.md#d2-reference-influence-gate-and-pm-command); this CPU candidate makes no new cloud, quality or preservation claim.
+
 Read [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) first; both contain the same complete working rules. Then inspect the actual target codebase, read the [design index](docs/README.md), [contracts](contracts/README.md), and [prompt registry](prompts/README.md), and prepare the detailed [implementation plan](tasks/IMPLEMENTATION_PLAN.md). Runtime tasks use the blocking [agent task template](tasks/AGENT_TASK_TEMPLATE.md) and must reconcile their settings against the applicable [Sprint 5](tasks/SPRINT5_CONFIGURATION_AUDIT.md) or [Sprint 6](tasks/SPRINT6_CONFIGURATION_AUDIT.md) configuration audit.
 
 All repository-authored content is English. The agent's conversational replies follow the user's current chat language, as specified in AGENTS.md and CLAUDE.md. Original multilingual inputs remain valid application data.

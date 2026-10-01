@@ -2851,6 +2851,8 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
     gemini_mask_transport: Literal["none", "visual_hint"] | None = None
     gemini_concurrency_evidence_path: str | None = None
     gemini_concurrency_evidence_sha256: str | None = None
+    gemini_reference_evidence_path: str | None = None
+    gemini_reference_evidence_sha256: str | None = None
 
     @field_validator(
         "model_id",
@@ -2998,6 +3000,8 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
             self.gemini_mask_transport is not None
             or self.gemini_concurrency_evidence_path is not None
             or self.gemini_concurrency_evidence_sha256 is not None
+            or self.gemini_reference_evidence_path is not None
+            or self.gemini_reference_evidence_sha256 is not None
         ):
             raise ValueError("Gemini route controls cannot bind another editor route")
         if (self.gemini_concurrency_evidence_path is None) != (
@@ -3009,6 +3013,15 @@ class EditorServiceSelectionSettings(FrozenConfigModel):
             and re.fullmatch(r"[0-9a-f]{64}", self.gemini_concurrency_evidence_sha256) is None
         ):
             raise ValueError("Gemini concurrency evidence hash is invalid")
+        if (self.gemini_reference_evidence_path is None) != (
+            self.gemini_reference_evidence_sha256 is None
+        ):
+            raise ValueError("Gemini reference evidence path and hash must be paired")
+        if (
+            self.gemini_reference_evidence_sha256 is not None
+            and re.fullmatch(r"[0-9a-f]{64}", self.gemini_reference_evidence_sha256) is None
+        ):
+            raise ValueError("Gemini reference evidence hash is invalid")
         return self
 
 
@@ -5535,6 +5548,13 @@ def resolve_runtime_settings(
             components[f"editor_route:{service_id}:gemini_concurrency_evidence"] = (
                 project_paths.resolve(
                     service.gemini_concurrency_evidence_path,
+                    approved_directories={"runs"},
+                )
+            )
+        if service.gemini_reference_evidence_path is not None:
+            components[f"editor_route:{service_id}:gemini_reference_evidence"] = (
+                project_paths.resolve(
+                    service.gemini_reference_evidence_path,
                     approved_directories={"runs"},
                 )
             )

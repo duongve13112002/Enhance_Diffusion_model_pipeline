@@ -218,6 +218,9 @@ def instruction_only_request(active_capabilities: EditorCapabilities) -> EditorR
     payload["selected_mask_transport"] = MaskTransport.NONE
     payload["region_guide"] = None
     payload["capabilities"] = active_capabilities
+    if active_capabilities.max_reference_images == 0:
+        payload["references"] = ()
+        payload["edits"][0]["reference_ids"] = ()
     return EditorRequest.model_validate(payload)
 
 
@@ -425,6 +428,30 @@ async def test_pre_dispatch_rights_expiry_after_claim_charges_without_provider_s
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 1
     reservation = await ledger.reserve(GeminiCallRole.IMAGE_EDIT, request.request_id)
     assert await ledger.attempts_used(reservation) == 1
+
+
+@pytest.mark.asyncio
+async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch() -> None:
+    request = edit_request()
+    instruction = compile_edit_instruction(request)
+    transport = FakeInteractions(interaction())
+    valid, _, valid_loader, valid_ledger = adapter(transport)
+    assert valid.preflight(request, instruction) is None
+    # A non-default byte ceiling is refused with the same reason that `edit` reports.
+    tiny, _, tiny_loader, tiny_ledger = adapter(
+        transport,
+        ledger=GeminiCallLedger(_LEDGER_ROOT.get(), _LEDGER_PATH.get().with_name("tiny.sqlite3")),
+        settings=GeminiEditorSettings(max_input_image_bytes=1),
+    )
+    assert tiny.preflight(request, instruction) == "gemini_input_image_too_large"
+    refused = await tiny.edit(request, instruction)
+    assert refused.reason_codes == ("gemini_input_image_too_large",)
+    assert tiny.preflight(request, object()) == "gemini_instruction_invalid"  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        tiny.preflight(object(), instruction)  # type: ignore[arg-type]
+    assert valid_loader.calls == tiny_loader.calls == 0 and not transport.calls
+    assert await valid_ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+    assert await tiny_ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
 
 
 @pytest.mark.asyncio
@@ -660,6 +687,53 @@ async def test_request_order_config_raw_output_and_client_cleanup() -> None:
 
 
 @pytest.mark.asyncio
+async def test_preflight_client_builds_the_edit_client_and_closes_it_without_spending() -> None:
+    interactions_client = FakeInteractions(interaction())
+    instance, factory, loader, ledger = adapter(interactions_client)
+    await instance.preflight_client()
+    assert loader.calls == 1 and factory.keys == [DUMMY_KEY]
+    assert len(factory.clients) == 1
+    assert factory.clients[0].closed and factory.clients[0].aio.closed
+    assert not interactions_client.calls
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+    options = factory.http_options[0]
+    assert options.retry_options is not None and options.retry_options.attempts == -1
+    assert options.client_args == {"follow_redirects": False}
+    assert options.async_client_args == {"follow_redirects": False}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["secret", "construction", "cleanup"])
+async def test_preflight_client_failures_are_raised_without_a_reservation(failure: str) -> None:
+    interactions_client = FakeInteractions(interaction())
+    loader = FakeSecretLoader(fail=failure == "secret")
+    instance, factory, _, ledger = adapter(interactions_client, loader=loader)
+    if failure == "construction":
+
+        def broken(**kwargs: object) -> object:
+            raise RuntimeError("test-only construction failure")
+
+        instance._client_factory = broken  # type: ignore[assignment]
+    elif failure == "cleanup":
+        real = factory.__call__
+
+        def unclosable(**kwargs: Any) -> FakeClient:
+            client = real(**kwargs)
+
+            def fail_close() -> None:
+                raise RuntimeError("test-only cleanup failure")
+
+            client.close = fail_close  # type: ignore[method-assign]
+            return client
+
+        instance._client_factory = unclosable  # type: ignore[assignment]
+    with pytest.raises(RuntimeError):
+        await instance.preflight_client()
+    assert not interactions_client.calls
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+
+
+@pytest.mark.asyncio
 async def test_non_default_image_limits_reach_adapter_and_fail_before_provider(
     project_root: Path,
 ) -> None:
@@ -760,7 +834,7 @@ def test_reference_ceiling_follows_the_documented_input_image_limit(project_root
         gemini_editor_capabilities_from_settings(
             resolved, mask_transport=MaskTransport.VISUAL_HINT
         ).max_reference_images
-        == 9
+        == 0  # D2: configuration alone is not reference-influence evidence.
     )
     gemini["max_reference_images"] = 14
     with pytest.raises(ValidationError):

@@ -1,5 +1,17 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-01 R2 D2 Gemini reference evidence (CPU implementer)
+
+1. Add paired route evidence fields to `EditorServiceSelectionSettings`, resolve reports under `runs/`, and leave every checked-in Gemini route explicitly unbound. Preserve the configured reference ceiling and all provider/resource/timeout settings.
+2. Add a focused `gemini_reference_smoke` module and module CLI. Generate a versioned, test-owned four-quadrant source and ordered color references. Run the baseline plus one single-slot intervention per reference (Attempt 3; Attempts 1 and 2 used A/B pairs that cannot attribute a slot); retain raw candidates and input bytes. Use a dedicated durable ledger role capped at six, require explicit cloud allowance, permit at most two reason-labelled diagnostic calls, and prohibit transport retries.
+3. Bind the strict report to model/runtime/SDK, relevant settings, implementation source, regenerated request identities, ordered input hashes and raw output hashes. Recompute a documented color-following metric inside each approved quadrant. Metric thresholds are validated CLI settings, recorded in the report; visual review is separately agent-reviewed and cannot mint automatic capability.
+4. Gate Gemini capabilities at zero without a configured SHA-bound report. For a valid report advertise only the exercised count, capped by the configured maximum; reject tampering, stale source/settings/runtime, wrong model and unsuccessful metrics. Production resolves/verifies the report beside concurrency evidence.
+5. Add no-network test doubles for the full harness, ledger ceiling, route configuration and production composition; adjust older settings-only capability expectations intentionally. Run focused suites, Ruff check/format, configured mypy and one complete CPU pytest run. Update docs, task audit, status and continuity records, then freeze every changed/added file against `0cd0099` in `.tmp/review/candidate-manifest.json`. No Git publication or live call.
+
+Risks: synthetic palette influence does not establish arbitrary reference quality, pixel preservation or general E2E acceptance. Existing Gemini concurrency reports become stale when their source hash scope changes and must not be rebound. Linux and cloud validation remain PM-owned `not_run` here.
+
+Author checkpoint: implementation, row-by-row configuration audit, documentation and candidate freeze are complete for independent review. Final focused CPU selection is 199 passed/one skip; Ruff and mypy pass. The single full run is red (5,268 passed/45 skipped/65 failed/14 errors), with representative base/environment failures reproduced on copied `0cd0099` source. PM must reconcile worktree-local subprocess environment checks, missing Qwen processor metadata and the pre-D1/D4 Qwen text assertion before full release acceptance. See the task handoff; no live call or Git delivery was performed.
+
 ## 2026-09-29 continuation checkpoint (no scope change)
 
 Use [HANDOFF_20260929_P3_CHECKPOINT.md](HANDOFF_20260929_P3_CHECKPOINT.md) for the latest state and the ordered recovery steps. Qwen is independently CPU/source-reviewed but unmerged; B3 author is complete and awaits independent security QA. Retain the approved delivery order and finish all hash-affecting source changes, including any necessary TLS-aware B3 qualifier, before combined GPU qualification. This update records handoff state only; it does not implement or authorize a new runtime capability.
@@ -1276,3 +1288,43 @@ Risks: snapshot sharding must bind every shard and its index; converters may sil
 6. Update N050/docs/context/stale path inventory/configuration audit and report;
    refreeze exact candidate SHA-256. Full suite, Linux real processes, GPU,
    providers, installs and Git publication are not_run or prohibited here.
+
+## Attempt 4 repair plan (2026-10-01)
+
+State: REVIEWING. Repairs for both Attempt 3 reviews (Sol 6.1 NOT READY, Opus 5.5 READY with P3s) and the PM adjudication completed on CPU, without provider calls, installs, GPU work, canonical-ledger access or Git delivery. Everything that touches hashed source landed before the freeze.
+
+1. P1-A: derive each slot's baseline and intervention colour from a per-run nonce over eight vetted RGB-cube corners (levels 25 and 230, at least 205 units apart); bind the nonce and palettes in report schema 4 (fixture/metric v4); regenerate requests and recompute the metric from the nonce in the loader; raise the tolerance cap to 0.2; add ordinal/length/hash proxy and equal-pixel/different-encoding controls; state the threat model.
+2. P1-B and Opus P3-B: bind per-call facts (logical-call digest, sequence, state, attempt count) in the report and the witness; the loader requires the exact ledger row per call without any file identity; the witness is written only after the harness sees that row in the `dispatch_started` state; correct the witness wording; document that wholesale forgery by an administrator is out of scope.
+3. P2-C: validated project-relative POSIX ledger path in reports and bindings; refuse absolute, drive and traversal forms.
+4. Opus P3-A: preflight also constructs and closes one client (`GeminiEditorAdapter.preflight_client`) and probes the accounting namespace; document the remaining claim window.
+5. Opus P3-C/D: tracked tests that kill v2 and v10; state the assumptions of the influence claim.
+6. Validate with the requested focused suites, Ruff, Windows mypy and one run each of the adapted mutant and probe scripts on project copies; refreeze the manifest (the 140-module closure is unchanged because no project import was added).
+
+## Attempt 3 repair plan (2026-10-01)
+
+State: REVIEWING. Repairs for both Attempt 2 re-reviews (Sol 6.1, Opus 5.5) and the PM's P2-2 decision completed on CPU, without provider calls, installs, GPU work, canonical-ledger access or Git delivery.
+
+1. P1: replace the A/B matrix with one baseline call (four ordered references) plus one intervention per slot that changes only that slot (5 calls, 1 reserved diagnostic, 6 total under decision 106). A slot passes only if its quadrant follows the new reference, loses the baseline colour and every other quadrant keeps the baseline colour. Fixture/metric v3, report schema 3 with per-slot comparisons the loader re-derives from retained bytes; first failure ends the run; `exercised_reference_count` is 0 or 4. Withdraw the overstated four-slot claim in N018 and the task audit.
+2. P2-1: zero-cost preconditions (key load, `GeminiEditorAdapter.preflight` of every request) before any durable state; each witness is written in the adapter's `pre_dispatch_validate` hook after the reservation; a restart needs zero reservations and zero witnesses.
+3. P2-2 (PM decision, conservative and reversible, pending user review): the loader checks only portable facts (ledger path, instance ID, minimum call count, witness digests when present); OS file identity is kept only on the execution path. Document that nearly any later commit to scoped modules stales a report and that renewal needs a new budget decision.
+4. P3-1/P3-2: provisioning refuses when the canonical ledger is missing, validates everything first, creates the namespace atomically (staging plus rename) and prints the instance ID for `tasks/STATUS.md`. P3-3: tracked tests for the surviving Opus mutants, three lock messages (concurrent, stale after crash, unprovisioned; never auto-clean) and the margin comment.
+5. Validate with the requested focused suites, Ruff, Windows mypy and one run each of the adapted reviewer mutant/probe scripts on project copies; refreeze the manifest.
+
+## Attempt 2 repair plan (2026-10-01)
+
+State: REVIEWING. Repairs and requested CPU validation completed for both independent NOT READY reviews without provider calls, installs, GPU work, shared-ledger access or Git delivery.
+
+1. Bind D2 to `requirement_planner.gemini_call_ledger_path`. Add explicit, create-only first provisioning of a fixed project-local D2 binding directory; ordinary execution requires it, validates ledger instance/file identity, and preserves immutable invocation/call witnesses across restarts. Serialize D2 invocations with exclusive ownership. Loader reads the existing ledger without bootstrap and checks instance and count.
+2. Version the fixture/report to v2. Vary every ordered slot between A and B, retain per-slot expected/alternate fractions, and require all slots to pass. Stop after a failed first pair. Bind mask transport and grant only the exercised profile.
+3. Derive the frozen D2 implementation inventory from the exact project-import closure; add independent completeness and mutation tests. Derive tolerance/margin bounds from fixture colours and enforce them in strict options parsing at producer and consumer.
+4. Add adversarial budget, ignored-slot, duplicated/order-confused slot, same-length candidate swap, threshold-only and early retry-refusal tests. Re-run the requested focused suites, Ruff, Windows mypy and both reviewers' probes/mutants, preserving honest obsolete-script outcomes.
+5. Update Attempt 1 documentation, staleness inventory and completion/audit/handoff; refreeze the manifest after validation. PM handles integration and fresh independent reviews before live allocation.
+
+## D2 Attempt 8 narrow plan (2026-10-01)
+
+1. Preserve Attempt 7 freeze; audit exception ownership and SQL-row versus filesystem effects.
+2. In gemini_reference_smoke.py, contain secondary BaseException in recording while draining owned count work; explicitly chain cancellation and re-raise the primary. Protect single-attempt invocation-lock cleanup; refuse D2 report directories with failure.json. Correct row/token wording without immutable SQLite reads.
+3. Add tracked event-driven cancellation, count/witness/write failure, lock teardown, sidecar and contradictory-report regressions. Keep shared gemini_smoke.py unchanged.
+4. Run eleven focused CPU files, manifest-file Ruff checks, win32 mypy, A7 replay at parallel 2 and narrow new mutants, and one host check. Preserve logs, audit every changed behavior/literal, correct A7 audit rows, refreeze and delete owned temporary trees. No provider/network/GPU/Git delivery. P3-3 remains a documented residual; independent review belongs to PM.
+
+D2 Attempt 8 plan outcome: scoped implementation, 537-pass focused validation, static checks, 76 killed mutation checks plus two documented equivalents, unchanged host fingerprint and documentation/audit complete. REVIEWING pending PM-owned independent review; P3-3 deferred. Freeze/cleanup follow the task report; no Git delivery.
