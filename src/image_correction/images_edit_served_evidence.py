@@ -173,6 +173,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "editor_client.py",
     "editor_concurrency_smoke.py",
     "editor_model_packages.py",
+    "editor_safetensors.py",
     "editor_smoke.py",
     "external_openai_services.py",
     "flux2_artifacts.py",

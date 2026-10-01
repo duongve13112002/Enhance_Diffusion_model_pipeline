@@ -195,6 +195,7 @@ BASE_IMPLEMENTATION_FILES = (
     "qwen_prompt_contract.py",
     "qwen_prompt_tokens.py",
     "qwen21_editor.py",
+    "editor_safetensors.py",
     "qwen21_artifacts.py",
     "qwen21_component_mapping.py",
     "editor_process.py",
@@ -216,6 +217,7 @@ SERVICE_IMPLEMENTATION_FILES = (
     "concurrency.py",
     "editor_contracts.py",
     "qwen21_editor.py",
+    "editor_safetensors.py",
 )
 HTTP_IMPLEMENTATION_FILES = (
     "qwen21_qualification.py",
@@ -225,6 +227,7 @@ HTTP_IMPLEMENTATION_FILES = (
     "flux_prompt_preflight.py",
     "flux_prompt_contract.py",
     "qwen21_editor.py",
+    "editor_safetensors.py",
     "qwen21_artifacts.py",
     "cli.py",
     "config.py",
@@ -1528,8 +1531,13 @@ def qwen21_service_from_settings(
 ) -> EditorManagedService:
     """Create the managed Qwen service from verified live evidence."""
 
-    from .editor_service import EditorManagedService, _registry_factory_from_settings
+    from .editor_service import (
+        EditorManagedService,
+        _registry_factory_from_settings,
+        _require_route_layout_qualification,
+    )
 
+    _require_route_layout_qualification(resolved, route_id)
     binding = load_qwen21_route_binding(resolved, route_id)
     local = resolved.settings.editor.local_for_route(route_id)
     if (

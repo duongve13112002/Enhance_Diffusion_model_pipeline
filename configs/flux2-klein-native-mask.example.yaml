@@ -309,3 +309,74 @@ editor:
       resource_domain: gpu-0-editors
 # R2 WP9: evaluation-only Gemini diagnostic arm; null keeps it absent.
 vlm_diagnostic: null
+
+# D3 safetensors examples: merge ONE override below into editor.local.
+# Supply a separately reviewed ArtifactManifest and matching .artifact-manifest.json
+# marker, with exact file sizes/hashes and the pinned family repository/revision.
+# All-zero hashes are setup placeholders; they never verify real artifacts.
+# Preserve the official companion bytes from the existing approved metadata manifest.
+# Direct Diffusers single-file keys are also supported: set BOTH convention fields
+# to diffusers. No checkpoint is converted or relabelled on disk.
+# The provider is diffusers_local; runtime is diffusers-0.41.0.dev0-e0118ade2f60-safetensors-v1.
+# Update route/capability model identity and obtain fresh GPU/endpoint/quality evidence;
+# existing GGUF evidence cannot authorize these layouts. Memory/lifecycle settings
+# remain explicit in this profile; materialized weights must fit their RAM/VRAM budgets.
+# D3 complete_diffusers_snapshot override for editor.local (offline; not live qualified).
+# model_package_id: flux2-klein-4b-distilled-safetensors-snapshot-v1
+# model_family: flux2
+# model_variant: flux2_klein_4b_distilled
+# model_task: native_mask_edit
+# model_package_layout: complete_diffusers_snapshot
+# model_primary_format: safetensors
+# model_quantization_profile: bfloat16
+# model_source_key_convention: diffusers
+# safetensors_package:
+#   layout: complete_diffusers_snapshot
+#   snapshot_path: models/editors/flux2-klein-4b-distilled/safetensors-snapshot
+#   transformer_path: null
+#   manifest_path: configs/artifacts/flux2-klein-4b-distilled-safetensors-snapshot.json
+#   manifest_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#   source_key_convention: diffusers
+# weellm_prefetch: false
+# artifact_repository: null
+# artifact_revision: null
+# artifact_manifest_path: null
+# model_snapshot_path: null
+# transformer_artifact_repository: null
+# transformer_artifact_revision: null
+# transformer_artifact_manifest_path: null
+# transformer_gguf_path: null
+# text_encoder_artifact_repository: null
+# text_encoder_artifact_revision: null
+# text_encoder_artifact_manifest_path: null
+# text_encoder_gguf_path: null
+
+# D3 architecture_components override for editor.local (offline; not live qualified).
+# model_package_id: flux2-klein-4b-distilled-safetensors-components-v1
+# model_family: flux2
+# model_variant: flux2_klein_4b_distilled
+# model_task: native_mask_edit
+# model_package_layout: architecture_components
+# model_primary_format: safetensors
+# model_quantization_profile: bfloat16
+# model_source_key_convention: bfl_flux2
+# safetensors_package:
+#   layout: architecture_components
+#   snapshot_path: models/editors/flux2-klein-4b-distilled/safetensors-components
+#   transformer_path: models/editors/flux2-klein-4b-distilled/safetensors-components/transformer.safetensors
+#   manifest_path: configs/artifacts/flux2-klein-4b-distilled-safetensors-components.json
+#   manifest_sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+#   source_key_convention: bfl_flux2
+# weellm_prefetch: false
+# artifact_repository: null
+# artifact_revision: null
+# artifact_manifest_path: null
+# model_snapshot_path: null
+# transformer_artifact_repository: null
+# transformer_artifact_revision: null
+# transformer_artifact_manifest_path: null
+# transformer_gguf_path: null
+# text_encoder_artifact_repository: null
+# text_encoder_artifact_revision: null
+# text_encoder_artifact_manifest_path: null
+# text_encoder_gguf_path: null

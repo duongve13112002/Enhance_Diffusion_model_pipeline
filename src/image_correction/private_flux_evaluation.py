@@ -345,10 +345,12 @@ def flux_service_from_settings(
 
     from .editor_service import (
         _registry_factory_from_settings,
+        _require_route_layout_qualification,
         editor_resource_envelope_from_settings,
         editor_service_config_from_settings,
     )
 
+    _require_route_layout_qualification(resolved, route_id)
     binding = load_flux_route_binding(resolved, route_id)
     local = resolved.settings.editor.local_for_route(binding.route_id)
     if (

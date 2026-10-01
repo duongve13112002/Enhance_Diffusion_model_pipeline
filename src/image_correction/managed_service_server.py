@@ -14,7 +14,12 @@ from typing import Any, Protocol
 import uvicorn
 
 from .editor_contracts import ConcurrencyMode
-from .editor_service import EditorManagedService, create_editor_app, editor_service_from_settings
+from .editor_service import (
+    EditorManagedService,
+    _require_served_layout_qualification,
+    create_editor_app,
+    editor_service_from_settings,
+)
 from .editor_smoke import EditorLiveSmokeError, load_sdxl_editor_capabilities
 from .gpu_lease import slot_gpu_leases_from_settings
 from .private_flux_evaluation import (
@@ -208,6 +213,7 @@ def serve_editor_service(
         local = _required_attr(editor, "local")
     if _required_attr(local, "deployment_mode") != "managed_local":
         raise ManagedServiceServerError("external editor deployment cannot start a managed service")
+    _require_served_layout_qualification(local)
     api = _required_attr(local, "service")
     configured_service_id = _required_attr(api, "service_id")
     if service_id != configured_service_id:

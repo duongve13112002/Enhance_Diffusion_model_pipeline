@@ -1,5 +1,12 @@
 # Project Context Snapshot
 
+## 2026-10-01 D3 Attempt 1 worktree candidate
+
+- **State:** D3 BLOCKED for release; offline implementation frozen for independent review, unmerged and uncommitted. This entry is scoped to codex/d3-loaders-20261001 at b677008, not a claim of PM integration or Plan R2 completion.
+- **Objective/result:** Klein 4B distilled/native-mask and Qwen-Image-2.1/reference-edit now have explicit safetensors snapshot and single-transformer component adapters, with official-companion/manifest/header/meta-key-shape proof and private worker selection. Their descriptors are not_live_qualified. Existing GGUF artifact identities and dev profile selections remain unchanged.
+- **Evidence:** focused suites 374 passed/6 skipped; D3 74 passed; source-scope suite 47 passed; Ruff check/format and mypy (151 modules) pass. Single full run: 5313 passed, 64 failed, 45 skipped, 14 errors, 3 warnings; worktree-local venv/processor prerequisites missing. No baseline suite rerun or inferred Linux/GPU result.
+- **Affected files:** full path/hash list in `.tmp/review/candidate-manifest.json`; audit/commands/limitations in R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md. Includes the pre-existing D5 brief delta, which this implementer preserved without editing. New source is editor_safetensors.py; source hash scopes now include it, so old qualification requires stale inventory/requalification.
+- **Next-agent essentials:** PM obtain fresh same-family/cross-family review under section 13, resolve shared-venv test assumptions without duplicating/installing, integrate only accepted work, then prepare separately authorized manifests and live GPU/Images Edit/concurrency/quality evidence for the new identities. Preserve all old report bytes. No download/network/GPU/provider/secret/Git permission expanded.
 ## 2026-10-01 policy update (read with the checkpoint below)
 
 - **Routing:** the multi-agent policy changed (STATUS decision 101; AGENTS.md/CLAUDE.md section 13).
@@ -578,3 +585,23 @@ Close the resumed R1 production-reachability remediation. Then implement the sep
 - **Completed:** All 12 held-out cases were annotated once with exact spans, segment indexes and semantic bindings; frozen SHA `dbbc0ba1364a33adedc5e3fcb55c1a7e0ff187e09f2187677181dcebc6fa435b`. Five WP9 tuning cases have separate trusted gold. Scorer checks spans/bindings and honest unscorable outcomes. Qwen-only managed runner, fresh-profile gate, WP10 source binding and executable runbook are implemented. C/X each passed 81 CPU planner tests and were reversed.
 - **Open risk:** Some semantic bindings cannot be represented by ledger `depends_on` (which derives only same-segment contained entities); the scorer reports these as unscorable and does not award gold coverage. Live Qwen quality, GPU lifecycle and downstream WP10/WP12 evidence remain `not_run`.
 - **Next-agent essentials:** Read `tasks/R2_WP13_PLANNER_TASK.md` Attempt 2 and the runbook; transfer ignored patches, verify their SHA values and the frozen fixture digest, then follow tuning -> one selected held-out winner/V09 -> WP10 -> WP12-B2f. Never revise the held-out fixture or run Gemini.
+
+## R2 D3 Attempt 2 authoritative snapshot (2026-10-01)
+
+- Objective/state: repair both independent Attempt 1 NOT READY reviews; REVIEWING, CPU/source candidate only. No release or served qualification claim.
+- Completed: canonical tied text serialization and unique storage; real tiny pinned per-layout serialization tests; independent RAM/VRAM/reserve tests; all four missing guards; explicit listener/factory qualification_required; restored GGUF gates; official-only Diffusers Qwen component selection; discarded Qwen logits and precise unsupported dtype; documented private wire names and parent preflight cost.
+- Evidence: D3/evidence-scope/managed-server 165 passed; 18-file regression 569 passed, 10 skipped, 6 known missing-worktree-.venv failures; profile/config selection 394 passed, 11 skipped; Ruff check/format clean and win32 mypy clean for 151 source files. Fifteen Opus and five Sol mutants killed with asserted import origins. No live load, downloads, providers, GPU, Linux/CI, full-suite repeat or Git delivery.
+- Risks/next-agent essentials: read R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md Attempt 2, its corrected configuration audit, scope/report inventory and candidate-manifest.json. New identities are worker-only until P4 adds qualification tooling. Currently qualified GGUF routes and affected SDXL/served evidence refuse startup until requalified; preserve historical reports/authorizations and never rebind. PM must obtain fresh same-family Sol and cross-family Opus review, resolve the six environment-specific test contracts in the canonical checkout and perform separately authorized P4 qualification.
+
+## R2 D3 Attempt 3 authoritative snapshot (2026-10-01)
+
+- Objective/state: close the Sol re-review P1 and the Opus/Sol P3 items; REVIEWING, CPU/source candidate only. No release or served qualification claim.
+- Completed: stored-alias payload equality before shared-storage admission (new `tied_alias_value_mismatch`), enforced official FLUX VAE hash, route-factory `qualification_required` guard on all three evidence-reading factories, identity-check and head-ordering tests, corrected literal classes and A3 audit.
+- Evidence: 241 passed (D3, scopes, managed server, private FLUX); 18-file regression 602 passed, 10 skipped, 6 known missing-worktree-.venv failures; Ruff/format and win32 mypy clean; 39/39 mutants killed. Candidate manifest refrozen at 29 entries.
+- Risks/next-agent essentials: read R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md Attempt 3 and its configuration audit. New identities stay worker-only until P4; stale evidence scopes are unchanged and must never be rebound. Extra preflight reads (about 0.78 GB per side for an official stored-alias Klein package) are unmeasured. PM must obtain fresh same-family Sol and cross-family Opus reviews and resolve the six environment-specific test contracts.
+
+## R2 D3 Attempt 4 authoritative snapshot (2026-10-01)
+
+- Objective/state: close the Sol re-review of Attempt 3 (NaN alias undercount, unused Qwen F32 VAE pin); REVIEWING, CPU/source candidate only. No release or served qualification claim.
+- Completed: `tied_alias_nan_payload` refusal with a streamed BF16/F16/F32 NaN scan and chunk-boundary carry; Qwen official F32 VAE size and SHA-256 enforced; tests, new mutants and an updated audit.
+- Risks/next-agent essentials: read R2_D3_EDITOR_LOADER_LAYOUTS_TASK.md Attempt 4. If this fails review the ladder goes to Opus. New identities stay worker-only until P4; stale evidence scopes are unchanged. The extra NaN read (about 0.78 GB) and VAE hash (1.35 GB) are unmeasured. Six environment-specific test failures remain.

@@ -1178,6 +1178,10 @@ def _difference_metrics(
 def _implementation_sha256() -> str:
     material = b"flux2_smoke.py\0" + Path(__file__).read_bytes()
     material += b"\0flux2_editor.py\0" + Path(__file__).with_name("flux2_editor.py").read_bytes()
+    material += (
+        b"\0editor_safetensors.py\0"
+        + Path(__file__).with_name("editor_safetensors.py").read_bytes()
+    )
     return _sha256(material)
 
 

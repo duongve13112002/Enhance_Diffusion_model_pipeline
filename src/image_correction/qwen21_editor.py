@@ -172,6 +172,8 @@ class Qwen21BackendConfig:
     reference_overflow_mode: str
     max_total_reference_pixels: int
 
+    safetensors_package_json: str | None = None
+
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
@@ -188,16 +190,21 @@ class Qwen21BackendConfig:
                 require_exists=True,
             )
             object.__setattr__(self, field_name, resolved)
-        if not self.official_snapshot_path.is_dir():
-            raise ValueError("Qwen official snapshot must be a directory")
-        if (
-            not self.transformer_gguf_path.is_file()
-            or self.transformer_gguf_path.suffix.casefold() != ".gguf"
-        ):
-            raise ValueError("Qwen transformer GGUF path is invalid")
-        for path in (self.text_encoder_path, self.vae_path):
-            if not path.is_file() or path.suffix.casefold() != ".safetensors":
-                raise ValueError("Qwen safetensors component path is invalid")
+        if self.safetensors_package_json is None:
+            if not self.official_snapshot_path.is_dir():
+                raise ValueError("Qwen official snapshot must be a directory")
+            if (
+                not self.transformer_gguf_path.is_file()
+                or self.transformer_gguf_path.suffix.casefold() != ".gguf"
+            ):
+                raise ValueError("Qwen transformer GGUF path is invalid")
+            for path in (self.text_encoder_path, self.vae_path):
+                if not path.is_file() or path.suffix.casefold() != ".safetensors":
+                    raise ValueError("Qwen safetensors component path is invalid")
+        else:
+            from .editor_safetensors import validate_backend_package_paths
+
+            validate_backend_package_paths(self, "qwen_image_2_1")
         if self.device != "cuda" or self.dtype != "bfloat16":
             raise ValueError("Qwen device or dtype is invalid")
         if type(self.gpu_id) is not int or self.gpu_id < 0:
@@ -574,14 +581,33 @@ class Qwen21ReferenceEditBackend:
             )
         return budget
 
+    def _runtime_identity(self) -> tuple[str, str, str]:
+        if self.config.safetensors_package_json is None:
+            return QWEN21_PROVIDER_ID, QWEN21_MODEL_ID, QWEN21_RUNTIME_REVISION
+        from .config import SafetensorsEditorPackageSettings
+        from .editor_safetensors import (
+            SAFETENSORS_PROVIDER_ID,
+            SAFETENSORS_RUNTIME_REVISION,
+            package_model_id,
+        )
+
+        selection = SafetensorsEditorPackageSettings.model_validate_json(
+            self.config.safetensors_package_json
+        )
+        return (
+            SAFETENSORS_PROVIDER_ID,
+            package_model_id(self.backend_id, selection),
+            SAFETENSORS_RUNTIME_REVISION,
+        )
+
     def _validate_request(self, request: EditRequest) -> None:
         capabilities = request.capabilities
         if (
             capabilities.backend_id != self.backend_id
-            or capabilities.provider_id != QWEN21_PROVIDER_ID
-            or capabilities.model_id != QWEN21_MODEL_ID
+            or capabilities.provider_id != self._runtime_identity()[0]
+            or capabilities.model_id != self._runtime_identity()[1]
             or capabilities.model_revision != QWEN21_REVISION
-            or capabilities.runtime_revision != QWEN21_RUNTIME_REVISION
+            or capabilities.runtime_revision != self._runtime_identity()[2]
             or capabilities.mask_transport is not MaskTransport.NONE
             or capabilities.mask_execution_evidence is not None
             or capabilities.supports_pixel_exact
@@ -919,6 +945,11 @@ def _load_pinned_tokenizer(config: Qwen21BackendConfig) -> tuple[Any, int]:
 
 def _load_pinned_qwen21_pipeline(config: Qwen21BackendConfig) -> tuple[Any, ModuleType]:
     """Build the source-verified Qwen-Image-2.1 class with WeeLLM-streamed components."""
+
+    if config.safetensors_package_json is not None:
+        from .editor_safetensors import load_safetensors_pipeline
+
+        return load_safetensors_pipeline(config, "qwen_image_2_1")
 
     if any(
         os.environ.get(name) != "1"

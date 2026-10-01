@@ -152,6 +152,8 @@ class Flux2BackendConfig:
     reference_overflow_mode: str = "strict"
     max_total_reference_pixels: int = 1
 
+    safetensors_package_json: str | None = None
+
     def __post_init__(self) -> None:
         root = resolve_project_root(self.project_root)
         object.__setattr__(self, "project_root", root)
@@ -167,11 +169,16 @@ class Flux2BackendConfig:
                 require_exists=True,
             )
             object.__setattr__(self, field_name, resolved)
-        if not self.component_snapshot_path.is_dir():
-            raise ValueError("FLUX component snapshot must be a directory")
-        for path in (self.transformer_gguf_path, self.text_encoder_gguf_path):
-            if not path.is_file() or path.suffix.casefold() != ".gguf":
-                raise ValueError("FLUX GGUF artifact path is invalid")
+        if self.safetensors_package_json is None:
+            if not self.component_snapshot_path.is_dir():
+                raise ValueError("FLUX component snapshot must be a directory")
+            for path in (self.transformer_gguf_path, self.text_encoder_gguf_path):
+                if not path.is_file() or path.suffix.casefold() != ".gguf":
+                    raise ValueError("FLUX GGUF artifact path is invalid")
+        else:
+            from .editor_safetensors import validate_backend_package_paths
+
+            validate_backend_package_paths(self, "flux2_klein_native_mask")
         if self.device != "cuda" or self.dtype != "bfloat16":
             raise ValueError("FLUX device or dtype is invalid")
         if type(self.gpu_id) is not int or self.gpu_id < 0:
@@ -454,14 +461,33 @@ class Flux2KleinNativeMaskBackend:
             self.unload()
             raise LocalEditorError("setup_required", "FLUX/WeeLLM runtime setup failed.") from error
 
+    def _runtime_identity(self) -> tuple[str, str, str]:
+        if self.config.safetensors_package_json is None:
+            return FLUX2_PROVIDER_ID, FLUX2_MODEL_ID, FLUX2_RUNTIME_REVISION
+        from .config import SafetensorsEditorPackageSettings
+        from .editor_safetensors import (
+            SAFETENSORS_PROVIDER_ID,
+            SAFETENSORS_RUNTIME_REVISION,
+            package_model_id,
+        )
+
+        selection = SafetensorsEditorPackageSettings.model_validate_json(
+            self.config.safetensors_package_json
+        )
+        return (
+            SAFETENSORS_PROVIDER_ID,
+            package_model_id(self.backend_id, selection),
+            SAFETENSORS_RUNTIME_REVISION,
+        )
+
     def _validate_request(self, request: EditRequest) -> None:
         capabilities = request.capabilities
         if (
             capabilities.backend_id != self.backend_id
-            or capabilities.provider_id != FLUX2_PROVIDER_ID
-            or capabilities.model_id != FLUX2_MODEL_ID
+            or capabilities.provider_id != self._runtime_identity()[0]
+            or capabilities.model_id != self._runtime_identity()[1]
             or capabilities.model_revision != FLUX2_KLEIN_REVISION
-            or capabilities.runtime_revision != FLUX2_RUNTIME_REVISION
+            or capabilities.runtime_revision != self._runtime_identity()[2]
             or capabilities.mask_transport is not MaskTransport.NATIVE_MASK
             or (
                 not self.config.reference_evaluation_enabled
@@ -749,6 +775,11 @@ def _bounded_tensors(value: Any, torch: ModuleType) -> tuple[Any, ...]:
 
 def _load_pinned_weellm_pipeline(config: Flux2BackendConfig) -> tuple[Any, ModuleType]:
     """Build the source-verified inpaint class with WeeLLM-streamed GGUF components."""
+
+    if config.safetensors_package_json is not None:
+        from .editor_safetensors import load_safetensors_pipeline
+
+        return load_safetensors_pipeline(config, "flux2_klein_native_mask")
 
     if any(
         os.environ.get(name) != "1"
