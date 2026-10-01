@@ -67,6 +67,10 @@ def _assert_source_origin() -> None:
 
 @pytest.fixture(scope="module")
 def counter() -> QwenPromptCounter:
+    # A clean CI checkout lacks the ignored model directory; skip only when it is absent.
+    # A present but changed processor still fails inside load_qwen_prompt_counter.
+    if not PROCESSOR.is_dir():
+        pytest.skip(f"approved Qwen processor is absent: {PROCESSOR.relative_to(ROOT).as_posix()}")
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     route = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]
     assert route.qwen_prompt_contract is not None

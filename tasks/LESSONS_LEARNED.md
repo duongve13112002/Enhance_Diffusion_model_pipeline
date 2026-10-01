@@ -592,6 +592,14 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Prevention:** run the full suite in a fresh worktree without ignored artifacts before relying on it; retain full assertions when an artifact is present and skip only with the specific absent artifact named.
 - **Evidence:** [`R2_CI_RECOVERY_TASK.md`](R2_CI_RECOVERY_TASK.md).
 
+- **Recurrence (2026-10-01, CI on `87b5ee5`):** the integrated Qwen P3 preflight and mutation tests required the ignored Qwen processor directory and failed in CI. Before integrating a candidate, grep its new tests for `models/` paths and confirm each one has a skip naming the absent artifact.
+- **Related:** a test fanning out 64 concurrent secret loads exceeded the bounded Windows ACL probe on a hosted runner. Concurrency tests must prove interleaving with the smallest load that shows it; they must not stress subprocess-backed checks.
+
+## 2026-10-01: Reviewers must not run broad Git status
+
+- **Symptom:** A Codex reviewer ran an unscoped `git status`. The command walked `.secrets/`, the sandbox denied it, and the review returned no content.
+- **Prevention:** Every reviewer and implementer prompt must forbid broad `git status` and any command that enumerates `.secrets`. Scope Git commands to explicit paths.
+
 ## 2026-10-01: A validation change breaks tests outside the frozen candidate
 
 - **Symptom:** The Qwen P3 candidate passed its author's focused tests and independent QA. The first canonical full suite after integration still failed 32 tests outside the candidate: profile sweeps, mock contracts, and validator-order message checks.

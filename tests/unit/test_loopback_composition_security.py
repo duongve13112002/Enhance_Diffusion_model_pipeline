@@ -369,9 +369,12 @@ def test_p2_two_concurrent_contexts_never_cross(tmp_path: Path) -> None:
         context = (one, two)[index % 2]
         return project_service_secret_loader(context).load(".secrets/service.key").value
 
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        values = list(pool.map(read, range(64)))
-    assert values == [KEY if i % 2 == 0 else OTHER_KEY for i in range(64)]
+    # Each Windows load spawns a bounded ACL probe; 64 loads on 8 threads exceeded that bound
+    # on a hosted CI runner. Interleaving, not volume, is what proves contexts never cross.
+    loads = 16
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        values = list(pool.map(read, range(loads)))
+    assert values == [KEY if i % 2 == 0 else OTHER_KEY for i in range(loads)]
 
 
 # Probe 3: path forms, links, file material.
