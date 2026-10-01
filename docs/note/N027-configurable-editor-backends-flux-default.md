@@ -44,7 +44,7 @@ WP3 outcome for item 2 ([task](../../tasks/R2_WP3_FLUX_DEFAULT_ROUTE_TASK.md)):
 - `dev.yaml` and the local evaluation profiles order `[flux2-klein, sdxl]` with FLUX production eligible, which awaits PM/user confirmation.
 - The time-embedding bridge was replaced by an exact key-coverage proof ([N031](N031-r2-editor-runtime-pins.md)).
 - Fresh base, service and HTTP reports were bound on Windows/RTX 5070. The reference profile's HTTP report exercised exactly three ordered references.
-- Durable correction still refuses reference-enabled FLUX routes (reference-rights gate).
+- Superseded 2026-10-01 (audit D4): correction reaches FLUX references only through the served Images Edit route, where `support_assembly` checks the rights of each reference; no separate reference-rights gate exists.
 
 ## Validation still required
 

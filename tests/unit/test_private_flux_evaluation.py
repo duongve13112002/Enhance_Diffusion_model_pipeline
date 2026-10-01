@@ -706,7 +706,7 @@ def test_reference_enabled_flux_route_is_refused_for_correction_routing(
     resolved = load_runtime_settings(
         "configs/r1-private-flux-evaluation.example.yaml", project_root
     )
-    with pytest.raises(CorrectionProductionError, match="not approved for correction routing"):
+    with pytest.raises(CorrectionProductionError, match="only through a served Images Edit"):
         _load_route_capabilities(resolved, "flux2-klein")
 
 

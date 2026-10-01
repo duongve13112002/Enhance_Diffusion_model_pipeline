@@ -2102,3 +2102,12 @@ Attempt 3 (Claude Sonnet 5.5) answers the Attempt 2 re-reviews. One helper, `out
 ## 2026-10-01: B3 integration into main (PM)
 
 Both independent re-reviews of Attempt 3 returned READY (Opus 5.5 and GPT-6 Sol, agent-reviewed). The PM re-verified the 39 frozen hashes and merged the candidate three-way from base `c552c5a` on top of the Qwen P3 integration. Both sides of the import conflicts were kept, and `external_openai_services.py` dropped the `SecretLoader` import that neither side still used. The B3 design-input note moved from N048 to [N049](docs/note/N049-b3-loopback-qualifier-design-input.md), because main already had an N048. The Opus P3-A3-1 edge, a typed context whose settings drop test mode after resolution, is now pinned by a tracked test. That test fails if the helper's normal branch returns `None` (mutant x27). The brief's field name was corrected (P3-A3-2). Live keyed B3 qualification, the TLS-aware Images Edit qualifier and Linux CI remain pending.
+
+## 2026-10-01: Gemini reference ceiling and the stale reference-rights gate (audit D1, D4)
+
+The capability audit found two restrictions without a basis, and the user approved fixing both (decision 105).
+
+- **D1, Gemini reference ceiling.** The schema capped Gemini extra references at 4. Google documents at most 14 input images for `gemini-3.1-flash-lite-image`. The ceiling is now derived from that artifact-bound figure: 13 extras, because SOURCE always takes one slot. At request time the adapter also counts the optional soft guide, and it refuses more than 14 total inputs with `gemini_input_image_limit_exceeded`, before loading the key or charging the ledger. Profiles keep 4. Advertising more requires the D2 reference-influence evidence, because Google's number permits inputs but does not prove that they influence the edit.
+- **D4, the reference-rights gate.** Two refusals for reference-enabled FLUX and Qwen `project_editor_v1` routes cited an open "reference-rights gate". No user ever decided such a gate. Correction never executes `project_editor_v1` routes, and the rights of each reference are checked in `support_assembly`. The refusals stay, as a protocol boundary, but now state that real reason. The stale sentences in `docs/editors.md`, `configs/README.md` and N027 were corrected. Historical entries above are left as written.
+
+Details and the Configuration audit are in [the task file](tasks/R2_D1_D4_PM_TASK.md).

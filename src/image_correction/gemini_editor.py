@@ -17,6 +17,10 @@ from google.genai._gaos.lib import compat_errors as nextgen_errors
 from httpx import NetworkError, TimeoutException
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt
 
+from image_correction.config import (
+    GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+    GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
+)
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import CompiledEditorInstruction, compile_edit_instruction
 from image_correction.editor_contracts import (
@@ -79,7 +83,9 @@ class GeminiEditorSettings(BaseModel):
     output_resolution: Literal[1024] = 1024
     timeout_seconds: StrictFloat = Field(default=120.0, gt=0.0, le=600.0)
     max_concurrency: StrictInt = Field(default=2, ge=2, le=32)
-    max_reference_images: StrictInt = Field(default=4, ge=0, le=4)
+    max_reference_images: StrictInt = Field(
+        default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
+    )
     max_input_image_bytes: StrictInt = Field(
         default=16_777_216,
         ge=1,
@@ -318,6 +324,9 @@ class GeminiEditorAdapter:
             return "gemini_provider_mismatch"
         if len(request.references) > self._settings.max_reference_images:
             return "gemini_reference_limit_exceeded"
+        input_images = 1 + len(request.references) + (request.region_guide is not None)
+        if input_images > GEMINI_FLASH_LITE_MAX_INPUT_IMAGES:
+            return "gemini_input_image_limit_exceeded"
         if request.capabilities.model_id != self._settings.model_id:
             return "gemini_model_mismatch"
         if request.capabilities.mask_transport is not request.selected_mask_transport:

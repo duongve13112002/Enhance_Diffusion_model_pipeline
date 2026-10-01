@@ -1485,6 +1485,13 @@ def minimum_worker_response_bytes(
     )
 
 
+# Artifact-bound: Google documents at most 14 input images for gemini-3.1-flash-lite-image
+# (https://ai.google.dev/gemini-api/docs/image-generation, checked 2026-10-01). The edited
+# SOURCE always takes one slot, and an optional soft guide takes another at request time.
+GEMINI_FLASH_LITE_MAX_INPUT_IMAGES = 14
+GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES = GEMINI_FLASH_LITE_MAX_INPUT_IMAGES - 1
+
+
 class GeminiEditorSettings(FrozenConfigModel):
     enabled: StrictBool = True
     model: Literal["gemini-3.1-flash-lite-image"] = "gemini-3.1-flash-lite-image"
@@ -1493,7 +1500,9 @@ class GeminiEditorSettings(FrozenConfigModel):
     thinking_level: Literal["minimal", "high"] = "minimal"
     max_calls_per_run: StrictInt = Field(default=5, ge=1, le=5)
     max_concurrent_requests: StrictInt = Field(default=2, ge=2, le=6)
-    max_reference_images: StrictInt = Field(default=4, ge=0, le=4)
+    max_reference_images: StrictInt = Field(
+        default=4, ge=0, le=GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES
+    )
     max_image_bytes: StrictInt = Field(default=16_777_216, ge=1, le=134_217_728)
     max_total_image_bytes: StrictInt = Field(default=67_108_864, ge=1, le=268_435_456)
     max_output_bytes: StrictInt = Field(default=16_777_216, ge=1, le=67_108_864)

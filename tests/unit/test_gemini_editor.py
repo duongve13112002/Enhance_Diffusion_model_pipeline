@@ -23,6 +23,7 @@ from google.genai._gaos.google_genai import (
 )
 from google.genai._gaos.lib import compat_errors as nextgen_errors
 from PIL import Image
+from pydantic import ValidationError
 
 from image_correction.contracts import ImageSize
 from image_correction.edit_compiler import compile_edit_instruction
@@ -704,6 +705,87 @@ async def test_non_default_image_limits_reach_adapter_and_fail_before_provider(
     assert rejected.reason_codes == ("gemini_input_image_too_large",)
     assert loader.calls == 0
     assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+
+
+_REFERENCE_COLORS = (
+    "blue", "red", "green", "yellow", "purple", "orange", "pink",
+    "cyan", "magenta", "brown", "gray", "navy", "olive",
+)  # fmt: skip
+
+
+def _request_with_references(count: int) -> EditorRequest:
+    """A soft-guide request carrying ``count`` distinct ordered references."""
+
+    payload = edit_request().model_dump(mode="python")
+    template = payload["references"][0]
+    references = []
+    for index in range(count):
+        reference = dict(template)
+        reference["reference_id"] = f"reference-{index + 1}"
+        reference["image"] = image_payload(
+            f"reference-image-{index + 1}",
+            ImageRole.REFERENCE,
+            color=_REFERENCE_COLORS[index],
+        ).model_dump(mode="python")
+        references.append(reference)
+    payload["references"] = references
+    payload["edits"][0]["reference_ids"] = tuple(item["reference_id"] for item in references)
+    payload["capabilities"] = capabilities().model_copy(update={"max_reference_images": count})
+    return EditorRequest.model_validate(payload)
+
+
+def test_reference_ceiling_follows_the_documented_input_image_limit(project_root: Path) -> None:
+    from image_correction.config import (
+        GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES,
+        GEMINI_FLASH_LITE_MAX_INPUT_IMAGES,
+        RuntimeSettings,
+        load_runtime_settings,
+        resolve_runtime_settings,
+    )
+
+    assert GEMINI_FLASH_LITE_MAX_INPUT_IMAGES == 14
+    assert GEMINI_FLASH_LITE_MAX_EXTRA_REFERENCES == 13
+    assert GeminiEditorSettings(max_reference_images=13).max_reference_images == 13
+    with pytest.raises(ValidationError):
+        GeminiEditorSettings(max_reference_images=14)
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    gemini = payload["editor"]["gemini"]
+    gemini["max_reference_images"] = 9
+    resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+    assert gemini_adapter_settings_from_runtime(resolved).max_reference_images == 9
+    assert (
+        gemini_editor_capabilities_from_settings(
+            resolved, mask_transport=MaskTransport.VISUAL_HINT
+        ).max_reference_images
+        == 9
+    )
+    gemini["max_reference_images"] = 14
+    with pytest.raises(ValidationError):
+        RuntimeSettings.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_source_guide_and_references_share_the_input_image_limit() -> None:
+    instance, _, loader, ledger = adapter(
+        FakeInteractions(interaction()),
+        settings=GeminiEditorSettings(max_reference_images=13),
+    )
+
+    # SOURCE + 13 references + the soft guide is 15 input images, one over the limit.
+    over = _request_with_references(13)
+    rejected = await instance.edit(over, compile_edit_instruction(over))
+    assert rejected.reason_codes == ("gemini_input_image_limit_exceeded",)
+    assert loader.calls == 0
+    assert await ledger.used(GeminiCallRole.IMAGE_EDIT) == 0
+
+    # SOURCE + 12 references + the guide is exactly 14 and passes this check.
+    at_limit = _request_with_references(12)
+    result = await instance.edit(at_limit, compile_edit_instruction(at_limit))
+    assert "gemini_input_image_limit_exceeded" not in result.reason_codes
+    assert "gemini_reference_limit_exceeded" not in result.reason_codes
 
 
 @pytest.mark.asyncio

@@ -768,9 +768,10 @@ def _load_route_capabilities(
         if not isinstance(route_resolved, ResolvedRuntimeSettings):
             raise CorrectionProductionError("FLUX requires exact resolved route settings")
         if selected.reference_evaluation_enabled:
-            # Reference rights and transfer policy remain an open gate (docs/editors.md).
+            # Correction sends references only through a served Images Edit route, whose
+            # per-reference rights checks live in support_assembly; never through /v1/edit.
             raise CorrectionProductionError(
-                "FLUX reference inputs are not approved for correction routing"
+                "FLUX references reach correction only through a served Images Edit route"
             )
         try:
             from .flux2_private_http import (
@@ -790,9 +791,10 @@ def _load_route_capabilities(
         if not isinstance(route_resolved, ResolvedRuntimeSettings):
             raise CorrectionProductionError("Qwen-Image requires exact resolved route settings")
         if selected.reference_evaluation_enabled:
-            # Reference rights and transfer policy remain an open gate (docs/editors.md).
+            # Correction sends references only through a served Images Edit route, whose
+            # per-reference rights checks live in support_assembly; never through /v1/edit.
             raise CorrectionProductionError(
-                "Qwen-Image reference inputs are not approved for correction routing"
+                "Qwen-Image references reach correction only through a served Images Edit route"
             )
         from .qwen21_qualification import (
             Qwen21QualificationError,
