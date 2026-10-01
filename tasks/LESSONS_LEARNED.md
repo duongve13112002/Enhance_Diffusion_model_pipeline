@@ -841,3 +841,14 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** D2 Attempt 7 repeated an overbroad audit guarantee: cancellation during failure accounting replaced the paid-run error and skipped failure.json; outer lock unlink could also mask it. SQL mode=ro was described as filesystem non-mutating.
 - **Root cause:** testing only ordinary exceptions and treating read-only SQL as a filesystem contract; cleanup was outside the primary-error audit.
 - **Prevention:** exercise ordinary exceptions, BaseException and repeated cancellation while owned work is blocked. Drain owned tasks, chain cancellation without clearing its request, test null accounting and failed writes, and protect outer teardown separately. Test both primary-active and no-primary cleanup. Explicitly distinguish unchanged rows/tokens from SQLite sidecars; never use immutable reads for live WAL accounting.
+
+## 2026-10-01: Reviews and PM checks used ruff only, but CI also runs flake8
+
+- **Symptom:** push `24a9da3` (the D2 merge) failed CI on both operating systems in the lint step: E501, F401 and F811 in three test files. Every implementer, reviewer and PM check had reported "ruff passed".
+- **Root cause:**
+  - `.github/workflows/cpu-ci.yml` runs `flake8 src tests` before Ruff, and Ruff over `scripts` too.
+  - flake8 reports an unused name from a multi-line import on the statement's first line, so a per-name `# noqa` inside the parentheses does not apply.
+  - flake8 also flags a nested `def` that rebinds a typed local (F811), which Ruff accepts.
+- **Prevention:**
+  - Before every push, the PM runs the CI lint commands verbatim: `flake8 src tests`, `ruff check src tests scripts`, `ruff format --check src tests scripts` and `mypy`.
+  - Implementer prompts list flake8 among the required checks.

@@ -13,12 +13,12 @@ from pathlib import Path
 
 import pytest
 from test_gemini_editor import FakeClientFactory, FakeSecretLoader, interaction
-from test_gemini_reference_smoke import (
+from test_gemini_reference_smoke import (  # noqa: F401  (fixture re-exports)
     PaletteFollowingDouble,
-    deny_cloud_and_cleanup,  # noqa: F401  (autouse network deny)
+    deny_cloud_and_cleanup,
     ledger_state,
     options,
-    project_root,  # noqa: F401  (isolated project copy)
+    project_root,
     reference_profile,
 )
 

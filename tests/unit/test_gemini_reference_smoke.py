@@ -2698,8 +2698,10 @@ async def test_every_zero_cost_preflight_refusal_leaves_the_ledger_untouched(
         monkeypatch.setattr(module, name, unreadable)
     elif kind == "client":
 
-        def factory(**kwargs: object) -> object:
+        def failing_factory(**kwargs: object) -> object:
             raise RuntimeError("test-only client construction failure")
+
+        factory = failing_factory
 
     elif kind == "probe":
         real_write = module._write_new_bytes

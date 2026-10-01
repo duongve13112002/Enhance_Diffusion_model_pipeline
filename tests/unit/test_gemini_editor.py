@@ -446,7 +446,8 @@ async def test_preflight_reports_local_refusals_without_key_ledger_or_dispatch()
     assert tiny.preflight(request, instruction) == "gemini_input_image_too_large"
     refused = await tiny.edit(request, instruction)
     assert refused.reason_codes == ("gemini_input_image_too_large",)
-    assert tiny.preflight(request, object()) == "gemini_instruction_invalid"  # type: ignore[arg-type]
+    invalid = tiny.preflight(request, object())  # type: ignore[arg-type]
+    assert invalid == "gemini_instruction_invalid"
     with pytest.raises(TypeError):
         tiny.preflight(object(), instruction)  # type: ignore[arg-type]
     assert valid_loader.calls == tiny_loader.calls == 0 and not transport.calls
