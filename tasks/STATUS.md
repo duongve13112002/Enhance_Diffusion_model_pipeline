@@ -214,6 +214,93 @@
           - Sol also saw one focused test fail in the full run that passes in isolation.
           - Its cleanup was blocked by policy, so the PM removed its scratch (about 1.3 GB).
         - Tier 2 is spent, so **TLS Attempt 5 is tier 3: Opus 5.5, attempt 1**, limited to at most 2 pytest processes.
+      - **D2 live (cloud_live, Windows, 2026-10-01).**
+        - Preconditions:
+          - CI run 36889490078 on `150859e` is green.
+          - `--host-check` gives `comparison_sha256` `eb6e23a9…`, as expected.
+        - Provisioning: **D2 canonical ledger instance `9181797ece45449f9fbe7c4296862881`** at `.tmp/gemini-call-ledger.sqlite3`.
+        - Matrix run: `runs/d2-reference/matrix`.
+          - Result: `passed=false`, `exercised_reference_count=0`, ledger used 0 → 1. The baseline call ended the run.
+          - Model `gemini-3.1-flash-lite-image`, SDK `google-genai-2.23.0`, nonce `af46f3f7…`, candidate `423a4da7…`.
+          - Expected fractions were `[1,0,0,0]`. In the baseline, only the top-left quadrant followed its reference.
+        - PM visual inspection (agent observation, not a metric), against the baseline palette (dark, yellow, green, white):
+          - top-left: dark, as expected;
+          - top-right: gray, the source colour, instead of yellow;
+          - bottom-left: yellow (reference 2) instead of green;
+          - bottom-right: green (reference 3) instead of white;
+          - the white reference 4 does not appear.
+        - The adapter labels every image in the interleaved input: `IMAGE ROLE: SOURCE`, then `REFERENCE:reference-N` with its quadrant sentence. So this is a provider ordering/binding failure, not a missing label.
+        - Outcome: the evidence fails closed and grants **0** ordered references. Gemini keeps no qualified multi-reference capability.
+        - What was not done:
+          - No retry, by rule.
+          - The documented rules forbid both a matrix restart and a diagnostic after an early stop.
+          - Five D2 calls remain under decision 106. They cannot be spent without a new user decision (for example a new fixture revision, or fewer slots).
+          - R2 Gemini spend is now 1 of 50 for D2. **Returned to the user.**
+      - **Planner binding Attempt 2** (GPT-6.1 Sol, tier 2, Sol attempt 2 of 2) addresses all four A1 findings. Manifest `.tmp/pb-a2/candidate-manifest.json`, 59 hashes.
+        - Author results:
+          - 278 distinct focused cases pass;
+          - 10/10 targeted mutants are killed;
+          - flake8, ruff and mypy pass.
+        - Configuration audit: None, because no operational value changed.
+        - The fresh GPT-6.1 Sol delta review is NOT READY.
+          - 59/59 hashes match, and 217 tests in the four delta files pass.
+          - Three fixes are confirmed: service-rebuild provenance, duplicate mentions, and the fresh mutant evidence.
+          - One P2 remains, reproduced: `scripts/wp13_planner_score.py:166`. Omitting item evidence still bypasses v3 inference validation, so the score can be a false `strict_complete`.
+        - The first exhaustive Sonnet 5.5 cross-family review of the whole branch is NOT READY.
+          - 59/59 hashes match.
+          - The legacy differential on 51 frozen replies is byte-identical.
+          - 406 tests passed and 1 was skipped (the grammar converter is absent).
+          - Findings:
+            - SQ-1 (P2, reproduced): the scorer demands gold endpoints outside the relation span, which the ledger refuses by design. Ten frozen relation items therefore score `failed` on v3 but `unscorable` on legacy.
+            - SQ-2 (P3): in-word substring ambiguity refuses valid ledgers. Kept as a residual; P5 measures its rate.
+            - SQ-3 (P3): two of three reviewer mutants survive.
+            - SQ-4: contract and notes wording.
+        - **PM decision (2026-10-02, conservative, pending user review):** keep the ledger's refusal of explicit endpoints outside the reply span, and make the scorer expect only the gold endpoints that the span can express. The open user question: should the ledger accept a superset such as `[cup, table]` for `on the table`?
+        - **Planner binding Attempt 3** (Sonnet 5.5, tier 2, attempt 3) is finished. It fixed Sol P2, SQ-1, SQ-3 and SQ-4 in one pass.
+          - The scorer fix touches only `_validate_actual` and `_binding_result`. 21 new tests were added.
+          - Author results: 382 focused tests passed, 6/6 targeted mutants killed, ruff, flake8 and mypy pass.
+          - Manifest `.tmp/pb-a3/candidate-manifest.json`, 74 entries. Configuration impact: None.
+          - A fresh GPT-6.1 Sol delta review is running. A second fresh Claude delta review follows, because these are P2 fixes.
+      - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
+        - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
+        - The PM recommendations are in each file.
+      - **TLS qualifier Attempt 5** (Opus 5.5, tier 3, attempt 1 of 4): the owned h11 transport and response-body boundary. Manifest `a70fc96c…c6d1`; author ran 889 focused tests, all passed.
+        - The GPT-6.1 Sol review is NOT READY, with three reproduced findings. The PM accepted all three.
+          - F1 (P1): JSON-escaped reflected credentials bypass the scan (`images_edit_qualification.py:1437`; sink `2166-2168`).
+          - F2 (P2): no total monotonic deadline, so a slow drip outlives the timeout (`:1585`, `:1653-1656`).
+          - F3 (P2): cancellation or `KeyboardInterrupt` leaves the owned socket open (`:1657`, `:1603`, `:1410-1413`).
+        - The fresh single-pass Opus 5.5 review is also NOT READY because of F1-F3. It adds three P3s:
+          - O1 (reproduced): a 2xx charset such as `utf-7` decodes the key back after the UTF-8 scan.
+          - O2 (reproduced with a mutant): no tracked test asserts that the socket closes.
+          - O3: the audit row names the wrong timeout, and the lifecycle row is missing.
+        - Opus also gave notes for the fix:
+          - F1 must use a real `json.loads` scan; it must also cover `\/`.
+          - Do not add `Connection: close`.
+          - Add a keyed `[::1]` test.
+        - The merged fix list (F1-F3, O1-O3) goes to **TLS Attempt 6: Opus 5.5, tier 3, attempt 2 of 4**.
+      - **TLS Attempt 6** finished. Manifest `.tmp/review/candidate-manifest-a6.json`, 25 files; 6 paths changed since A5.
+        - The fixes:
+          - a decoded-JSON credential scan, plus a charset restricted to absent or `utf-8`;
+          - one monotonic total deadline per route, from existing timeout fields, and at most 8 interim responses;
+          - `finally` closure of owned sockets and streams;
+          - tracked lifecycle tests, including a keyed `[::1]` test;
+          - corrected audit rows.
+        - Author results:
+          - the 4 focused files gave 371 passed and 1 failed; the failure was an expected behaviour change, and after updating that test, 2 passed;
+          - 10/10 targeted mutants are killed;
+          - flake8, ruff and mypy pass.
+        - Not run by the author: the keyless qualifier suites that share the changed code. The reviewer runs them.
+        - Open residuals:
+          - DNS resolution is not bounded by the total deadline;
+          - fail-fast on permanent readiness refusals is not done.
+        - The fresh GPT-6.1 Sol delta review is **READY**:
+          - no P0-P2;
+          - F1-F3 and O1-O3 are fixed;
+          - 25/25 hashes match;
+          - 9 files ran once (including the keyless, capacity-one and loopback suites): 750 passed, 1 skipped;
+          - 14 probes passed;
+          - 2 own mutants were killed.
+        - The fresh Opus 5.5 high-risk delta review is running.
       - **Planner binding Attempt 1** (GPT-6.1 Sol, tier 2): payload v3, wire v4 and prompt V11. The author reports 662 passed and 41/41 mutants killed.
         - The fresh GPT-6.1 Sol review is NOT READY.
           - P1: a service rebuild loses the payload-version provenance, so two incomplete v3 replies raise `ValidationError`.
