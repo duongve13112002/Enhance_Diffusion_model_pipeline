@@ -35,6 +35,16 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 112 (2026-10-01):**
+    1. Tier 3 now allows **4** Opus 5.5 attempts, up from 3, in both modes. TLS Attempt 5 is tier 3, attempt 1 of 4.
+    2. The **single-pass review** protocol is added to AGENTS.md and CLAUDE.md section 13, and to the `opus-qa-high`, `sonnet-qa-high` and `sonnet-qa-medium` definitions:
+       - the first review is exhaustive, with a coverage table;
+       - every finding carries a step-by-step reproduction or a full reasoned code path, a named wrong outcome and a minimal fix;
+       - only proven P0-P2 findings block;
+       - the PM triages and merges the findings into one fix list;
+       - a re-review covers only the delta;
+       - non-P0/P1 issues that the first review missed in unchanged code become residuals and do not consume the implementer's ladder budget.
+    - What prompted it: the user observed that reviewers found scattered, sometimes trivial bugs round after round, causing long fix loops (D2 reached Attempt 8, TLS Attempt 5). The user judged these failures as review misses rather than developer mistakes.
   - **User decision 111 (2026-10-01):** remove redundant workflow steps that cost time without improving results. The PM audited the R2 workflow and added "No redundant verification" to AGENTS.md and CLAUDE.md section 13. Four redundant patterns were observed:
     - every reviewer reran the author's full 11-12 file focused suite, ruff and mypy on hash-identical bytes;
     - every attempt reran all earlier reviewers' probe suites after they had become tracked tests;

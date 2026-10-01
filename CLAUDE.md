@@ -194,7 +194,7 @@ When multi-agent model selection is available, route delegated work by the user-
 |---|---|---|---|
 | 1 | Easy or medium | Luna, at most 2 attempts | Not used; start at tier 2 |
 | 2 | Medium or moderately hard, or tier 1 failed | Sol 6.1 and Sonnet 5.5, at most 4 attempts: 2 by one model, then 2 by the other | Sonnet 5.5, at most 3 attempts |
-| 3 | Hard, or tier 2 failed | Opus 5.5, at most 3 attempts | Opus 5.5, at most 3 attempts |
+| 3 | Hard, or tier 2 failed | Opus 5.5, at most 4 attempts | Opus 5.5, at most 4 attempts |
 | 4 | Only after tier 3 failed (very costly) | Astra and Fable, at most 2 attempts: 1 by one model, then 1 by the other | Fable 5.1, at most 2 attempts |
 
 After tier 4 the task is `BLOCKED` and returns to the user. In tier 2, Sol 6.1 goes first by default; this balances usage across the two hosts, and the Codex sandbox denies `.secrets` at the ACL level. Sonnet 5.5 goes first when the task needs Claude Code-specific tools, or when the tier-1 failure points to the Codex environment. In tier 4, Astra goes first for code-heavy, web-search or execution work; Fable goes first for reasoning or design. Both hosts provide web search, shell, file, browser and subagent tools, so choose by usage balance and these rules, not by an assumed capability gap. Claude web fetches can return a summarized page; quote exact upstream source only from a raw file read.
@@ -220,6 +220,35 @@ Use Astra or Fable as a reviewer only when it is truly necessary and the change 
   - A P3 code fix gets one fresh reviewer, cross-family where possible.
   - Two reviewers are required for P0-P2 fixes, for high-risk code and for the final integration candidate.
 - **The canonical full suite runs once per integration on main, by the PM.** CI is read once per push. Worktrees never run the full suite.
+
+**Single-pass review** (user requirement, 2026-10-01). Review loops are expensive. A failed attempt usually means the first review missed something, not that the implementer was careless. So the review must find everything in one pass, and every finding must be proven.
+
+1. **The first review is exhaustive.**
+   - The first review of a candidate covers every dimension in one pass: correctness, edge and failure paths, security and secrets, evidence binding, configuration audit, lifecycle and cleanup, tests and docs.
+   - It reports all findings at once.
+   - Its report includes a coverage table that lists what was checked and how, including the dimensions with no finding.
+2. **Each finding is proven and reasoned step by step.** It lists:
+   - severity and file:line;
+   - the exact steps taken: commands, inputs, and the test or probe run;
+   - the observed and the expected result;
+   - why it matters;
+   - a minimal fix;
+   - its status: `reproduced` or `reasoned`. A `reasoned` finding shows the full code path.
+   An unproven suspicion, a style preference or a nit is reported as a non-blocking note, never as a finding.
+3. **Only real defects block.**
+   - P0-P2 findings block.
+   - A P3 never fails an attempt; it follows the effort rules above.
+   - A finding blocks only if the reviewer can name the concrete wrong result it causes.
+4. **The PM triages before any fix.**
+   - The PM merges both reviewers' findings into one deduplicated fix list.
+   - It rejects findings that lack the proof in point 2, and items that are style-only.
+   - It confirms the severity.
+   - The implementer then fixes the whole list in one attempt.
+5. **A re-review covers only the delta.** A re-review checks two things only:
+   - that each listed finding is fixed;
+   - that the changed lines introduce no regression.
+   An issue in unchanged code that the first review could have found does not fail the attempt. The exception is a P0/P1, which still blocks; it is logged as a review miss. Otherwise it is recorded as a residual or queued as a separate task.
+6. **Missed findings do not count against the implementer.** An attempt that fails only on such missed findings does not consume the implementer's ladder budget.
 
 **Advisory consultation.** The PM may consult Astra or Fable only on a high-impact, hard-to-reverse decision or plan (architecture, security, evidence, contract break), and only after its own analysis still leaves real doubt. Make one consultation per decision: Astra when the question needs code reading or web search, Fable when it needs reasoning only. Record the answer as advisory input, never as a user decision.
 
