@@ -321,6 +321,17 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - Sonnet 5.5: PASS. 56 probes; its residual R1 is a missing tracked test for project and active-run outward junctions.
           - GPT-6.1 Sol: NOT READY. P2, reproduced at `outbound_tls.py:124`: the Windows-equivalent spellings `.secrets ` and `.SECRETS...` bypass the new lexical guard.
         - Tier 1 is spent, so **Attempt 3 is tier 2: GPT-6.1 Sol, attempt 1**. It applies Windows-equivalent component normalization and adds the R1 tests.
+        - Attempt 3 reviews:
+          - Sol: READY.
+          - Opus 5.5: NOT READY.
+            - F1 (P2): Linux mypy rejects `WinDLL`/`get_last_error`.
+            - F2 (P3): another run's `.secrets` that is itself a junction to a public directory.
+        - **Attempt 4** (GPT-6.1 Sol, tier 2, attempt 2):
+          - It fixes F1 with `sys.platform` guards and strips `\\?\` prefixes on both operands.
+          - F2 is a documented residual. PM decision pending user review: location policy, no code fix.
+          - Author results: 284 passed, 4 skipped; mypy linux and win32 pass; 3/3 mutants killed; manifest 56 entries, verified by the PM.
+          - The PM purged about 0.35 GiB of scratch.
+          - Delta reviews by a fresh Sol 6.1 and Opus 5.5 are running.
       - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
         - The PM recommendations are in each file.
