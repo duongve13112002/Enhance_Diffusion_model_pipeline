@@ -34,7 +34,7 @@
   - Never log or persist key material; fingerprints only.
   - No GPU, model, provider or internet calls.
   - Do not commit, push, stash or merge.
-- **Open user decision (not in scope):** P3-A2-3. A public CA inside another run's `.tmp/*/.secrets` is still admitted. Do not change that behavior unless the PM records a user decision.
+- **Follow-up decision:** P3-A2-3 was approved in user decision 107 item 1 and is implemented in [R2_P3A23_CA_BLOCK_TASK.md](R2_P3A23_CA_BLOCK_TASK.md). The historical Attempt reports below record that earlier attempts left it unchanged.
 - **What must not be repeated:** do not rewrite or rebind historical reports; do not weaken the B3 refusals in normal mode.
 
 ### Configuration impact

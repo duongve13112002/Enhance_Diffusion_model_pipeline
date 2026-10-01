@@ -57,6 +57,43 @@ class _CompositionStopError(Exception):
     """Sentinel that ends a composition right after the inspected boundary."""
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows extended drive spelling")
+@pytest.mark.parametrize("prefixed", ["candidate", "root", "both"])
+@pytest.mark.parametrize("private_root", ["project", "active", "other"])
+def test_extended_drive_private_comparison(
+    tmp_path: Path, private_root: str, prefixed: str
+) -> None:
+    from image_correction import outbound_tls as tls
+
+    def spell(path: Path, side: str) -> Path:
+        return Path("\\\\?\\" + str(path)) if prefixed in (side, "both") else path
+
+    project = spell(tmp_path, "root")
+    active = spell(tmp_path / ".tmp" / "active", "root")
+    root = {"project": project, "active": active, "other": project / ".tmp" / "other"}[
+        private_root
+    ]
+    plain_root = {
+        "project": tmp_path,
+        "active": tmp_path / ".tmp" / "active",
+        "other": tmp_path / ".tmp" / "other",
+    }[private_root]
+    candidate = spell(plain_root / ".secrets" / "ca.pem", "candidate")
+    assert tls._under_secrets(root, candidate)
+    assert tls._under_secrets_lexically(root, candidate)
+    assert tls._is_forbidden_location(project, (candidate,), active)
+    if private_root != "project":
+        assert tls._under_generated_run_secrets(project, candidate)
+
+
+def test_windows_long_spelling_refuses_other_platforms(monkeypatch: pytest.MonkeyPatch) -> None:
+    from image_correction import outbound_tls as tls
+
+    monkeypatch.setattr(tls.sys, "platform", "linux")
+    with pytest.raises(tls.OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+        tls._windows_long_spelling(Path("ca.pem"))
+
+
 def test_import_origin_is_the_selected_source() -> None:
     expected = Path(
         os.environ.get("B3_EXPECTED_SRC", str(Path(__file__).resolve().parents[2] / "src"))
@@ -666,6 +703,360 @@ def test_public_ca_outside_private_root_is_admitted(tmp_path: Path) -> None:
         )
         == tmp_path / "tls" / "internal-ca.pem"
     )
+
+
+def test_normal_mode_keeps_other_run_ca_behavior(tmp_path: Path) -> None:
+    from image_correction.outbound_tls import resolve_ca_bundle
+
+    other = _root(tmp_path, "b3-two")
+    write_owned(other, ".secrets/ca.pem", pem_certificate(new_authority("normal mode CA")))
+    assert (
+        resolve_ca_bundle(cfg.ProjectPaths(tmp_path), ".tmp/b3-two/.secrets/ca.pem")
+        == other / ".secrets" / "ca.pem"
+    )
+
+
+def test_public_ca_in_current_run_is_admitted(tmp_path: Path) -> None:
+    from image_correction.outbound_tls import resolve_ca_bundle
+
+    scoped = _root(tmp_path, "b3-one")
+    ca = new_authority("current run public CA")
+    write_owned(scoped, "tls/ca.pem", pem_certificate(ca))
+    resolved = _resolved(tmp_path, "correction")
+    assert (
+        resolve_ca_bundle(
+            resolved.project_paths,
+            ".tmp/b3-one/tls/ca.pem",
+            forbidden_secret_root=resolved.service_credential_root,
+        )
+        == scoped / "tls" / "ca.pem"
+    )
+
+
+def test_public_ca_in_another_run_private_directory_is_refused(tmp_path: Path) -> None:
+    from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
+
+    _root(tmp_path, "b3-one")
+    other = _root(tmp_path, "b3-two")
+    write_owned(other, ".secrets/ca.pem", pem_certificate(new_authority("other run CA")))
+    raw = _profile("correction")
+    for binding in (
+        raw["vision"],
+        raw["segmentation"],
+        *raw["editor"]["openai_images_routes"].values(),
+    ):
+        binding["tls_ca_bundle_file"] = ".tmp/b3-two/.secrets/ca.pem"
+    with pytest.raises(ConfigurationError, match="loopback test CA bundle location is invalid"):
+        resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    resolved = _resolved(tmp_path, "correction")
+    with pytest.raises(OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+        resolve_ca_bundle(
+            resolved.project_paths,
+            ".tmp/b3-two/.secrets/ca.pem",
+            forbidden_secret_root=resolved.service_credential_root,
+        )
+
+
+def test_public_ca_traversal_into_another_run_is_refused(tmp_path: Path) -> None:
+    from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
+
+    _root(tmp_path, "b3-one")
+    other = _root(tmp_path, "b3-two")
+    write_owned(other, ".secrets/ca.pem", pem_certificate(new_authority("other run CA")))
+    resolved = _resolved(tmp_path, "correction")
+    with pytest.raises(OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+        resolve_ca_bundle(
+            resolved.project_paths,
+            ".tmp/b3-one/../b3-two/.secrets/ca.pem",
+            forbidden_secret_root=resolved.service_credential_root,
+        )
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "junction"])
+def test_public_ca_link_into_another_run_private_directory_is_refused(
+    tmp_path: Path, link_kind: str
+) -> None:
+    from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
+
+    _root(tmp_path, "b3-one")
+    other = _root(tmp_path, "b3-two")
+    write_owned(other, ".secrets/ca.pem", pem_certificate(new_authority("other run CA")))
+    link = tmp_path / "tls"
+    if link_kind == "symlink":
+        try:
+            link.symlink_to(other / ".secrets", target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"directory symlink unavailable: {error}")
+    else:
+        _junction(link, other / ".secrets")
+    project_paths = cfg.ProjectPaths(tmp_path)
+    try:
+        with pytest.raises(OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+            resolve_ca_bundle(
+                project_paths,
+                "tls/ca.pem",
+                forbidden_secret_root=tmp_path / ".tmp" / "b3-one",
+            )
+    finally:
+        if link_kind == "symlink":
+            with contextlib.suppress(OSError):
+                link.unlink()
+        else:
+            _unjunction(link)
+
+
+@pytest.mark.parametrize("link_kind", ["symlink", "junction"])
+def test_other_run_private_directory_junction_to_public_ca_is_refused(
+    tmp_path: Path, link_kind: str
+) -> None:
+    from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
+
+    _root(tmp_path, "b3-one")
+    other = _root(tmp_path, "b3-two")
+    public_target = other / "tls"
+    public_target.mkdir()
+    (public_target / "ca.pem").write_bytes(pem_certificate(new_authority("outward alias CA")))
+    private_spelling = other / ".secrets"
+    private_spelling.rmdir()
+    if link_kind == "symlink":
+        try:
+            private_spelling.symlink_to(public_target, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"directory symlink unavailable: {error}")
+    else:
+        _junction(private_spelling, public_target)
+
+    resolved = _resolved(tmp_path, "correction")
+    try:
+        raw = _profile("correction")
+        for binding in (
+            raw["vision"],
+            raw["segmentation"],
+            *raw["editor"]["openai_images_routes"].values(),
+        ):
+            binding["tls_ca_bundle_file"] = ".tmp/b3-two/.secrets/ca.pem"
+        with pytest.raises(ConfigurationError, match="loopback test CA bundle location is invalid"):
+            resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+        with pytest.raises(OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+            resolve_ca_bundle(
+                resolved.project_paths,
+                ".tmp/b3-two/.secrets/ca.pem",
+                forbidden_secret_root=resolved.service_credential_root,
+            )
+    finally:
+        if link_kind == "symlink":
+            with contextlib.suppress(OSError):
+                private_spelling.unlink()
+        else:
+            _unjunction(private_spelling)
+
+
+@pytest.mark.parametrize("private_root", ["project", "active", "other"])
+@pytest.mark.parametrize("component", [".secrets", ".secrets ", ".SECRETS..."])
+def test_private_ca_outward_junction_equivalent_spelling_is_refused(
+    tmp_path: Path, private_root: str, component: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import outbound_tls as tls
+
+    active = _root(tmp_path, "b3-one")
+    other = _root(tmp_path, "b3-two")
+    resolved = _resolved(tmp_path, "correction")
+    root = {"project": tmp_path, "active": active, "other": other}[private_root]
+    target = tmp_path / "tls-public"
+    target.mkdir()
+    ca = target / "ca.pem"
+    ca.write_bytes(pem_certificate(new_authority("outward spelling CA")))
+    private = root / ".secrets"
+    if private.exists():
+        private.rmdir()
+    _junction(private, target)
+    configured = (root.relative_to(tmp_path) / component / "ca.pem").as_posix()
+    parsed: list[Path | None] = []
+    resolution_calls: list[str | Path] = []
+    original_resolve = cfg.ProjectPaths.resolve
+
+    def tracked_resolve(self: cfg.ProjectPaths, candidate: str | Path, **kwargs: Any) -> Path:
+        resolution_calls.append(candidate)
+        return original_resolve(self, candidate, **kwargs)
+
+    monkeypatch.setattr(tls, "client_verify", lambda path: parsed.append(path))
+    monkeypatch.setattr(cfg.ProjectPaths, "resolve", tracked_resolve)
+    try:
+        with pytest.raises(tls.OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+            tls.resolve_ca_bundle(resolved.project_paths, configured, forbidden_secret_root=active)
+        assert parsed == []
+        assert resolution_calls == []
+        # Project private paths can fail in schema validation; generated roots
+        # fail in runtime validation (or active-root revalidation after linking).
+        raw = _profile("correction")
+        raw["vision"]["tls_ca_bundle_file"] = configured
+        with pytest.raises(ValueError, match=r"(CA bundle|tls_ca_bundle_file|credential root)"):
+            resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    finally:
+        _unjunction(private)
+
+
+@pytest.mark.parametrize("component", [".secrets ", ".SECRETS...", ".SeCrEtS. ."])
+def test_private_ca_lexical_component_identity_is_conservative(component: str) -> None:
+    from image_correction.outbound_tls import _lexical_component_key
+
+    # Runs on POSIX too, where these names are distinct but deliberately refused.
+    assert _lexical_component_key(component) == ".secrets"
+    assert _lexical_component_key(".secrets-backup") == ".secrets-backup"
+
+
+@pytest.mark.parametrize("stream", ["::$DATA", "::$INDEX_ALLOCATION"])
+@pytest.mark.skipif(os.name != "nt", reason="Windows alternate-stream syntax")
+def test_windows_private_ca_stream_is_refused_before_resolution(
+    tmp_path: Path, stream: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction import outbound_tls as tls
+
+    calls: list[str] = []
+
+    def resolve_stream(self: cfg.ProjectPaths, candidate: str, **kwargs: Any) -> Path:
+        calls.append(candidate)
+        raise ValueError("test-only stream resolution sentinel")
+
+    monkeypatch.setattr(cfg.ProjectPaths, "resolve", resolve_stream)
+    with pytest.raises(tls.OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+        tls.resolve_ca_bundle(
+            cfg.ProjectPaths(tmp_path),
+            f".tmp/b3-two/.secrets{stream}/ca.pem",
+            forbidden_secret_root=tmp_path / ".tmp" / "b3-one",
+        )
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long-name adapter")
+def test_windows_ca_short_alias_expansion_precedes_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+
+    from image_correction import outbound_tls as tls
+
+    calls: list[str] = []
+
+    class LongName:
+        def __call__(self, candidate: str, buffer: Any, size: int) -> int:
+            expanded = candidate.replace("SECRE~1", ".secrets")
+            if buffer is None:
+                return len(expanded) + 1
+            buffer.value = expanded
+            return len(expanded)
+
+    # Simulate an enabled DOS alias at the native API boundary, without relying
+    # on the host volume's 8.3 policy. Real junction preservation is tested above.
+    monkeypatch.setattr(
+        ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(GetLongPathNameW=LongName())
+    )
+
+    def resolve_alias(self: cfg.ProjectPaths, candidate: str, **kwargs: Any) -> Path:
+        calls.append(candidate)
+        return tmp_path / "tls" / "ca.pem"
+
+    monkeypatch.setattr(cfg.ProjectPaths, "resolve", resolve_alias)
+    with pytest.raises(tls.OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+        tls.resolve_ca_bundle(
+            cfg.ProjectPaths(tmp_path),
+            ".tmp/b3-two/SECRE~1/ca.pem",
+            forbidden_secret_root=tmp_path / ".tmp" / "b3-one",
+        )
+    assert calls == []
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows long-name adapter")
+@pytest.mark.parametrize("failure", ["denied", "changed_size", "missing_tail"])
+def test_windows_long_ca_spelling_failure_policy(
+    tmp_path: Path, failure: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ctypes
+
+    from image_correction import outbound_tls as tls
+
+    candidate = tmp_path / "absent" / "ca.pem"
+
+    class LongName:
+        def __call__(self, value: str, buffer: Any, size: int) -> int:
+            if failure == "denied":
+                ctypes.set_last_error(5)
+                return 0
+            if failure == "missing_tail" and Path(value) != tmp_path:
+                ctypes.set_last_error(2)
+                return 0
+            if buffer is None:
+                return len(value) + 1
+            buffer.value = value
+            return size if failure == "changed_size" else len(value)
+
+    monkeypatch.setattr(
+        ctypes, "WinDLL", lambda *args, **kwargs: SimpleNamespace(GetLongPathNameW=LongName())
+    )
+    if failure == "missing_tail":
+        assert tls._windows_long_spelling(candidate) == candidate
+    else:
+        with pytest.raises(tls.OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+            tls._windows_long_spelling(candidate)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows DOS short names")
+def test_windows_real_private_ca_short_junction_alias_is_refused(tmp_path: Path) -> None:
+    import ctypes
+
+    from image_correction import outbound_tls as tls
+
+    active = _root(tmp_path, "b3-one")
+    other = _root(tmp_path, "b3-two")
+    target = tmp_path / "tls-public"
+    target.mkdir()
+    (target / "ca.pem").write_bytes(pem_certificate(new_authority("short alias CA")))
+    private = other / ".secrets"
+    private.rmdir()
+    _junction(private, target)
+    try:
+        get_short = ctypes.WinDLL("kernel32", use_last_error=True).GetShortPathNameW
+        get_short.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
+        get_short.restype = ctypes.c_uint
+        size = get_short(str(private), None, 0)
+        assert size > 0
+        buffer = ctypes.create_unicode_buffer(size)
+        assert 0 < get_short(str(private), buffer, size) < size
+        short_component = Path(buffer.value).name
+        if short_component.casefold() == private.name.casefold():
+            pytest.skip("host volume did not generate a DOS short name for .secrets")
+        configured = f".tmp/b3-two/{short_component}/ca.pem"
+        assert tls._lexical_absolute_path(tmp_path, configured) == private / "ca.pem"
+        with pytest.raises(tls.OutboundTlsError, match=r"^TLS CA bundle is unavailable$"):
+            tls.resolve_ca_bundle(
+                cfg.ProjectPaths(tmp_path), configured, forbidden_secret_root=active
+            )
+        raw = _profile("correction")
+        raw["vision"]["tls_ca_bundle_file"] = configured
+        with pytest.raises(ConfigurationError, match="loopback test CA bundle location is invalid"):
+            resolve_runtime_settings(RuntimeSettings.model_validate(raw), tmp_path)
+    finally:
+        _unjunction(private)
+
+
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\.\\"])
+def test_windows_device_ca_path_is_refused_with_fixed_message(
+    tmp_path: Path, prefix: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from image_correction.outbound_tls import OutboundTlsError, resolve_ca_bundle
+
+    configured = prefix + str(tmp_path / ".tmp" / "b3-two" / ".secrets" / "ca.pem")
+    resolution_calls: list[str] = []
+
+    def resolve_device_path(self: cfg.ProjectPaths, candidate: str, **kwargs: Any) -> Path:
+        resolution_calls.append(candidate)
+        raise ValueError(f"raw path detail: {candidate}")
+
+    monkeypatch.setattr(cfg.ProjectPaths, "resolve", resolve_device_path)
+    with pytest.raises(OutboundTlsError, match=r"^TLS CA bundle is unavailable$") as error:
+        resolve_ca_bundle(cfg.ProjectPaths(tmp_path), configured)
+    assert str(tmp_path) not in str(error.value)
+    assert resolution_calls == []
 
 
 def test_private_ca_spelling_is_case_insensitive_in_test_mode() -> None:

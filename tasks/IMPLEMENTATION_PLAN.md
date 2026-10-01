@@ -1408,3 +1408,37 @@ full run failed on unavailable worktree root-venv and Qwen processor prerequisit
 The source implementation is ready for a frozen-candidate review, not for release.
 Follow the task handoff and manifest; PM resolves environment/scope, then full gates
 and fresh security reviews before integration and live requalification.
+## P3-A2-3 CA block (2026-10-02)
+
+1. Use existing validated B3 context as the only scope switch. Compare both the absolute, lexically normalized configured path and its resolved target against canonical project `.secrets`, the active run private root and each `.tmp/<run>/.secrets`; reject device namespace path spellings with the fixed TLS CA unavailable error.
+2. Keep the same checks on initial location validation and the required-file recheck before stat/TLS parsing. Preserve normal-mode behavior, public CA acceptance elsewhere under the project root, and existing hash formulas/schemas.
+3. Add generated-dummy-CA regressions for active-run public acceptance, direct other-run refusal, traversal, inward and outward junctions, host-conditional outward symlink, both Windows device prefixes and fixed-message redaction.
+4. Run the two focused loopback files once, changed-file Flake8, `ruff check` and `ruff format --check` over `src tests`, and mypy once using the canonical read-only venv and worktree-local temporary paths. Run 3-6 mutants for changed lines only; no full suite.
+5. Complete the configuration audit and handoff; write `.tmp/ca2/candidate-manifest.json` with `.tmp/ca/candidate-manifest.json` as its previous manifest; delete generated scratch trees and report remaining `not_run` items. No Git publication.
+
+## P3-A2-3 Attempt 3 (2026-10-02)
+
+IMPLEMENTING: follow the completed Configuration impact and detailed plan in
+`.tmp/ca3/task-brief.md` and `R2_P3A23_CA_BLOCK_TASK.md`. Centralize conservative
+component identity, preserve Windows short-name lexical identity, reject streams,
+and track outward junctions for project/active/other-run private roots. Run only
+the requested focused tests/static checks and 3-6 new-line mutants. Keep prior
+candidate evidence intact; no real secrets, installs/network, GPU/provider or Git delivery.
+
+Attempt 3 author outcome: shared equivalent-component identity, native Windows
+long-name adapter and stream refusal implemented; project/active/other outward
+junction coverage added. Required CPU/static gates and six new-line mutants pass.
+REVIEWING; see task audit and `.tmp/ca3-final.md`. Cleanup is policy-blocked; no
+full suite, network/install/provider/GPU or Git publication occurred.
+
+## P3-A2-3 Attempt 4 (2026-10-02)
+
+IMPLEMENTING: narrow PM fix list only. Completed Configuration impact and detailed
+plan: .tmp/ca4/task-brief.md and R2_P3A23_CA_BLOCK_TASK.md. Add mypy-narrowable
+Windows guards, normalize extended drive prefixes in private comparisons, track
+regressions, document F2 residual. Run required checks once and three focused
+new-line mutants; preserve prior evidence and clean ca4 scratch. No publication.
+
+Attempt 4 author outcome: REVIEWING. All PM fixes implemented/recorded; full
+Configuration audit, check failures/corrections and mutant evidence are in the
+task file and .tmp/ca4-final.md. Both mypy platforms pass. Cleanup policy-blocked.

@@ -994,3 +994,24 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** Ubuntu CI run 36916907877 failed `test_candidate_reject_handoff_starts_exhaustion_after_previous_owner_exits` with `planning did not pause for review`. The same test had passed in the previous run and passes locally.
 - **Root cause:** the test waited for a state reached on a worker thread by looping 100 times over `asyncio.sleep(0)`. That bounds the wait by event-loop turns, which take almost no wall time, so a slow runner ran out of turns before the thread finished.
 - **Prevention:** wait for cross-thread or cross-task state with a monotonic wall-clock deadline (a few seconds) and a short real sleep. Never bound such a wait by a count of `asyncio.sleep(0)` turns.
+
+## 2026-10-02 B3 CA path tests and copied-source mutants
+
+- **Symptom:** Initial copied-source mutant attempts imported the checkout source instead of the mutated copy, and the Windows directory symlink case could not create its link.
+- **Root cause:** Pytest's repository `conftest.py` can prepend the checkout source despite a child `PYTHONPATH`; Windows may deny directory symlink creation without the required privilege.
+- **Prevention:** Pass `-o pythonpath=<copy>/src` and include the tracked import-origin assertion in each copied-source run. Count a mutant only when the intended security assertion fails. Retain the platform error as the skip reason and exercise a junction where permitted.
+
+## 2026-10-02 CA path aliases
+
+- **Symptom:** A CA spelled under another run's `.secrets` directory was accepted when that directory was a junction to a public folder; checking only the resolved target erased the private spelling.
+- **Root cause:** The location policy treated a resolved path as the only meaningful identity and initially tested inward aliases without testing the outward direction.
+- **Prevention:** Compare the absolute, lexically normalized input and resolved target against private roots. Add paired outward and inward link cases; a location policy still cannot establish hard-link or copied-file provenance.
+
+## 2026-10-02 Windows path spellings needed four attempts
+
+- **Symptom:** The CA block took four attempts. Each review found another spelling that reached the same private directory: an outward junction, `.secrets ` and `.SECRETS...`, 8.3 short names, `\\?\` prefixes. The Windows-only ctypes fix then failed Linux mypy.
+- **Root cause:** Each attempt patched the spelling that had just been reported, instead of defining one Windows path identity and routing every comparison through it. The native call was guarded with a condition mypy cannot narrow.
+- **Prevention:** For any Windows path policy:
+  - Build one normalizer first: case, trailing dots and spaces, short names, extended and device prefixes, and streams. Apply it to both operands of every comparison.
+  - Ask the first review to enumerate the whole Windows spelling family at once.
+  - Guard ctypes Windows APIs with `sys.platform == "win32"`, and run mypy for both platforms before handoff.

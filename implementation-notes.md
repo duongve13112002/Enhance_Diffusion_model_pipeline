@@ -2694,3 +2694,19 @@ source, launcher policy, environment, skipped test or historical report was chan
 hide this. A base full suite was not separately run, so no baseline-wide equivalence is
 claimed. State is BLOCKED at mandatory full-suite acceptance; PM owns prerequisite
 resolution and new QA. Detailed commands/counts/audit and stale scopes are in the task.
+
+## 2026-10-02 P3-A2-3 B3 CA path boundary
+
+The P3-A2-3 Attempt 1 implementation checked resolved paths under project `.tmp/<run>/.secrets`; GPT-6.1 Sol reproduced an outward-junction bypass and a device-prefix error-path issue. Attempt 2 now checks both absolute lexically normalized spellings and resolved targets against each run's private directory, the active credential root and project `.secrets`, and refuses Windows device namespace spellings with the fixed redacted TLS CA error. Normal-mode path policy and public CA acceptance elsewhere under the project root remain unchanged. See `tasks/R2_P3A23_CA_BLOCK_TASK.md` and `.tmp/ca2-final.md` for the Attempt 2 evidence and residuals.
+
+## 2026-10-02 P3-A2-3 CA block accepted after Attempt 4
+
+Attempts 3 and 4 (GPT-6.1 Sol, tier 2) close the remaining spelling gaps. All comparisons with a private root now go through one shared normalizer. It folds Windows-equivalent component spellings (trailing dots and spaces, case), expands 8.3 short names through `GetLongPathNameW`, refuses alternate data streams and strips the `\\?\` drive prefix on both operands. The native calls are guarded by `sys.platform == "win32"`, so Linux mypy passes and non-Windows hosts refuse cleanly without touching ctypes.
+
+The fresh Sol 6.1 and Opus 5.5 delta reviews are both READY. The PM added root-side prefix cases to the tracked test, which kill the reviewer mutant that survived.
+
+Residuals are recorded in `tasks/R2_P3A23_CA_BLOCK_TASK.md`:
+- another run's `.secrets` that is itself a junction to a public directory (F2, PM decision pending user review);
+- mixed UNC spellings, which are refused by containment;
+- junction setup outside `try:` in a few tests;
+- hard links and copies.

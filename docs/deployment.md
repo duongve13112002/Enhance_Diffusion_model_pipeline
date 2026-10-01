@@ -231,6 +231,15 @@ variable can redirect trust):
 - A project-relative `.pem`/`.crt` file **outside** `.secrets/` (public trust
   material, at most 4 MiB), preflighted the same way.
 
+In `loopback_test_security` mode, a CA is refused if its lexically normalized
+path or its fully resolved path lies under another run's `.tmp/<run>/.secrets`,
+the active run's private credential root, or the project's `.secrets`. The active
+and project private roots also exclude their resolved junction targets. Other-run
+private roots are recognized by their `.tmp/<run>/.secrets` spelling; a public
+alias of another run's junction-backed private root remains allowed (PM residual
+decision pending user review). The runner never creates such junctions. This is a
+location-only rule and does not establish certificate provenance.
+
 Code: [`outbound_tls.py`](../src/image_correction/outbound_tls.py). Research:
 [N037](note/N037-wp12-service-boundary-libraries.md).
 
@@ -539,7 +548,7 @@ and every dependent capability binding/authorization. Requalify after integratio
 not bypass source checks to retain an obsolete report. See [N049](note/N049-b3-loopback-qualifier-design-input.md).
 This mode proves a local test boundary only; it does not qualify GPU models or
 public authentication. CPU TLS tests use backend/process doubles; the B3 launcher,
-GPU live qualification, independent review and P3-A2-3 decision are separate work.
+GPU live qualification and independent review of the P3-A2-3 follow-up are separate work.
 
 ## 11. Troubleshooting
 
