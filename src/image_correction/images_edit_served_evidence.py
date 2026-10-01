@@ -254,6 +254,7 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "embedding_server.py",
     "gemini_correction_route.py",
     "gemini_editor.py",
+    "gemini_reference_smoke.py",
     "gemini_smoke.py",
     "knowledge_api.py",
     "knowledge_contracts.py",

@@ -733,6 +733,14 @@ def _load_route_capabilities(
             if selected.gemini_concurrency_evidence_sha256 != hashlib.sha256(raw).hexdigest():
                 raise CorrectionProductionError("Gemini concurrency evidence changed")
         try:
+            reference_path = selected.gemini_reference_evidence_path
+            if reference_path is not None:
+                _verified_evidence(
+                    resolved,
+                    selected,
+                    "gemini_reference_evidence",
+                    component_key=f"editor_route:{service_id}:gemini_reference_evidence",
+                )
             capabilities = gemini_editor_capabilities_from_settings(
                 resolved,
                 mask_transport=cast(
@@ -740,6 +748,8 @@ def _load_route_capabilities(
                     MaskTransport(mask_profile),
                 ),
                 concurrency_report_path=report_path,
+                reference_report_path=reference_path,
+                reference_report_sha256=selected.gemini_reference_evidence_sha256,
             )
         except Exception as error:
             raise CorrectionProductionError("Gemini capability evidence is invalid") from error

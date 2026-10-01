@@ -23,6 +23,7 @@ from image_correction import (
     editor_concurrency_smoke,
     flux2_private_http,
     flux2_service_concurrency_smoke,
+    gemini_reference_smoke,
     images_edit_capacity_one_qualification,
     images_edit_qualification,
     images_edit_served_evidence,
@@ -127,6 +128,7 @@ NEWLY_SCOPED = frozenset(
 )
 
 TOP_SCOPES: dict[str, tuple[str, ...]] = {
+    "gemini-reference": gemini_reference_smoke.IMPLEMENTATION_FILES,
     "flux-http": flux2_private_http.IMPLEMENTATION_FILES,
     "qwen-http": qwen21_qualification.HTTP_IMPLEMENTATION_FILES,
     "served": images_edit_served_evidence.MICRO_BATCH_IMPLEMENTATION_FILES,
@@ -135,6 +137,7 @@ TOP_SCOPES: dict[str, tuple[str, ...]] = {
 # Roots are independent of the manifests under test; seeding from a manifest would
 # miss unreachable extra entries. Package initialization is always part of the closure.
 TOP_SCOPE_ROOTS = {
+    "gemini-reference": "gemini_reference_smoke",
     "flux-http": "flux2_private_http",
     "qwen-http": "qwen21_qualification",
     "served": "images_edit_qualification",
@@ -286,12 +289,16 @@ def test_top_scopes_hash_every_module_the_wp12_b2d_exclusions_withheld() -> None
     """R2 WP12-B2e option A: the correction-path modules are hashed by all four scopes."""
 
     for name, files in TOP_SCOPES.items():
+        if name == "gemini-reference":
+            continue
         assert not NEWLY_SCOPED - _stems(files), (name, sorted(NEWLY_SCOPED - _stems(files)))
 
 
 @pytest.mark.parametrize("stem", sorted(WITHDRAWN_B2F_EXCLUSIONS))
 def test_withdrawn_exclusion_stays_hashed(stem: str) -> None:
     for name, files in TOP_SCOPES.items():
+        if name == "gemini-reference":
+            continue
         assert f"{stem}.py" in files, (name, stem)
 
 
@@ -333,6 +340,17 @@ def test_closure_equality_rejects_mutated_manifest(
     with pytest.raises(AssertionError) as failure:
         test_top_scope_equals_full_project_import_closure(name)
     assert f"{diagnostic!r}: {[changed]!r}" in str(failure.value)
+
+
+@pytest.mark.parametrize("missing", ["commit_identity.py", "resources.py", "paths.py"])
+def test_d2_inventory_rejects_each_missing_ledger_dependency(
+    missing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = list(TOP_SCOPES["gemini-reference"])
+    files.remove(missing)
+    monkeypatch.setitem(TOP_SCOPES, "gemini-reference", tuple(files))
+    with pytest.raises(AssertionError, match="missing"):
+        test_top_scope_equals_full_project_import_closure("gemini-reference")
 
 
 def test_subprocess_entry_points_are_followed() -> None:

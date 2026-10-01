@@ -132,7 +132,124 @@ class GeminiClientFactory(Protocol):
     ) -> _GeminiClient: ...
 
 
-class GeminiEditorAdapter:
+class GeminiEditorPreflight:
+    """Ledger-free local admission and client-construction checks of the Gemini adapter.
+
+    `GeminiEditorAdapter` inherits these checks unchanged. A caller that must run them
+    before any durable accounting exists uses this class directly, because opening a
+    `GeminiCallLedger` commits a generation token. It never reserves or dispatches.
+    """
+
+    def __init__(
+        self,
+        settings: GeminiEditorSettings,
+        secret_loader: SecretLoader,
+        *,
+        client_factory: GeminiClientFactory | None = None,
+    ) -> None:
+        if not isinstance(settings, GeminiEditorSettings):
+            raise TypeError("settings must be GeminiEditorSettings")
+        self._settings = settings
+        self._secret_loader = secret_loader
+        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
+
+    def _new_client(self, api_key: str) -> _GeminiClient:
+        return self._client_factory(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                # SDK-internal retries stay disabled. Application retries are
+                # separately ledgered and only follow explicit safe statuses.
+                retry_options=types.HttpRetryOptions(attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS),
+                client_args={"follow_redirects": False},
+                async_client_args={"follow_redirects": False},
+            ),
+        )
+
+    async def preflight_client(self) -> None:
+        """Load the key, construct one client exactly as `edit` does, then close it.
+
+        No network request, ledger access or reservation happens. A caller that spends
+        a non-renewable allowance runs this first so that an environment-dependent
+        construction or cleanup failure cannot consume it after a reservation.
+        """
+
+        loaded = self._secret_loader.load(self._settings.secret_path)
+        await _close_client(self._new_client(loaded.value))
+
+    def preflight(self, request: EditRequest, instruction: CompiledEditorInstruction) -> str | None:
+        """Return why `edit` would refuse before key loading, or None.
+
+        These are the local, zero-cost admission checks. A caller that spends a durable,
+        non-renewable allowance can run them first so that such a refusal never consumes it.
+        """
+
+        if not isinstance(request, EditRequest):
+            raise TypeError("request must be an EditRequest")
+        if not isinstance(instruction, CompiledEditorInstruction):
+            return "gemini_instruction_invalid"
+        admission = self._admission_rejection(request, instruction)
+        return None if admission is None else admission[1]
+
+    def _admission_rejection(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> tuple[EditorResultStatus, str] | None:
+        rejection = self._validate_request(request, instruction)
+        if rejection is not None:
+            status = (
+                EditorResultStatus.FAILED
+                if rejection == "gemini_instruction_binding_invalid"
+                else EditorResultStatus.UNSUPPORTED
+            )
+            return status, rejection
+        input_bytes = _total_input_bytes(request)
+        if input_bytes > self._settings.max_total_input_bytes:
+            return EditorResultStatus.FAILED, "gemini_input_budget_exceeded"
+        input_images = [request.source]
+        input_images.extend(reference.image for reference in request.references)
+        if request.region_guide is not None:
+            input_images.append(request.region_guide.image)
+        if any(len(image.data) > self._settings.max_input_image_bytes for image in input_images):
+            return EditorResultStatus.FAILED, "gemini_input_image_too_large"
+        return None
+
+    def _validate_request(
+        self,
+        request: EditRequest,
+        instruction: CompiledEditorInstruction,
+    ) -> str | None:
+        if request.capabilities.provider_id != "gemini":
+            return "gemini_provider_mismatch"
+        if len(request.references) > self._settings.max_reference_images:
+            return "gemini_reference_limit_exceeded"
+        input_images = 1 + len(request.references) + (request.region_guide is not None)
+        if input_images > GEMINI_FLASH_LITE_MAX_INPUT_IMAGES:
+            return "gemini_input_image_limit_exceeded"
+        if request.capabilities.model_id != self._settings.model_id:
+            return "gemini_model_mismatch"
+        if request.capabilities.mask_transport is not request.selected_mask_transport:
+            return "gemini_mask_profile_mismatch"
+        if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
+            if request.region_guide is None:
+                return "gemini_visual_hint_required"
+        elif request.selected_mask_transport is MaskTransport.NONE:
+            if request.region_guide is not None:
+                return "gemini_instruction_only_guide_forbidden"
+        else:
+            return "gemini_mask_transport_unsupported"
+        if request.preservation_mode is not PreservationMode.SEMANTIC:
+            return "gemini_pixel_exact_unsupported"
+        try:
+            expected_instruction = compile_edit_instruction(request)
+        except (TypeError, ValueError):
+            return "gemini_instruction_binding_invalid"
+        if instruction != expected_instruction:
+            return "gemini_instruction_binding_invalid"
+        return None
+
+
+class GeminiEditorAdapter(GeminiEditorPreflight):
     """Execute one real Gemini edit without retry, fallback, or persistent conversation."""
 
     def __init__(
@@ -142,15 +259,26 @@ class GeminiEditorAdapter:
         call_ledger: GeminiCallLedger,
         *,
         client_factory: GeminiClientFactory | None = None,
+        call_role: GeminiCallRole = GeminiCallRole.IMAGE_EDIT,
     ) -> None:
         if not isinstance(settings, GeminiEditorSettings):
             raise TypeError("settings must be GeminiEditorSettings")
         if not isinstance(call_ledger, GeminiCallLedger):
             raise TypeError("call_ledger must be GeminiCallLedger")
-        self._settings = settings
-        self._secret_loader = secret_loader
+        if not isinstance(call_role, GeminiCallRole) or call_role not in {
+            GeminiCallRole.IMAGE_EDIT,
+            GeminiCallRole.REFERENCE_EVIDENCE,
+        }:
+            raise ValueError("Gemini editor call role is invalid")
+        if (
+            call_role is GeminiCallRole.REFERENCE_EVIDENCE
+            and settings.max_safe_transport_attempts != 1
+        ):
+            raise ValueError("Gemini reference evidence prohibits transport retries")
+        call_ledger.limit_for(call_role)
+        super().__init__(settings, secret_loader, client_factory=client_factory)
+        self._call_role = call_role
         self._call_ledger = call_ledger
-        self._client_factory = client_factory or cast(GeminiClientFactory, genai.Client)
         self._semaphore = asyncio.Semaphore(settings.max_concurrency)
 
     def __repr__(self) -> str:
@@ -176,23 +304,9 @@ class GeminiEditorAdapter:
             return _failed(request, EditorResultStatus.FAILED, "gemini_instruction_invalid")
         if pre_dispatch_validate is not None and not callable(pre_dispatch_validate):
             raise TypeError("Gemini pre-dispatch validator must be callable")
-        rejection = self._validate_request(request, instruction)
-        if rejection is not None:
-            status = (
-                EditorResultStatus.FAILED
-                if rejection == "gemini_instruction_binding_invalid"
-                else EditorResultStatus.UNSUPPORTED
-            )
-            return _failed(request, status, rejection)
-        input_bytes = _total_input_bytes(request)
-        if input_bytes > self._settings.max_total_input_bytes:
-            return _failed(request, EditorResultStatus.FAILED, "gemini_input_budget_exceeded")
-        input_images = [request.source]
-        input_images.extend(reference.image for reference in request.references)
-        if request.region_guide is not None:
-            input_images.append(request.region_guide.image)
-        if any(len(image.data) > self._settings.max_input_image_bytes for image in input_images):
-            return _failed(request, EditorResultStatus.FAILED, "gemini_input_image_too_large")
+        admission = self._admission_rejection(request, instruction)
+        if admission is not None:
+            return _failed(request, *admission)
 
         async with self._semaphore:
             reservation: GeminiCallReservation | None = None
@@ -202,7 +316,7 @@ class GeminiEditorAdapter:
             try:
                 loaded = self._secret_loader.load(self._settings.secret_path)
                 reservation = await self._call_ledger.reserve(
-                    GeminiCallRole.IMAGE_EDIT,
+                    self._call_role,
                     request.request_id,
                 )
                 for attempt_index in range(self._settings.max_safe_transport_attempts):
@@ -216,18 +330,7 @@ class GeminiEditorAdapter:
                             EditorResultStatus.FAILED,
                             "gemini_call_already_attempted",
                         )
-                    client = self._client_factory(
-                        api_key=loaded.value,
-                        http_options=types.HttpOptions(
-                            # SDK-internal retries stay disabled. Application retries are
-                            # separately ledgered and only follow explicit safe statuses.
-                            retry_options=types.HttpRetryOptions(
-                                attempts=_NEXTGEN_ZERO_RETRY_ATTEMPTS
-                            ),
-                            client_args={"follow_redirects": False},
-                            async_client_args={"follow_redirects": False},
-                        ),
-                    )
+                    client = self._new_client(loaded.value)
                     result = None
                     try:
                         input_blocks = _input_blocks(request, instruction)
@@ -314,40 +417,6 @@ class GeminiEditorAdapter:
                         self._call_ledger.settle(reservation, ledger_outcome)
                     )
                     await wait_non_abandonable_task(settlement)
-
-    def _validate_request(
-        self,
-        request: EditRequest,
-        instruction: CompiledEditorInstruction,
-    ) -> str | None:
-        if request.capabilities.provider_id != "gemini":
-            return "gemini_provider_mismatch"
-        if len(request.references) > self._settings.max_reference_images:
-            return "gemini_reference_limit_exceeded"
-        input_images = 1 + len(request.references) + (request.region_guide is not None)
-        if input_images > GEMINI_FLASH_LITE_MAX_INPUT_IMAGES:
-            return "gemini_input_image_limit_exceeded"
-        if request.capabilities.model_id != self._settings.model_id:
-            return "gemini_model_mismatch"
-        if request.capabilities.mask_transport is not request.selected_mask_transport:
-            return "gemini_mask_profile_mismatch"
-        if request.selected_mask_transport is MaskTransport.VISUAL_HINT:
-            if request.region_guide is None:
-                return "gemini_visual_hint_required"
-        elif request.selected_mask_transport is MaskTransport.NONE:
-            if request.region_guide is not None:
-                return "gemini_instruction_only_guide_forbidden"
-        else:
-            return "gemini_mask_transport_unsupported"
-        if request.preservation_mode is not PreservationMode.SEMANTIC:
-            return "gemini_pixel_exact_unsupported"
-        try:
-            expected_instruction = compile_edit_instruction(request)
-        except (TypeError, ValueError):
-            return "gemini_instruction_binding_invalid"
-        if instruction != expected_instruction:
-            return "gemini_instruction_binding_invalid"
-        return None
 
     def _parse_response(self, request: EditRequest, response: object) -> EditorResult:
         status = _field(response, "status")
@@ -654,8 +723,10 @@ def gemini_editor_capabilities_from_settings(
     *,
     mask_transport: Literal[MaskTransport.NONE, MaskTransport.VISUAL_HINT],
     concurrency_report_path: str | Path | None = None,
+    reference_report_path: str | Path | None = None,
+    reference_report_sha256: str | None = None,
 ) -> EditorCapabilities:
-    """Return capacity one before live evidence or overlap two after strict report loading."""
+    """Advertise references and overlap only from their separately bound live reports."""
 
     if mask_transport not in {MaskTransport.NONE, MaskTransport.VISUAL_HINT}:
         raise ValueError("Gemini supports only instruction-only or soft-guide profiles")
@@ -680,11 +751,24 @@ def gemini_editor_capabilities_from_settings(
             raise ValueError("Gemini concurrency report differs from configured evidence")
         evidence_suffix = concurrency_evidence.binding.report_sha256[:24]
     profile = "instruction-only" if mask_transport is MaskTransport.NONE else "soft-guide"
+    reference_count = 0
+    if reference_report_path is not None:
+        from image_correction.gemini_reference_smoke import load_gemini_reference_evidence
+
+        if reference_report_sha256 is None:
+            raise ValueError("Gemini reference report requires its bound SHA-256")
+        exercised = load_gemini_reference_evidence(
+            resolved, reference_report_path, reference_report_sha256, mask_transport=mask_transport
+        )
+        reference_count = min(settings.max_reference_images, exercised)
+        evidence_suffix += f"-refs-{reference_report_sha256[:16]}"
+    elif reference_report_sha256 is not None:
+        raise ValueError("Gemini reference report path and hash must be paired")
     reference_support = (
         ReferenceSupport.NONE
-        if settings.max_reference_images == 0
+        if reference_count == 0
         else ReferenceSupport.SINGLE
-        if settings.max_reference_images == 1
+        if reference_count == 1
         else ReferenceSupport.MULTIPLE
     )
     return EditorCapabilities(
@@ -696,7 +780,7 @@ def gemini_editor_capabilities_from_settings(
         runtime_revision=GEMINI_RUNTIME_REVISION,
         mask_transport=mask_transport,
         reference_support=reference_support,
-        max_reference_images=settings.max_reference_images,
+        max_reference_images=reference_count,
         canvas_modes=frozenset({CanvasMode.FIXED_SIZE}),
         cancellation=CancellationSupport.NONE,
         idempotency=IdempotencySupport.NONE,

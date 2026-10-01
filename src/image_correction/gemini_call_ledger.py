@@ -31,6 +31,8 @@ GEMINI_PLANNER_CALL_LIMIT = 6
 GEMINI_PLANNER_CALL_SAFETY_MAXIMUM = 12
 # User decisions 18, 47 and 48 (R2 WP9): at most 25 logical diagnostic calls.
 GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM = 25
+# Decision 106: D2 reference-influence evidence has its own six-call budget.
+GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT = 6
 _WAL_BUSY_POLL_SECONDS = 0.01  # Bounded SQLite bootstrap polling, not a transport retry.
 
 
@@ -41,6 +43,7 @@ class GeminiCallRole(StrEnum):
     PLANNER = "planner"
     # Evaluation-only VLM diagnostic (R2 WP9); usable only when a limit is configured.
     DIAGNOSTIC = "diagnostic"
+    REFERENCE_EVIDENCE = "reference_evidence"
 
 
 class GeminiCallLedgerError(RuntimeError):
@@ -98,7 +101,14 @@ class GeminiCallLedger:
         allow_inactive_planner_history: bool = False,
         busy_timeout_ms: int = 5_000,
         diagnostic_limit: int | None = None,
+        reference_evidence_limit: int | None = None,
+        require_existing: bool = False,
+        expected_instance_id: str | None = None,
     ) -> None:
+        if type(require_existing) is not bool:
+            raise ValueError("Existing-ledger mode must be a boolean")
+        self._require_existing = require_existing
+        self._expected_instance_id = expected_instance_id
         self._project_root = resolve_project_root(project_root)
         try:
             self._path = resolve_project_path(
@@ -129,13 +139,20 @@ class GeminiCallLedger:
                 GEMINI_DIAGNOSTIC_CALL_SAFETY_MAXIMUM,
                 "diagnostic",
             )
+        if reference_evidence_limit is not None:
+            self._limits[GeminiCallRole.REFERENCE_EVIDENCE] = self._validate_limit(
+                reference_evidence_limit,
+                GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT,
+                "reference-evidence",
+            )
         if type(allow_inactive_planner_history) is not bool:
             raise ValueError("Inactive planner history mode must be a boolean")
         self._allow_inactive_planner_history = allow_inactive_planner_history
         if type(busy_timeout_ms) is not int or not 1 <= busy_timeout_ms <= 60_000:
             raise ValueError("Gemini ledger busy timeout must be between 1 and 60000 ms")
         self._busy_timeout_ms = busy_timeout_ms
-        self._path.parent.mkdir(parents=True, exist_ok=True)
+        if not require_existing:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
         try:
             self._path = resolve_project_path(
                 self._project_root,
@@ -152,10 +169,21 @@ class GeminiCallLedger:
         self._store_instance_id: str | None = None
         self._commit_marks = CommitHighWater()
         self._store_instance_id = self._initialize()
+        if expected_instance_id is not None and self._store_instance_id != expected_instance_id:
+            raise GeminiCallLedgerError(
+                "Gemini call ledger instance differs from provisioned identity"
+            )
         database_stat = self._path.lstat()
         if not stat.S_ISREG(database_stat.st_mode):
             raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
         self._database_identity = (database_stat.st_dev, database_stat.st_ino)
+
+    @property
+    def instance_id(self) -> str:
+        """Return the immutable database instance identifier without changing it."""
+
+        assert self._store_instance_id is not None
+        return self._store_instance_id
 
     @property
     def path(self) -> Path:
@@ -295,7 +323,7 @@ class GeminiCallLedger:
         try:
             pre_connect = current.lstat()
         except FileNotFoundError as error:
-            if self._database_identity is not None:
+            if self._database_identity is not None or self._require_existing:
                 raise GeminiCallLedgerError("Gemini call ledger changed after startup") from error
             pre_connect = None
         except OSError as error:
@@ -306,13 +334,20 @@ class GeminiCallLedger:
                 raise GeminiCallLedgerError("Gemini call ledger must be a regular file")
         try:
             connection = sqlite3.connect(
-                current,
+                current.as_uri() + "?mode=rw" if self._require_existing else current,
+                uri=self._require_existing,
                 timeout=self._busy_timeout_ms / 1_000,
                 isolation_level=None,
             )
         except (OSError, sqlite3.Error) as error:
             raise GeminiCallLedgerError("Gemini call ledger could not be opened safely") from error
         try:
+            if self._expected_instance_id is not None:
+                row = connection.execute(
+                    "SELECT schema_version, store_instance_id FROM gemini_call_ledger_meta"
+                ).fetchall()
+                if row != [(self._SCHEMA_VERSION, self._expected_instance_id)]:
+                    raise GeminiCallLedgerError("Gemini call ledger provisioned identity changed")
             self._validate_open_database(connection, pre_connect=pre_connect)
             connection.execute(f"PRAGMA busy_timeout = {self._busy_timeout_ms}")
             return connection

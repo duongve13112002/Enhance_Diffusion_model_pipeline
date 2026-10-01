@@ -490,6 +490,8 @@ editor:
       resource_domain: cloud-gemini-c06
       gemini_mask_transport: none
       gemini_concurrency_evidence_path: null
+      gemini_reference_evidence_path: null
+      gemini_reference_evidence_sha256: null
       gemini_concurrency_evidence_sha256: null
 requirement_planner:
   enabled: true
