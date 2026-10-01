@@ -356,6 +356,7 @@ def test_p2_foreign_images_binding_is_refused(tmp_path: Path) -> None:
 
 
 def test_p2_two_concurrent_contexts_never_cross(tmp_path: Path) -> None:
+    import threading
     from concurrent.futures import ThreadPoolExecutor
 
     one_root = _root(tmp_path, "b3-one")
@@ -365,16 +366,35 @@ def test_p2_two_concurrent_contexts_never_cross(tmp_path: Path) -> None:
     one = _resolved(tmp_path, "correction", "b3-one")
     two = _resolved(tmp_path, "correction", "b3-two")
 
-    def read(index: int) -> str:
-        context = (one, two)[index % 2]
-        return project_service_secret_loader(context).load(".secrets/service.key").value
-
     # Each Windows load spawns a bounded ACL probe; 64 loads on 8 threads exceeded that bound
     # on a hosted CI runner. Interleaving, not volume, is what proves contexts never cross.
-    loads = 16
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    loads, workers = 16, 4
+    # The first ``workers`` loads, two per context, register and then meet at a barrier right
+    # before loading, so both contexts are provably active at the load boundary together; a
+    # serialized schedule would time out the barrier.
+    start = threading.Barrier(workers, timeout=30)
+    lock = threading.Lock()
+    active: set[int] = set()
+    overlaps: list[frozenset[int]] = []
+
+    def read(index: int) -> str:
+        context = (one, two)[index % 2]
+        with lock:
+            active.add(index)
+        try:
+            if index < workers:
+                start.wait()
+                with lock:
+                    overlaps.append(frozenset(i % 2 for i in active))
+            return project_service_secret_loader(context).load(".secrets/service.key").value
+        finally:
+            with lock:
+                active.discard(index)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         values = list(pool.map(read, range(loads)))
     assert values == [KEY if i % 2 == 0 else OTHER_KEY for i in range(loads)]
+    assert frozenset({0, 1}) in overlaps
 
 
 # Probe 3: path forms, links, file material.

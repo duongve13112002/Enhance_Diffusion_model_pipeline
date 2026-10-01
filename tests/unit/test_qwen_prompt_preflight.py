@@ -44,6 +44,7 @@ from image_correction.qwen_prompt_tokens import (
     load_qwen_prompt_counter,
     prompt_position_budget,
 )
+from tests.support.artifact_presence import artifact_absent
 
 ROOT = Path(__file__).resolve().parents[2]
 PROCESSOR = ROOT / "models/editors/qwen-image-2.1/official/processor"
@@ -67,9 +68,9 @@ def _assert_source_origin() -> None:
 
 @pytest.fixture(scope="module")
 def counter() -> QwenPromptCounter:
-    # A clean CI checkout lacks the ignored model directory; skip only when it is absent.
-    # A present but changed processor still fails inside load_qwen_prompt_counter.
-    if not PROCESSOR.is_dir():
+    # A clean CI checkout lacks the ignored model directory; skip only when nothing is there.
+    # A present but malformed or changed processor still fails inside load_qwen_prompt_counter.
+    if artifact_absent(PROCESSOR):
         pytest.skip(f"approved Qwen processor is absent: {PROCESSOR.relative_to(ROOT).as_posix()}")
     resolved = load_runtime_settings("configs/dev.yaml", ROOT)
     route = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]

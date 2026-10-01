@@ -10,13 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from tests.support.artifact_presence import artifact_absent
+
 ROOT = Path(__file__).resolve().parents[2]
 _PROCESSOR = ROOT / "models/editors/qwen-image-2.1/official/processor"
 
 # Every mutant is killed by a preflight test that needs the approved processor bytes. A clean
-# CI checkout lacks that ignored model directory, so skip only when it is absent.
+# CI checkout lacks that ignored model directory, so skip only when nothing is there; a
+# malformed entry still reaches the child preflight tests and fails.
 pytestmark = pytest.mark.skipif(
-    not _PROCESSOR.is_dir(),
+    artifact_absent(_PROCESSOR),
     reason=f"approved Qwen processor is absent: {_PROCESSOR.relative_to(ROOT).as_posix()}",
 )
 SELECTION = "tests/unit/test_qwen_prompt_preflight.py::"
