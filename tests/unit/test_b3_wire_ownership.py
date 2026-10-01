@@ -23,6 +23,7 @@ import json
 import logging
 import socket
 import ssl
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -453,6 +454,7 @@ def test_pool_debug_for_the_whole_keyed_operation_records_nothing(
     assert any(key in record.getMessage() for record in control), "sink control saw no head"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_a_key_quoting_body_error_never_reaches_the_runner_failure_chain(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

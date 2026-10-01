@@ -981,3 +981,11 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
     writes and reads.
   - Close owned sockets and streams in `finally`, so cancellation cannot skip the close.
   - Ask the first review to probe these three classes together.
+
+## 2026-10-02: New runner-level tests broke Linux CI
+
+- **Symptom:** after the B3 TLS merge, Ubuntu CI failed 5 new tests in `test_b3_response_boundary.py` and `test_b3_wire_ownership.py`. They expected `qualification failed` but got `live Images Edit qualification needs Windows Job ownership of editor-serve`.
+- **Root cause:** the tests drive the real qualification runner. The runner refuses before the code under test on any platform other than Windows. Every author, reviewer and PM check ran on Windows only, and nobody compared the new tests with the existing `skipif(sys.platform != "win32")` convention for runner tests.
+- **Prevention:**
+  - A test that calls the real live runner (`run_images_edit_qualification` or an owned editor-serve) carries the Windows-only `skipif`. Platform-neutral parts of the logic get separate tests that run everywhere.
+  - Reviewers check that new runner-level tests follow this marker convention, because Linux CI is the only place the gap shows.

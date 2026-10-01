@@ -20,6 +20,7 @@ import functools
 import json
 import logging
 import secrets
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -1096,6 +1097,7 @@ def _failure_records(root: Path) -> list[Path]:
     return sorted(root.rglob(driver.FAILURE_NAME))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_the_real_runner_refuses_a_percent_encoded_echo_on_the_wire(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1129,6 +1131,7 @@ def test_the_real_runner_refuses_a_percent_encoded_echo_on_the_wire(
     assert json.loads(text)["error_reason"] == "editor-serve readiness expired"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_the_real_runner_refuses_a_fetch_that_returns_more_than_the_projection(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1155,6 +1158,7 @@ def test_the_real_runner_refuses_a_fetch_that_returns_more_than_the_projection(
     assert json.loads(text)["error_reason"] == "service-info lifecycle is invalid"
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_the_real_runner_never_writes_a_report_carrying_the_credential(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1179,6 +1183,7 @@ def test_the_real_runner_never_writes_a_report_carrying_the_credential(
     assert not list(tmp_path.rglob(REPORT_NAME))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_the_real_runner_never_writes_a_failure_record_carrying_the_credential(
     tmp_path: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
