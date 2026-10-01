@@ -35,6 +35,17 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 113 (2026-10-01), answers before a long absence:**
+    1. **Live GPU work while the user is away** (P4, P6, P7 on the 8 GB laptop GPU):
+       - allowed, one live run at a time with one model;
+       - no heavy CPU job alongside it;
+       - about **5 minutes of cool-down** between runs.
+    2. **TLS:** keep the keyed-run refusal when `httpcore` or the root logger could emit DEBUG. This was the PM decision pending review; the user has now confirmed it.
+    3. **Old September worktrees:** delete only those whose HEAD is already in main and that have no uncommitted tracked changes. Keep and report the rest.
+    4. **Lean delivery,** added to AGENTS.md and CLAUDE.md section 13 and to every implementer agent definition:
+       - the implementer self-reviews against the single-pass checklist before handoff;
+       - repository docs are updated once, by the accepted attempt or by the PM at integration;
+       - the handoff is about one page, with the details in the task file.
   - **User decision 112 (2026-10-01):**
     1. Tier 3 now allows **4** Opus 5.5 attempts, up from 3, in both modes. TLS Attempt 5 is tier 3, attempt 1 of 4.
     2. The **single-pass review** protocol is added to AGENTS.md and CLAUDE.md section 13, and to the `opus-qa-high`, `sonnet-qa-high` and `sonnet-qa-medium` definitions:
