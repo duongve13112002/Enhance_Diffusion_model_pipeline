@@ -35,6 +35,11 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 111 (2026-10-01):** remove redundant workflow steps that cost time without improving results. The PM audited the R2 workflow and added "No redundant verification" to AGENTS.md and CLAUDE.md section 13. Four redundant patterns were observed:
+    - every reviewer reran the author's full 11-12 file focused suite, ruff and mypy on hash-identical bytes;
+    - every attempt reran all earlier reviewers' probe suites after they had become tracked tests;
+    - wording-only P3s consumed implementer attempts and tier escalations (D2 reached tier 4 partly on wording);
+    - both reviewers re-reviewed every narrow P3 fix.
   - **User decision 110 (2026-10-01):** keep mutation testing targeted. It is now in AGENTS.md and CLAUDE.md section 7.
     - Implementers write mutants only for the changed lines and fixed findings (about 3-10). They replay an old mutant only when its target code changed.
     - Reviewers do not rerun the author's full runner; they sample the author's results and add at most 3 mutants of their own.
