@@ -16,3 +16,7 @@ google-genai==2.23.0
 # The editor image installs this file before requirements.txt, so the pin stays
 # here too; it must equal requirements.txt's pin (tests/unit/test_requirement_pins.py).
 tokenizers==0.23.2
+# R2 D3: the managed FLUX.2 Klein and Qwen-Image-2.1 safetensors loaders build their
+# text encoders with the pinned Transformers classes and read its tied-weight map in
+# preflight. Same pin as requirements-editor-windows-cu130.lock and requirements-sam3.txt.
+transformers==5.17.0

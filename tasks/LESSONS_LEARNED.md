@@ -756,3 +756,12 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   drop `flags`). Spy at the lowest object boundary the code calls (`sock.sendmsg`), never
   on a project helper or wrapper. Run any test that could block on a real kernel queue
   in an owned child process with a hard timeout.
+
+## 2026-10-01: Local test runs inherited the PM shell's offline flags and a dependency CI lacks
+
+- **Symptom:** after the D3 merge, CI failed 66 tests in `tests/unit/test_editor_safetensors.py` on both Windows and Ubuntu, while every local and worktree run passed. 58 raised `ModuleNotFoundError: transformers`; 8 got `unsupported_runtime` because the loader requires the three Hugging Face offline flags.
+- **Root cause:** the canonical `.venv` has Transformers 5.17.0 through the editor lock, but `requirements-editor.txt`, which CI installs, did not pin it. Every PM, implementer and reviewer command set `HF_HUB_OFFLINE`, `TRANSFORMERS_OFFLINE` and `DIFFUSERS_OFFLINE` in the shell, so the tests never set them themselves.
+- **Prevention:**
+  - A test that depends on an environment variable sets it with `monkeypatch`; do not rely on the runner's shell.
+  - A runtime import that a new module needs must be pinned in the requirement file CI installs.
+  - Before integration, run the new test file once with the offline flags removed, and compare its imports with the CI requirement files.

@@ -30,6 +30,13 @@ from image_correction.model_artifacts import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _offline_loader_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the loader's offline requirement hermetic instead of inherited from the shell."""
+    for name in ("HF_HUB_OFFLINE", "TRANSFORMERS_OFFLINE", "DIFFUSERS_OFFLINE"):
+        monkeypatch.setenv(name, "1")
+
+
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value), encoding="utf-8")

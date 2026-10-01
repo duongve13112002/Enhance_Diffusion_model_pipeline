@@ -118,6 +118,10 @@
             - ruff, format and mypy (win32 and linux) pass.
             - The full suite has 5972 passed, 44 skipped and 0 failed in 668 s. The native-launcher test that fails in the worktree passes here.
             - The three Linux real-process tests skip locally and await Ubuntu CI.
+          - **Push `9cadc55` (D3 + D5), CI run 36861525344: failure on both OSes.**
+            - All 66 failures are in `tests/unit/test_editor_safetensors.py` (D3). 58 were `ModuleNotFoundError: transformers`, because `requirements-editor.txt` did not pin the Transformers version the editor lock already had. 8 were the loader's offline-flag refusal, because the tests relied on the shell's `HF_*_OFFLINE` variables.
+            - The PM fixed both directly: the `transformers==5.17.0` pin and an autouse offline-flag fixture. Locally, 202 tests passed with the flags removed, and `pip check` was clean.
+            - Ubuntu ran every `test_linux_process_ownership.py` case, with 0 skipped and none failed. This includes the real-kernel full-queue, SCM_RIGHTS and subreaper cases. It is the first Linux CPU CI evidence for D5 and covers process ownership only, not live GPU qualification.
       - **TLS Attempt 3** (Sonnet 5.5) finished, refrozen as 22 files.
         - Fixes: four-layer log redaction for the reflected `x-request-id`; a B3 evidence-mode marker refused across modes; a unique-DER CA set; the outcome allowlist; the `::1` probe test; N3/N4 composition tests.
         - Author results: 698 focused tests passed and 16/16 new mutants were killed.
