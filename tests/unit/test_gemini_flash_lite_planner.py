@@ -290,7 +290,7 @@ async def test_gemini_modes_keep_local_wire_prompt_and_separate_provider_project
 
     user_payload = json.loads(prompt.user_text)
     assert user_payload["output_schema"] == prompt.response_schema
-    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "2"
+    assert user_payload["output_schema"]["properties"]["contract_version"]["const"] == "3"
     config = models.calls[0]["config"]
     if mode == "provider_json_schema":
         assert config.response_json_schema == _provider_response_json_schema()
@@ -464,7 +464,7 @@ async def test_real_sdk_sends_audited_json_schema_before_transport(
             assert body["generationConfig"] == {"temperature": sampling_temperature}
         return
     schema = body["generationConfig"]["responseJsonSchema"]
-    assert schema["properties"]["contract_version"]["enum"] == ["2"]
+    assert schema["properties"]["contract_version"]["enum"] == ["3"]
     assert schema["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert schema["additionalProperties"] is False
     assert schema["$defs"]["PlannerRequirementItem"]["additionalProperties"] is False
@@ -559,7 +559,8 @@ def test_provider_projection_keeps_strict_objects_and_required_identity() -> Non
     assert original["additionalProperties"] is False
     assert projected["additionalProperties"] is False
     assert projected["$defs"]["PlannerRequirementItem"]["additionalProperties"] is False
-    assert projected["properties"]["contract_version"]["enum"] == ["2"]
+    assert projected["properties"]["contract_version"]["enum"] == ["3"]
+    assert "depends_on" in projected["$defs"]["PlannerRequirementItem"]["properties"]
     assert projected["properties"]["stage"]["enum"] == ["requirement_planning"]
     assert "default" not in json.dumps(projected)
     assert "pattern" not in json.dumps(projected)
@@ -653,6 +654,28 @@ def test_structured_json_schema_field_path_is_bounded() -> None:
         }
     }
     assert _safe_schema_field_violation(SimpleNamespace(body=payload)) == safe_path
+
+
+def test_binding_field_path_is_in_the_fixed_schema_vocabulary() -> None:
+    safe_path = (
+        "generation_config.response_json_schema.properties[1].value.items"
+        ".properties[3].value.depends_on"
+    )
+    payload = {
+        "error": {
+            "details": [
+                {
+                    "@type": "type.googleapis.com/google.rpc.BadRequest",
+                    "fieldViolations": [{"field": safe_path, "description": DUMMY_KEY}],
+                }
+            ]
+        }
+    }
+    assert _safe_schema_field_violation(SimpleNamespace(body=payload)) == safe_path
+    message = f"Unknown name \"new_private_field\" at '{safe_path}'"
+    assert _safe_api_rejection_kind(SimpleNamespace(message=message)) == (
+        "unknown_schema_field_unlisted"
+    )
 
 
 @pytest.mark.parametrize(

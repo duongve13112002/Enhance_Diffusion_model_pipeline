@@ -408,7 +408,9 @@ def answer_for(schema: dict[str, Any]) -> str:
 
     properties = schema["properties"]
     if "requirements" in properties:
-        return valid_payload()
+        reply = json.loads(valid_payload())
+        reply["contract_version"] = "3"
+        return json.dumps(reply)
     reply: dict[str, Any] = {}
     for key, item in properties.items():
         fields = item["properties"]

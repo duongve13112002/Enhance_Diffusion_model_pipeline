@@ -1,5 +1,11 @@
 # Lessons Learned
 
+## 2026-10-01: Binding guard mutations need standalone negative controls
+
+- **Symptom:** the first planner-binding mutation run left durable-target validation alive in tests after its guard was removed; the next run exposed the same masking in scorer target/evidence tests.
+- **Root cause:** a contained-entity negative control also failed the later inference cross-check, so broad expected-error assertions did not isolate the removed guard.
+- **Prevention:** pair agreement cases with standalone dependents that have no contained entity, assert the precise refusal where applicable, and require a passing copied-source baseline plus asserted application/script import origins. Preserve partial runs and survivors; update tracked controls and rerun the harness against the final candidate. See `R2_PLANNER_BINDING_TASK.md` Attempt 1 and `.tmp/pb-a1/mutants.py`.
+
 ## 2026-09-28: Discover repository skills, not only host-exposed skills
 
 - **Symptom:** PM briefs said no applicable project skill was exposed, although section 13 names checked-in skills under `.claude/skills/`.

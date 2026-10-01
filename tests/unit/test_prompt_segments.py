@@ -8,6 +8,7 @@ from image_correction.audit_plan import RequirementKind
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompt_segments import (
     PromptSegment,
+    excerpt_is_ambiguous,
     excerpt_units,
     locate_excerpt,
     segment_prompt,
@@ -34,6 +35,29 @@ def texts(raw: str, prompt_format: PromptFormat | None = None) -> list[str]:
     assert all(raw[item.start : item.end] == item.text for item in segments)
     assert [item.index for item in segments] == list(range(len(segments)))
     return [item.text for item in segments]
+
+
+@pytest.mark.parametrize(
+    ("raw", "excerpt", "ambiguous"),
+    [
+        ("cup cup", "cup", True),
+        ("cup CUP", "cup", True),
+        ("tea_cup tea cup", "tea cup", True),
+        ("aaaa", "aaa", True),
+        ("aaaa", "AAA", True),
+        ("杯子杯子", "杯子", True),
+        ("++ ++ cup", "++", True),
+        ("cup plate", "cup", False),
+        ("tea_cup plate", "TEA CUP", False),
+        ("++ plate", "++", False),
+        ("cup plate", "absent", False),
+    ],
+)
+def test_excerpt_ambiguity_uses_all_matching_occurrences(
+    raw: str, excerpt: str, ambiguous: bool
+) -> None:
+    segment = segment_prompt(envelope(raw, PromptFormat.NATURAL_LANGUAGE))[0]
+    assert excerpt_is_ambiguous(raw, segment, excerpt) is ambiguous
 
 
 def test_tags_split_per_tag_and_typed_tags_bind_only_their_value() -> None:

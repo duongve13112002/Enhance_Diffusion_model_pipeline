@@ -300,6 +300,11 @@ def _record(
                 "start": source.start,
                 "end": source.end,
                 "depends_on": list(requirement.depends_on),
+                **(
+                    {"binding_evidence": requirement.binding_evidence}
+                    if requirement.binding_evidence is not None
+                    else {}
+                ),
             }
         )
     attempts = [attempt.model_dump(mode="json") for attempt in ledger.planner_attempts]
@@ -313,6 +318,11 @@ def _record(
     complete_without_qwen = ledger.status.value == "complete" and not attempts
     return {
         "id": case["id"],
+        **(
+            {"planner_payload_version": ledger.planner_payload_version}
+            if ledger.planner_payload_version is not None
+            else {}
+        ),
         "evaluation_path": evaluation_path,
         "qwen_call_count": len(attempts),
         "complete_without_qwen": complete_without_qwen,

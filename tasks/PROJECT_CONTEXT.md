@@ -1,5 +1,12 @@
 # Project Context Snapshot
 
+## R2 planner binding Attempt 1 candidate (2026-10-01)
+
+- **Objective/state:** decision 106.3 explicit entity bindings, REVIEWING after final focused acceptance; fresh PM-assigned reviews pending. Worktree `planner-binding-20261001`, branch `codex/planner-binding-20261001`, base `dd75b06`; no Git delivery.
+- **Completed:** payload v3 / wire v4, same-segment reply indexes, precise validation and conservative source/inference refusals; optional durable version/agreement evidence; prompt V11; Gemini projection; WP13 producer/scorer support; tracked standalone oracle, legacy-fixture and failure tests. Operator settings and frozen gold are unchanged.
+- **Evidence:** final focused selection: 662 passed/1 unavailable-converter skip; Ruff/format and win32 mypy passed. Final mutation run killed 41/41 after isolated negative controls replaced masked tests. Baseline import origins and seven runtime/script byte hashes match the final candidate. Full suite, real tokenizer/grammar, GPU/providers, quality/performance and independent reviews are not_run. See `R2_PLANNER_BINDING_TASK.md` for the audit/stale inventory and `.tmp/review/candidate-manifest.json` for the freeze.
+- **Risks/next-agent essentials:** same-segment entity bindings only; v3 missing bindings fail scoring where expressible. WP9/WP10 and FLUX/Qwen HTTP, served and capacity-one scopes include changed source bytes and must be requalified in P5. Preserve old evidence and authorization bindings. PM obtains fresh Sol and Opus reviews, integrates, and runs the canonical suite. No score gain or visual acceptance is claimed.
+
 ## 2026-10-01 D3 Attempt 1 worktree candidate
 
 - **State:** D3 BLOCKED for release; offline implementation frozen for independent review, unmerged and uncommitted. This entry is scoped to codex/d3-loaders-20261001 at b677008, not a claim of PM integration or Plan R2 completion.
