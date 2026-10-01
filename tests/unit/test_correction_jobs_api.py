@@ -866,14 +866,16 @@ async def test_plan_review_handoff_waits_for_previous_owner_without_losing_capac
         release_planning.set()
         if fail_state_read:
             assert await asyncio.to_thread(state_read_failed.wait, 2.0)
-        for _ in range(100):
+        # Bound the wait by wall time, not loop turns: the handoff runs on worker threads.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
             current = original_get_job(planned.job_id)
             if (
                 current is not None
                 and current.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
             ):
                 break
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.005)
         else:
             raise AssertionError("pending candidate did not start after planning owner exited")
         assert calls == [record.authorization_id]
@@ -915,11 +917,13 @@ async def test_candidate_reject_handoff_starts_exhaustion_after_previous_owner_e
     )
     try:
         await dispatcher.submit(envelope, source, "actor-1")
-        for _ in range(100):
+        # Bound the wait by wall time, not loop turns: planning runs on a worker thread.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
             planned = runtime.store.get_job("handoff-reject-job")
             if planned is not None and planned.state is CorrectionJobState.AWAITING_PLAN_REVIEW:
                 break
-            await asyncio.sleep(0)
+            await asyncio.sleep(0.005)
         else:
             raise AssertionError("planning did not pause for review")
         record = register_route_authorization(runtime, planned.job_id)

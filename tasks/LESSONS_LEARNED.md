@@ -989,3 +989,8 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Prevention:**
   - A test that calls the real live runner (`run_images_edit_qualification` or an owned editor-serve) carries the Windows-only `skipif`. Platform-neutral parts of the logic get separate tests that run everywhere.
   - Reviewers check that new runner-level tests follow this marker convention, because Linux CI is the only place the gap shows.
+## 2026-10-02: Turn-bounded async waits flaked on a slow CI runner
+
+- **Symptom:** Ubuntu CI run 36916907877 failed `test_candidate_reject_handoff_starts_exhaustion_after_previous_owner_exits` with `planning did not pause for review`. The same test had passed in the previous run and passes locally.
+- **Root cause:** the test waited for a state reached on a worker thread by looping 100 times over `asyncio.sleep(0)`. That bounds the wait by event-loop turns, which take almost no wall time, so a slow runner ran out of turns before the thread finished.
+- **Prevention:** wait for cross-thread or cross-task state with a monotonic wall-clock deadline (a few seconds) and a short real sleep. Never bound such a wait by a count of `asyncio.sleep(0)` turns.

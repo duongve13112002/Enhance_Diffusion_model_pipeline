@@ -308,6 +308,7 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         - Planner binding Attempt 3 was accepted with two READY delta reviews (fresh GPT-6.1 Sol and Sonnet 5.5) and merged as `1e739e3`. Full suite: 6702 passed, 44 skipped, 0 failed.
         - Both were pushed with `6198236`. CI run 36911754884: Ubuntu succeeded, but Windows was cancelled at the 40-minute job timeout. The TLS tests (real loopback TLS listeners and deadline waits) took the Windows job from 30.5 to more than 40 minutes.
         - **PM decision (2026-10-02, reversible, pending user review):** raise `timeout-minutes` from 40 to 60 in `.github/workflows/cpu-ci.yml`. A follow-up should profile and shorten the slow TLS tests without weakening them.
+        - CI run 36916907877 (`96201ef`): Windows passed in 35.4 min. Ubuntu failed 1 of 6612 tests: `test_candidate_reject_handoff_starts_exhaustion_after_previous_owner_exits` flaked because it bounded a cross-thread wait by 100 `asyncio.sleep(0)` turns. The PM replaced that loop, and the same pattern in the candidate-start test, with a 5 s monotonic deadline (test-only change; the file passes locally, 40 tests). A lesson was added.
       - **P3-A2-3 CA block** (decision 107 item 1; GPT-6 Luna, tier 1). Attempt 1 refuses CAs under other runs' `.tmp/<run>/.secrets`.
         - Sonnet 5.5 review: PASS, with notes.
         - GPT-6.1 Sol review: NOT READY. P2, reproduced: an outward junction erases the `.secrets` spelling, so the CA is accepted. P3: a `\\?\` spelling bypasses the shared resolver.
