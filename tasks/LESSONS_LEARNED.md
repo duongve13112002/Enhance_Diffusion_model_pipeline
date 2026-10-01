@@ -1015,3 +1015,13 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Build one normalizer first: case, trailing dots and spaces, short names, extended and device prefixes, and streams. Apply it to both operands of every comparison.
   - Ask the first review to enumerate the whole Windows spelling family at once.
   - Guard ctypes Windows APIs with `sys.platform == "win32"`, and run mypy for both platforms before handoff.
+
+## 2026-10-02: A root cause named before checking the pixels
+
+- **Symptom:** the PM recorded the D2 Gemini live failure as a "provider ordering/binding failure". Research note N051 later showed that the labels were bound and the reference colours appeared in order but spatially shifted. That points to a spatial-assignment limit, not ordering.
+- **Root cause:** the cause was inferred from one fact (the adapter labels images) without comparing the observed pixels against the expected nonce palette, and without reading the model card's documented limitations.
+- **Prevention:** before naming the cause of a live failure:
+  - Reconstruct the exact request and match its hash to the report.
+  - Measure the output against the expected values.
+  - Read the provider's documented limits.
+  - State the confidence and the hypotheses that are not ruled out.

@@ -1,4 +1,4 @@
-# Research Note Index and Manager
+﻿# Research Note Index and Manager
 
 This index manages project-relevant research notes. It is a document registry, not an additional model/agent in the inference pipeline. Update it whenever a note is added, revised, superseded or found to be wrong. Read the relevant notes before implementing their affected modules.
 
@@ -10,6 +10,7 @@ All note prose is English. Exact original-language inputs or quotations may rema
 
 | ID | Note | Purpose | Where it is used | Evidence status |
 |---|---|---|---|---|
+| N051 | [D2 Gemini reference live failure root cause](N051-d2-gemini-reference-root-cause.md) | Test the "provider ordering failure" conclusion for the D2 baseline: reconstruct the sent request, compare observed quadrant colours with the nonce palette, collect Google documentation, rank the hypotheses and recommend use of the 5 remaining calls. | R2 D2 Gemini reference-capability decision and any follow-up experiment design. | Offline reconstruction matches report request hashes; docs fetched through a summarizer (raw confirmation pending); root cause medium/low confidence from n=1; no provider call made. |
 | N050 | [Linux editor subreaper ownership](N050-linux-editor-subreaper-ownership.md) | Explain D5 Attempt 7 retained failure ownership, the permanent proof latch, typed guardian replies and frame types, bounded frame decoding, custody refusals that never escape, pre-launch abandonment, absolute pacing, custody deadlines, a non-blocking deposit `sendmsg`, GPU lease inheritance across restarts, nested lease custody, failure exit status, the lease descriptor floor, lease-directory locality, deadlines, launch recovery, prerequisites, D-state limits and alternatives. | Managed editor compute and FLUX/Qwen HTTP qualifiers. | Attempt 7 Windows mock contracts, socket-level sendmsg spies, native lock and custody-seam tests, probes, copied-source mutations and static checks; Linux CPU CI/GPU live not_run locally; fresh independent re-review required. |
 | N001 | [Baseline source register](N001-baseline-source-register.md) | Preserve the earlier API/research entrypoints and identify what must be rechecked. | SAM 3, Qwen/llama.cpp, Gemini and local editor adapters. | Inherited documentation; not revalidated or inferred live in release 0.6. |
 | N002 | [Working decisions for release 0.6](N002-v06-working-decisions.md) | Explain language, environment, model storage, distributed execution and delivery choices. | Repository rules, configs, scripts, tests and future implementation. | User requirements plus explicit documentation decisions; no runtime evidence. |

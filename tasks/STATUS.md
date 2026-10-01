@@ -269,7 +269,7 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - bottom-left: yellow (reference 2) instead of green;
           - bottom-right: green (reference 3) instead of white;
           - the white reference 4 does not appear.
-        - The adapter labels every image in the interleaved input: `IMAGE ROLE: SOURCE`, then `REFERENCE:reference-N` with its quadrant sentence. So this is a provider ordering/binding failure, not a missing label.
+        - The adapter labels every image in the interleaved input: `IMAGE ROLE: SOURCE`, then `REFERENCE:reference-N` with its quadrant sentence. ~~So this is a provider ordering/binding failure, not a missing label.~~ **Corrected 2026-10-02 by research note [N051](../docs/note/N051-d2-gemini-reference-root-cause.md):** the request was reconstructed offline and hash-matches the report. The labels were bound, and reference colours 1-3 appear in order but spatially shifted, with reference 4 absent. The adapter and fixture are not at fault (high confidence). Most probably the model failed the four-way spatial assignment; the model card lists left/right confusion. A per-call image cap is not ruled out (low-medium confidence, one sample). It is not an ordering failure.
         - Outcome: the evidence fails closed and grants **0** ordered references. Gemini keeps no qualified multi-reference capability.
         - What was not done:
           - No retry, by rule.
@@ -348,6 +348,12 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           2. The Qwen 1536 listener starts at N = 3 references and steps down on thrash. The 2048 listener keeps references disabled.
           3. Only the 13 `dev.yaml` reports are in scope. Example and evaluation profiles stay historical.
         - **P4a is running:** Opus 5.5 xhigh, tier 3 attempt 1, worktree `.tmp/worktrees/p4a-tooling-20261002` (base `a1a9aba`). Task file: [R2_P4A_QUALIFICATION_TOOLING_TASK.md](R2_P4A_QUALIFICATION_TOOLING_TASK.md).
+      - **User decisions 114 (2026-10-02, user back):**
+        1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
+        2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.
+        3. **D7:** option A, implement the asset-region and conflict mutations. A read-only design pass runs first; the user then decides its open questions.
+        4. **Order:** P4a, then D6, then D7, then P4b, so that every hash-scope change lands before the one GPU requalification.
+        5. **D2:** the user asked for a root-cause investigation instead of more calls. See N051 above. A decision on the 5 remaining calls is pending.
       - **D6/D7 tracked tasks created** (decision 105 item 4): [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md) and [R2_D7_KNOWLEDGE_MUTATIONS_TASK.md](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md).
         - Both are `PLANNING` and await a user choice: approve the rules or bind the evidence (D6), and implement or retire the mutations (D7).
         - The PM recommendations are in each file.
