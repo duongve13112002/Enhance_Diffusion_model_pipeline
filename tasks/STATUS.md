@@ -35,6 +35,11 @@
     2. Gemini reference-influence evidence (D2): at most 6 calls from the R2 budget of 50, with no automatic retry.
     3. Planner binding (N044): extend the wire contract and ledger with explicit attribute-to-entity bindings. Span inference stays as a cross-check, Qwen3.5-2B stays the first planner, and no score gain is promised.
     4. Missing-object placement and host-region planning (decision 77, audit C2): inside Plan R2, after WP8 (P7) and before the P8 Astra audit.
+  - **User decision 108 (2026-10-01):** the user is away for a long time and delegates decisions to the PM.
+    - For a hard, high-impact decision where real doubt remains after the PM's own analysis, the PM may consult an advisor, one consultation per decision: Codex Astra (`gpt-6-astra`) first, as the user prefers, then Fable 5.1.
+    - Advisor answers are advisory input, not user decisions.
+    - Every such choice is logged as "PM decision pending user review" and listed in the final report.
+    - End-to-end testing stays at P7 (WP8), after P4-P6.
   - **User decision 107 (2026-10-01), answers to the PM's pending questions:**
     1. P3-A2-3: block it. The B3 test mode must refuse a CA located in another run's `.tmp/*/.secrets` and accept only the current run's own credential root. This is a new small task, queued after the TLS qualifier.
     2. D2 live calls run on Windows first. The H200 is not connected yet. The user expects Linux to behave the same for the Gemini calls.
@@ -94,7 +99,12 @@
       - **D2 Attempt 4** (Sonnet 5.5, final tier-2 attempt): nonce palette, ledger-row membership and POSIX path. The fresh Opus 5.5 re-review is READY with four P3s: overstated "without decoding" wording, a lock read bound that is not a bound, a possibly lingering probe file, and unrecorded cross-host encoder determinism, which needs a CPU check on each target host before spending. The GPT-6.1 Sol re-review accepts every earlier P1/P2. It is NOT READY under the Configuration audit gate on three P3s: an unbounded lock read, an uncleaned probe on unlink failure, and the surviving preflight mutant v8 wrongly called equivalent. Tier 2 is spent, so D2 Attempt 5 (Opus 5.5, tier 3, attempt 1) finished as a narrow fix of all seven P3s. The author reports that both v8 and the lock-slice mutant die and the focused suite has 500 passed. The fix bumps the schema to 5, adds `image_codecs` provenance and adds a zero-cost `--host-check` mode; the Windows `comparison_sha256` is `eb6e23a9...`. The GPT-6.1 Sol review is READY with two documentation P3s: a "one-in-1680" wording that applies to the whole baseline rather than one quadrant, and a host-check sample described as universal. Sol independently reproduced the Windows `comparison_sha256`. The fresh Opus 5.5 review is also READY, with two new P3s.
         - P3-1: the codec identity is first built and validated after the paid calls, so an odd version string could fail after spend.
         - P3-2: two audit claims have no killing test.
-        - These and Sol's two wording P3s touch the evidence-hashed module, so D2 Attempt 6 (the same Opus 5.5 implementer, tier 3, attempt 2) is landing all four before the freeze.
+        - These and Sol's two wording P3s touch the evidence-hashed module, so D2 Attempt 6 (the same Opus 5.5 implementer, tier 3, attempt 2) landed all four before the freeze.
+        - The narrow Opus delta review is READY with two P3s:
+          - the implementation hash and the report build and write still run after the spend, outside the `failure.json` handler;
+          - a missing non-`ValueError` codec test.
+        - The narrow GPT-6.1 Sol review is NOT READY on one P3 audit blocker: `_new_ledger()` commits a durable write before the codec preflight.
+        - PM decision under 108: land all three before any live call. D2 Attempt 7 (tier 3, final attempt 3) is running. If it fails review, D2 goes to tier 4.
       - **D3 Attempt 4** (Sonnet 5.5, final tier-2 attempt): refuses identical NaN aliases and pins the Qwen F32 VAE. The GPT-6.1 Sol review is READY with one P3: a test docstring states the tie behaviour backwards. It verified 54/54 author mutants and 4/4 of its own killed, 297 focused tests passed, and the 18-file regression had 658 passed and the 6 known `.venv` failures. The fresh Opus 5.5 review is also READY, with two P3s and one measured P4 startup risk. The PM re-verified 29/29 hashes, committed `5569b35` and merged it into main. The canonical full suite on the merge had 5540 passed, 31 skipped (symlink privilege, Linux-only, profiles without an editor) and 0 failed in 763 s. Open P3s are recorded in `implementation-notes.md`.
       - **D5 Attempt 6** (Opus 5.5, tier 3, attempt 2) finished all five A5 fixes. The GPT-6.1 Sol review accepts A5-N1 to A5-N4 but is NOT READY on two findings.
         - P2 A6-N1: CPython 3.12.10 `socket.send_fds` drops its `flags` argument (the PM verified this in the installed stdlib `socket.py:554-560`), so `MSG_DONTWAIT` never reaches `sendmsg` and A5-N5 stays open.
