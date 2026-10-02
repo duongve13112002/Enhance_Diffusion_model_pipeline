@@ -371,6 +371,7 @@ def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+@pytest.mark.parametrize("rejected", [0, 1])
 def test_base_service_and_route_binding_contract(
     project_root: Path,
     project_tmp: Path,
@@ -378,6 +379,7 @@ def test_base_service_and_route_binding_contract(
     qwen_resolved: Any,
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
+    rejected: int,
 ) -> None:
     source = project_root / run_dir / "input" / "source.png"
     source.parent.mkdir(parents=True)
@@ -408,14 +410,34 @@ def test_base_service_and_route_binding_contract(
         "editor_service_for_concurrency_qualification_from_settings",
         _qualification_service(project_tmp, base.package_identity),
     )
-    service = q.run_qwen21_service_concurrency_qualification(
-        qwen_resolved,
-        base_path,
-        f"{run_dir}/service",
-        prompts=("Paint the mug cobalt blue.", "Paint the mug bright red."),
-        seeds=(7, 8),
-        resource_inventory_probe=_probe,
-    )
+    if rejected:
+        from dataclasses import replace
+
+        original = FakeService.snapshot
+        monkeypatch.setattr(
+            FakeService,
+            "snapshot",
+            lambda self: replace(original(self), rejected=rejected if self.arrivals else 0),
+        )
+
+    def run_service():
+        return q.run_qwen21_service_concurrency_qualification(
+            qwen_resolved,
+            base_path,
+            f"{run_dir}/service",
+            prompts=("Paint the mug cobalt blue.", "Paint the mug bright red."),
+            seeds=(7, 8),
+            resource_inventory_probe=_probe,
+        )
+
+    if rejected:
+        with pytest.raises(q.Qwen21QualificationError):
+            run_service()
+        failure = json.loads((project_root / run_dir / "service" / q.SERVICE_FAILURE).read_bytes())
+        assert failure["failed_check"] == "rejected"
+        assert not (project_root / run_dir / "service" / q.SERVICE_REPORT).exists()
+        return
+    service = run_service()
     assert service.batch_seconds == 2.0 and service.seconds_per_image == 1.0
     assert service.scheduler_max_batch_size == 2
     service_path = project_root / run_dir / "service" / q.SERVICE_REPORT
@@ -1750,6 +1772,7 @@ def _fake_http_boundary(
     return jobs
 
 
+@pytest.mark.parametrize("check", ["batch_admission", "rejected"])
 def test_http_runner_refuses_a_batch_without_caller_admission_times(
     project_root: Path,
     project_tmp: Path,
@@ -1757,6 +1780,7 @@ def test_http_runner_refuses_a_batch_without_caller_admission_times(
     qwen_resolved: Any,
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
+    check: str,
 ) -> None:
     """R2 P2-A: an observed batch without per-caller admission times publishes nothing."""
 
@@ -1765,8 +1789,23 @@ def test_http_runner_refuses_a_batch_without_caller_admission_times(
     )
     binding = q.load_qwen21_route_binding(bound, "qwen-image")
     jobs = _fake_http_boundary(
-        monkeypatch, project_tmp, bound, binding, _FakeServedProcess(), admission_times=False
+        monkeypatch,
+        project_tmp,
+        bound,
+        binding,
+        _FakeServedProcess(),
+        admission_times=check != "batch_admission",
     )
+    if check == "rejected":
+        original = q._service_info
+
+        def corrupt(*args: Any, **kwargs: Any) -> Any:
+            info = original(*args, **kwargs)
+            if info["concurrency"]["admitted"]:
+                info["concurrency"]["rejected"] = 1
+            return info
+
+        monkeypatch.setattr(q, "_service_info", corrupt)
     with pytest.raises(q.Qwen21QualificationError, match="Qwen HTTP qualification failed"):
         q.run_qwen21_http_qualification(
             bound,
@@ -1780,7 +1819,12 @@ def test_http_runner_refuses_a_batch_without_caller_admission_times(
     assert jobs[0].closed
     output = project_root / run_dir / "http"
     failure = json.loads((output / q.HTTP_FAILURE).read_text(encoding="utf-8"))
-    assert failure["error_reason"] == "Qwen HTTP batch lacks caller admission times"
+    assert failure["error_reason"] == (
+        "Qwen HTTP batch lacks caller admission times"
+        if check == "batch_admission"
+        else "Qwen HTTP scheduler or idle cleanup differs: rejected"
+    )
+    assert failure["failed_check"] == check
     assert not (output / q.HTTP_REPORT).exists()
 
 

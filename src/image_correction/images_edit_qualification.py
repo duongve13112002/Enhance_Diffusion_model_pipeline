@@ -75,6 +75,7 @@ import h11
 import httpx
 from PIL import Image, ImageChops, ImageStat
 
+from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     FLUX_IMAGES_MODEL_VARIANTS,
     OPENAI_IMAGES_LOOPBACK_PLACEHOLDER_KEY,
@@ -296,7 +297,7 @@ _SERVED_BACKEND_IDS = {
 _WEELLM_DISTRIBUTION = "weellm"
 
 
-class ImagesEditQualificationError(RuntimeError):
+class ImagesEditQualificationError(QualificationCheckError):
     """The served endpoint lacks a complete, passing live qualification."""
 
 
@@ -2207,7 +2208,8 @@ def _settled(
             return info
         if time.monotonic() >= deadline:
             raise ImagesEditQualificationError(
-                "served scheduler did not settle: " + ", ".join(failures)
+                "served scheduler did not settle: " + ", ".join(failures),
+                failed_check=QualificationCheck(failures[0]),
             )
         time.sleep(poll_seconds)
 
@@ -3428,7 +3430,10 @@ def verify_served_exercise(
         if not passed
     ]
     if strict:
-        raise ImagesEditQualificationError("final idle check failed: " + ", ".join(strict))
+        raise ImagesEditQualificationError(
+            "final idle check failed: " + ", ".join(strict),
+            failed_check=QualificationCheck(strict[0]),
+        )
     capabilities = EditorCapabilities.model_validate(exercise.service_info_before["capabilities"])
     if capabilities.backend_id != _SERVED_BACKEND_IDS.get(str(plan.local.backend)):
         raise ImagesEditQualificationError("served backend differs from the listener")
@@ -3676,6 +3681,7 @@ def run_images_edit_qualification(
                     if security_report is None
                     else tls_report_schema_version(mode.schema_version),
                     "passed": False,
+                    "failed_check": qualification_failed_check(failure),
                     "error_type": type(failure).__name__ if failure is not None else "teardown",
                     # Only this module's fixed messages are kept; other text may carry detail.
                     "error_reason": (

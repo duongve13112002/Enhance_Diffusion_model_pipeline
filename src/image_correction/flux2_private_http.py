@@ -45,6 +45,7 @@ from typing import Any, Literal, Self
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
+from .concurrency import QualificationCheck, QualificationCheckError, qualification_failed_check
 from .config import (
     FLUX_REFERENCE_MAX_PIXELS,
     LocalEditorSettings,
@@ -306,7 +307,7 @@ IMPLEMENTATION_FILES = (
 )
 
 
-class FluxHttpError(RuntimeError):
+class FluxHttpError(QualificationCheckError):
     """The FLUX wire route lacks current, complete live qualification."""
 
 
@@ -1046,17 +1047,26 @@ def run_flux_http_qualification(
             if not passed
         ]
         if failed:
-            raise FluxHttpError("FLUX HTTP scheduler or idle cleanup differs: " + ", ".join(failed))
+            raise FluxHttpError(
+                "FLUX HTTP scheduler or idle cleanup differs: " + ", ".join(failed),
+                failed_check=QualificationCheck(failed[0]),
+            )
         batches = [
             ServiceBatchEvidence.model_validate(item)
             for item in after_info["recent_batches"]
             if set(item["request_ids"]) == CALLER_IDS
         ]
         if len(batches) != 1:
-            raise FluxHttpError("FLUX HTTP service did not observe one two-request batch")
+            raise FluxHttpError(
+                "FLUX HTTP service did not observe one two-request batch",
+                failed_check=QualificationCheck.BATCH_COUNT,
+            )
         if batches[0].admitted_monotonic is None:
             # R2 P2-A: the report records each caller's service admission time.
-            raise FluxHttpError("FLUX HTTP batch lacks caller admission times")
+            raise FluxHttpError(
+                "FLUX HTTP batch lacks caller admission times",
+                failed_check=QualificationCheck.BATCH_ADMISSION,
+            )
         result_data.update(scheduler=scheduler, lifecycle=lifecycle, observed_batch=batches[0])
     except BaseException as error:
         failure = error
@@ -1107,6 +1117,7 @@ def run_flux_http_qualification(
             {
                 "schema_version": "0.1",
                 "passed": False,
+                "failed_check": qualification_failed_check(failure),
                 "error_type": type(failure).__name__
                 if failure is not None
                 else "resource_teardown",
@@ -1239,6 +1250,7 @@ def run_flux_http_qualification(
             {
                 "schema_version": "0.1",
                 "passed": False,
+                "failed_check": qualification_failed_check(error),
                 "error_type": type(error).__name__,
                 "process_reaped": reaped,
                 "process_tree_reaped": tree_reaped,

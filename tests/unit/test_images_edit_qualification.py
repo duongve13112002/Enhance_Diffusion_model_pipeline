@@ -1897,6 +1897,37 @@ def test_live_runner_publishes_a_report_and_evidence_through_an_in_process_endpo
     assert not (plan.output_directory / "images-edit-failure.json").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="uses the test-owned Windows Job double")
+@pytest.mark.parametrize(
+    "check",
+    ["admitted", "completed", "rejected", "worker_count", "model_resident", "cleanup_verified"],
+)
+def test_served_final_predicate_is_recorded(dev, tmp_path: Path, monkeypatch, check: str) -> None:
+    import copy
+
+    import image_correction.images_edit_qualification as driver
+
+    resolved, plan, _job = _runner_plan(dev, tmp_path, monkeypatch, serve=True)
+    original = driver.verify_served_exercise
+
+    def corrupt(plan, exercise, **kwargs):
+        after = copy.deepcopy(exercise.service_info_after)
+        if check == "model_resident":
+            after[check] = True
+        elif check == "cleanup_verified":
+            after["lifecycle"][check] = False
+        else:
+            after["concurrency"][check] = 99
+        return original(plan, dataclasses.replace(exercise, service_info_after=after), **kwargs)
+
+    monkeypatch.setattr(driver, "verify_served_exercise", corrupt)
+    with pytest.raises(ImagesEditQualificationError, match="Images Edit qualification failed"):
+        run_images_edit_qualification(resolved, plan, config_path=Path("configs/dev.yaml"))
+    failure = json.loads((plan.output_directory / "images-edit-failure.json").read_bytes())
+    assert failure["failed_check"] == check
+    assert not (plan.output_directory / "images-edit-capability.json").exists()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="the live runner is Windows-Job only")
 def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     dev, tmp_path: Path, monkeypatch

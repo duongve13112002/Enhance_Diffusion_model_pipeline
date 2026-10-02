@@ -14,7 +14,13 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
-from .concurrency import ConcurrencySnapshot, ServiceDeadlineError
+from .concurrency import (
+    ConcurrencySnapshot,
+    QualificationCheck,
+    QualificationCheckError,
+    ServiceDeadlineError,
+    qualification_failed_check,
+)
 from .config import (
     SDXL_INPAINT_MODEL_SNAPSHOT_PATH,
     ResolvedRuntimeSettings,
@@ -86,7 +92,7 @@ _VRAM_RETURN_TOLERANCE_MIB = 64
 _HAPPY_REQUEST_IDS = frozenset({"service-concurrency-a", "service-concurrency-b"})
 
 
-class EditorServiceConcurrencyError(RuntimeError):
+class EditorServiceConcurrencyError(QualificationCheckError):
     """Redacted service-level qualification failure."""
 
 
@@ -234,7 +240,7 @@ class SdxlServiceConcurrencyReport(_EvidenceModel):
     queued_deadline_isolated: Literal[True]
     scheduler_admitted: Literal[4]
     scheduler_completed: Literal[3]
-    scheduler_rejected: Literal[0]
+    scheduler_rejected: Literal[1]
     scheduler_max_active_batches: Literal[1]
     scheduler_max_batch_size: Literal[2]
     resources: ServiceResourceEvidence
@@ -872,20 +878,21 @@ def _build_report(
         )
         for item in lifecycle["workers"]
     )
-    if (
-        lifecycle.get("healthy") is not True
-        or lifecycle.get("cleanup_verified") is not True
-        or not service.closed
-        or service.model_resident
-        or not _resources_returned(baseline, after)
-        or scheduler.max_batch_size != 2
-        or scheduler.admitted != 4
-        or scheduler.completed != 3
-        or scheduler.rejected != 0
-        or scheduler.max_active_batches != 1
-        or service.snapshot().worker_count != 0
+    for check, passed in (
+        (QualificationCheck.HEALTHY, lifecycle.get("healthy") is True),
+        (QualificationCheck.CLEANUP_VERIFIED, lifecycle.get("cleanup_verified") is True),
+        (QualificationCheck.SERVICE_CLOSED, service.closed),
+        (QualificationCheck.MODEL_RESIDENT, not service.model_resident),
+        (QualificationCheck.RESOURCE_RETURNED, _resources_returned(baseline, after)),
+        (QualificationCheck.MAX_BATCH_SIZE, scheduler.max_batch_size == 2),
+        (QualificationCheck.ADMITTED, scheduler.admitted == 4),
+        (QualificationCheck.COMPLETED, scheduler.completed == 3),
+        (QualificationCheck.REJECTED, scheduler.rejected == 1),
+        (QualificationCheck.MAX_ACTIVE_BATCHES, scheduler.max_active_batches == 1),
+        (QualificationCheck.WORKER_COUNT, service.snapshot().worker_count == 0),
     ):
-        raise EditorServiceConcurrencyError("service resources did not return to baseline")
+        if not passed:
+            raise EditorServiceConcurrencyError("qualification check failed", failed_check=check)
     device_ids = sorted({item.index for sample in samples for item in sample})
     peak = tuple(
         max(
@@ -932,7 +939,7 @@ def _build_report(
         queued_deadline_isolated=True,
         scheduler_admitted=4,
         scheduler_completed=3,
-        scheduler_rejected=0,
+        scheduler_rejected=1,
         scheduler_max_active_batches=1,
         scheduler_max_batch_size=2,
         resources=ServiceResourceEvidence(
@@ -1023,6 +1030,7 @@ def _write_failure(
             "evidence_type": "gpu_live",
             "test": "sdxl_editor_service_concurrency",
             "passed": False,
+            "failed_check": qualification_failed_check(failure),
             "error_type": type(failure).__name__,
             "service_closed": service.closed if service is not None else False,
             "cleanup_verified": bool(lifecycle and lifecycle.get("cleanup_verified") is True),

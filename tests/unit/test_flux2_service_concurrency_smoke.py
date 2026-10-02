@@ -533,8 +533,9 @@ def test_two_flux_workers_share_the_aggregate_host_budget(
             registry.unload()
 
 
+@pytest.mark.parametrize("rejected", [0, 1])
 def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
-    project_tmp, monkeypatch: pytest.MonkeyPatch
+    project_tmp, monkeypatch: pytest.MonkeyPatch, rejected: int
 ) -> None:
     from image_correction.flux2_service_concurrency_smoke import (
         run_flux2_service_concurrency_qualification,
@@ -666,17 +667,37 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
             report_path.read_bytes()
         ),
     )
-    report = run_flux2_service_concurrency_qualification(
-        resolved,
-        base_path,
-        output,
-        service_factory=factory,
-        evidence_type="cpu_contract",
-        resource_inventory_probe=lambda _timeout, include_gpus: ResourceInventory(
-            host=HostMemory(32 * (1 << 30), 24 * (1 << 30)),
-            devices=(DeviceMemory(0, 8 * (1 << 30), 8 * (1 << 30)),) if include_gpus else (),
-        ),
-    )
+
+    def run():
+        return run_flux2_service_concurrency_qualification(
+            resolved,
+            base_path,
+            output,
+            service_factory=factory,
+            evidence_type="cpu_contract",
+            resource_inventory_probe=lambda _timeout, include_gpus: ResourceInventory(
+                host=HostMemory(32 * (1 << 30), 24 * (1 << 30)),
+                devices=(DeviceMemory(0, 8 * (1 << 30), 8 * (1 << 30)),) if include_gpus else (),
+            ),
+        )
+
+    if rejected:
+        import json
+
+        original = smoke_module._build_report
+
+        def corrupt(**kwargs):
+            kwargs["scheduler"] = replace(kwargs["scheduler"], rejected=rejected)
+            return original(**kwargs)
+
+        monkeypatch.setattr(smoke_module, "_build_report", corrupt)
+        with pytest.raises(Flux2ServiceConcurrencyError):
+            run()
+        failure = json.loads((output / smoke_module._FAILURE).read_bytes())
+        assert failure["failed_check"] == "rejected"
+        assert not (output / smoke_module._REPORT).exists()
+        return
+    report = run()
 
     assert report.production_capability_minted is False
     assert report.provider_id == "weellm_diffusers"

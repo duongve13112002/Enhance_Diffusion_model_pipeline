@@ -6,6 +6,7 @@ import hashlib
 import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -99,6 +100,7 @@ class FakeQualificationService:
         self,
         capabilities: EditorCapabilities,
         observer: EditorBatchObserver,
+        deadline_observer: Callable[[], int] | None = None,
     ) -> None:
         self.capabilities = capabilities
         self._observer = observer
@@ -108,6 +110,8 @@ class FakeQualificationService:
         self._closed = False
         self._admitted = 0
         self._completed = 0
+        self._rejected = 0
+        self._deadline_observer = deadline_observer
 
     def edit(
         self,
@@ -120,6 +124,9 @@ class FakeQualificationService:
         with self._lock:
             self._admitted += 1
         if request.request_id == "service-deadline":
+            rejected = self._deadline_observer() if self._deadline_observer is not None else 1
+            with self._lock:
+                self._rejected += rejected
             raise ServiceDeadlineError("fixed deadline")
         if request.request_id.startswith("service-concurrency-"):
             started = time.monotonic()
@@ -158,7 +165,7 @@ class FakeQualificationService:
         return ConcurrencySnapshot(
             admitted=self._admitted,
             completed=self._completed,
-            rejected=0,
+            rejected=self._rejected,
             active_batches=0,
             queue_depth=0,
             worker_count=0,
@@ -213,7 +220,12 @@ def _gpu_sample() -> tuple[GpuBoardSample, ...]:
     )
 
 
-def _run_fake_gate(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[object, Path, Path]:
+def _run_fake_gate(
+    project_tmp: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    deadline_observer: Callable[[], int] | None = None,
+) -> tuple[object, Path, Path]:
     resolved, base_output, identity = _successful_run(
         project_tmp,
         monkeypatch,
@@ -233,7 +245,7 @@ def _run_fake_gate(project_tmp: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[
         capabilities: EditorCapabilities,
         observer: EditorBatchObserver,
     ) -> FakeQualificationService:
-        return FakeQualificationService(capabilities, observer)
+        return FakeQualificationService(capabilities, observer, deadline_observer)
 
     result = run_sdxl_editor_service_concurrency_smoke(
         resolved,
@@ -341,3 +353,96 @@ def test_service_gate_refuses_to_overwrite_existing_output(
             board_sampler=lambda _backend: _gpu_sample(),
             resource_inventory_probe=_resource_probe,
         )
+
+
+@pytest.mark.parametrize("ordering", ["caller", "worker"])
+def test_service_gate_accepts_both_deadline_observers(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, ordering: str
+) -> None:
+    from test_concurrency import deadline_ordering
+
+    def observe_deadline() -> int:
+        with monkeypatch.context() as context:
+            return deadline_ordering(context, ordering)
+
+    _, _, output = _run_fake_gate(project_tmp, monkeypatch, deadline_observer=observe_deadline)
+    report = json.loads((output / "sdxl-editor-service-concurrency.json").read_bytes())
+    assert report["scheduler_rejected"] == 1
+    legacy = {**report, "scheduler_rejected": 0}
+    with pytest.raises(ValueError):
+        concurrency_smoke.SdxlServiceConcurrencyReport.model_validate(legacy)
+
+
+@pytest.mark.parametrize("ordering", ["caller", "worker"])
+def test_service_gate_records_rejected_predicate_without_private_detail(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, ordering: str
+) -> None:
+    from dataclasses import replace
+
+    from test_concurrency import deadline_ordering
+
+    def observe_deadline() -> int:
+        with monkeypatch.context() as context:
+            return deadline_ordering(context, ordering)
+
+    original = FakeQualificationService.snapshot
+    monkeypatch.setattr(
+        FakeQualificationService,
+        "snapshot",
+        lambda self: replace(original(self), rejected=0),
+    )
+    with pytest.raises(EditorServiceConcurrencyError):
+        _run_fake_gate(project_tmp, monkeypatch, deadline_observer=observe_deadline)
+    failure_path = (
+        project_tmp / "runs/service-qualification/sdxl-editor-service-concurrency-failure.json"
+    )
+    assert json.loads(failure_path.read_bytes())["failed_check"] == "rejected"
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "healthy",
+        "cleanup_verified",
+        "service_closed",
+        "model_resident",
+        "resource_returned",
+        "max_batch_size",
+        "admitted",
+        "completed",
+        "rejected",
+        "max_active_batches",
+        "worker_count",
+    ],
+)
+def test_every_final_service_predicate_is_named(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    original = concurrency_smoke._build_report
+
+    def corrupt(**kwargs: Any) -> object:
+        service = kwargs["service"]
+        if check in {"healthy", "cleanup_verified"}:
+            kwargs["lifecycle"][check] = False
+        elif check == "resource_returned":
+            kwargs["after"] = (kwargs["after"][0].model_copy(update={"memory_used_mib": 999}),)
+        elif check in {"service_closed", "model_resident", "worker_count"}:
+            kwargs["service"] = SimpleNamespace(
+                closed=check != "service_closed",
+                model_resident=check == "model_resident",
+                snapshot=lambda: replace(
+                    service.snapshot(), worker_count=int(check == "worker_count")
+                ),
+            )
+        else:
+            kwargs["scheduler"] = replace(kwargs["scheduler"], **{check: 99})
+        return original(**kwargs)
+
+    monkeypatch.setattr(concurrency_smoke, "_build_report", corrupt)
+    with pytest.raises(EditorServiceConcurrencyError):
+        _run_fake_gate(project_tmp, monkeypatch)
+    path = project_tmp / "runs/service-qualification" / concurrency_smoke._FAILURE_REPORT_NAME
+    assert json.loads(path.read_bytes())["failed_check"] == check

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from concurrent.futures import Future, TimeoutError
 from math import inf, nan
 
 import pytest
@@ -132,7 +133,7 @@ def test_queued_deadline_is_explicit_and_frees_admission_capacity() -> None:
     # The timed-out queued request is removed immediately, so its reservation
     # cannot keep rejecting later work until a worker happens to wake up.
     assert scheduler.snapshot().queue_depth == 0
-    assert scheduler.snapshot().rejected == 0
+    assert scheduler.snapshot().rejected == 1
     third_result: list[int] = []
     third = threading.Thread(
         target=lambda: third_result.append(scheduler.submit(3, key="c", timeout_seconds=2))
@@ -256,3 +257,229 @@ def test_processor_failure_reaches_all_batch_callers_and_workers_stop() -> None:
         assert not caller.is_alive()
     assert [str(error) for error in errors] == ["processor failed", "processor failed"]
     assert scheduler.wait_until_idle(2)
+
+
+def deadline_ordering(monkeypatch: pytest.MonkeyPatch, ordering: str) -> int:
+    """Test-only Future seam: force each observer without host-clock timing."""
+    import image_correction.concurrency as module
+
+    waiting = threading.Event()
+    finish_wait = threading.Event()
+    clock = [0.0]
+    completions: list[str] = []
+    errors: list[BaseException] = []
+    futures: list[Future[int]] = []
+    drained = threading.Event()
+    releases: list[str] = []
+
+    class ControlledFuture(Future[int]):
+        window_injected = False
+
+        def cancelled(self) -> bool:
+            cancelled = super().cancelled()
+            if ordering == "cancel_window" and not cancelled and not self.window_injected:
+                self.window_injected = True
+                self.cancel()  # cancellation after the observation, before completion
+            return cancelled
+
+        def cancel(self) -> bool:
+            # Test-only lock assertion: no caller may cancel in the expiry window.
+            assert scheduler._condition._is_owned()
+            return super().cancel()
+
+        def result(self, timeout: float | None = None) -> int:
+            waiting.set()
+            assert finish_wait.wait(5)
+            # Caller timeout is injected, independent of actual elapsed wall time.
+            if not self.done() or self.cancelled():
+                raise TimeoutError()
+            return super().result(timeout=0)
+
+    def factory() -> Future[int]:
+        future = ControlledFuture() if not futures else Future()
+        if not futures:
+            future.add_done_callback(lambda _f: completions.append("done"))
+        futures.append(future)
+        return future
+
+    monkeypatch.setattr(module, "Future", factory)
+    scheduler = ConcurrentBatchScheduler[int, int, str](
+        lambda items: items,
+        max_queue_size=2,
+        max_batch_size=1,
+        batch_window_seconds=0,
+        clock=lambda: clock[0],
+    )
+    ensure_workers = scheduler._ensure_workers_locked
+    worker = scheduler._worker
+
+    def observed_worker() -> None:
+        try:
+            worker()
+        except BaseException as error:
+            errors.append(error)
+        finally:
+            drained.set()
+
+    monkeypatch.setattr(scheduler, "_worker", observed_worker)
+    monkeypatch.setattr(scheduler, "_ensure_workers_locked", lambda: None)
+
+    def caller() -> None:
+        try:
+            scheduler.submit(
+                1, key="a", timeout_seconds=1, on_late_completion=lambda: completions.append("late")
+            )
+        except BaseException as error:
+            errors.append(error)
+            if isinstance(error, ServiceDeadlineError) and not error.work_continues:
+                releases.append("caller release")
+
+    thread = threading.Thread(target=caller)
+    thread.start()
+    try:
+        assert waiting.wait(5)
+        clock[0] = 2.0
+        if ordering == "caller":
+            finish_wait.set()
+            thread.join(5)
+            assert not thread.is_alive()
+            with scheduler._condition:
+                scheduler._discard_unrunnable_locked(clock[0])
+        else:
+            monkeypatch.setattr(scheduler, "_ensure_workers_locked", ensure_workers)
+            if ordering == "sibling":
+                assert scheduler.submit(2, key="b", timeout_seconds=5) == 2
+            else:
+                with scheduler._condition:
+                    ensure_workers()
+                assert drained.wait(5)
+            finish_wait.set()
+            thread.join(5)
+            assert not thread.is_alive()
+        assert len(errors) == 1 and isinstance(errors[0], ServiceDeadlineError)
+        assert errors[0].work_continues is False
+        assert completions == ["done"]
+        assert releases == ["caller release"]
+        assert scheduler.snapshot().queue_depth == 0
+        assert scheduler.snapshot().rejected == 1
+        assert scheduler.snapshot().completed == (1 if ordering == "sibling" else 0)
+        return scheduler.snapshot().rejected
+    finally:
+        finish_wait.set()
+        thread.join(5)
+        scheduler.close()
+
+
+@pytest.mark.parametrize("ordering", ["caller", "worker", "sibling", "cancel_window"])
+def test_deadline_accounting_is_once_for_every_observer(
+    monkeypatch: pytest.MonkeyPatch, ordering: str
+) -> None:
+    assert deadline_ordering(monkeypatch, ordering) == 1
+
+
+@pytest.mark.parametrize("finished_first", [False, True])
+def test_running_timeout_releases_on_late_completion_once(
+    monkeypatch: pytest.MonkeyPatch,
+    finished_first: bool,
+) -> None:
+    import image_correction.concurrency as module
+
+    entered = threading.Event()
+    release = threading.Event()
+    callbacks: list[str] = []
+    finished = threading.Event()
+
+    class RunningTimeoutFuture(Future[int]):
+        def __init__(self) -> None:
+            super().__init__()
+            self.add_done_callback(lambda _f: finished.set())
+
+        def result(self, timeout: float | None = None) -> int:
+            assert entered.wait(5)
+            if finished_first:
+                release.set()
+                assert finished.wait(5)
+            raise TimeoutError()
+
+    monkeypatch.setattr(module, "Future", RunningTimeoutFuture)
+
+    def processor(items: tuple[int, ...]) -> tuple[int, ...]:
+        entered.set()
+        assert release.wait(5)
+        return items
+
+    scheduler = ConcurrentBatchScheduler[int, int, str](
+        processor, max_queue_size=1, max_batch_size=1, batch_window_seconds=0
+    )
+    try:
+        with pytest.raises(ServiceDeadlineError) as caught:
+            scheduler.submit(
+                1,
+                key="a",
+                timeout_seconds=1,
+                on_late_completion=lambda: callbacks.append("release"),
+            )
+        assert caught.value.work_continues is True
+        assert callbacks == (["release"] if finished_first else [])
+        assert scheduler.snapshot().rejected == 0
+        release.set()
+        assert scheduler.wait_until_idle(5)
+        assert callbacks == ["release"]
+        assert scheduler.snapshot().completed == 1
+    finally:
+        release.set()
+        scheduler.close()
+
+
+def test_close_cancelling_a_timed_out_queued_call_is_not_a_deadline_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import image_correction.concurrency as module
+
+    holder: dict[str, ConcurrentBatchScheduler[int, int, str]] = {}
+
+    class CloseBeforeLockFuture(Future[int]):
+        """Test double: close() cancels the queued call after its wait timed out."""
+
+        def result(self, timeout: float | None = None) -> int:
+            holder["scheduler"].close(timeout_seconds=5)
+            assert self.cancelled()
+            raise TimeoutError()
+
+    monkeypatch.setattr(module, "Future", CloseBeforeLockFuture)
+    # A frozen clock keeps the call queued: neither its batch window nor its deadline
+    # can elapse before close() runs.
+    scheduler = ConcurrentBatchScheduler[int, int, str](
+        lambda items: items,
+        max_queue_size=1,
+        max_batch_size=1,
+        batch_window_seconds=1,
+        clock=lambda: 0.0,
+    )
+    holder["scheduler"] = scheduler
+    try:
+        with pytest.raises(ServiceDeadlineError) as caught:
+            scheduler.submit(1, key="a", timeout_seconds=1)
+        # Shutdown, not the deadline, removed the call, so it is not counted.
+        assert caught.value.work_continues is False
+        assert scheduler.snapshot().rejected == 0
+    finally:
+        scheduler.close()
+
+
+def test_failure_check_codes_accept_only_the_protocol_enum() -> None:
+    from image_correction.concurrency import (
+        QualificationCheck,
+        QualificationCheckError,
+        qualification_failed_check,
+    )
+
+    for check in QualificationCheck:
+        error = QualificationCheckError("private payload/path", failed_check=check)
+        assert qualification_failed_check(error) == check.value
+    error.failed_check = "private payload/path"  # type: ignore[assignment]
+    assert qualification_failed_check(error) == "execution"
+    foreign = RuntimeError("private payload/path")
+    foreign.failed_check = "private payload/path"  # type: ignore[attr-defined]
+    assert qualification_failed_check(foreign) == "execution"
+    assert qualification_failed_check(None) == "teardown"
