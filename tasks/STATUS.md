@@ -3092,3 +3092,9 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **WP8 plan:** the fresh Sol review is FAIL (the dilation experiment was dropped; references must stay in the reviewed-plan lane). Plan attempt 2 is next.
   - **AGENTS.md and CLAUDE.md** were condensed from 46 KB to 35 KB (`4d709ed`) after a clause-by-clause Sonnet check.
   - **Resume point:** the START HERE section of `PROJECT_CONTEXT.md`.
+- **127. Final batch while the user is away (user, 2026-10-03).** After code freeze the PM may run the final GPU batch unattended (SDXL/FLUX requalification, D2 with at most 2 Gemini calls, WP10, B3 live and WP8), one heavy job at a time, about 5 min of cool-down, and at least about 17.5 GB of free RAM. After the GPU batch and the local full suite pass, the PM may push once to `origin/main` and read one Windows plus Ubuntu CI run (decision 124). If C2 ends BLOCKED after tier 4, WP8 still runs: C02 and C05 are recorded truthfully as `review` or `unsupported`, and `approved_scope` stays off. Codex exec sessions started for this project are permanently deleted once no longer needed (never sessions cited in the repository or still running).
+- 2026-10-03 PM (after the app restart; the machine itself did not reboot):
+  - **B3:** the Sol process died with the app. Its gates were nearly complete (63 passed, 2 platform skips; 6/6 mutants killed; ruff and mypy clean), with two flake8 E301 findings left and no handoff. A new Sol 6.1 exec resumes the same Attempt 1 for the finishing steps only.
+  - **C2:** tier-4 attempt 1 (GPT-6 Astra, high) started on the count-grammar fix list.
+  - **WP8 plan:** attempt 2 (Sol 6.1, high) started with decisions 125-127 and review findings F1-F2.
+  - **Codex cleanup:** 98 finished project `codex exec` sessions deleted (about 280 MB); none was cited in the repository. The running B3 session was kept.
