@@ -114,6 +114,8 @@ def test_windows_acl_probe_passes_only_the_path_through_stdin(
     def run(command: list[str], **kwargs: object) -> object:
         assert str(path) not in command
         assert kwargs["input"] == str(path) + "\n"
+        # A slow PowerShell cold start on a loaded host must not refuse a valid secret.
+        assert kwargs["timeout"] == 30.0
         return SimpleNamespace(
             returncode=0,
             stdout=f"O:{current_sid}G:SYD:(A;;FA;;;{current_sid})\n{current_sid}\n",
