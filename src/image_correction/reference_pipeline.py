@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
+from enum import StrEnum
 
 from image_correction.contracts import CorrectionRequest, CorrectionRequestV06
 from image_correction.reference_bundles import (
@@ -14,8 +15,38 @@ from image_correction.reference_bundles import (
 from image_correction.references import ReferenceBinding
 
 
+class InputRefusalCode(StrEnum):
+    """Protocol-bound input refusal labels; never exception text or request data."""
+
+    CORRECTION_RUNTIME_REFUSED = "correction_runtime_refused"
+    RECOVERY_AMBIGUOUS = "correction_recovery_artifacts_ambiguous"
+    RECOVERY_INVALID = "correction_recovery_artifacts_invalid"
+    LEGACY_REFERENCE_BUNDLE = "legacy_reference_bundle_disallowed"
+    CLOUD_DISALLOWED = "cloud_editor_disallowed"
+    BINDING_DEADLINE = "reference_binding_deadline_exceeded"
+    REFERENCE_BINDING_REFUSED = "reference_binding_refused"
+    REFERENCE_TIME_INVALID = "reference_evaluation_time_invalid"
+    UNBOUND_BUNDLE = "reference_bundle_unbound"
+    EXPLICIT_BUNDLE_REQUIRED = "explicit_reference_bundle_required"
+    BUNDLE_UNAVAILABLE = "reference_bundle_unavailable"
+    BUNDLE_INTEGRITY = "reference_bundle_integrity_invalid"
+    BUNDLE_IDENTITY = "reference_bundle_identity_mismatch"
+    BUNDLE_REVIEW = "reference_bundle_requires_review"
+    BUNDLE_EXPIRED = "reference_bundle_rights_expired"
+    EXPLICIT_REFERENCE_REFUSED = "explicit_reference_not_approved"
+
+
 class ReferencePipelineError(ValueError):
     """A request and frozen knowledge bundle do not prove the same evidence."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason_code: InputRefusalCode = InputRefusalCode.REFERENCE_BINDING_REFUSED,
+    ) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,16 +93,25 @@ def bind_schema_06_request(
     if not isinstance(request, CorrectionRequestV06):
         raise TypeError("request must be a schema 0.6 CorrectionRequestV06")
     if evaluated_at.tzinfo is None or evaluated_at.utcoffset() is None:
-        raise ReferencePipelineError("reference evaluation time must include a timezone")
+        raise ReferencePipelineError(
+            "reference evaluation time must include a timezone",
+            reason_code=InputRefusalCode.REFERENCE_TIME_INVALID,
+        )
     if cloud_editor and not request.policy.allow_cloud:
-        raise ReferencePipelineError("cloud editor binding is disallowed by correction policy")
+        raise ReferencePipelineError(
+            "cloud editor binding is disallowed by correction policy",
+            reason_code=InputRefusalCode.CLOUD_DISALLOWED,
+        )
     identity = request.reference_bundle
     if identity is None:
         if bundle is not None:
-            raise ReferencePipelineError("an unbound bundle may not be injected")
+            raise ReferencePipelineError(
+                "an unbound bundle may not be injected", reason_code=InputRefusalCode.UNBOUND_BUNDLE
+            )
         if request.explicit_reference_ids:
             raise ReferencePipelineError(
-                "schema 0.6 explicit references require a rights-reviewed frozen bundle"
+                "schema 0.6 explicit references require a rights-reviewed frozen bundle",
+                reason_code=InputRefusalCode.EXPLICIT_BUNDLE_REQUIRED,
             )
         return BoundReferenceContext(
             correction_request=_to_schema_05(request),
@@ -84,24 +124,41 @@ def bind_schema_06_request(
             expires_at=None,
         )
     if bundle is None:
-        raise ReferencePipelineError("the identified reference bundle is unavailable")
+        raise ReferencePipelineError(
+            "the identified reference bundle is unavailable",
+            reason_code=InputRefusalCode.BUNDLE_UNAVAILABLE,
+        )
     try:
         bundle.assert_integrity()
     except ValueError as error:
-        raise ReferencePipelineError("reference bundle integrity validation failed") from error
+        raise ReferencePipelineError(
+            "reference bundle integrity validation failed",
+            reason_code=InputRefusalCode.BUNDLE_INTEGRITY,
+        ) from error
     if (
         bundle.bundle_id != identity.bundle_id
         or bundle.snapshot_id != identity.snapshot_id
         or bundle.bundle_sha256 != identity.sha256
     ):
-        raise ReferencePipelineError("reference bundle identity does not match the request")
+        raise ReferencePipelineError(
+            "reference bundle identity does not match the request",
+            reason_code=InputRefusalCode.BUNDLE_IDENTITY,
+        )
     if bundle.status is not BundleStatus.READY or bundle.unresolved_requirement_ids:
-        raise ReferencePipelineError("reference bundle still requires review")
+        raise ReferencePipelineError(
+            "reference bundle still requires review", reason_code=InputRefusalCode.BUNDLE_REVIEW
+        )
     if evaluated_at >= bundle.expires_at:
-        raise ReferencePipelineError("reference bundle rights evidence has expired")
+        raise ReferencePipelineError(
+            "reference bundle rights evidence has expired",
+            reason_code=InputRefusalCode.BUNDLE_EXPIRED,
+        )
     selected_asset_ids = {entry.reference_asset_id for entry in bundle.selected_entries}
     if not set(request.explicit_reference_ids).issubset(selected_asset_ids):
-        raise ReferencePipelineError("explicit references did not pass frozen bundle gates")
+        raise ReferencePipelineError(
+            "explicit references did not pass frozen bundle gates",
+            reason_code=InputRefusalCode.EXPLICIT_REFERENCE_REFUSED,
+        )
     editor = bundle.cloud_editor_projection if cloud_editor else bundle.editor_projection
     destination_binding_ids = {item.binding_id for item in editor}
     return BoundReferenceContext(
@@ -129,6 +186,7 @@ def _to_schema_05(request: CorrectionRequestV06) -> CorrectionRequest:
 
 __all__ = [
     "BoundReferenceContext",
+    "InputRefusalCode",
     "ReferencePipelineError",
     "bind_schema_05_request",
     "bind_schema_06_request",

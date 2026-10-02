@@ -92,6 +92,42 @@ def test_windows_long_spelling_refuses_other_platforms(monkeypatch: pytest.Monke
         tls._windows_long_spelling(Path("ca.pem"))
 
 
+@pytest.mark.parametrize("prefixed", ["candidate", "root", "both"])
+@pytest.mark.parametrize("private_root", ["project", "active", "other"])
+def test_mixed_unc_private_identity_without_filesystem_access(
+    monkeypatch: pytest.MonkeyPatch, prefixed: str, private_root: str
+) -> None:
+    from pathlib import PureWindowsPath
+    from types import SimpleNamespace
+
+    from image_correction import outbound_tls as tls
+
+    class IdentityPath(PureWindowsPath):
+        def resolve(self, *, strict: bool = False):
+            return self
+
+    monkeypatch.setattr(tls, "Path", IdentityPath)
+    monkeypatch.setattr(tls, "os", SimpleNamespace(path=SimpleNamespace(abspath=str)))
+    plain = IdentityPath(r"\\qa-no-io\share\project")
+
+    def spell(path, side):
+        return IdentityPath("\\\\?\\UNC\\" + str(path)[2:]) if prefixed in (side, "both") else path
+
+    project = spell(plain, "root")
+    active = spell(plain / ".tmp" / "active", "root")
+    suffix = {"project": (), "active": (".tmp", "active"), "other": (".tmp", "other")}
+    root = spell(plain.joinpath(*suffix[private_root]), "root")
+    candidate = spell(plain.joinpath(*suffix[private_root], ".secrets", "ca.pem"), "candidate")
+    assert tls._under_secrets(root, candidate)
+    assert tls._under_secrets_lexically(root, candidate)
+    assert tls._is_forbidden_location(project, (candidate,), active)
+    public = spell(plain / "tls-public" / "ca.pem", "candidate")
+    assert not tls._is_forbidden_location(project, (public,), active)
+    if private_root != "project":
+        assert tls._under_generated_run_secrets(project, candidate)
+    assert tls._is_generated_run_root(project, active)
+
+
 def test_import_origin_is_the_selected_source() -> None:
     expected = Path(
         os.environ.get("B3_EXPECTED_SRC", str(Path(__file__).resolve().parents[2] / "src"))

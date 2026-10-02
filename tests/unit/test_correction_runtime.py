@@ -1147,12 +1147,88 @@ def test_asset_recovery_rejects_ambiguous_request_evidence(project_tmp: Path) ->
         "application/json",
         submitted.planning_request.model_dump_json().encode() + b"\n",
     )
-    with pytest.raises(CorrectionRuntimeError, match="ambiguous"):
+    with pytest.raises(CorrectionRuntimeError, match="ambiguous") as caught:
         runtime.load_request_assets(
             submitted.job.job_id,
             cloud_editor=False,
             evaluated_at=datetime.now(UTC),
         )
+    assert caught.value.reason_code.value == "correction_recovery_artifacts_ambiguous"
+
+
+@pytest.mark.parametrize("code", ["expired", "cloud", "invalid", "deadline"])
+def test_recovered_asset_refusal_preserves_its_safe_reason(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    from image_correction.reference_pipeline import InputRefusalCode, ReferencePipelineError
+
+    runtime = composed_runtime(project_tmp)
+    source = png_bytes()
+    submitted = runtime.submit(
+        request(source),
+        actor_id="actor-1",
+        source_bytes=source,
+        source_media_type="image/png",
+        reference_bundle=None,
+        idempotency_key="input-refusal-code",
+        evaluated_at=datetime.now(UTC),
+    )
+    expected = {
+        "expired": InputRefusalCode.BUNDLE_EXPIRED,
+        "cloud": InputRefusalCode.CLOUD_DISALLOWED,
+        "invalid": InputRefusalCode.RECOVERY_INVALID,
+        "deadline": InputRefusalCode.BINDING_DEADLINE,
+    }[code]
+
+    def refuse(*_args, **_kwargs):
+        if code == "invalid":
+            raise ValueError("private invalid input")
+        if code == "deadline":
+            raise CorrectionRuntimeError("private deadline", reason_code=expected)
+        raise ReferencePipelineError("private reference refusal", reason_code=expected)
+
+    monkeypatch.setattr(runtime, "_bind_references_bounded", refuse)
+    with pytest.raises(CorrectionRuntimeError) as caught:
+        runtime.load_request_assets(
+            submitted.job.job_id, cloud_editor=False, evaluated_at=datetime.now(UTC)
+        )
+    assert caught.value.reason_code is expected
+
+
+@pytest.mark.parametrize("with_bundle", [False, True])
+def test_legacy_binding_refusal_has_a_safe_reason(with_bundle: bool) -> None:
+    from image_correction.reference_pipeline import InputRefusalCode
+
+    with pytest.raises(CorrectionRuntimeError) as caught:
+        DurableCorrectionRuntime.bind_references(
+            request(png_bytes()),
+            _bundle() if with_bundle else None,
+            cloud_editor=True,
+            evaluated_at=datetime.now(UTC),
+        )
+    assert caught.value.reason_code is (
+        InputRefusalCode.LEGACY_REFERENCE_BUNDLE
+        if with_bundle
+        else InputRefusalCode.CLOUD_DISALLOWED
+    )
+
+
+def test_reference_binding_deadline_has_a_safe_reason(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    import image_correction.correction_runtime as module
+    from image_correction.reference_pipeline import InputRefusalCode
+
+    runtime = composed_runtime(project_tmp)
+    clock = iter((0.0, runtime._settings.reference_timeout_seconds + 1.0))
+    monkeypatch.setattr(module, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    with pytest.raises(CorrectionRuntimeError) as caught:
+        runtime._bind_references_bounded(
+            request(png_bytes()), None, cloud_editor=False, evaluated_at=datetime.now(UTC)
+        )
+    assert caught.value.reason_code is InputRefusalCode.BINDING_DEADLINE
 
 
 def test_submit_rejects_configured_total_byte_bound_before_job_creation(project_tmp: Path) -> None:
