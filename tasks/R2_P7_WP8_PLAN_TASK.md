@@ -62,3 +62,41 @@ None for this planning task: no runtime or profile change is made. The plan must
 ## Required handoff
 
 Keep the handoff to about one page: the plan path, the key choices, open questions for the user, and **Current status**, **What was already done**, **What the next agent must do**, **What must not be repeated**.
+
+## Attempt 2 (2026-10-03): plan corrections only
+
+### Current authority and scope
+
+User decisions supplied with this attempt override the original brief's open question:
+
+- **125:** selected B / `qwen_mode: defer_stale`. Qwen-Image-2.1 rows are `not_run: stale_evidence_decision_121`; no editor requalification chain. Retain configuration-only future inclusion. Qwen3.5-2B remains active.
+- **126:** only the anchor host for relation on/in and IoU >=0.9 may be partly covered; that area still counts toward occlusion. Every other kept item needs zero overlap; protected regions remain protected.
+- **127:** final GPU batch may run while the user is away. C2 BLOCKED does not stop WP8; C02/C05 remain truthful review/unsupported, and approved_scope is never enabled in that branch.
+
+Only the plan and this appended note were edited, at base `5083f0c6d2f0cdd630fbf8a1e6d7822b989ac32a`. Read-only otherwise; no secret/private-image reads, GPU/network/providers/installs/commit/push. Repository handoff-report skill was read and applied. No agent/reviewer or model/effort override was launched here; the assignment's requested model remains Sol 6.1/high, without inventing additional execution metadata.
+
+### Completion report
+
+| Finding / instruction | Plan change |
+|---|---|
+| F1: dilation replaced by feather; missing calls | Sections 3/5/6/10-12 restore 0/2/4-px dilation, observed-defect subset receipt, band approval, original/dilated/sent masks, new raw/final and profile/job/authority per width; at most sixteen additional generations. Independent feather stays 0. Focused sent-mask/provenance/protection/debit tests and changed-line mutant targets included. |
+| F2: audit forwarding scope/order | Sections 2/3/5/6/8/11 keep observation_first_v1 observation/proposal requests SOURCE-only. References use reviewed editor/verifier packets. Remove audit reference projection/allowlist activation; record actual inputs and honest N/W thinking evidence. Later reference-audit task remains after WP8. |
+| Selected-B map / 125 | B applied to authority, every Qwen main cell, profiles/composition, manifest/null evidence, budgets/ranking/gallery, hash inventory/checkers, examples/tests/acceptance/handoff. Zero Qwen editor bootstrap/load/calibration/generation/cancel/requalification allocation; six reports remain stale. Later inclusion still configurable. |
+| Attribution notes | Numeric ceilings/subset/time and local full-suite-once are PM proposals, not user numeric approval. Per-generation watchdog retains the recorded PM interpretation of 53. Attempt 1's author-evidence paragraph remains historical and unchanged. |
+| 126 / C05 | Explicit on/in and anchor IoU >=0.9 only; host overlap remains in union occlusion and all other kept overlap is zero. Preserve plural children in C05 add proposal; child does not bind. Boundary/host-occlusion/plural tests and mutants named. |
+| 127 / C2 BLOCKED | Accepted-C2 grounding/continuation and blocked fallback separated. BLOCKED still permits complete selected-B WP8 reporting; C02/C05 review/unsupported, zero placement generations, no approved_scope and null unavailable V08 evidence. Unattended authority retained within all gates. |
+
+**Static checks:** `git rev-parse HEAD` confirmed base; initial `git status --short` showed only the untracked plan. Read required inputs, worktree/parent rules, template/lessons/skill and relevant source/decision slices. Bounded rg and numbered reads checked changed seams: `config.py:4277-4293,4338`, `composite_transport.py:183-205,243-264`, `deterministic_composite.py:505-517`; actual audit inputs at `correction_production.py:783-786`, `audit_service.py:319,339`, `observation_audit.py:293`, `configs/dev.yaml:1079`; C05 metadata at `configs/evaluation/sprint4-cases.yaml:213,226-233`. Explicit citation path/line-bound check: **87 citations, zero missing/out-of-range** (not installed API qualification). Matrix check: **16 case/variant rows, 48 main slots, 32 active slots, 16 precise stale Qwen cells**. PowerShell arithmetic: **45 quality +3 cancel =48 invocations**, including sixteen dilation; quality proxy **10,078 s**, +key qualification **11,459 s /191.0 min**; proxy+full cancel+invocation/key cool-down **501.0 min /8.35 h** before reference/calibration/VLM/SAM/verification/review. BLOCKED: **41 quality +3 cancel =44**, +keys **10,569 s /176.2 min**, analogous schedule **466.2 min /7.77 h**. Unknown phases are separately bounded/reserved. Plan trailing-whitespace count was zero. `git diff --no-index --check -- /dev/null tasks/R2_P7_WP8_PLAN.md` emitted no whitespace diagnostics; exit 1 denotes new-file differences. Final restricted diff/status check verifies only this note and the plan changed.
+
+**Self-review:** checked F1/F2 and every selected-B edit-map item, 126/127, C05 wording, denominators/accounting, configuration ownership and new tests/mutants, permission bands/reference inputs, lifecycle, acceptance and historical/current evidence separation. Existing fresh review is FAIL on Attempt 1; no independent acceptance of Attempt 2 is claimed. Worktree AGENTS/CLAUDE remain synchronized; parent's current editorial revision was read without editing it or changing the historical author check.
+
+**Configuration audit:** None for document-only Attempt 2. Plan section 12 is the proposed inventory; next runtime assignment must copy the template, complete Configuration impact before edits and supply one executed override/failure audit row per changed value. Proposed tests are not executed evidence.
+
+**not_run:** runtime/unit/contract/mutation/lint/type tests, delta independent review, fixture/profile/code edits, installed API/import probes, C2 integration/grounding, validators on private run assets, GPU/models/providers/cloud/network/CI, image scoring, gallery/private publication, commit/push. No scratch tree/server/worker was created; cleanup not applicable, reclaimed bytes 0. No STATUS/implementation/lessons edits. PM may record the transform-versus-actual-input lesson at accepted integration.
+
+### Handoff
+
+- **Current status:** REVIEWING; Attempt 2 corrections complete, B selected, delta-only fresh Sol review pending.
+- **What was already done:** F1/F2, full B map, attribution, 126/127 and C05 plural binding fixed; SDXL/FLUX-only slots/call/time/cool-down estimates and configuration/test/mutant contracts recomputed.
+- **What the next agent must do:** review corrected findings and changed-line regressions only; after pass PM assigns template-backed implementation with required high-risk reviews, integrates accepted C2 or freezes BLOCKED fallback, completes actual audits/tests/closures before selected qualification and authorized unattended batch/scoring/private delivery. No open user question; recommendation is bounded B execution after these gates.
+- **What must not be repeated:** Qwen-Image-2.1 execution/requalification or selection request; audit-reference activation; feather-for-dilation or child-for-children substitution; broad host exemption/omitted host occlusion; approved_scope with C2 BLOCKED; prerequisite reinventory/A01-A03-A08 rework, stale evidence/authority rebinding, held-out tuning, four-reference D2 retry, dropped references, broad mutant/full-suite replay, secret/private-image reads, commit/push or live-quality claims from this plan.
