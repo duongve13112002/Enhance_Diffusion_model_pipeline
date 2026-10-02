@@ -400,6 +400,11 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
            - the strict planner ledger policy: no superset accepted.
       - **D7a committed on its branch** as `ba9b3b5`. It includes the N1 follow-up, which a fresh Sol 6.1 delta review found READY. It merges after D6.
       - **D7b (SPA) started:** GPT-6.1 Sol, tier 2 attempt 1, worktree `.tmp/worktrees/d7b-spa-20261002` from `ba9b3b5`.
+      - **D7b Attempt 1 reviews:**
+        - Fresh Sonnet 5.5: READY with five P3s (F1 unmapped refusal codes, F2 test gaps with 3 surviving mutants, F3 stale docs, F4 silent no-op on whitespace input, F5 rewritten `playwright-config.test.ts`).
+        - Fresh Sol 6.1: NOT READY. P2 SOL61-D7B-01 (reproduced): after a committed create loses its response and the asset head moves, an unchanged retry creates a second region with a new key and pin. P3 02: pin lookups continue after unmount. P3 03 (merged with Sonnet F1): `review_not_found` is shown as "feature disabled"; ten codes lack messages.
+        - PM e2e rerun on the same bytes: 6/6 Playwright passed.
+        - **PM triage:** one list (01, 02, 03+F1, F2, F4, docs F3) goes to Attempt 2 (Sol, tier 2 attempt 2). **F5 PM decision (reversible):** restore the base `playwright-config.test.ts`; the PM runs it on main at integration. Delta re-review by Sol 6.1 and Sonnet 5.5 (P2 fix).
       - **D6 Attempt 1 is done** (Sol): 8/8 mutants killed, lint and mypy clean. The first reviews are fresh Opus 5.5 (running) and fresh Sol 6.1 (queued).
       - **D6 Attempt 1 reviews:** both NOT READY, with three reproduced P2 findings.
         - Opus F1: a persistence failure leaves a job paused with no reviewable record.
@@ -407,6 +412,12 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         - Sol F2: omitted measurements serialize as default zeros, so a replay is accepted automatically.
         - **PM spec clarification (conservative, reversible):** a persistence failure is not a reviewable pause. It goes to terminal `NEEDS_REVIEW` as before D6, the same as native routes.
         - Attempt 2 (Sol, tier 2 attempt 2) runs with the single triaged list.
+        - **D6 Attempt 2 Opus 5.5 delta re-review: READY.** All three fixes hold, with no regression; 3/3 reviewer mutants killed; 175 + 45 focused tests passed. Non-blocking notes:
+          1. `review_candidate` resolves the route from live configuration by `candidate_index`; a mid-job config change can raise `IndexError` or skip the integrity guard (reasoned). Recorded as a residual follow-up.
+          2. `docs/editors.md` should say that legacy composite records always go to human review (PM wording fix at integration).
+          3. Identity and counts are not required together by the model (extra defence only).
+          4. The failure branch also catches `AttributeError` (same pattern as the `correction_production.py:565` residual).
+          The Sol 6.1 delta re-review is running.
       - **CI of `b35d2ab` (run 36956696174):**
         - Linux passed (24 min).
         - Windows failed one test after 50 min: `test_external_production_runtime_crosses_a_real_process_boundary` asserted that two requests overlapped, but relied on an 80 ms sleep, and the slow runner took 45 minutes for the suite.
