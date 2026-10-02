@@ -351,7 +351,10 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - Implemented: Qwen references counted in the correction budget at all three call sites; `position_budget` evidence; `editor_package_identity_v1` on FLUX and Qwen reports, with loaders refusing a foreign package; the `sdxl-service-qualification` and `editor-live-smoke-manifest` CLIs; both checkers under `scripts/`.
           - Author results: 690 + 817 focused tests passed, 10/10 mutants killed, lint and mypy (win32 and linux) clean. The PM verified the 48-entry manifest.
           - Stale effect: the 13 editor reports plus the D2 Gemini report.
-          - Reviews: GPT-6.1 Sol (cross-family) is running; a fresh Opus 5.5 is queued to keep at most 2 heavy jobs.
+          - Reviews of Attempt 1:
+            - GPT-6.1 Sol: NOT READY. R1 package gate compares labels only; R2/R3 checker reads an oversized file first and has a YAML-cycle crash; R4 manifest writer uses the correction pixel limits.
+            - Fresh Opus 5.5: no P0-P2. It rates R1-R4 as P3, because no path yields a false pass or wasted GPU time. New P3 items: F1 (checker HTTP gate), T1-T3 (test gaps, mutants survived) and wording N1/D1/D2. The square lower bound was proven by an exhaustive sweep.
+          - **PM triage:** all items are P3. They are fixed in one follow-up before the P4b freeze, because the files are in hash scopes. The original implementer was resumed with the full list, including renumbering its note to N052. One fresh cross-family reviewer will check the delta.
           - PM integration note: its research note is numbered N051, which collides with the D2 note on main, so it will be renumbered N052.
       - **D7a Attempt 1 is done:** 335 tests passed, 10/10 mutants killed, lint and mypy clean; manifest of 36 entries verified. Reviews of Attempt 1: both NOT READY.
         - Sol: SOL-D7A-01, the freeze conflict check reads the current head instead of the snapshot; SOL-D7A-02, staleness shown on a truncated listing. Opus disputes both as P3, and the PM agrees.
