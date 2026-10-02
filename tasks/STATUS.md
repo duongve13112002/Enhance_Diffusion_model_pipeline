@@ -387,6 +387,20 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - Note: `correction_production.py:565` swallows `AttributeError` as "does not fit".
         - The affected files were rerun after the fix (91 passed). Lint and mypy are clean. The full suite was not rerun; CI covers both platforms.
         - `src` and `configs/dev.yaml` are now frozen for P4b, except for the D6, D7 and D2 hash-scope changes still planned. `sam3_service.py` is in the served-evidence scopes, so this fix also lands before P4b.
+      - **User decisions 115 (2026-10-02, user back briefly):** every recommended option was confirmed.
+        1. **D7 loser policy:** refuse with 409 `conflict_loser_referenced`; no cascade.
+        2. **D7 N1 rules:**
+           - (a) a resolution that turns an invalid graph valid is allowed;
+           - (b) `decide_review` refuses links to missing, rejected, superseded, withdrawn, wrong-kind or cross-domain records;
+           - links to draft or pending records stay approvable, because mutually linked records would otherwise deadlock.
+           The PM drops the "pending user review" wording for these rules at D7 integration.
+        3. **CI timeout:** stays at 60 minutes.
+        4. **Earlier PM decisions approved:**
+           - the CA F2 residual: another run's `.secrets` junction is blocked and recorded as a residual;
+           - the strict planner ledger policy: no superset accepted.
+      - **D7a committed on its branch** as `ba9b3b5`. It includes the N1 follow-up, which a fresh Sol 6.1 delta review found READY. It merges after D6.
+      - **D7b (SPA) started:** GPT-6.1 Sol, tier 2 attempt 1, worktree `.tmp/worktrees/d7b-spa-20261002` from `ba9b3b5`.
+      - **D6 Attempt 1 is done** (Sol): 8/8 mutants killed, lint and mypy clean. The first reviews are fresh Opus 5.5 (running) and fresh Sol 6.1 (queued).
       - **D6 (option B) brief written** in [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md). Assigned to GPT-6.1 Sol tier 2 attempt 1, effort high, from `c0b8b96`. It starts after the full suite finishes (laptop heat limit).
       - **User decisions 114 (2026-10-02, user back):**
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
