@@ -2938,3 +2938,19 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Push after CI run 36980766883 finishes.
   - The local `.venv` gets pytest-xdist after P4b finishes; installing it now would touch an environment P4b is using.
   - Windows xdist safety is first proven by the next milestone dispatch.- User clarification (2026-10-02): run the Windows CI leg whenever a feature is complete, for example a P-phase or task that has been accepted and integrated, and before a release. The wording in the workflow, AGENTS.md, CLAUDE.md and the docs is updated to match.
+## Post-integration cleanup (2026-10-02, PM)
+- **CI run 36980766883** for `9ba3ae3`: **green** on Windows (37 min) and Ubuntu (24.5 min).
+- **Push.** `fd70939` (decision 118) pushed. Run 36984412029 is Ubuntu only, as intended, and is the first xdist `-n 2` run.
+- **Archive.** 88 cited reports (handoffs, review markdown, candidate manifests) from every worktree are archived under `.tmp/pm-archive/worktrees-20261002/`.
+- **Junctions.** The two d7b junctions (`frontend/node_modules`, `frontend/.cache/playwright-browsers`) were unlinked without following them. Both targets in the main checkout are intact.
+- **Worktrees.** All 11 registered worktrees were removed or pruned. Every branch was already merged into main.
+- **Branches.** 20 merged local branches were deleted with `git branch -d`. The unmerged `d62-flaky-tests` is kept. Unregistered scratch directories under `.tmp/worktrees/` (including `d62-flaky`) were purged as `.tmp` scratch.
+- **Space.** About 0.80 GiB reclaimed from `.tmp/worktrees` (1.69 GiB before). Locked Codex directories of about 0 bytes remain, because they need an elevated takeown (decision 117). The elevated command now covers `.tmp/worktrees` and `.tmp/review/refree-sol61`.
+## CI run 36984412029: first xdist run (Ubuntu only, `fd70939`)
+- **Result: 1 failed, 6956 passed, 161 skipped in 10 min 14 s.** The serial Ubuntu run before it took 21 min; the skip count is unchanged at 161. xdist halves the Ubuntu test time.
+- **Failure:** `test_editor_process.py::test_crash_corrupt_oom_and_hang_are_reaped_then_recover[crash-EditorWorkerProtocolError]`, with `Linux ownership configured total deadline expired`. The shared `FixtureProcess` gives the Linux guardian only `shutdown_seconds=0.1` plus `kill_seconds=0.5` to reap. That expired on a 2-core runner shared by two xdist workers. Every serial run passed.
+- **PM fix (test-only, P3):** a named `CI_CHILD_CLEANUP_SECONDS = 3.0` for the fixture's `kill_seconds`. It is an upper bound only, and production values come from the profiles. Windows: 23 passed; lint is clean.
+- **Next:** one fresh Sol 6.1 reviewer, then push. The next Ubuntu run proves the Linux path.- **Sol 6.1 review of the fix: approved**, no P0-P2. Sol's own Windows run hit a reviewer-harness TypeError and is not candidate evidence; the PM's run had 23 passed. Three P3 notes are reasoned, not reproduced, and are investigated only if Linux CI fails them:
+  - `test_sam3_process.py:84-85` (fixture cleanup waits);
+  - `test_linux_process_ownership.py:4158` (deposit-queue refusal, intentionally tight);
+  - `test_editor_service.py:385` (sibling-deadline batch timing).

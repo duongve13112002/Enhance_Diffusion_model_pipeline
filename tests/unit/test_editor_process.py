@@ -79,6 +79,10 @@ write_frame(sys.stdout.buffer, result_payload(results, generation), limit)
 """
 
 CI_NORMAL_CHILD_DEADLINE_SECONDS = 12.0
+# Test-only bound on reaping a fixture child after the kill signal. The Linux guardian's
+# total cleanup deadline includes it, and 0.5 s expired on a 2-core CI runner shared by
+# two pytest-xdist workers (decision 118). It is an upper bound, so a fast reap stays fast.
+CI_CHILD_CLEANUP_SECONDS = 3.0
 
 _OWNED_DESCENDANT_PROGRAM = (
     "import os, subprocess, sys; "
@@ -102,7 +106,7 @@ class FixtureProcess(EditorProcessAdapter):
                 startup_timeout_seconds=CI_NORMAL_CHILD_DEADLINE_SECONDS,
                 request_timeout_seconds=5.0,
                 shutdown_seconds=0.1,
-                kill_seconds=0.5,
+                kill_seconds=CI_CHILD_CLEANUP_SECONDS,
                 cpu_threads=1,
             )
         )
