@@ -1119,3 +1119,29 @@ Cleanup and freeze: Owned a8-tmp, mypy-a8, a8-suite, a8-focused-bt and a8-a7/a8/
 | `[a8] a8-immutable-snapshot` | KILLED; ['FAILED tests/unit/test_gemini_reference_smoke.py::test_read_only_snapshot_can_create_sidecars_without_accounting_writes'] |
 
 The two survivors are the previously documented equivalents: v12 removes a restart witness check already enforced by _binding; o7 permits an unclaimed reservation in the hook although that hook only runs after the transport claim. Neither introduces reachable admitted behavior. All 17 original invalid anchors were separately re-expressed against current code and killed with tracked guard-specific tests (`a8_mutants.py anchors --parallel 2`); invalid anchors themselves are not counted as kills. The control's SURVIVED label means the unmodified candidate passed all 15 new cases. The new 13 mutants cover narrow Exception catches in count/witness/write, missing loop/report re-raises, lost cancellation chaining, abandoned owned work, unconditional unlink, Exception-only lock capture, silent no-primary cleanup, missing lock note, ignored failure marker and immutable SQLite reads. All child source-origin/isolation guards passed. Per-mutant logs remain in the three a8-*-mutant-logs directories; disposable copies are deleted.
+
+## Two-reference experiment revision (user decision 114 item 5, 2026-10-02)
+
+### Task brief
+
+- **Task name:** R2-D2 two-reference experiment revision (CPU only).
+- **Responsible role:** AI Engineer (code); the PM runs the live calls afterwards.
+- **Host, model and tier:** Codex CLI, GPT-6.1 Sol (`gpt-6.1-sol`), tier 2 attempt 1. Difficulty moderately hard. Effort high, because the change touches evidence binding and decides what a cloud call may claim. Reviews: a fresh GPT-6.1 Sol and a fresh Opus 5.5 (high-risk: evidence binding). Skills: `config-audit`, `handoff-report`.
+- **Objective:** let the PM spend at most 2 more Gemini calls on the experiment the user chose after N051: a diagonal two-reference baseline, then one pre-registered intervention. The current runner cannot do this: it refuses a matrix restart and only allows one diagnostic after a completed five-call matrix.
+- **Context:** N051 found a spatial-assignment failure at four references (ref 1 correct, refs 2 and 3 one quadrant late, top-right untouched, ref 4 absent). The adapter and fixture are not at fault. The four-reference baseline is never repeated.
+- **Required behaviour:**
+  1. A new pre-registered experiment mode in the existing `gemini_reference_smoke.py` (no new module). Two references in the diagonal quadrants: reference 1 controls top-left, reference 2 controls bottom-right. The top-right and bottom-left quadrants must stay source gray.
+  2. Exactly two cases, in this order: `baseline`, then `slot-2` (replaces only reference 2 with its nonce-derived intervention colour; source, instruction and reference 1 fixed). PM decision: slot 2 is pre-registered because N051 showed reference 1 already lands correctly, so the open question is the second binding.
+  3. A hard cap of 2 calls for this mode, counted on the canonical durable ledger with no automatic retry. A failed baseline stops the run (the intervention is not sent). Its own create-only accounting namespace, so the earlier four-reference binding and witnesses stay untouched and are never reset.
+  4. New fixture and metric identities (for example `gemini-reference-diagonal-two-v1`) and a report schema version that the four-reference loader cannot confuse with a qualification matrix. The metric checks each controlled quadrant for its reference colour, and each uncontrolled quadrant for source gray, with the existing palette-distance and fraction thresholds.
+  5. **Capability (PM decision, conservative, pending user review):** the two-call experiment never qualifies a route. `load_gemini_reference_evidence` and every route binding refuse it, and Gemini keeps `reference_support=none` / 0 references. The report states `qualifies_route: false` and the experiment's pass or fail. Whether a pass may later lead to a three-reference step or a two-reference capability is the user's decision.
+  6. Reuse the existing zero-cost preflight, codec identity, implementation/config hashing, invocation lock, witness and post-spend failure recording. Do not weaken any existing four-reference check.
+- **Out of scope:** any live call; changing `editor.gemini.max_reference_images` or any profile; the adapter's label wording; `thinking_level`; new modules.
+- **Acceptance criteria:** CPU tests with labelled test doubles cover: the two-case order; the cap (a third call is refused); a failed baseline stops before the intervention; the uncontrolled quadrants are checked; the experiment report is refused as qualification evidence and as a route binding; the four-reference namespace and witnesses are untouched; the existing D2 tests still pass. 3-8 targeted copied-source mutants on the changed lines are killed.
+
+### Configuration impact (before runtime edits)
+
+- `GeminiReferenceOptions` / CLI: a new explicit experiment selector (for example `--experiment diagonal-two`) with its own `max_calls` bound 1..2 (default 2); existing `--allow-cloud`, `--output`, `--color-distance`, `--minimum-fraction` and their bounds apply unchanged. Diagnostics are not available in this mode. Each value is validated and override- or failure-tested.
+- New create-only accounting namespace under `.tmp/` with a fixed safety-bound name; provisioning stays explicit.
+- Fixture, metric and schema identities are artifact-bound constants.
+- No YAML key, profile, route-evidence field, model, endpoint, transport, timeout, resource or lifecycle change. `max_reference_images` stays 4 in every profile; the canonical ledger path is unchanged.
