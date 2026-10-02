@@ -17,7 +17,7 @@ on:
       - ".claude/**"
       - "frontend/**"
   # User decision 118 (2026-10-02): pushes and pull requests run Ubuntu only. The
-  # Windows leg runs, together with Ubuntu, through this manual dispatch at milestones
+  # Windows leg runs, together with Ubuntu, through this manual dispatch whenever a feature is complete
   # and before a release, because Windows minutes cost more of the private-repo quota.
   workflow_dispatch:
 

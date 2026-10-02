@@ -75,7 +75,7 @@ Record the environment path, interpreter identity, dependency command, effective
 
 ## CPU CI schedule and parallelism (user decision 118, 2026-10-02)
 
-`.github/workflows/cpu-ci.yml` runs on Ubuntu for every code push and pull request. The Windows leg runs, together with Ubuntu, only through a manual `workflow_dispatch`. The PM triggers it at milestones and before a release. The repository is private, so its hosted runners have two cores, and Windows minutes cost more of the monthly quota than Linux minutes. On 2026-10-02 a serial run took about 20 minutes of tests on Ubuntu and about 47 on Windows.
+`.github/workflows/cpu-ci.yml` runs on Ubuntu for every code push and pull request. The Windows leg runs, together with Ubuntu, only through a manual `workflow_dispatch`. The PM triggers it whenever a feature is complete and before a release. The repository is private, so its hosted runners have two cores, and Windows minutes cost more of the monthly quota than Linux minutes. On 2026-10-02 a serial run took about 20 minutes of tests on Ubuntu and about 47 on Windows.
 
 - **Parallelism:** the suite runs on two `pytest-xdist` workers (`pytest-xdist==3.8.0` in `requirements-dev.txt`) and prints the 30 slowest tests.
 - **Coverage:** the 85% gate is measured on Ubuntu only. The Windows leg runs the same tests without coverage tracing.

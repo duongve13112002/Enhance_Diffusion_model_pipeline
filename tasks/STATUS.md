@@ -2937,4 +2937,4 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **Pending:**
   - Push after CI run 36980766883 finishes.
   - The local `.venv` gets pytest-xdist after P4b finishes; installing it now would touch an environment P4b is using.
-  - Windows xdist safety is first proven by the next milestone dispatch.
+  - Windows xdist safety is first proven by the next milestone dispatch.- User clarification (2026-10-02): run the Windows CI leg whenever a feature is complete, for example a P-phase or task that has been accepted and integrated, and before a release. The wording in the workflow, AGENTS.md, CLAUDE.md and the docs is updated to match.
