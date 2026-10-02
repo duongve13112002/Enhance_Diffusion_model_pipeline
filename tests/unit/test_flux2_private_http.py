@@ -1469,6 +1469,7 @@ def test_report_publication_rejects_staging_substitution(
         "capacity_changed",
         "foreign_pid_after",
         "scheduler",
+        "rejected",
         "resident_after",
         "cleanup_after",
         "missing_batch",
@@ -1688,6 +1689,8 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
         before["concurrency"]["admitted"] = 1
     if failure_stage == "scheduler":
         after["concurrency"]["completed"] = 1
+    if failure_stage == "rejected":
+        after["concurrency"]["rejected"] = 1
     if failure_stage == "missing_batch":
         after["recent_batches"] = []
     if failure_stage == "missing_admission":
@@ -1811,15 +1814,18 @@ def test_injected_http_runner_failure_reaps_child_without_live_report(
     failure_record = json.loads((output / "http-failure.json").read_text(encoding="utf-8"))
     named_conditions = {
         "scheduler": "completed",
+        "rejected": "rejected",
         "resident_after": "model_resident",
         "cleanup_after": "cleanup_verified",
     }
     if failure_stage in named_conditions:
+        assert failure_record["failed_check"] == named_conditions[failure_stage]
         # WP5 (b): the failure names the idle sub-condition that did not hold.
         assert failure_record["error_reason"] == (
             "FLUX HTTP scheduler or idle cleanup differs: " + named_conditions[failure_stage]
         )
     if failure_stage == "missing_admission":
+        assert failure_record["failed_check"] == "batch_admission"
         assert failure_record["error_reason"] == "FLUX HTTP batch lacks caller admission times"
     if failure_stage == "sampler_failure":
         assert failure_record["error_reason"] is None

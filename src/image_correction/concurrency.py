@@ -7,7 +7,55 @@ import time
 from collections.abc import Callable, Hashable, Sequence
 from concurrent.futures import Future, TimeoutError
 from dataclasses import dataclass
+from enum import StrEnum
 from math import isfinite
+
+
+class QualificationCheck(StrEnum):
+    """Protocol-bound, non-sensitive predicates in qualification failure records."""
+
+    EXECUTION = "execution"
+    REPORT_VALIDATION = "report_validation"
+    TEARDOWN = "teardown"
+    HEALTHY = "healthy"
+    CLEANUP_VERIFIED = "cleanup_verified"
+    SERVICE_CLOSED = "service_closed"
+    MODEL_RESIDENT = "model_resident"
+    RESOURCE_RETURNED = "resource_returned"
+    ADMITTED = "admitted"
+    COMPLETED = "completed"
+    REJECTED = "rejected"
+    MAX_ACTIVE_BATCHES = "max_active_batches"
+    MAX_BATCH_SIZE = "max_batch_size"
+    WORKER_COUNT = "worker_count"
+    ACTIVE_BATCHES = "active_batches"
+    QUEUE_DEPTH = "queue_depth"
+    SERVICE_INFO_SHAPE = "service_info_shape"
+    BATCH_COUNT = "batch_count"
+    BATCH_REQUESTS = "batch_requests"
+    BATCH_ADMISSION = "batch_admission"
+
+
+class QualificationCheckError(RuntimeError):
+    """An evidence failure carrying a fixed predicate, never request/host data."""
+
+    def __init__(
+        self, message: str, *, failed_check: QualificationCheck = QualificationCheck.EXECUTION
+    ) -> None:
+        super().__init__(message)
+        self.failed_check = failed_check
+
+
+def qualification_failed_check(failure: BaseException | None) -> str:
+    """Return only a trusted enum; arbitrary exceptions cannot supply payloads."""
+
+    if isinstance(failure, QualificationCheckError) and isinstance(
+        failure.failed_check, QualificationCheck
+    ):
+        return failure.failed_check.value
+    return (
+        QualificationCheck.TEARDOWN.value if failure is None else QualificationCheck.EXECUTION.value
+    )
 
 
 class ServiceBusyError(RuntimeError):
@@ -34,7 +82,12 @@ class WorkerStartupTimeoutError(ServiceDeadlineError):
 
 @dataclass(frozen=True, slots=True)
 class ConcurrencySnapshot:
-    """Non-sensitive scheduling evidence suitable for health and test reports."""
+    """Scheduling evidence; rejected includes queue overflow and pre-execution expiry.
+
+    Every admitted request that expires before execution is rejected exactly once,
+    including when its caller observes the deadline first. Running timeouts are not
+    rejections, and scheduler shutdown cancellation is not deadline expiry.
+    """
 
     admitted: int
     completed: int
@@ -53,6 +106,7 @@ class _Pending[InputT, OutputT, KeyT: Hashable]:
     admitted_at: float
     deadline: float
     future: Future[OutputT]
+    expired_before_execution: bool = False
 
 
 type BatchProcessor[InputT, OutputT] = Callable[[tuple[InputT, ...]], Sequence[OutputT]]
@@ -136,13 +190,21 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
         try:
             return future.result(timeout=remaining)
         except TimeoutError as error:
-            cancelled = future.cancel()
-            if not cancelled and on_late_completion is not None:
-                future.add_done_callback(lambda _future: on_late_completion())
             with self._condition:
+                if pending.expired_before_execution:
+                    # Scheduler expiry has no continuing work or deferred release.
+                    raise ServiceDeadlineError(
+                        "service request expired before execution"
+                    ) from error
+                already_cancelled = future.cancelled()
+                cancelled = future.cancel()
                 if cancelled:
+                    if not already_cancelled:
+                        self._rejected += 1
                     self._discard_unrunnable_locked(self._clock())
                 self._condition.notify_all()
+            if not cancelled and on_late_completion is not None:
+                future.add_done_callback(lambda _future: on_late_completion())
             raise ServiceDeadlineError(
                 "service request exceeded its deadline",
                 work_continues=not cancelled,
@@ -282,9 +344,14 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             if request.future.cancelled():
                 continue
             if request.deadline <= now:
-                request.future.set_exception(
-                    ServiceDeadlineError("service request expired before execution")
-                )
+                request.expired_before_execution = True
+                # Atomically claim pending state before finishing it. Caller cancel
+                # also holds _condition; the Future claim additionally tolerates a
+                # cancellation injected between the check and completion in tests.
+                if request.future.set_running_or_notify_cancel():
+                    request.future.set_exception(
+                        ServiceDeadlineError("service request expired before execution")
+                    )
                 self._rejected += 1
                 continue
             retained.append(request)

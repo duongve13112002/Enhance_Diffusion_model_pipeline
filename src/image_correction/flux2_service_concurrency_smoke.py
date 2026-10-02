@@ -19,7 +19,12 @@ from typing import Any, Literal, Protocol, Self, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .concurrency import ConcurrencySnapshot
+from .concurrency import (
+    ConcurrencySnapshot,
+    QualificationCheck,
+    QualificationCheckError,
+    qualification_failed_check,
+)
 from .config import ResolvedRuntimeSettings, loopback_test_security_identity
 from .contracts import ImageSize
 from .editor_concurrency_smoke import (
@@ -70,7 +75,7 @@ _MAX_REPORT_BYTES = 4 * 1024 * 1024
 _HAPPY_IDS = frozenset({"flux-service-concurrency-a", "flux-service-concurrency-b"})
 
 
-class Flux2ServiceConcurrencyError(RuntimeError):
+class Flux2ServiceConcurrencyError(QualificationCheckError):
     """Redacted FLUX service-qualification failure."""
 
 
@@ -586,19 +591,20 @@ def _build_report(
         for item in observations
         if item.outcome == "completed"
     )
-    if (
-        lifecycle.get("healthy") is not True
-        or lifecycle.get("cleanup_verified") is not True
-        or not service.closed
-        or service.model_resident
-        or service.snapshot().worker_count != 0
-        or scheduler.admitted != 2
-        or scheduler.completed != 2
-        or scheduler.rejected != 0
-        or scheduler.max_active_batches != 1
-        or scheduler.max_batch_size != 2
+    for check, passed in (
+        (QualificationCheck.HEALTHY, lifecycle.get("healthy") is True),
+        (QualificationCheck.CLEANUP_VERIFIED, lifecycle.get("cleanup_verified") is True),
+        (QualificationCheck.SERVICE_CLOSED, service.closed),
+        (QualificationCheck.MODEL_RESIDENT, not service.model_resident),
+        (QualificationCheck.WORKER_COUNT, service.snapshot().worker_count == 0),
+        (QualificationCheck.ADMITTED, scheduler.admitted == 2),
+        (QualificationCheck.COMPLETED, scheduler.completed == 2),
+        (QualificationCheck.REJECTED, scheduler.rejected == 0),
+        (QualificationCheck.MAX_ACTIVE_BATCHES, scheduler.max_active_batches == 1),
+        (QualificationCheck.MAX_BATCH_SIZE, scheduler.max_batch_size == 2),
     ):
-        raise Flux2ServiceConcurrencyError("FLUX service cleanup or scheduler evidence is invalid")
+        if not passed:
+            raise Flux2ServiceConcurrencyError("qualification check failed", failed_check=check)
     return Flux2ServiceReport(
         schema_version="0.1",
         evidence_type=evidence_type,
@@ -720,6 +726,7 @@ def _write_failure(
             "evidence_type": "gpu_live",
             "test": "flux2_service_concurrency",
             "passed": False,
+            "failed_check": qualification_failed_check(failure),
             "error_type": type(failure).__name__,
             "service_closed": service.closed if service else False,
             "cleanup_verified": bool(lifecycle and lifecycle.get("cleanup_verified") is True),

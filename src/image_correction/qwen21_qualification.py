@@ -41,7 +41,12 @@ import httpx
 from PIL import Image, ImageChops, ImageStat
 from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, model_validator
 
-from .concurrency import ConcurrencySnapshot
+from .concurrency import (
+    ConcurrencySnapshot,
+    QualificationCheck,
+    QualificationCheckError,
+    qualification_failed_check,
+)
 from .config import (
     QWEN21_MAX_REFERENCE_IMAGES,
     QWEN21_ROPE_POSITION_LIMIT,
@@ -384,7 +389,7 @@ HTTP_IMPLEMENTATION_FILES = (
 MAX_TEXT_LENGTH = MAX_TEXT
 
 
-class Qwen21QualificationError(RuntimeError):
+class Qwen21QualificationError(QualificationCheckError):
     """Redacted failure of a Qwen-Image-2.1 qualification stage or route binding."""
 
 
@@ -1371,24 +1376,25 @@ def _run_service_qualification(
             _retain_service_candidate(output, results[key]) for key in sorted(results)
         )
         completed = [item for item in observations if item.outcome == "completed"]
-        if (
-            len(completed) != 1
-            or set(completed[0].request_ids) != SERVICE_IDS
-            or lifecycle.get("healthy") is not True
-            or lifecycle.get("cleanup_verified") is not True
-            or not service.closed
-            or service.model_resident
-            or service.snapshot().worker_count != 0
-            or (
-                scheduler.admitted,
-                scheduler.completed,
-                scheduler.rejected,
-                scheduler.max_active_batches,
-                scheduler.max_batch_size,
-            )
-            != (2, 2, 0, 1, 2)
+        for check, passed in (
+            (QualificationCheck.BATCH_COUNT, len(completed) == 1),
+            (
+                QualificationCheck.BATCH_REQUESTS,
+                len(completed) == 1 and set(completed[0].request_ids) == SERVICE_IDS,
+            ),
+            (QualificationCheck.HEALTHY, lifecycle.get("healthy") is True),
+            (QualificationCheck.CLEANUP_VERIFIED, lifecycle.get("cleanup_verified") is True),
+            (QualificationCheck.SERVICE_CLOSED, service.closed),
+            (QualificationCheck.MODEL_RESIDENT, not service.model_resident),
+            (QualificationCheck.WORKER_COUNT, service.snapshot().worker_count == 0),
+            (QualificationCheck.ADMITTED, scheduler.admitted == 2),
+            (QualificationCheck.COMPLETED, scheduler.completed == 2),
+            (QualificationCheck.REJECTED, scheduler.rejected == 0),
+            (QualificationCheck.MAX_ACTIVE_BATCHES, scheduler.max_active_batches == 1),
+            (QualificationCheck.MAX_BATCH_SIZE, scheduler.max_batch_size == 2),
         ):
-            raise Qwen21QualificationError("Qwen service scheduler or cleanup evidence differs")
+            if not passed:
+                raise Qwen21QualificationError("qualification check failed", failed_check=check)
         batch = completed[0]
         peak_gpu, peak_rss = sampler.peaks()
         report = Qwen21ServiceReport(
@@ -1895,7 +1901,8 @@ def _run_http_qualification(
         )
         if failed:
             raise Qwen21QualificationError(
-                "Qwen HTTP scheduler or idle cleanup differs: " + ", ".join(failed)
+                "Qwen HTTP scheduler or idle cleanup differs: " + ", ".join(failed),
+                failed_check=QualificationCheck(failed[0]),
             )
         batches = [
             ServiceBatchEvidence.model_validate(item)
@@ -1903,10 +1910,16 @@ def _run_http_qualification(
             if set(item["request_ids"]) == HTTP_CALLER_IDS
         ]
         if len(batches) != 1:
-            raise Qwen21QualificationError("Qwen HTTP service did not observe one 2-item batch")
+            raise Qwen21QualificationError(
+                "Qwen HTTP service did not observe one 2-item batch",
+                failed_check=QualificationCheck.BATCH_COUNT,
+            )
         if batches[0].admitted_monotonic is None:
             # R2 P2-A: the report records each caller's service admission time.
-            raise Qwen21QualificationError("Qwen HTTP batch lacks caller admission times")
+            raise Qwen21QualificationError(
+                "Qwen HTTP batch lacks caller admission times",
+                failed_check=QualificationCheck.BATCH_ADMISSION,
+            )
         data["observed_batch"] = batches[0]
     except BaseException as error:
         failure = error
@@ -1941,6 +1954,7 @@ def _run_http_qualification(
             {
                 "schema_version": "0.1",
                 "passed": False,
+                "failed_check": qualification_failed_check(failure),
                 "error_type": type(failure).__name__ if failure else "resource_teardown",
                 # Only this module's fixed error literals are recorded.
                 "error_reason": reason,
@@ -2019,7 +2033,12 @@ def _run_http_qualification(
     except Exception as error:
         _write_exclusive_json(
             output / HTTP_FAILURE,
-            {"schema_version": "0.1", "passed": False, "error_type": type(error).__name__},
+            {
+                "schema_version": "0.1",
+                "passed": False,
+                "error_type": type(error).__name__,
+                "failed_check": QualificationCheck.REPORT_VALIDATION.value,
+            },
         )
         raise Qwen21QualificationError("Qwen HTTP report publication failed") from error
 
@@ -3018,6 +3037,7 @@ def _write_failure(
                 "schema_version": "0.1",
                 "evidence_type": "gpu_live",
                 "passed": False,
+                "failed_check": qualification_failed_check(failure),
                 "error_type": type(failure).__name__ if failure else "resource_teardown",
                 # Only this module's fixed error literals are recorded.
                 "error_reason": (
