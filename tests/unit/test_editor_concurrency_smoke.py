@@ -359,7 +359,7 @@ def test_service_gate_refuses_to_overwrite_existing_output(
 def test_service_gate_accepts_both_deadline_observers(
     project_tmp: Path, monkeypatch: pytest.MonkeyPatch, ordering: str
 ) -> None:
-    from test_concurrency import deadline_ordering
+    from scheduler_test_helpers import deadline_ordering
 
     def observe_deadline() -> int:
         with monkeypatch.context() as context:
@@ -379,7 +379,7 @@ def test_service_gate_records_rejected_predicate_without_private_detail(
 ) -> None:
     from dataclasses import replace
 
-    from test_concurrency import deadline_ordering
+    from scheduler_test_helpers import deadline_ordering
 
     def observe_deadline() -> int:
         with monkeypatch.context() as context:

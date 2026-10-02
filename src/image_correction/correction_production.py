@@ -96,7 +96,7 @@ from image_correction.prompts import PromptRole
 from image_correction.qwen21_editor import QWEN21_BACKEND_ID
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
-from image_correction.reference_pipeline import BoundReferenceContext
+from image_correction.reference_pipeline import BoundReferenceContext, InputRefusalCode
 from image_correction.requirement_planner import PlannerImage, RequirementPlanningInvocation
 from image_correction.requirement_runtime import requirement_audit_runtime_from_settings
 from image_correction.reviewed_authorizations import (
@@ -350,6 +350,8 @@ def correction_production_from_settings(
     )
 
     def pre_review_check(plan: AuditPlan, invocation: CorrectionGateInvocation) -> bool | str:
+        input_refusal: InputRefusalCode | None = None
+        budget_refused = False
         for route_id in correction.candidate_policy.ordered_service_ids:
             if route_id not in flux_budget_routes and route_id not in qwen_budget_routes:
                 return True
@@ -370,12 +372,28 @@ def correction_production_from_settings(
                     assets.references,
                 ):
                     return True
+                budget_refused = True
             # CorrectionRuntimeError is the loader's documented refusal for this route's
             # inputs (cloud disallowed by policy, unusable reference bundle, binding
             # deadline, ambiguous or invalid recovery artifacts), so the next route is
             # tried and an all-refused job stays blocked. Programming errors propagate.
-            except (CorrectionRuntimeError, TypeError, ValueError, FluxPromptTokenizerError):
+            except CorrectionRuntimeError as error:
+                # Keep the first input refusal in route order. Only fixed codes enter
+                # the public outcome; exception text and causes remain private.
+                if input_refusal is None:
+                    input_refusal = (
+                        error.reason_code
+                        if isinstance(error.reason_code, InputRefusalCode)
+                        else InputRefusalCode.CORRECTION_RUNTIME_REFUSED
+                    )
                 continue
+            except (TypeError, ValueError, FluxPromptTokenizerError):
+                budget_refused = True
+                continue
+        # An input code is reported only when no route was refused by its budget; a route
+        # whose inputs loaded and whose prompt still did not fit makes the budget the cause.
+        if input_refusal is not None and not budget_refused:
+            return input_refusal.value
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
     runtime = DurableCorrectionRuntime(

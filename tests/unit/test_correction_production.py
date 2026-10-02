@@ -904,12 +904,16 @@ def test_production_pre_review_budget_preserves_programming_error(
             check()
         assert raised.value is error
     else:
-        assert check() == "qwen_prompt_budget_unsupported"
+        assert check() == (
+            "correction_runtime_refused"
+            if failure == "refused"
+            else "qwen_prompt_budget_unsupported"
+        )
 
 
 @pytest.mark.parametrize(
     ("route_ids", "expected"),
-    [(("cloud-qwen", "local-qwen"), True), (("cloud-qwen",), "qwen_prompt_budget_unsupported")],
+    [(("cloud-qwen", "local-qwen"), True), (("cloud-qwen",), "cloud_editor_disallowed")],
 )
 def test_production_pre_review_skips_route_whose_inputs_the_runtime_refuses(
     monkeypatch: pytest.MonkeyPatch, route_ids: tuple[str, ...], expected: bool | str
@@ -924,7 +928,12 @@ def test_production_pre_review_skips_route_whose_inputs_the_runtime_refuses(
     def load_request_assets(*_args, cloud_editor: bool, **_kwargs):
         loaded.append(cloud_editor)
         if cloud_editor:
-            raise CorrectionRuntimeError("cloud editor is disallowed by correction policy")
+            from image_correction.reference_pipeline import InputRefusalCode
+
+            raise CorrectionRuntimeError(
+                "cloud editor is disallowed by correction policy",
+                reason_code=InputRefusalCode.CLOUD_DISALLOWED,
+            )
         return SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
 
     check = _pre_review_budget_check(
@@ -936,3 +945,83 @@ def test_production_pre_review_skips_route_whose_inputs_the_runtime_refuses(
     )
     assert check() == expected
     assert loaded == [route_id == "cloud-qwen" for route_id in route_ids]
+
+
+@pytest.mark.parametrize("later_fits", [False, True])
+@pytest.mark.parametrize("reason", ["expired", "ambiguous", "invalid", "deadline", "foreign"])
+def test_pre_review_reports_input_refusal_and_preserves_route_order(
+    monkeypatch: pytest.MonkeyPatch, reason: str, later_fits: bool
+) -> None:
+    from image_correction.contracts import ImageSize
+    from image_correction.reference_pipeline import InputRefusalCode
+
+    code = {
+        "expired": InputRefusalCode.BUNDLE_EXPIRED,
+        "ambiguous": InputRefusalCode.RECOVERY_AMBIGUOUS,
+        "invalid": InputRefusalCode.RECOVERY_INVALID,
+        "deadline": InputRefusalCode.BINDING_DEADLINE,
+        "foreign": "private request/path text",
+    }[reason]
+    error = CorrectionRuntimeError(
+        "private exception payload",
+        reason_code=code,  # type: ignore[arg-type]
+    )
+    visited: list[bool] = []
+    size = ImageSize(width=256, height=256)
+
+    def load(*_args, cloud_editor: bool, **_kwargs):
+        visited.append(cloud_editor)
+        if cloud_editor:
+            raise error
+        if not later_fits:
+            raise CorrectionRuntimeError("later private refusal")
+        return SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=("cloud", "local"),
+        cloud_route_ids=frozenset({"cloud"}),
+        load_request_assets=load,
+        counter_check=lambda *_args, **_kwargs: None,
+    )
+    assert check() == (
+        True
+        if later_fits
+        else code.value
+        if isinstance(code, InputRefusalCode)
+        else "correction_runtime_refused"
+    )
+    assert visited == [True, False]
+
+
+@pytest.mark.parametrize("route_ids", [("cloud", "local"), ("local", "cloud")])
+def test_pre_review_reports_budget_when_another_route_reached_its_budget_check(
+    monkeypatch: pytest.MonkeyPatch, route_ids: tuple[str, ...]
+) -> None:
+    from image_correction.contracts import ImageSize
+    from image_correction.qwen_prompt_tokens import QwenPromptError
+    from image_correction.reference_pipeline import InputRefusalCode
+
+    size = ImageSize(width=256, height=256)
+
+    def load(*_args, cloud_editor: bool, **_kwargs):
+        if cloud_editor:
+            raise CorrectionRuntimeError(
+                "cloud editor is disallowed by correction policy",
+                reason_code=InputRefusalCode.CLOUD_DISALLOWED,
+            )
+        return SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+
+    def over_budget(*_args, **_kwargs):
+        raise QwenPromptError("test_owned", "test-owned prompt over budget")
+
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=route_ids,
+        cloud_route_ids=frozenset({"cloud"}),
+        load_request_assets=load,
+        counter_check=over_budget,
+    )
+    # The local route loaded its inputs and failed only its budget, so the budget is the
+    # cause; the cloud input refusal must not mask it in either route order.
+    assert check() == "qwen_prompt_budget_unsupported"

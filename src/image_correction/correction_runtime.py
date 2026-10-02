@@ -35,6 +35,8 @@ from image_correction.image_headers import validate_encoded_image_header
 from image_correction.reference_bundles import FrozenReferenceBundle
 from image_correction.reference_pipeline import (
     BoundReferenceContext,
+    InputRefusalCode,
+    ReferencePipelineError,
     bind_schema_05_request,
     bind_schema_06_request,
 )
@@ -46,6 +48,15 @@ _LOGGER = logging.getLogger(__name__)
 
 class CorrectionRuntimeError(RuntimeError):
     """The durable composition root rejected an unsafe or inconsistent action."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason_code: InputRefusalCode = InputRefusalCode.CORRECTION_RUNTIME_REFUSED,
+    ) -> None:
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 class CorrectionRuntimeAdmissionError(CorrectionRuntimeError):
@@ -246,7 +257,10 @@ class DurableCorrectionRuntime:
         inputs = [item for item in artifacts if item.kind in singleton_kinds]
         by_kind = {item.kind: item for item in inputs}
         if len(by_kind) != len(inputs):
-            raise CorrectionRuntimeError("correction recovery artifacts are ambiguous")
+            raise CorrectionRuntimeError(
+                "correction recovery artifacts are ambiguous",
+                reason_code=InputRefusalCode.RECOVERY_AMBIGUOUS,
+            )
         try:
             request_record = by_kind[CorrectionArtifactKind.REQUEST]
             source_record = by_kind[CorrectionArtifactKind.SOURCE_IMAGE]
@@ -284,7 +298,14 @@ class DurableCorrectionRuntime:
                 evaluated_at=evaluated_at,
             )
         except (KeyError, TypeError, ValueError) as error:
-            raise CorrectionRuntimeError("correction recovery artifacts are invalid") from error
+            reason = (
+                error.reason_code
+                if isinstance(error, ReferencePipelineError)
+                else InputRefusalCode.RECOVERY_INVALID
+            )
+            raise CorrectionRuntimeError(
+                "correction recovery artifacts are invalid", reason_code=reason
+            ) from error
         return CorrectionRequestAssets(
             request=request,
             references=references,
@@ -398,9 +419,15 @@ class DurableCorrectionRuntime:
                 evaluated_at=evaluated_at,
             )
         if bundle is not None:
-            raise CorrectionRuntimeError("schema 0.5 cannot receive a reference bundle")
+            raise CorrectionRuntimeError(
+                "schema 0.5 cannot receive a reference bundle",
+                reason_code=InputRefusalCode.LEGACY_REFERENCE_BUNDLE,
+            )
         if cloud_editor and not request.policy.allow_cloud:
-            raise CorrectionRuntimeError("cloud editor is disallowed by correction policy")
+            raise CorrectionRuntimeError(
+                "cloud editor is disallowed by correction policy",
+                reason_code=InputRefusalCode.CLOUD_DISALLOWED,
+            )
         return bind_schema_05_request(request)
 
     def _bind_references_bounded(
@@ -419,7 +446,10 @@ class DurableCorrectionRuntime:
             evaluated_at=evaluated_at,
         )
         if time.monotonic() - started > self._settings.reference_timeout_seconds:
-            raise CorrectionRuntimeError("reference binding exceeded its configured deadline")
+            raise CorrectionRuntimeError(
+                "reference binding exceeded its configured deadline",
+                reason_code=InputRefusalCode.BINDING_DEADLINE,
+            )
         return result
 
     async def execute_planning(

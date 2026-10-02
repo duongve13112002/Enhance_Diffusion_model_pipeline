@@ -65,13 +65,22 @@ def validate_ca_bundle_setting(value: str | None, *, base_url: str | None, label
         raise ValueError(f"{label} tls_ca_bundle_file must not be under .secrets")
 
 
+def _private_identity_spelling(path: str | Path) -> str:
+    """Normalize equivalent Windows identities only for private-location checks."""
+
+    text = _without_extended_drive_prefix(path)
+    # Safety-bound: the extended UNC namespace denotes the same server/share.
+    # Configured device inputs still refuse before these comparisons.
+    if text[:8].casefold() == "\\\\?\\unc\\":
+        return "\\\\" + text[8:]
+    return text
+
+
 def _under_secrets(root: Path, path: Path) -> bool:
     """Whether a resolved path lies below ``root/.secrets``, compared case-insensitively."""
 
-    secrets = Path(
-        _without_extended_drive_prefix((root / _SECRETS_DIRECTORY).resolve(strict=False))
-    )
-    path = Path(_without_extended_drive_prefix(path))
+    secrets = Path(_private_identity_spelling((root / _SECRETS_DIRECTORY).resolve(strict=False)))
+    path = Path(_private_identity_spelling(path))
     prefix = [part.casefold() for part in secrets.parts]
     return [part.casefold() for part in path.parts[: len(prefix)]] == prefix
 
@@ -79,8 +88,8 @@ def _under_secrets(root: Path, path: Path) -> bool:
 def _under_secrets_lexically(root: Path, path: Path) -> bool:
     """Whether an absolute normalized spelling lies below the named private root."""
 
-    secrets = Path(_without_extended_drive_prefix(os.path.abspath(root / _SECRETS_DIRECTORY)))
-    path = Path(_without_extended_drive_prefix(path))
+    secrets = Path(_private_identity_spelling(os.path.abspath(root / _SECRETS_DIRECTORY)))
+    path = Path(_private_identity_spelling(path))
     prefix = [_lexical_component_key(part) for part in secrets.parts]
     return [_lexical_component_key(part) for part in path.parts[: len(prefix)]] == prefix
 
@@ -95,8 +104,8 @@ def _lexical_component_key(component: str) -> str:
 def _is_generated_run_root(project_root: Path, run_root: Path) -> bool:
     """Whether ``run_root`` is a generated ``.tmp/<run>`` credential root."""
 
-    project_root = Path(_without_extended_drive_prefix(project_root.resolve(strict=False)))
-    run_root = Path(_without_extended_drive_prefix(run_root.resolve(strict=False)))
+    project_root = Path(_private_identity_spelling(project_root.resolve(strict=False)))
+    run_root = Path(_private_identity_spelling(run_root.resolve(strict=False)))
     root_parts = [part.casefold() for part in project_root.parts]
     candidate_parts = [part.casefold() for part in run_root.parts]
     suffix = candidate_parts[len(root_parts) :]
@@ -111,8 +120,8 @@ def _is_generated_run_root(project_root: Path, run_root: Path) -> bool:
 def _under_generated_run_secrets(project_root: Path, path: Path) -> bool:
     """Whether ``path`` lies inside any generated run's private directory."""
 
-    project_root = Path(_without_extended_drive_prefix(project_root.resolve(strict=False)))
-    path = Path(_without_extended_drive_prefix(path))
+    project_root = Path(_private_identity_spelling(project_root.resolve(strict=False)))
+    path = Path(_private_identity_spelling(path))
     root_parts = [_lexical_component_key(part) for part in project_root.parts]
     candidate_parts = [_lexical_component_key(part) for part in path.parts]
     suffix = candidate_parts[len(root_parts) :]

@@ -191,6 +191,15 @@ class ConcurrentBatchScheduler[InputT, OutputT, KeyT: Hashable]:
             return future.result(timeout=remaining)
         except TimeoutError as error:
             with self._condition:
+                # Future.result also raises the processor's own TimeoutError. Identity
+                # distinguishes it from a wait timeout followed by late completion.
+                if (
+                    not pending.expired_before_execution
+                    and future.done()
+                    and not future.cancelled()
+                    and future.exception() is error
+                ):
+                    raise
                 if pending.expired_before_execution:
                     # Scheduler expiry has no continuing work or deferred release.
                     raise ServiceDeadlineError(

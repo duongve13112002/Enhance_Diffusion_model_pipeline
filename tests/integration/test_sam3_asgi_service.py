@@ -901,6 +901,14 @@ async def test_rounding_above_the_endpoint_budget_is_clamped(
 
     service = _single_admission_service(FakeAdapter(), 0.5)
     budget = service.config.end_to_end_deadline_seconds
+    observed: list[float | None] = []
+    segment = service.segment
+
+    def capture(item: SamWorkItem, *, timeout_seconds: float | None = None) -> SamResponse:
+        observed.append(timeout_seconds)
+        return segment(item, timeout_seconds=timeout_seconds)
+
+    monkeypatch.setattr(service, "segment", capture)
     # Simulate the Windows case: started_at == now, and (now + budget) - now > budget.
     monkeypatch.setattr(service_module, "_remaining_seconds", lambda _deadline: budget + 1e-12)
     app = create_sam3_app(service)
@@ -910,6 +918,7 @@ async def test_rounding_above_the_endpoint_budget_is_clamped(
         response = await client.post("/v1/segment", files=multipart(request(13)))
     service.close()
     assert response.status_code == 200, response.text
+    assert observed == [budget]
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import sys
 from argparse import Namespace
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -59,6 +60,44 @@ from image_correction.support_assembly import (
 )
 from image_correction.vlm_prompts import VlmPromptRenderer
 from tests.config_factories import TestQwenClientConfig as QwenClientConfig
+
+
+def _remove_test_run(run_dir: Path, expected_parent: Path) -> None:
+    """Retain a test's primary failure while still reporting failed cleanup."""
+
+    original_error = sys.exception()
+    assert run_dir.parent == expected_parent
+    try:
+        shutil.rmtree(run_dir)
+    except OSError as cleanup_error:
+        if original_error is None:
+            raise
+        original_error.add_note(f"Test run cleanup failed: {type(cleanup_error).__name__}")
+
+
+@pytest.mark.parametrize("primary_failure", [False, True])
+def test_run_cleanup_preserves_the_primary_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, primary_failure: bool
+) -> None:
+    primary = AssertionError("test-owned primary assertion")
+    cleanup = OSError("test-owned cleanup refusal")
+    calls: list[Path] = []
+
+    def denied(path: Path) -> None:
+        calls.append(path)
+        raise cleanup
+
+    monkeypatch.setattr(shutil, "rmtree", denied)
+    with pytest.raises(AssertionError if primary_failure else OSError) as caught:
+        try:
+            if primary_failure:
+                raise primary
+        finally:
+            _remove_test_run(tmp_path / "owned-run", tmp_path)
+    assert caught.value is (primary if primary_failure else cleanup)
+    assert calls == [tmp_path / "owned-run"]
+    if primary_failure:
+        assert primary.__notes__ == ["Test run cleanup failed: OSError"]
 
 
 def _resolved(project_root: Path):
@@ -119,6 +158,19 @@ def _test_qwen_auditor(
 async def test_operator_review_registers_only_current_exact_evidence(
     project_tmp: Path, project_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Own every synthetic run in scratch; never mutate repository evidence.
+    original_root = project_root
+    project_root = project_tmp / "operator-project"
+    project_root.mkdir()
+    for directory in ("configs", "prompts"):
+        shutil.copytree(original_root / directory, project_root / directory)
+
+    # The scratch project has no environment of its own. This test covers review
+    # registration; the CLI's project-environment gate has separate contract tests.
+    def require_test_environment(_resolved) -> None:
+        assert sys.prefix != sys.base_prefix
+
+    monkeypatch.setattr(cli_module, "_require_project_environment", require_test_environment)
     resolved = _resolved(project_root)
     config_hash = runtime_config_sha256(resolved)
     source = png_bytes()
@@ -424,11 +476,9 @@ async def test_operator_review_registers_only_current_exact_evidence(
         )
     finally:
         await runtime.close()
-        # The run directory sits under the real project root, so remove it rather than
-        # leaving one synthetic run per test session under runs/.
+        # Remove the owned synthetic run; fixture scratch is cleaned at handoff.
         run_dir = run_source.parent
-        assert run_dir.parent == project_root / "runs" / "operator-tests"
-        shutil.rmtree(run_dir)
+        _remove_test_run(run_dir, project_root / "runs" / "operator-tests")
 
 
 @pytest.mark.asyncio

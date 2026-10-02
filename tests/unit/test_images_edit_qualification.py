@@ -1897,7 +1897,6 @@ def test_live_runner_publishes_a_report_and_evidence_through_an_in_process_endpo
     assert not (plan.output_directory / "images-edit-failure.json").exists()
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="uses the test-owned Windows Job double")
 @pytest.mark.parametrize(
     "check",
     ["admitted", "completed", "rejected", "worker_count", "model_resident", "cleanup_verified"],
@@ -1907,6 +1906,10 @@ def test_served_final_predicate_is_recorded(dev, tmp_path: Path, monkeypatch, ch
 
     import image_correction.images_edit_qualification as driver
 
+    # Select the owned-runner branch without changing the host or invoking Win32.
+    # _runner_plan supplies an in-process Job double; CPU sampling is test-owned.
+    monkeypatch.setattr(driver, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(driver, "_cpu_times", lambda: None)
     resolved, plan, _job = _runner_plan(dev, tmp_path, monkeypatch, serve=True)
     original = driver.verify_served_exercise
 

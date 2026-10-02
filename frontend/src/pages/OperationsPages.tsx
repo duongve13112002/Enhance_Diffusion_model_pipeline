@@ -36,20 +36,35 @@ export function GraphPage() {
 export function AssetsPage() {
   const client = useKnowledgeClient(); const resource = useAsyncResource((signal) => client.listAssets(signal), [client]);
   const [selected, setSelected] = useState("");
-  return <><PageHeader eyebrow="Evidence" title="Assets and regions">Inspect immutable asset identities and attach normalized box regions.</PageHeader><AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <section className="panel"><label>Asset<select aria-label="Asset" value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">Select an asset</option>{resource.data.items.map((asset) => <option key={asset.assetId} value={asset.assetId}>{asset.bundlePath}</option>)}</select></label>{!resource.data.items.length && <p>No assets are available.</p>}</section>}</AsyncPanel>{selected && <AssetRegions key={selected} assetId={selected} />}</>;
+  const drafts = useRef(new Map<string, RegionDraft>()); const [, refreshDrafts] = useState({});
+  return <><PageHeader eyebrow="Evidence" title="Assets and regions">Inspect immutable asset identities and attach normalized box regions.</PageHeader><AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <section className="panel"><label>Asset<select aria-label="Asset" value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">Select an asset</option>{resource.data.items.map((asset) => <option key={asset.assetId} value={asset.assetId}>{asset.bundlePath}</option>)}</select></label>{!resource.data.items.length && <p>No assets are available.</p>}</section>}</AsyncPanel>{selected && <AssetRegions key={selected} assetId={selected} drafts={drafts.current} onDraftChange={() => refreshDrafts({})} />}</>;
 }
 
-function AssetRegions({ assetId }: { assetId: string }) {
+type RegionCoordinates = { x0: string; y0: string; x1: string; y1: string };
+type RegionDraft = {
+  label: string; role: ReferenceRole | ""; coordinates: RegionCoordinates; assertions: string; concepts: string;
+  pending: boolean; disabled: boolean; error: string; message: string;
+  completedKey: string | undefined;
+  attempt: { current: Readonly<{ assetId: string; region: RegionCreate; assetEtag: string; idempotencyKey: string }> | null };
+};
+
+function AssetRegions({ assetId, drafts, onDraftChange }: { assetId: string; drafts: Map<string, RegionDraft>; onDraftChange: () => void }) {
   const client = useKnowledgeClient(); const [cursor, setCursor] = useState<string>();
-  const resource = useAsyncResource((signal) => client.listRegions(assetId, signal, cursor), [client, assetId, cursor]);
-  const [label, setLabel] = useState(""); const [role, setRole] = useState<ReferenceRole | "">("");
-  const [coordinates, setCoordinates] = useState({ x0: "", y0: "", x1: "", y1: "" });
-  const [assertions, setAssertions] = useState(""); const [concepts, setConcepts] = useState("");
-  const [pending, setPending] = useState(false); const [disabled, setDisabled] = useState(false);
-  const attempt = useRef<Readonly<{ assetId: string; region: RegionCreate; assetEtag: string; idempotencyKey: string }> | null>(null);
-  const [error, setError] = useState(""); const [message, setMessage] = useState("");
+  // Page ownership keeps the original tuple and in-flight state across keyed remounts.
+  // Leaving the page abandons these drafts; no browser storage or authority is added.
+  const draft: RegionDraft = drafts.get(assetId) ?? { label: "", role: "", coordinates: { x0: "", y0: "", x1: "", y1: "" }, assertions: "", concepts: "", pending: false, disabled: false, error: "", message: "", completedKey: undefined, attempt: { current: null } };
+  drafts.set(assetId, draft);
+  // A completion from an earlier mount also refreshes the currently displayed list.
+  const resource = useAsyncResource((signal) => client.listRegions(assetId, signal, cursor), [client, assetId, cursor, draft.completedKey]);
+  const { label, role, coordinates, assertions, concepts, pending, disabled, error, message, attempt } = draft;
+  function update<Key extends keyof RegionDraft>(key: Key, value: RegionDraft[Key]) { draft[key] = value; onDraftChange(); }
+  const setLabel = (value: string) => update("label", value); const setRole = (value: ReferenceRole | "") => update("role", value);
+  const setAssertions = (value: string) => update("assertions", value); const setConcepts = (value: string) => update("concepts", value);
+  const setPending = (value: boolean) => update("pending", value); const setDisabled = (value: boolean) => update("disabled", value);
+  const setError = (value: string) => update("error", value); const setMessage = (value: string) => update("message", value);
+  const setCoordinates = (change: (current: RegionCoordinates) => RegionCoordinates) => update("coordinates", change(draft.coordinates));
   async function create(event: FormEvent) {
-    event.preventDefault(); if (pending) return; setError(""); setMessage("");
+    event.preventDefault(); if (draft.pending) return; setError(""); setMessage("");
     const geometry = Object.fromEntries(Object.entries(coordinates).map(([key, value]) => [key, value.trim() ? Number(value) : NaN])) as unknown as NormalizedBox;
     if (!validNormalizedBox(geometry)) { setError("Use finite coordinates between 0 and 1 with x0 < x1 and y0 < y1."); return; }
     if (!label.trim()) { setError("Enter a nonblank label."); return; }
@@ -64,6 +79,7 @@ function AssetRegions({ assetId }: { assetId: string }) {
       const request = attempt.current;
       await client.createRegion(request.assetId, request.region, request.assetEtag, request.idempotencyKey);
       attempt.current = null;
+      update("completedKey", request.idempotencyKey);
       setMessage("Region created. It remains subject to ordinary review."); setLabel(""); setCursor(undefined); resource.reload();
     } catch (reason) {
       if (reason instanceof KnowledgeApiError && definitiveCreateRefusal(reason.status, reason.code)) attempt.current = null;
@@ -130,7 +146,7 @@ export function ConflictsPage() {
     setPending(true);
     const body = { conflict_type: type, member_record_ids: pins.map((record) => record.recordId), member_version_ids: Object.fromEntries(pins.map((record) => [record.recordId, record.versionId])), summary: summary.trim() };
     try { await client.createConflict(body, pins[0]!.etag, createKey.getKey({ body, etag: pins[0]!.etag })); createKey.reset(); setMessage("Conflict registered with the displayed revision pins."); setPins([]); setMembers(""); setSummary(""); setCursor(undefined); resource.reload(); }
-    catch (reason) { fail(reason); } finally { setPending(false); }
+    catch (reason) { if (reason instanceof KnowledgeApiError && definitiveCreateRefusal(reason.status, reason.code)) createKey.reset(); fail(reason); } finally { setPending(false); }
   }
   const unavailable = disabled || featureUnavailable(resource.error);
   return <><PageHeader eyebrow="Consistency" title="Conflicts and supersession">Register pinned members, supersede losers with an active winner, or dismiss with a reason.</PageHeader>{unavailable ? <DisabledFeature name="Conflicts" /> : <><ActionMessage error={error} message={message} />

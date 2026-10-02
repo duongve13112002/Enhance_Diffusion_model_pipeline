@@ -14,6 +14,7 @@ from image_correction.reference_bundles import (
     FrozenReferenceEntry,
 )
 from image_correction.reference_pipeline import (
+    InputRefusalCode,
     ReferencePipelineError,
     bind_schema_05_request,
     bind_schema_06_request,
@@ -264,3 +265,51 @@ def test_schema_06_rejects_bundle_after_bounded_rights_expiry() -> None:
             cloud_editor=False,
             evaluated_at=NOW + timedelta(hours=1),
         )
+
+
+@pytest.mark.parametrize(
+    ("case", "expected"),
+    [
+        ("time", InputRefusalCode.REFERENCE_TIME_INVALID),
+        ("cloud", InputRefusalCode.CLOUD_DISALLOWED),
+        ("unbound", InputRefusalCode.UNBOUND_BUNDLE),
+        ("explicit_bundle", InputRefusalCode.EXPLICIT_BUNDLE_REQUIRED),
+        ("unavailable", InputRefusalCode.BUNDLE_UNAVAILABLE),
+        ("integrity", InputRefusalCode.BUNDLE_INTEGRITY),
+        ("identity", InputRefusalCode.BUNDLE_IDENTITY),
+        ("review", InputRefusalCode.BUNDLE_REVIEW),
+        ("expired", InputRefusalCode.BUNDLE_EXPIRED),
+        ("explicit", InputRefusalCode.EXPLICIT_REFERENCE_REFUSED),
+    ],
+)
+def test_reference_refusal_reports_the_exact_safe_code(
+    case: str, expected: InputRefusalCode
+) -> None:
+    frozen = _bundle(status=BundleStatus.NEEDS_REVIEW) if case == "review" else _bundle()
+    bundle_identity = None if case in {"unbound", "explicit_bundle"} else frozen
+    explicit = ("asset-denied",) if case in {"explicit", "explicit_bundle"} else ()
+    request = CorrectionRequestV06.model_validate(
+        _request(schema="0.6", bundle=bundle_identity, explicit=explicit)
+    )
+    supplied = None if case in {"unavailable", "explicit_bundle"} else frozen
+    if case == "integrity":
+        supplied = frozen.model_copy(update={"editor_projection": ()})
+    if case == "identity":
+        assert request.reference_bundle is not None
+        request = request.model_copy(
+            update={
+                "reference_bundle": request.reference_bundle.model_copy(update={"sha256": "e" * 64})
+            }
+        )
+    evaluated = (
+        NOW.replace(tzinfo=None)
+        if case == "time"
+        else NOW + timedelta(hours=1)
+        if case == "expired"
+        else NOW
+    )
+    with pytest.raises(ReferencePipelineError) as caught:
+        bind_schema_06_request(
+            request, supplied, cloud_editor=case == "cloud", evaluated_at=evaluated
+        )
+    assert caught.value.reason_code is expected
