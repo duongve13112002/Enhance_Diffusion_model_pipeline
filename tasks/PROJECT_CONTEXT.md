@@ -29,7 +29,19 @@
    - Main moved since the C2 base (R-F1 and P3 touched other modules), so the PM merges and resolves.
 2. **P6 B3 launcher** (`b3l-20261003`, base `5083f0c`).
    - Sol 6.1 implementer, tier 2 attempt 1, resumed after the PM ruling: device check by bounded active-lease observation, with `not_observed` never counted as a pass, and no `service-info` contract change.
-   - Its result is `.tmp/b3l/final2.md` (see the status line below).
+   - **Status at restart (2026-10-03 06:15):** the Sol process was still running and is **killed by the restart**. No handoff `final2.md` exists.
+     - It had reached its late gates: mypy win32 and linux at 05:53-05:56, a "pytest-final" run at 06:09 and a "port-delta" run at 06:11.
+     - Uncommitted work in the worktree:
+       - new files: `src/image_correction/b3_cluster_smoke.py`, `tests/unit/test_b3_cluster_smoke.py`, `scripts/b3-launcher.example.json` and `scripts/b3_launcher_mutations.py`;
+       - edited files: `README.md`, `docs/deployment.md`, `implementation-notes.md`, `scripts/README.md`, `tasks/IMPLEMENTATION_PLAN.md`, `tasks/PROJECT_CONTEXT.md`, `tasks/STATUS.md` and the task file, whose "Attempt 1 (resumed)" section has a pending Completion report.
+     - The worktree's `STATUS.md` and `PROJECT_CONTEXT.md` edits must not overwrite main's copies; the PM merges those by hand.
+   - **Resume:** start a new Sol 6.1 `codex exec` in the same worktree. Tell it to continue from its existing uncommitted changes:
+     - re-run only the focused tests, the mutants and the lint/mypy gates it had not finished;
+     - write the Completion report, Configuration audit and handoff to `.tmp/b3l/final2.md`;
+     - refreeze `.tmp/b3l/reports/candidate-manifest.json`;
+     - delete its scratch (`.tmp/b3l/pytest-*`, `mypy-*`, `env`).
+
+     It is the same attempt 1, because the interruption was external. Then the two reviews (fresh Sol 6.1 and Opus 5.5).
    - Reviews: a fresh Sol 6.1 and Opus 5.5 (high-risk lifecycle).
 3. **P7 WP8 plan** (`wp8p-20261003`; the plan is `tasks/R2_P7_WP8_PLAN.md`).
    - The fresh Sol review (decision 90) is **FAIL** (`.tmp/review/WP8_PLAN_REVIEW_SOL61.md`).
