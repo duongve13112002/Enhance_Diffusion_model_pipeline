@@ -79,7 +79,17 @@ Fail-closed evidence is correct: `exercised_reference_count=0`, Gemini gains no 
 
 ## Decision impact and tradeoffs (recommendation for the remaining 5 calls)
 
-All of these require a PM decision. None is an automatic retry. The current matrix runner cannot spend them as written: it refuses a matrix restart and allows only one diagnostic after a completed five-call matrix. Any use needs a runner/fixture change reviewed first, plus a fixture revision bump (the current report is bound to `gemini-reference-slot-interventions-v4`).
+Decision status (2026-10-02, user decision 114 item 5): option B is selected as a separate
+diagonal two-reference baseline followed only by the pre-registered slot-2 intervention,
+with at most two additional calls. The CPU revision uses fixture
+`gemini-reference-diagonal-two-v1`, metric `rgb-diagonal-gray-fraction-v1` and report
+schema 6. This experiment never qualifies a route (`qualifies_route: false`), even if it
+passes; Gemini remains at zero advertised references. Independent review and PM live
+execution remain pending. Do not repeat the four-reference baseline. See
+[the experiment runbook](../editors.md#d2-diagonal-two-experiment-decision-114) and
+[the implementation handoff](../../tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md#attempt-1-two-reference-experiment).
+
+The following options were recorded before decision 114. None is an automatic retry. At research time the matrix runner could not spend them as written: it refused a matrix restart and allowed only one diagnostic after a completed five-call matrix. The selected option now has a separate CPU revision awaiting review; the historical report remains bound to `gemini-reference-slot-interventions-v4`.
 
 | Option | What it tests | Needed change | Information per call |
 |---|---|---|---|

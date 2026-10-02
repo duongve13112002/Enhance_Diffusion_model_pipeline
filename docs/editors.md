@@ -6,6 +6,10 @@ P3 Qwen prompt preflight changes the Qwen capability contract and the transitive
 
 ## Capability table
 
+Decision 114 selects the separately pre-registered diagonal-two experiment described below.
+It never qualifies a route, even on a pass; Gemini keeps `reference_support=none` and zero
+advertised references. The failed four-reference baseline must never be repeated.
+
 R2 WP6 compiles this table from the recorded evidence in the sections below, `tasks/STATUS.md`, `configs/dev.yaml` and the on-disk `gpu_live`/`http_gpu_live` reports it cites; no cell is estimated. `not_run` marks a cell nothing has measured. See `configs/README.md` "Switching recipe" to change any of this at runtime.
 
 | Backend | Backend ID / runtime and pins | License | Mask support | References (hard/soft, actually exercised) | Source geometry envelope | Measured VRAM peak and time per image (8 GB dev machine) | Evidence report path in `configs/dev.yaml` | Production status in dev |
@@ -675,3 +679,65 @@ section 10 and N049 for exact schemas and setup. Old evidence bytes are immutabl
 source changes require fresh qualification and invalidate dependent authorizations.
 CPU TLS/backend-double results do not demonstrate model editing, visual quality, GPU
 performance, cross-host deployment or public authentication. P3-A2-3 remains out of scope.
+
+## D2 diagonal-two experiment (decision 114)
+
+The existing `image_correction.gemini_reference_smoke` entry point accepts explicit
+`--experiment diagonal-two`. Its artifact `gemini-reference-diagonal-two-v1`, metric
+`rgb-diagonal-gray-fraction-v1` and schema 6 report are separate from the schema 5
+four-reference qualification matrix. Reference 1 controls top-left; reference 2 controls
+bottom-right. Top-right and bottom-left must remain source gray. The two registered cases
+are `baseline`, then `slot-2`: only reference 2 changes to its nonce-derived intervention
+color; source, instruction and reference 1 stay fixed. Every quadrant must meet the
+existing color-distance, fraction and counterfactual-margin thresholds.
+
+The mode defaults to `--max-calls 2`, validates 1..2, forbids diagnostics and automatic
+retries, and stops before intervention if baseline fails. A one-call override retains
+baseline evidence but cannot pass the two-case experiment. It writes
+`qualifies_route: false`, `exercised_reference_count: 0`, and the experiment's `passed`
+result. Qualification loading and route bindings refuse it. A pass neither enables two
+references nor authorizes a three-reference follow-up; that remains the user's decision.
+No profile or configured reference ceiling changes.
+
+Only the PM executes the following after independent reviews and integration/source
+freeze. Check the candidate manifest, exact target adapter settings and SDK 2.23.0,
+`max_safe_transport_attempts: 1`, configured ceiling at least 2 (existing profiles retain
+4), unchanged canonical R2 ledger path/instance, all prior reservations and budget
+remaining for two additional calls within both D2's total six and R2's total 50. Verify
+that the output and new accounting namespace do not exist, no other task can spend on
+the ledger during this run, and the user allowance still covers these two calls. Keep
+credentials opaque. Run the existing separate `--host-check` and compare codec identities
+before spending. Do not reset or reprovision the four-reference accounting namespace.
+
+From the canonical project root, using its explicit project venv and project-local
+TMP/TEMP/TMPDIR and the already staged target-compatible profile:
+
+```powershell
+$py = (Resolve-Path .venv/Scripts/python.exe).Path
+$env:PYTHONPATH = "$PWD\src"
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+New-Item -ItemType Directory -Force .tmp/d2x-live/os-temp | Out-Null
+$env:TMP = "$PWD\.tmp\d2x-live\os-temp"
+$env:TEMP = $env:TMP
+$env:TMPDIR = $env:TMP
+& $py -m image_correction.gemini_reference_smoke --config configs/evaluation/d2-reference.local.yaml --project-root . --experiment diagonal-two --provision-ledger
+& $py -m image_correction.gemini_reference_smoke --config configs/evaluation/d2-reference.local.yaml --project-root . --experiment diagonal-two --output runs/d2-reference/diagonal-two --max-calls 2 --color-distance 0.08 --minimum-fraction 0.6 --minimum-ab-margin 0.4 --allow-cloud
+```
+
+Provisioning is a separate no-cloud step. It creates only
+`.tmp/gemini-reference-diagonal-two-v1/`, records the canonical ledger offset/history and
+file identity, and commits a create-once marker in `gemini_reference_experiments` in that
+same ledger. Existing four-reference binding/witness files and prior reservation rows
+remain unchanged. The marker prevents namespace loss from reopening the allowance.
+Publication failure after the marker commits is fail-closed: stop for PM reconciliation,
+never delete the grant or silently reprovision. Execution reuses the existing invocation
+lock, zero-cost preflight, frozen hashes, codec identity, witnesses and post-spend failure
+recording. Reservations remain charged on failure, cancellation or ambiguous dispatch.
+
+Afterwards, reconcile call rows/witnesses and total spending, retain raw candidates and
+schema 6 report (or `failure.json`), and record a separate agent visual review. Do not
+bind this report to any route, rerun either condition, spend an extra diagnostic, or
+interpret a CPU test double as live reference influence. The earlier matrix command in
+this document is historical guidance for its original allocation, not authorization to
+repeat the failed baseline.
