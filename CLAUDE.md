@@ -204,8 +204,8 @@ After tier 4 the task is `BLOCKED` and returns to the user. In tier 2, Sol 6.1 g
 | Implementer | Required review |
 |---|---|
 | Luna, easy task | Sonnet 5.5 (cross-family) |
-| Luna, medium task | A fresh Sol 6.1 (same family) and Sonnet 5.5 (cross-family) |
-| Sol 6.1 | A fresh Sol 6.1 and Sonnet 5.5; Opus 5.5 instead of Sonnet 5.5 for high-risk work |
+| Luna, medium task | Sonnet 5.5 (cross-family) |
+| Sol 6.1 | Sonnet 5.5 (cross-family); for high-risk work a fresh Sol 6.1 and Opus 5.5 |
 | Sonnet 5.5 or Opus 5.5 | Sol 6.1 (cross-family), plus a fresh Opus 5.5 for high-risk work |
 | Astra or Fable | As for the implementer's family above |
 | Any model, Claude-only mode | A fresh Claude agent at least as strong as the implementer |
@@ -218,8 +218,8 @@ Use Astra or Fable as a reviewer only when it is truly necessary and the change 
 - **The fix size sets the effort.**
   - A finding that only touches wording, documentation or a claim is fixed directly by the PM at integration, or recorded as a residual. It does not consume an implementer attempt or a ladder escalation.
   - A P3 code fix gets one fresh reviewer, cross-family where possible.
-  - Two reviewers are required for P0-P2 fixes, for high-risk code and for the final integration candidate.
-- **The canonical full suite runs once per integration on main, by the PM.** CI is read once per push. Worktrees never run the full suite.
+  - Two reviewers are required only for high-risk work (its first review, its P0-P2 fixes and its final integration candidate). Other work gets one fresh reviewer that is at least as strong as the implementer, cross-family where possible (user decision 120, 2026-10-02).
+- **The Ubuntu CI run of each push is the canonical full suite** (user decision 120, 2026-10-02). The PM runs only lint, mypy and the test files that cover the integrated delta locally, then pushes and reads CI once. If CI fails, the PM fixes or reverts on main before any other push. Worktrees never run the full suite.
 
 **Single-pass review** (user requirement, 2026-10-01). Review loops are expensive. A failed attempt usually means the first review missed something, not that the implementer was careless. So the review must find everything in one pass, and every finding must be proven.
 

@@ -3012,3 +3012,19 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - The PM fixed every record, doc and claim note directly at integration, including a corrected per-setting audit table.
   - R-F1 is extended with Opus R1: an unlocked cancel/`set_exception` window in `concurrency.py` that can raise `InvalidStateError` (likely P2, unchanged code, queued with R-F1).
   - Details: the task file, "PM triage of the P4b reviews".
+- **P4b integrated (2026-10-02):** commit `84bd13d` pushed to `origin/main`. Full suite on main ran once: 7071 passed, 47 skipped, coverage 88.21%, 47:43. ruff, flake8 and mypy (154 files) clean. `pytest-xdist==3.8.0` installed in `.venv` (decision 118). Windows + Ubuntu dispatch run 37018074230 started; the push run on the same ref is cancelled by the concurrency group. Scratch removed; cited logs and reviews are archived under `.tmp/pm-archive/p4b/`.
+
+## User decision 119 (2026-10-02): fix R-F1 now
+- **The user chose to fix R-F1 now.** It was not deferred to a later requalification batch.
+- **Assignment:** task `tasks/R2_RF1_DEADLINE_ACCOUNTING_TASK.md`, given to Sol 6.1 (tier 2, attempt 1) in worktree `.tmp/worktrees/rf1-20261002` (base `84bd13d`).
+- **After acceptance:** the PM requalifies on the GPU only the reports whose hash closure includes a changed file, including the SDXL service report through the plain CLI.
+- **The F1 wrapper-report question is therefore moot.** The wrapper-run report stays bound only until that rerun replaces it. The user asked for an explanation of F1, and gave no decision on it.
+
+## User decision 120 (2026-10-02): faster delivery
+- **Why:** the user asked why delivery is slow. The PM's answer named the main costs: the local serial full suite (30-48 min per integration), two reviewers on every change, serial GPU runs with cool-downs on the 8 GB laptop, and rework loops.
+- **Chosen:**
+  - The Ubuntu CI run of each push is now the canonical full suite. Locally the PM runs only lint, mypy and the delta's test files.
+  - Two reviewers only for high-risk work; other work gets one fresh, cross-family reviewer.
+- **Not chosen:** batching GPU requalification, and local `-n 2`. The local suite stays serial for laptop heat.
+- **Applied:** AGENTS.md and CLAUDE.md (byte-identical) are updated.
+- **R-F1 still gets two reviewers,** because it is high-risk: shared scheduler and evidence binding.
