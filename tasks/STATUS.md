@@ -3054,3 +3054,21 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **PM choice to keep quality (pending user review):** since no CI will run until the end, the PM runs the local serial full suite once at code freeze, before the final GPU batch. A late failure would otherwise force a hash-scoped fix after the GPU evidence exists.
 - **Already running:** dispatch run 37018074230 (P4b) is read once when it ends.
 - AGENTS.md and CLAUDE.md are updated (byte-identical).
+
+- **CI for P4b (2026-10-02):** dispatch run 37018074230 on `84bd13d` is green on Windows and Ubuntu, and was read once. P4b is DONE.
+- **R-F1 Attempt 1 (Sol 6.1) is READY for review.** Highlights: manifest 13 entries, 0 bad; 8 of 8 mutants killed; lint clean. It reports that 11 of 13 dev reports become stale; only the SDXL and FLUX base reports are unaffected. Fresh Sol 6.1 and Opus 5.5 reviews are launched in parallel with C2 (3 agents at most).
+
+## R-F1 accepted and merged locally; C2 and the P3 bundle in flight (2026-10-02)
+- **R-F1: ACCEPTED.**
+  - Reviews: fresh Sol 6.1 READY; fresh Opus 5.5 READY with one P3 (a `close()` branch had no test).
+  - The PM added the test, which kills the surviving mutant; a fresh Sol 6.1 delta review passed it after a frozen-clock fix.
+  - Merged into main as `890e7ad` (branch commit `27eadf0`). **Not pushed** (decision 124).
+  - On main: ruff, flake8 and mypy (154 files) are clean, and the 6 delta files give 264 passed, 1 skipped (Linux procfs).
+  - As expected, `check_evidence_composition.py configs/dev.yaml` now refuses all 4 listeners and 4 routes as stale (fail-closed) until the final GPU batch.
+- **C2 Attempt 1 (Opus 5.5) is done.**
+  - Result: 70 tests; 11 of 11 mutants killed; lint and mypy clean; `PLACEMENT_REFINE_V07`; 11 `placement_planning` settings.
+  - The block is not yet in `dev.yaml`: absent means `placement_not_configured`, which routes to review.
+  - Manifest `.tmp/c2/reports/candidate-manifest.json` (15 entries).
+  - Fresh Sol 6.1 and Opus 5.5 reviews are running (high-risk).
+  - The author has 7 questions for the PM. **For the user:** whether any profile may set `policy.placement_approval: approved_scope`, because that expands edit permissions. Until the user answers, no profile sets it, so the WP8 E2E routes placements to review.
+- **P3 residual bundle:** Sol 6.1, `.tmp/worktrees/p3b-20261002`, base `890e7ad`, `tasks/R2_P3_RESIDUAL_BUNDLE_TASK.md`.
