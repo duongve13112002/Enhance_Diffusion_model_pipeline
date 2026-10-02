@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import http.client
 import json
@@ -65,6 +66,9 @@ def _serve_loopback_embeddings(
     observed_inputs: list[list[str]] = []
     observed_authorization: list[bool] = []
     lock = threading.Lock()
+    # Hold each request until both are in flight, so overlap does not depend on runner
+    # speed. A serializing client breaks the barrier and leaves maximum_active at 1.
+    overlap = threading.Barrier(2, timeout=10.0)
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self) -> None:
@@ -86,7 +90,8 @@ def _serve_loopback_embeddings(
                     self.headers.get("authorization") == "Bearer dummy-loopback-key"
                 )
             try:
-                time.sleep(0.08)
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    overlap.wait()
                 body = json.dumps(
                     {
                         "object": "list",
