@@ -93,12 +93,20 @@ def test_knowledge_api_public_limits_cannot_exceed_transport_or_index_contract()
     api["public_page_size"] = 12
     api["public_retrieval_default_limit"] = 5
     api["public_retrieval_max_limit"] = 12
+    # A conflict payload must fit the public payload boundary (D7 curation limits).
+    api["curation_limits"]["max_conflict_payload_bytes"] = 1_025
+    with pytest.raises(
+        ValueError, match="conflict payload limit exceeds the public payload boundary"
+    ):
+        RuntimeSettings.model_validate(payload)
+    api["curation_limits"]["max_conflict_payload_bytes"] = 1_024
 
     settings = RuntimeSettings.model_validate(payload)
 
     assert settings.knowledge is not None
     assert settings.knowledge.api.public_page_size == 12
     assert settings.knowledge.api.public_retrieval_max_limit == 12
+    assert settings.knowledge.api.curation_limits.max_conflict_payload_bytes == 1_024
 
     api["public_retrieval_default_limit"] = 13
     with pytest.raises(ValueError, match="retrieval default exceeds its maximum"):

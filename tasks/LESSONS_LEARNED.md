@@ -1051,6 +1051,8 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Prevention:**
   - When a change alters a shared constant's shape or a report field type, grep `tests/` for every use and run those files too.
   - Reviewers report which skipped tests cover the delta. The PM treats those as `not_run` until the main-checkout full suite runs them.
+- **Recurrence (R2 D7a, 2026-10-02):** D7a added a config validator (a conflict payload must fit `public_max_payload_bytes`). `tests/unit/test_config_r1_edges.py` lowers that public limit to 1,024 bytes, so it failed only in the PM full suite after three reviewed attempts. The fix lowers the conflict limit in that test and adds the refusal case.
+  - **Extra rule:** when a change adds a cross-field validator, grep `tests/` for every field it compares and run those files.
 
 ## A rounding error on a coarse clock refused valid SAM 3 requests
 
