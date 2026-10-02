@@ -1,13 +1,32 @@
 # Project Context Snapshot
 
-## 2026-10-02 START HERE: D6 + D7 integrated on main
+## 2026-10-02 START HERE: pre-P4b residuals, D2 revision and the Windows ACL fix integrated on main
 
-- **State:** TESTING (one batched push and one CI read pending). The user is away; the PM continues Plan R2 with conservative, reversible decisions logged in [STATUS.md](STATUS.md).
-- **Done:** P4a qualification tooling; D6 composite evidence binding into automatic review (decision 114 option B); D7a curation backend (regions, conflicts, decisions 114/115); D7b curator SPA. Each passed two independent reviews. Full suite on main: 6982 passed after a one-test PM fix; frontend Vitest 130 passed.
-- **Decisions in force:** 109-115 (temp cleanup, targeted mutants, no redundant verification, single-pass review, lean delivery, P4 budget A, D6 B, D7 rules). Code pushes are batched at milestones to save GitHub Actions minutes; docs-only pushes skip CI.
-- **Next, in order:** read CI once; remove the p4a, d6, d7a and d7b worktrees after green CI; D2 fixture/runner revision (reviewed); P4b GPU requalification (13 reports; served evidence is stale since P4a, D6 and D7a changed hash-scoped files); D2 live (at most 2 Gemini calls); P5 WP10; P6 B3 smoke; P7 WP8 full-pipeline E2E; missing-object placement; P8 Astra audit; final Vietnamese report.
-- **Open residuals:** `review_candidate` resolves the route from live config (Opus D6 note 1); `AttributeError` swallowing at `correction_production.py:565` and in the D6 failure branch; D7b pending-tuple loss on asset switch; SAM exact-budget test P3; UNC and CA F2 residuals.
-- **Must not be repeated:** the reviews, mutants and focused suites already run on these bytes; the full suite before a new integration.
+- **State:** TESTING. The canonical full suite runs on main at merge `883beda`, then one batched push and one CI read follow. The user is away; the PM continues Plan R2 with conservative, reversible decisions logged in [STATUS.md](STATUS.md).
+- **Done:**
+  - P4a; D6; D7a and D7b (pushed at `9bd5c24`).
+  - Windows secret ACL probe timeout of 30 s, safety-bound, which fixed the Windows CI flake.
+  - D2 two-reference experiment revision, which never qualifies a route.
+  - Pre-P4b residuals:
+    - candidate ACCEPT derives composite obligations from the persisted report;
+    - a changed route refuses with `candidate_review_route_mismatch`;
+    - a legacy native report is accepted only with a null composite;
+    - the pre-review budget check skips runtime-refused routes, and programming errors propagate to the generic runtime recovery.
+  - Operator test hygiene: the test no longer leaves a run under `runs/operator-tests/`.
+  - Each item passed two independent reviews. The final PM P2 fix was reviewed READY by a fresh Sol 6.1 and a fresh Opus 5.5.
+- **Decisions in force:** 109-116, including D2 slot 2 non-qualifying, residuals fixed before P4b, and P4b GPU runs allowed while the user is away (one heavy job at a time, about 5 minutes of cool-down). Code pushes are batched; docs-only pushes skip CI.
+- **Next, in order:**
+  1. Full suite, push and one CI read.
+  2. Remove the p4a, d6, d7a, d7b, d2x and resid worktrees after green CI, and report the GiB reclaimed.
+  3. P4b GPU requalification (13 reports). Served evidence is stale because hash-scoped files changed.
+  4. D2 live: at most 2 Gemini calls, using the runbook in `R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md`.
+  5. P5 WP10; P6 B3 smoke; P7 WP8 E2E; missing-object placement; P8 Astra audit; final Vietnamese report.
+- **Pending user decision:** whether to delete 280 leftover synthetic test directories in `runs/operator-tests/` (about 0.31 MiB). The PM recommends deleting them.
+- **Open residuals:**
+  - D7b pending-tuple loss on asset switch, and the conflict-create key not reset after a definitive refusal;
+  - SAM exact-budget test (P3); UNC and CA F2;
+  - Opus RESID3 notes: the budget refusal code can mask a non-budget refusal (behaviour unchanged from base); an `rmtree` failure in the operator test can mask the original failure.
+- **Must not be repeated:** reviews, mutants and focused suites already run on these bytes; the full suite before a new integration.
 
 ## R2 planner binding Attempt 1 candidate (2026-10-01)
 

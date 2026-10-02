@@ -735,6 +735,34 @@ def test_qwen_budget_programming_error_propagates_but_input_errors_refuse(failur
         assert not _qwen_route_budget_fits(plan, size, route)
 
 
+def test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence() -> None:
+    from test_audit_plan import valid_plan, validate
+
+    from image_correction.contracts import ImageSize
+
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []
+    plan = validate(payload)
+    checked: list[dict[str, object]] = []
+    counter = SimpleNamespace(
+        contract=SimpleNamespace(condition_resolution=512),
+        check=lambda _prompt, **kwargs: checked.append(kwargs),
+    )
+    route = _QwenRouteBudget(counter, 16384, None, 32, 0)
+    # Registration and import pass the support request; without references it may carry
+    # no evidence, which must not be read as a budget refusal.
+    support_request = SimpleNamespace(evidence=None, max_image_pixels=1)
+    fits = _qwen_route_budget_fits(
+        plan,
+        ImageSize(width=256, height=256),
+        route,
+        None,
+        support_request,  # type: ignore[arg-type]
+    )
+    assert fits is True
+    assert [item["condition_sizes"] for item in checked] == [((256, 256),)]
+
+
 def _pre_review_budget_check(
     monkeypatch: pytest.MonkeyPatch,
     *,

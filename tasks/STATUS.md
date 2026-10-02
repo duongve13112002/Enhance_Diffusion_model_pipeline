@@ -2890,3 +2890,24 @@ Attempt 2 delta review triage (PM): the reviews split. Sol 6.1 found it READY wi
 - **W1: wording fixed by the PM.**
 - **Ladder accounting.** Tier 2 Sol used its 2 attempts. The PM's fix is not an implementer attempt.
 - **Next:** a fresh Sol 6.1 and a fresh Opus 5.5 final delta review (manifest `.tmp/resid3/candidate-manifest.json`, which also covers the operator-test hygiene fix). Then commit, merge, run the full suite once, push once and read CI once.
+## Integration full suite after the residual merge (2026-10-02, PM)
+Canonical suite on main at merge `883beda`: **2 failed, 7068 passed, 47 skipped** (29 min 20 s).
+
+- **Failing tests:** both come from one cause.
+  - `test_qwen_prompt_preflight.py::test_selected_registration_and_import_refuse_before_registry`;
+  - `test_qwen_prompt_mutations.py::test_copied_source_controls_pass_with_asserted_origins`, which replays the first test.
+- **Cause:**
+  - Residual Attempt 2 removed `AttributeError` from `_qwen_route_budget_fits`'s catch (intended).
+  - That exposed `_qwen_reference_sizes`, which reads `support_request.evidence` before checking whether any reference is ordered.
+  - `SupportAssemblyRequest.evidence` may be None. So a reference-free Qwen plan could be refused as a prompt budget failure at registration or import: a latent P4a defect, PM severity P3.
+  - These tests need the processor under `models/`, so they skip in worktrees. Neither the implementer nor the four reviewers ran them (lesson recurrence).
+- **PM fix:**
+  - an early `return ()` when no reference is ordered;
+  - a tracked test `test_qwen_budget_measures_a_reference_free_plan_without_reference_evidence`.
+- **Checks:**
+  - the three affected files: 63 passed, 1 symlink skip;
+  - a mutant replacing the guard was killed;
+  - ruff, flake8 and mypy (win32 and linux) are clean.
+- **Review:** one fresh Sol 6.1 reviewer (P3 code fix).
+- **Full suite not rerun:** the change is a one-line guard and the affected files were run. The CI run on Windows and Ubuntu runs the full suite on the pushed bytes.
+- **Operator test hygiene verified:** `runs/operator-tests/` still held 280 entries after the suite, so the test left no new directory.

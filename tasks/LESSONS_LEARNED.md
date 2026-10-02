@@ -1102,3 +1102,8 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Prevention.**
   - Before narrowing a catch, list every call inside the `try` and its intentional refusal types, including errors that wrap others, such as `ReferencePipelineError` wrapped into `CorrectionRuntimeError`. Add a regression for each refusal type that must keep the old outcome, and one for a programming error that must now propagate.
   - Reviewers of a catch-narrowing change must read each call inside the `try`, not only the functions named in the brief.
+## 2026-10-02 Recurrence: residual reviews missed processor-dependent preflight tests again
+
+- **Symptom.** Removing `AttributeError` from a budget catch broke `test_selected_registration_and_import_refuse_before_registry`, whose double lacks `evidence`. The implementer, two Attempt 2 reviewers and two final reviewers all passed the change. Only the full suite on main caught it.
+- **Root cause.** The test needs the Qwen processor under `models/`, which worktrees lack, so it was skipped everywhere except on main. The earlier rule (grep `tests/` for each changed symbol) was followed for the edited functions, but not for the helpers whose exceptions now propagate.
+- **Prevention.** When a change makes an exception propagate that was swallowed before, grep `tests/` for every caller path of the helper (here `_qwen_route_budget_fits`: registration, import and pre-review). Run any processor-dependent file among them from the main checkout, which has `models/`, with `PYTHONPATH` pointing at the candidate's `src`. Run it before the review is accepted, not only in the full suite.

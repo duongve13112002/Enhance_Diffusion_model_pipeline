@@ -578,6 +578,10 @@ def _qwen_reference_sizes(
 ) -> tuple[tuple[int, int], ...]:
     """Read each ordered reference's header size from its frozen-hash-bound bytes."""
 
+    if not ordered:
+        # A reference-free plan needs no reference evidence; its support request may
+        # legitimately carry none.
+        return ()
     evidence = support_request.evidence
     if references is None or evidence is None:
         raise ValueError("Qwen reference evidence is absent")
