@@ -353,7 +353,11 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - Stale effect: the 13 editor reports plus the D2 Gemini report.
           - Reviews: GPT-6.1 Sol (cross-family) is running; a fresh Opus 5.5 is queued to keep at most 2 heavy jobs.
           - PM integration note: its research note is numbered N051, which collides with the D2 note on main, so it will be renumbered N052.
-      - **D7a Attempt 1 is done:** 335 tests passed, 10/10 mutants killed, lint and mypy clean; manifest of 36 entries verified. The fresh Sol review is running; the Opus review is queued.
+      - **D7a Attempt 1 is done:** 335 tests passed, 10/10 mutants killed, lint and mypy clean; manifest of 36 entries verified. Reviews of Attempt 1: both NOT READY.
+        - Sol: SOL-D7A-01, the freeze conflict check reads the current head instead of the snapshot; SOL-D7A-02, staleness shown on a truncated listing. Opus disputes both as P3, and the PM agrees.
+        - Opus: OPUS-D7A-01 (P1, reproduced). Resolving a conflict whose loser is still linked from an active record, for example an asset's `assertion_ids`, breaks every later index build with no repair path, and a later freeze can select superseded evidence.
+        - **PM decision pending user review (conservative, reversible):** refuse that resolution with 409 `conflict_loser_referenced` instead of cascading, and re-check the snapshot scope at freeze. **Question for the user:** refuse (current) or cascade to the dependent records?
+        - Attempt 2 (GPT-6.1 Sol, the second Sol attempt) is running with one triaged fix list: P1, both P3s, two test gaps, the `assert` and the docs.
       - **User decisions 114 (2026-10-02, user back):**
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
         2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.
