@@ -72,3 +72,11 @@ Treat system drivers and externally installed runtimes as inspected prerequisite
 ## Reporting
 
 Record the environment path, interpreter identity, dependency command, effective versions, test categories and limitations. Do not expose credentials. Keep virtualenvs, caches, temporary trees, wheels and build outputs out of Git. Update README and agent rules if the supported setup changes.
+
+## CPU CI schedule and parallelism (user decision 118, 2026-10-02)
+
+`.github/workflows/cpu-ci.yml` runs on Ubuntu for every code push and pull request. The Windows leg runs, together with Ubuntu, only through a manual `workflow_dispatch`. The PM triggers it at milestones and before a release. The repository is private, so its hosted runners have two cores, and Windows minutes cost more of the monthly quota than Linux minutes. On 2026-10-02 a serial run took about 20 minutes of tests on Ubuntu and about 47 on Windows.
+
+- **Parallelism:** the suite runs on two `pytest-xdist` workers (`pytest-xdist==3.8.0` in `requirements-dev.txt`) and prints the 30 slowest tests.
+- **Coverage:** the 85% gate is measured on Ubuntu only. The Windows leg runs the same tests without coverage tracing.
+- **Local runs:** local full suites on the development laptop stay serial unless the PM chooses at most two workers, to limit heat.

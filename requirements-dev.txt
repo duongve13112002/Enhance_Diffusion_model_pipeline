@@ -14,4 +14,7 @@ mypy==2.3.1
 pytest==9.1.1
 pytest-asyncio==1.4.0
 pytest-cov==7.1.0
+# CI runs the suite on two xdist workers (user decision 118). Local runs on the
+# development laptop stay serial unless the PM chooses at most two workers.
+pytest-xdist==3.8.0
 ruff==0.16.7

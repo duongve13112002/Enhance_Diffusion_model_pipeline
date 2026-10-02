@@ -16,6 +16,10 @@ on:
       - "**/*.md"
       - ".claude/**"
       - "frontend/**"
+  # User decision 118 (2026-10-02): pushes and pull requests run Ubuntu only. The
+  # Windows leg runs, together with Ubuntu, through this manual dispatch at milestones
+  # and before a release, because Windows minutes cost more of the private-repo quota.
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -32,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-24.04]
+        os: ${{ github.event_name == 'workflow_dispatch' && fromJSON('["windows-latest", "ubuntu-24.04"]') || fromJSON('["ubuntu-24.04"]') }}
     env:
       PIP_REQUIRE_VIRTUALENV: "1"
       PYTHONNOUSERSITE: "1"
@@ -104,7 +108,14 @@ jobs:
           $env:TMP = $env:TEMP
           $env:PIP_CACHE_DIR = (Resolve-Path .cache/pip).Path
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
-          & $python -m pytest -q --cov=image_correction --cov-report=term-missing --cov-fail-under=85
+          # Decision 118: two xdist workers match the 2-core private-repo runner, the
+          # slowest tests are listed for follow-up, and the 85% coverage gate is measured
+          # on Ubuntu only because coverage tracing slows the Windows leg most.
+          if ($IsWindows) {
+            & $python -m pytest -q -n 2 --durations=30
+            exit $LASTEXITCODE
+          }
+          & $python -m pytest -q -n 2 --durations=30 --cov=image_correction --cov-report=term-missing --cov-fail-under=85
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m coverage report --fail-under=85
           exit $LASTEXITCODE

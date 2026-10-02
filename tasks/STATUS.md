@@ -2911,3 +2911,30 @@ Canonical suite on main at merge `883beda`: **2 failed, 7068 passed, 47 skipped*
 - **Review:** one fresh Sol 6.1 reviewer (P3 code fix).
 - **Full suite not rerun:** the change is a one-line guard and the affected files were run. The CI run on Windows and Ubuntu runs the full suite on the pushed bytes.
 - **Operator test hygiene verified:** `runs/operator-tests/` still held 280 entries after the suite, so the test left no new directory.
+## User decision 117 (2026-10-02, user back)
+1. **Delete the synthetic operator-test leftovers.** Done. The PM removed exactly the 280 `runs/operator-tests/<12hex>-<8hex>` directories (each held only `source.png` and a scripted VLM audit text; 0.31 MiB). `runs/operator-tests/` is now empty.
+2. **The PM may reset permissions on the locked Codex scratch directories under `.tmp/`.** Attempted: `icacls` and `takeown` are denied in the non-elevated session, and the PM does not elevate. The user is given one elevated PowerShell command for exactly these paths:
+   - `.tmp/review/refree-sol61`
+   - `.tmp/worktrees/d2x-20261002/.tmp/review/d2x-sol61/pytest-delta`
+   - `.tmp/worktrees/d2x-20261002/.tmp/review/d2x-sol61/pytest-probes`
+
+Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, and P4b (Sonnet 5.5) is at stage 1 of 13 (SDXL base).
+## User decision 118 (2026-10-02): CI time and quota
+- **Facts:** the user asked why CI is slow. Last run (`9bd5c24`): tests took about 20 minutes on Ubuntu and about 47 on Windows. About 7,100 tests run serially on 2-core private-repo runners. Coverage tracing adds time, and Windows process start-up and file I/O are slower.
+- **Approved: all four options.**
+  - A: measure the slowest tests (`--durations=30` in CI; local suites may add `--durations=40`).
+  - B: `pytest-xdist==3.8.0` with `-n 2` on CI.
+  - C: Ubuntu on every code push and pull request; the Windows leg (with Ubuntu) only through a manual `workflow_dispatch` at milestones and before a release.
+  - D: coverage on Ubuntu only.
+- **Changes:**
+  - `.github/workflows/cpu-ci.yml`;
+  - `requirements-dev.txt`;
+  - the AGENTS.md and CLAUDE.md section 4 CI sentence (still byte-identical);
+  - `docs/dependencies-and-environments.md`.
+- **Evidence safety:**
+  - no evidence scope binds `requirements-dev.txt`; only `requirements-editor.txt` and `requirements-flux-private-eval.txt` are bound;
+  - `MANIFEST.json` is the historical 2026-09-19 release manifest, and nothing verifies it.
+- **Pending:**
+  - Push after CI run 36980766883 finishes.
+  - The local `.venv` gets pytest-xdist after P4b finishes; installing it now would touch an environment P4b is using.
+  - Windows xdist safety is first proven by the next milestone dispatch.
