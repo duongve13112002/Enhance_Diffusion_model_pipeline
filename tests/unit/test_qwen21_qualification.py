@@ -1159,16 +1159,16 @@ def test_base_runner_exercises_the_profile_reference_limit(
         q.validate_qwen21_qualification_report(resolved, path)
 
 
-class ThreeReferenceAdapter(FakeAdapter):
-    """Test double whose real backend admits the dev profile's three references."""
+class TwoReferenceAdapter(FakeAdapter):
+    """Test double whose real backend admits the dev profile's two references."""
 
     def _backend(self) -> Qwen21ReferenceEditBackend:
         base = super()._backend()
         config = replace(
             with_references(base.config),
-            reference_hard_limit=3,
-            reference_soft_limit=3,
-            max_total_reference_pixels=4_718_592,
+            reference_hard_limit=2,
+            reference_soft_limit=2,
+            max_total_reference_pixels=3_145_728,
         )
         return Qwen21ReferenceEditBackend(
             config,
@@ -1177,26 +1177,24 @@ class ThreeReferenceAdapter(FakeAdapter):
         )
 
 
-def test_dev_base_runner_counts_the_three_references_in_the_position_budget(
+def test_dev_base_runner_counts_the_two_references_in_the_position_budget(
     project_root: Path,
     project_tmp: Path,
     run_dir: str,
     fakes: list[FakeAdapter],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """R2 P4a: the dev listener's N = 3 references raise the recorded RoPE frames."""
+    """R2 P4b: the dev listener's N = 2 references raise the recorded RoPE frames."""
 
     loaded = _dev_settings(project_root, references=True)
     local = loaded.settings.editor.local_services["qwen-image"]
-    assert local.reference_hard_limit == 3 and local.reference_evaluation_enabled
+    assert local.reference_hard_limit == 2 and local.reference_evaluation_enabled
     resolved = q._route_resolved(loaded, local)
-    monkeypatch.setattr(
-        q, "EditorProcessAdapter", lambda _config: ThreeReferenceAdapter(project_tmp)
-    )
+    monkeypatch.setattr(q, "EditorProcessAdapter", lambda _config: TwoReferenceAdapter(project_tmp))
     inputs = project_root / run_dir / "input"
     inputs.mkdir(parents=True)
     (inputs / "source.png").write_bytes(_png((40, 80, 120), size=_profile_size(resolved)))
-    sizes = ((512, 512), (640, 320), (320, 960))
+    sizes = ((512, 512), (640, 320))
     names = []
     for index, size in enumerate(sizes):
         (inputs / f"reference-{index}.png").write_bytes(_png((200, 30, 30 + index), size=size))
@@ -1214,12 +1212,12 @@ def test_dev_base_runner_counts_the_three_references_in_the_position_budget(
 
     instruction, reference = report.cases
     assert instruction.position_budget.condition_count == 1
-    assert reference.position_budget.condition_count == 4
+    assert reference.position_budget.condition_count == 3
     assert reference.position_budget.condition_frames > instruction.position_budget.condition_frames
     assert reference.position_budget.target_frame == (
         reference.position_budget.text_tokens + reference.position_budget.condition_frames
     )
-    assert report.reference_files == ("reference-0.png", "reference-1.png", "reference-2.png")
+    assert report.reference_files == ("reference-0.png", "reference-1.png")
     path = project_root / run_dir / "base" / q.BASE_REPORT
     assert q.validate_qwen21_qualification_report(resolved, path) == report
     with pytest.raises(q.Qwen21QualificationError, match="reference hard limit"):
@@ -1229,7 +1227,7 @@ def test_dev_base_runner_counts_the_three_references_in_the_position_budget(
             f"{run_dir}/base-two",
             prompt="Paint the mug cobalt blue.",
             seed=11,
-            reference_images=tuple(names[:2]),
+            reference_images=tuple(names[:1]),
             reference_prompt="Put the emblems from the reference images on the mug.",
             resource_inventory_probe=_probe,
         )

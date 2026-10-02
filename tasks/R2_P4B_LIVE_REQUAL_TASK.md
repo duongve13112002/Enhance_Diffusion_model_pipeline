@@ -94,3 +94,171 @@ The P4a analysis says the SDXL base report is not strictly stale. It is regenera
 ## Required handoff
 
 Report the result, a checks table, the Configuration audit summary, not_run items, and **Current status**, **What was already done**, **What the next agent must do**, **What must not be repeated**.
+
+## Attempt 1 (Claude Code, `sonnet-implementer-medium`, 2026-10-02)
+
+Qualified against `9ba3ae3` (`git diff --quiet HEAD -- src scripts configs` clean at start). Host: Windows 11, RTX 5070 Laptop 8,151 MiB. Every run: baseline 0 MiB and no compute process; 0 MiB and none after. Evidence root `runs/r2-p4b/20261002-075438/` (logs, samples, tools and checks included). Wrapper `tools/step.ps1` (project `.venv`, project-local TEMP/TMP, 5 s sampling of board VRAM, process-tree RSS and system-wide GPU shared memory). Preflight without `--download`: `doctor`, `editor-bootstrap`, `qwen21-bootstrap` all `ok`. Label for all runs below: GPU live (performance figures are single runs).
+
+### Result: all 13 reports regenerated and bound; checkers pass; Qwen stepped down from N = 3 to N = 2
+
+| # | Report (bound in `configs/dev.yaml`) | SHA-256 | Wall (s) | Peak board MiB / tree RSS |
+|---|---|---|---|---|
+| 1 | `sdxl-base/sdxl-editor-qualification.json` | `216d3682...687e8` | 157 | 7,254 / 9.0 GB |
+| 2 | `sdxl-service-diag/sdxl-editor-service-concurrency.json` (see finding F1) | `2a38020c...03131` | 129 | 7,254 / 9.4 GB |
+| 3 | `sdxl-images-edit/images-edit-capability.json` | `141fbc0c...e2721` | 401 | 7,254 / 9.5 GB |
+| 4 | `flux-base/flux2-qualification.json` | `14676581...343ac` | 288 | 6,098 / 3.4 GB |
+| 5 | `flux-service/flux2-service-concurrency.json` | `2e09ad07...cb1a9` | 155 | 6,098 / 3.2 GB |
+| 6 | `flux-http/flux2-http-qualification.json` | `310fdbf6...5b66d` | 198 | 6,098 / 2.7 GB |
+| 7 | `flux-images-edit/images-edit-capability.json` | `f37faa59...e2d7f` | 498 | 6,098 / 3.5 GB |
+| 8 | `qwen-base-1536x1024/qwen21-qualification.json` (N = 2) | `441ad194...21447` | 858 | 5,238 / 5.6 GB |
+| 9 | `qwen-service-1536x1024/qwen21-service-concurrency.json` | `0557507f...bb1` | 601 | 5,738 / 4.7 GB |
+| 10 | `qwen-http/qwen21-http-qualification.json` (2 references exercised) | `e3e0dc3e...1c107` | 1,204 | 5,402 / 5.0 GB |
+| 11 | `qwen-images-edit/images-edit-capability.json` (2 references) | `4b944c83...bf7a` | 2,008 | 5,300 / 4.9 GB |
+| 12 | `qwen-base-2048/qwen21-qualification.json` | `e2f16d0b...25a91` | 794 | 5,234 / 5.4 GB |
+| 13 | `qwen-2048-images-edit/images-edit-capability.json` | `b8b6bf9b...a36a` | 824 | 5,326 / 4.9 GB |
+
+Peak board values are the 5 s wrapper samples; the harnesses record faster samples inside their own reports. Served-run arrival gaps: SDXL 0-16 ms (5 of 5 batched), FLUX 15-31 ms (3 of 3), Qwen 0-16 ms (2 of 2). Full digests are in `configs/dev.yaml` and `checks/bindings.txt`.
+
+### Qwen N = 3 measurement and step-down (decision 114)
+
+- N = 3 base (kept as `qwen-base-1536x1024-n3`, 1,055 s wall): instruction edit 322.6 s; reference edit 597.0 s with 4 condition images, `condition_frames` 312, `target_frame` 935 (RoPE limit 8,192), **peak board 6,308 MiB**. System GPU shared memory rose at most 217 MiB over its 6,816 MiB idle level, so there was no sustained spill.
+- N = 3 service (kept as `qwen-service-1536x1024-n3`): passed, 609 s, peak 5,514 MiB.
+- N = 3 private HTTP (kept as `qwen-http-n3-vram-budget-failure`): **failed** after 859 s with `Qwen HTTP process exceeded its resource budget`. By code (`flux2_private_http._memory_limits` and `_sample_owned`) the enforced board limit is `weellm_vram_budget_gb` 6.0 x 1,024 + baseline 0 = 6,144 MiB, and process-tree RAM was only 5.1 GB against 16 GiB. The failure fell in the reference request (about 11 minutes after the batch started); the base run measured 6,308 MiB for that request. The failure record names no limit, so VRAM is inferred from this code path and the 6,308 MiB measurement, not read from the record.
+- Step-down to N = 2, all four settings together in `configs/dev.yaml`: `reference_hard_limit` and `reference_soft_limit` 3 to 2, `max_total_reference_pixels` 4,718,592 to 3,145,728, route `max_reference_images` 3 to 2. `worker_max_frame_bytes` stays 268,435,456 (it holds the larger N = 3 frame), and the YAML comments now state the measurement.
+- N = 2 base: instruction 275 s; reference 446 s with 3 condition images, `condition_frames` 234, **peak board 5,754 MiB** (under 6,144). Service, private HTTP (2 references exercised) and the Images Edit route (2 references) then passed. N = 1 was not needed.
+
+### Findings (for the PM)
+
+- **F1, flaky SDXL service concurrency qualification (cause unknown).**
+  - Run `02-sdxl-service` (`sdxl-service/`, kept) failed after 122 s with `EditorServiceConcurrencyError`; its failure record `sdxl-editor-service-concurrency-failure.json` holds only the error type. By code the failure came from `_build_report` (scheduler counts or resource return), because all three candidates were written and `sdxl-editor-service-concurrency.json` was not.
+  - I reran the same command through the in-process diagnostic wrapper `tools/diag_sdxl_service.py`. It calls the unmodified `cli._sdxl_service_qualification` and only prints the `_build_report` arguments. That run passed (`sdxl-service-diag/`, report 2 above): admitted 4, completed 3, rejected 0, max batch size 2, deadline caller 31 ms against its 25 ms limit.
+  - I bound the wrapper run, not a pure CLI rerun. The PM may prefer a pure `sdxl-service-qualification` rerun (about 2 minutes) before accepting. A durable fix should make the failure record carry the failing check (the exception cause is dropped).
+- **F2, four tests assert N = 3 on `configs/dev.yaml` and now fail, as expected for the step-down** (no test edits made, per the brief): `test_qwen21_routes.py::test_dev_profile_defines_qwen_outside_the_production_order`, `test_qwen21_routes.py::test_reference_enabled_qwen_route_is_refused_for_correction`, `test_images_edit_qualification.py::test_the_dev_qwen_route_plans_exactly_its_three_references`, `test_qwen21_qualification.py::test_dev_base_runner_counts_the_three_references_in_the_position_budget`. They need their literal 3 changed to 2 (code change, owner PM). The override and failure tests named in Configuration impact (`test_qwen_route_overrides_are_consumed`, `test_dev_qwen_reference_bounds_fail_closed`) pass. Alternative to the step-down, a PM decision: keep N = 3 and raise `weellm_vram_budget_gb` above about 6.2 (not in this task's scope; N = 3 would also need its base, service, HTTP and route reports rerun).
+- **F3, host RAM admission.** `07a` and `07b` (FLUX Images Edit route, no GPU used) were refused with `Currently available host RAM cannot satisfy the budget`: the listener needs 16 GiB available (`weellm_ram_budget_gb` 16.0) and the host showed 14-16.4 GiB while other sessions ran. I waited until available RAM reached 18 GB and reran; it passed (report 7). Their output dirs are kept as `flux-images-edit-ram-admission-refused*`. Host-load dependent, not a code defect; later live runs on this laptop should be gated on at least about 17.5 GB available.
+- **F4, wrong first route id.** `02-sdxl-service-misrouted-no-gpu` used `--route-id sdxl-images-edit`; the CLI wants the local service key `sdxl` (refused in 11 s, no GPU).
+
+### Commands (all `.venv\Scripts\python.exe`, `--project-root .`, `--config configs/dev.yaml`; `--confirm-live` where required)
+
+- SDXL: `editor-live-smoke-manifest --service-id sdxl-editor --source-image runs/e2e-white-mug-20260923/source.png`; `editor-live-smoke`; `sdxl-service-qualification --route-id sdxl --base-report ...`; `images_edit_qualification --route-id sdxl-images-edit --strength 0.75 --concurrent-rounds 5 --seed 20260926`.
+- FLUX: `flux2-live-qualification --route-id flux2-klein`; `flux2-service-qualification`; `flux2-http-qualification --seed-a 11 --seed-b 12`; `images_edit_qualification --route-id flux2-klein-images-edit --strength 0.6 --concurrent-rounds 3`.
+- Qwen 1536: `qwen21-live-qualification --route-id qwen-image` with the 1536x1024 source and `--reference-image` x N from `runs/r2-wp12b2/inputs/flux-reference-{0,1}-1536x1024.png`; `qwen21-service-qualification`; `qwen21-http-qualification --reference-prompt ...`; `images_edit_qualification --route-id qwen-image-images-edit --reference ... --reference-sha256 ... --concurrent-rounds 2`.
+- Qwen 2048: `qwen21-live-qualification --route-id qwen-image-2048`; `images_edit_capacity_one_qualification --route-id qwen-image-2048-images-edit`.
+- Each rebinding used `tools/rebind.py` (whole-value path and digest replace with asserted match counts; no `././`). Order: SDXL base, service, route; FLUX base, service (http `output_directory` set to the new directory before the run), http, route; Qwen likewise, then 2048.
+
+### Checks
+
+| Check | Result |
+|---|---|
+| `scripts/verify_evidence_bindings.py configs/dev.yaml` | exit 0, `failures 0` (15 pairs bound to p4b: the SDXL base and service pairs count twice through the YAML anchor) |
+| `scripts/check_evidence_composition.py configs/dev.yaml` | exit 0: listeners sdxl, flux2-klein (+http), qwen-image (+http), qwen-image-2048 and the four routes `OK` |
+| 21 test files that read `configs/dev.yaml` or the changed keys, serial, no `-n`, `--no-cov` | 828 passed, 13 skipped, 4 failed (F2) in 252 s; output `checks/pytest.txt` |
+| ruff, flake8, mypy | `not_run`: no Python changed |
+
+Teardown: each run ended with 0 MiB board memory and an empty compute list (in every log footer); at the end ports 8090 and 8100-8103 are free and no `image_correction` process remains. I did not touch the two unrelated loopback listeners that were present at the start (ports 42050 and 49669).
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Qwen reference hard and soft limit 3 to 2 | `editor.local_services.qwen-image.reference_hard_limit`, `.reference_soft_limit` | `LocalEditorSettings` | `configs/dev.yaml` | `test_qwen21_routes.py::test_qwen_route_overrides_are_consumed` (N = 2 override) passes; `test_dev_profile_defines_qwen_outside_the_production_order` still expects 3 (F2) | configurable |
+| `max_total_reference_pixels` 4,718,592 to 3,145,728 | `editor.local_services.qwen-image.max_total_reference_pixels` | positive bound | `configs/dev.yaml` | same override test (2 x 1536 x 1024) | configurable |
+| Route `max_reference_images` 3 to 2 | `editor.openai_images_routes.qwen-image-images-edit.max_reference_images` | bounded by the managed listener | `configs/dev.yaml` | `test_dev_qwen_reference_bounds_fail_closed` (4 refused) passes | configurable |
+| 13 evidence paths and digests, HTTP `output_directory` values | `*_evidence_path`/`*_sha256`, `editor.services.*.http_qualification.output_directory` | digest recomputed at load; both checkers | `configs/dev.yaml` | both checkers exit 0 | artifact-bound |
+| Everything else | none | none | none | none | no runtime source, schema or example profile changed |
+
+The example profiles are unchanged. `configs/dev.yaml` comments cite the measurement; no other profile cites N = 3 as a dev value that must match (the FLUX reference examples are a separate FLUX route).
+
+### not_run
+
+D2 Gemini report (PM, 2-call cap); N = 1 (not needed); pure-CLI rerun of the SDXL service report (F1); ruff, flake8, mypy; the full suite; reviews; D3 safetensors live; Linux and multi-GPU; quality review of the candidate images (no visual acceptance claimed; the MAE figures in the reports are not a quality verdict).
+
+### Handoff
+
+- **Current status:** `TESTING`: evidence complete and bound; open for PM triage of F1 and F2 and for the independent reviews. Nothing is committed.
+- **What was already done:** all 13 live reports on `9ba3ae3`, rebinding, both checkers passing, scratch removed (0.003 GiB; the cited small tools and checks are kept under `runs/r2-p4b/20261002-075438/`), GPU and ports back at baseline.
+- **What the next agent must do:** the PM decides F1 (pure rerun or accept the wrapper run) and F2 (update the four N = 3 test literals to 2, or keep N = 3 with a larger VRAM budget and rerun the four Qwen 1536 reports); then fresh Opus 5.5 and Sol 6.1 reviews, the canonical suite on main, one push and the CI read.
+- **What must not be repeated:** the N = 3 Qwen 1536 chain (it fails the private HTTP VRAM budget at 6,144 MiB on this GPU); the six kept failure or superseded directories (`*-n3*`, `*-ram-admission-refused*`, `sdxl-service`); do not rebind them. Gate any laptop live run on at least about 17.5 GB available RAM.
+
+### Follow-up (same attempt, PM decisions on F1 and F2, 2026-10-02)
+
+Main HEAD was `6782472` (CI-only commits after `9ba3ae3`; the checkers pass on it).
+
+**F1: plain SDXL service qualification failed again; stopped, binding unchanged.**
+- Command, exactly as `--help` and `scripts/README.md` document, no wrapper: `python -m image_correction sdxl-service-qualification --project-root . --config configs/dev.yaml --route-id sdxl --base-report runs/r2-p4b/20261002-075438/sdxl-base/sdxl-editor-qualification.json --output-dir runs/r2-p4b/20261002-075438/sdxl-service-plain --confirm-live`. Run after a long cool-down, with 18.9 GB RAM available and the GPU at 0 MiB (log `logs/14-sdxl-service-plain.log`).
+- Result: exit 2, 189 s, peak 7,254 MiB board and 9.4 GB tree RSS, 0 MiB afterwards. CLI output: `{"status": "failed", "reason": "sdxl_service_qualification"}`. The kept failure record `sdxl-service-plain/sdxl-editor-service-concurrency-failure.json` (SHA-256 `3b2521f1...96609`) holds only `error_type: EditorServiceConcurrencyError`, `cleanup_verified: true` and `service_closed: true`. All three service candidates were written and the report file was not, as in the first failed run.
+- Pattern so far: two of two plain CLI runs failed with the same record; one run through the observe-only wrapper passed. By code the failure is raised by `_build_report` (a scheduler-count or resource-return check, or report validation, which `run_sdxl_editor_service_concurrency_smoke` wraps into the same exception type) and the cause is dropped from the record. I did not diagnose further, as instructed. A defect candidate for the PM: the plain path and the wrapper path differ in something that decides the outcome (for example timing between caller completion and `service.close`), and the failure record should carry the failing check.
+- Consequence: `configs/dev.yaml` still binds the wrapper-produced SDXL service report (`sdxl-service-diag`). The task acceptance for report 2 therefore rests on that wrapper run, as flagged in F1; it is a candidate the PM may refuse.
+
+**F2: N = 2 tests and docs (decision 114, kept).**
+- Tests (no `src/` change): in `tests/unit/test_qwen21_routes.py` the dev profile assertions now expect N = 2 and 2 x 1536 x 1024 pixels; `test_qwen_route_overrides_are_consumed` now overrides to N = 1 (hard, soft, `1 * 1536 * 1024` pixels, route 1) so it stays a non-default override; `test_dev_qwen_reference_bounds_fail_closed` now refuses a route asking for 3 and for 4; the correction-refusal test expects hard limit 2. `test_images_edit_qualification.py::test_the_dev_qwen_route_plans_exactly_its_two_references` plans exactly two references, refuses one and refuses three. `test_qwen21_qualification.py` uses `TwoReferenceAdapter` (hard and soft 2, 3,145,728 pixels), counts 3 conditions, and refuses one reference. The FLUX tests that encode three references are a different route and are unchanged.
+- Docs (once): `configs/dev.yaml` comments (done during the step-down); `docs/editors.md` Qwen row; `docs/note/N052-qwen21-references-and-package-identity.md` gets a dated P4b update and its validation bullet is marked done, with the P4a text kept as the historical record; the N052 index row in `docs/note/README.md`; `implementation-notes.md` gets a new dated P4b entry. Measured peaks quoted: 6,308 MiB for N = 3 and 5,754 MiB for N = 2 against the 6,144 MiB budget.
+
+| Check | Result |
+|---|---|
+| 21 dev-profile test files (they include the three changed files), serial | 832 passed, 13 skipped (252 s earlier run had 4 failures; now 0) |
+| `ruff check`, `ruff format --check`, `flake8` on the 3 changed tests | pass |
+| `mypy --platform win32` and `--platform linux` (CI scope, 154 files) | pass |
+| `git diff --check` on changed files | clean |
+| Targeted mutants on a copied tree (`PYTHONPATH` and `-o pythonpath`, import origin asserted, control 27 passed) | 3 of 3 killed: dev listener hard limit back to 3, route `max_reference_images` back to 3, `max_total_reference_pixels` back to 4,718,592 |
+| `verify_evidence_bindings.py` and `check_evidence_composition.py` | exit 0, 0 failures |
+
+Configuration audit delta (rows above stay): the three Qwen reference settings and the route `max_reference_images` now have final values 2, 2, 3,145,728 and 2. Their non-default override test is `test_qwen_route_overrides_are_consumed` with N = 1 (was N = 2, the new default). The fail-closed rows are `test_dev_qwen_reference_bounds_fail_closed` (route 3 and 4 refused) and `test_the_dev_qwen_route_plans_exactly_its_two_references` (one and three references refused). Retained-literal class: configurable. No source literal changed.
+
+not_run (follow-up): the full suite, independent reviews, a pure-CLI SDXL service pass (not achieved), a mutant that removes the route-3 refusal in `src` (no `src` change).
+
+Teardown after the follow-up: GPU 0 MiB, no project process, project ports free; scratch `.tmp/p4b` deleted at the end.
+
+### PM decision on F1 (2026-10-02, conservative, pending user review)
+
+**Most likely cause (the race is reproduced on CPU; the failing predicate was not recorded in the live runs).** The SDXL service harness sends `service-deadline` with `short_timeout = batch_window_milliseconds / 4000` (25 ms on the dev profile) beside `service-deadline-sibling`. When that request expires while queued, two threads race: the caller's `future.result(timeout)` cancels the queued future (`ConcurrentBatchScheduler.submit`, `rejected` unchanged), or the scheduler worker or the sibling's own `submit` reaches `_discard_unrunnable_locked` first and counts the expiry (`rejected += 1`). The caller outcome is `deadline_exceeded` either way, but `_build_report` (`editor_concurrency_smoke.py:875-888`) and the schema (`scheduler_rejected: Literal[0]`) accept only the first ordering, so the run fails with the generic `service resources did not return to baseline` and `_write_failure` drops that message. The probe `runs/r2-p4b/20261002-075438/checks/f1-scheduler-race-probe.py` (output `f1-scheduler-race-probe.txt`) drives the real scheduler with the same 100 ms window and 25 ms deadline: `rejected = 1` in 12, 17 and 13 of 20 runs, with the same caller outcome every time. That fits one pass (the wrapper run) and two failures among the three correctly routed live runs.
+
+**The wrapper did not decide the outcome.** `diag_sdxl_service.py` replaces `_build_report` with a function that reads the closed service state and then calls the original. It runs after `service.close`, so after the race was already settled. The bound report `sdxl-service-diag/sdxl-editor-service-concurrency.json` (SHA-256 `2a38020c...3131`) was built by the unmodified `_build_report` from a real service run. It passed the schema validator and `load_sdxl_editor_capabilities`. Its DIAG line records `rejected: 0` and every other check true.
+
+**Decision.**
+1. Accept the wrapper-run report as the bound SDXL service evidence. Its provenance is recorded here and in `tasks/STATUS.md`.
+2. Do not rerun until it passes; that would be retry-until-pass on a known race.
+3. Do not change hash-scoped `src` now. `editor_concurrency_smoke.py` and `concurrency.py` are in the evidence closures of every P4b service, HTTP and route report (`flux2_private_http.py`, `flux2_service_concurrency_smoke.py`, `images_edit_served_evidence.py`, `qwen21_qualification.py`, `gemini_reference_smoke.py`), so a fix would stale the service, private HTTP and served reports whose closures include it. The base reports are not affected: the SDXL base, for example, hashes only `editor_smoke.py` and `local_editor.py`. Enumerate the exact closure before planning the requalification.
+4. Residual R-F1 (P2 harness defect, no product defect), queued for the next requalification batch:
+   - accept `rejected` in {0, 1} when it agrees with the deadline caller's outcome, or order the deadline case deterministically;
+   - make the failure record carry a non-sensitive failing-check code;
+   - add a CPU regression test that drives both orderings.
+
+### PM triage of the P4b reviews and corrected Configuration audit (2026-10-02)
+
+Reviews (both fresh; neither wrote the change):
+- **Opus 5.5:** `READY`, 7 P3 notes. Report: `.tmp/review/P4B_REVIEW_OPUS55.md`.
+- **Sol 6.1:** `FAIL` on the audit record only (SOL61-F1, P2 against the section 5 gate), 4 P3 notes. Report: `.tmp/review/P4B_REVIEW_SOL61.md`.
+
+Both reviewers found the following sound: the rebinding (15 occurrences, 13 reports, no failure directory bound); the N = 2 settings and tests (166 passed); and the F1 acceptance (the race reproduced, the wrapper changes no report input, the bound report passes every loader check).
+
+Triage:
+- Every finding touches only the task record, the docs or claims. The PM fixed them directly at integration, as AGENTS.md section 13 provides for wording fixes; no implementer attempt was used.
+- Fixed:
+  - SOL61-F1: the table below.
+  - Opus N1: the `docs/editors.md` binding and figure cells now name the P4b reports.
+  - Opus N2 and Sol N1: the N052 index row and status.
+  - Opus N3 and Sol N2: "3 of 3" corrected to 2 of 2 correctly routed runs plus one misroute.
+  - Opus N4: `implementation-notes.md` now records the decision and R-F1.
+  - Opus N5 and Sol N4: causality and the VRAM-budget claim are marked as inferred, and "thrashed" is removed.
+  - Sol N3: the invalidation scope is now exact.
+  - Opus N6 and N7: superseded by this table, a blank line added, and the capital letter in N052 fixed.
+- **R-F1 extended with Opus R1 (likely P2, unchanged code).** In `concurrency.py` (about lines 282-288), `_discard_unrunnable_locked` checks `future.cancelled()` and then calls `set_exception`. The caller's unlocked `future.cancel()` can land between the two and raise `InvalidStateError`. This can kill the scheduler worker, or fail an unrelated caller's `submit`. Fix: tolerate that state and add a regression test. Opus R2 adds that the WP12-B1 `sdxl-service-2` failure is probably the same race.
+- **Opus R3 (kept).** The wrapper ran from the deleted `.tmp/p4b/`. The kept copy under `tools/` matches its recorded DIAG output, but byte identity with the copy that ran cannot be proven.
+
+Corrected Configuration audit. It replaces the Attempt 1 rows and the follow-up delta. All values are in `configs/dev.yaml`, and no example profile changed. B+C means `verify_evidence_bindings.py` and `check_evidence_composition.py` both exit 0; the composition check runs the real loaders.
+
+| Changed value or behavior | Configuration path | Validation | Profile | Non-default override or failure test | Class |
+|---|---|---|---|---|---|
+| Qwen hard limit 3 to 2 | `editor.local_services.qwen-image.reference_hard_limit` | `LocalEditorSettings` | dev | `test_qwen21_routes.py::test_qwen_route_overrides_are_consumed` (override 1); profile assertion | configurable |
+| Qwen soft limit 3 to 2 | `editor.local_services.qwen-image.reference_soft_limit` | `LocalEditorSettings` | dev | same override test (1) | configurable |
+| Total reference pixels 4,718,592 to 3,145,728 | `editor.local_services.qwen-image.max_total_reference_pixels` | positive bound | dev | same override test (1 x 1536 x 1024) | configurable |
+| Route reference limit 3 to 2 | `editor.openai_images_routes.qwen-image-images-edit.max_reference_images` | bounded by the managed listener | dev | override 1; `test_dev_qwen_reference_bounds_fail_closed` (3 and 4 refused); `test_images_edit_qualification.py::test_the_dev_qwen_route_plans_exactly_its_two_references` (1 and 3 refused) | configurable |
+| FLUX HTTP output destination | `editor.services.flux2-klein.http_qualification.output_directory` | resolved under `runs`/`output_root` (`config.py` `resolve_runtime_settings`) | dev | `test_flux2_private_http.py::test_config_pair_topology_and_non_default_qualification_overrides` (passed, run once by the PM on 2026-10-02) | configurable |
+| Qwen HTTP output destination | `editor.services.qwen-image.http_qualification.output_directory` | same | dev | `test_qwen21_qualification.py::test_http_runner_publishes_a_report_its_validator_accepts` (overridden `http_output`; passed in the Sol review run) | configurable |
+| SDXL base binding | `editor.local.service.capability_evidence_path`/`_sha256` (anchor shared with `local_services.sdxl`) | digest and loader | dev | B+C; `sdxl-base/` | artifact-bound |
+| SDXL service binding | `editor.local.service.concurrency_evidence_path`/`_sha256` (anchor) | digest and loader | dev | B+C; `sdxl-service-diag/` (F1 decision) | artifact-bound |
+| SDXL route binding | `editor.openai_images_routes.sdxl-images-edit.capability_evidence_path`/`_sha256` | digest and loader | dev | B+C; `sdxl-images-edit/` | artifact-bound |
+| FLUX base, service, HTTP and route bindings | `editor.local_services.flux2-klein.service.{capability,concurrency}_evidence_*`, `editor.services.flux2-klein.http_evidence_*`, `editor.openai_images_routes.flux2-klein-images-edit.capability_evidence_*` | digest and loader | dev | B+C; `flux-base/`, `flux-service/`, `flux-http/`, `flux-images-edit/` | artifact-bound |
+| Qwen base, service, HTTP and route bindings | `editor.local_services.qwen-image.service.{capability,concurrency}_evidence_*`, `editor.services.qwen-image.http_evidence_*`, `editor.openai_images_routes.qwen-image-images-edit.capability_evidence_*` | digest and loader | dev | B+C; `qwen-base-1536x1024/`, `qwen-service-1536x1024/`, `qwen-http/`, `qwen-images-edit/`. The Opus config mutant set N back to 3 and the loader rejected it as stale | artifact-bound |
+| Qwen 2048 base and route bindings | `editor.local_services.qwen-image-2048.service.capability_evidence_*`, `editor.openai_images_routes.qwen-image-2048-images-edit.capability_evidence_*` | digest and loader | dev | B+C; `qwen-base-2048/`, `qwen-2048-images-edit/` | artifact-bound |
+| Everything else | none | none | none | none | no runtime source, schema, default or example profile changed |

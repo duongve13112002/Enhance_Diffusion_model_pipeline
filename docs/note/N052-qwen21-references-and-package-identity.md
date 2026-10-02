@@ -1,7 +1,7 @@
 # N052: Qwen-Image-2.1 references in the budget, and the editor package identity
 
 - **ID:** N052 (created as N051 in the P4a worktree; N051 is the D2 root-cause note on main). **Owner:** R2 P4a implementer (Opus 5.5, attempt 1 and its P3 follow-up). **Created:** 2026-10-02.
-- **Status:** source inspection and CPU contract tests only. No model was loaded, and the P4b live requalification and every D3 live run are `not_run`.
+- **Status:** source inspection and CPU contract tests (P4a); the P4b live requalification ran on 2026-10-02 at N = 2 (see the P4b update below). Every D3 live run is `not_run`.
 - **Task:** [R2_P4A_QUALIFICATION_TOOLING_TASK.md](../../tasks/R2_P4A_QUALIFICATION_TOOLING_TASK.md).
 
 ## Question and purpose
@@ -54,6 +54,7 @@ All sources were inspected read-only in the canonical `.venv` on 2026-10-02.
   - on the `qwen-image` listener: references enabled, hard and soft limit 3, `max_total_reference_pixels` 4,718,592 (3 x 1536 x 1024), and `worker_max_frame_bytes` 268,435,456. A reference input batch needs at least 179,485,360 bytes, so 128 MiB is refused at load.
   - on the route: `max_reference_images: 3`, with `reference_max_pixels: null`.
   - the 2048 capacity-one listener keeps references disabled.
+- **P4b update (2026-10-02): the dev value is now N = 2.** The N = 3 reference edit peaked at 6,308 MiB board VRAM and its private HTTP run failed resource admission (the failure record names no limit; exceeding the 6,144 MiB budget, `weellm_vram_budget_gb` 6.0, is inferred from that peak and the enforcing code path); N = 2 peaked at 5,754 MiB. P4b set `reference_hard_limit` and `reference_soft_limit` 2, `max_total_reference_pixels` 3,145,728 (2 x 1536 x 1024) and the route's `max_reference_images` 2, then requalified the Qwen base, service, private HTTP and served reports. The N = 3 values above are the P4a record, not the current profile.
 - **Served safetensors residual.** `select_served_binding` still refuses a safetensors listener. The binding's runtime label, the served runtime check and the Qwen prompt contract all pin the streamed WeeLLM GGUF runtime. Qualifying a materialized layout for served Images Edit needs its own runtime identity first.
 - **Report schemas.** These versions changed:
   - the served report moved from v6 to v7, and the capacity-one report from v3 to v4; the TLS forms moved to `..._v8_loopback_tls_v1` and `..._v5_loopback_tls_v1`;
@@ -64,7 +65,7 @@ All sources were inspected read-only in the canonical `.venv` on 2026-10-02.
 
 ## Validation still required
 
-- P4b: the live base, service and HTTP run of the dev Qwen route with three references, then rebinding and the served run. The recorded frames must rise, and the reference edit must not thrash.
+- P4b (done 2026-10-02 at N = 2, see the P4b update above): the live base, service and HTTP run of the dev Qwen route with references, then rebinding and the served run. The recorded frames must rise, and the reference edit must stay within its VRAM budget.
 - D3: a live materialized safetensors qualification, once a reviewed package exists locally.
 - CPU coverage: the `tests/unit` files listed in the task's completion report.
 

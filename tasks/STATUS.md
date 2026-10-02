@@ -2964,3 +2964,51 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Coverage is appended across both phases, and the final `coverage report --fail-under=85` keeps the gate.
   - The local serial suite is unchanged.
 - **Next:** one fresh Sol 6.1 review, then push.- Sol 6.1 review of the serial_lifecycle split: READY, no P0-P2 findings. The selections are disjoint and their union is 7118 tests. The coverage threshold 0 and append behaviour were confirmed from the installed sources.
+
+## CI run 36989688386 (`6782472`, Ubuntu): GREEN
+- **Results:**
+  - parallel phase: 6329 passed, 149 skipped (18 min 47 s);
+  - serial lifecycle phase: 628 passed, 12 skipped (1 min 19 s);
+  - combined coverage 87.78%; job total about 24 min.
+- **Honest comparison:** the earlier serial Ubuntu runs took about 21 min of tests (24.5 min job). xdist runs took 10 min 14 s, then 19 min 22 s, then 18 min 47 s. Runner speed varies a lot, so the xdist gain on Ubuntu is not yet proven. The certain quota saving comes from option C: no Windows leg per push.
+- **Slowest tests (option A):** the top 30 add up to about 6 min:
+  - `test_evidence_hash_scopes.py`: closure-equality mutations, about 14 s each across 10 cases; `top_scope_equals_full_project_import_closure`, about 7 s each;
+  - `test_config.py`: two profile tests, 21 s and 11 s;
+  - `test_b3_tls_qualifier.py`: copied-source cases, about 12 s each across 5 cases;
+  - `test_editor_safetensors.py` and `test_gemini_reference_smoke.py`.
+- **Candidate follow-up (P3, not started):** compute the project import closure once per session in `test_evidence_hash_scopes.py`, which would save about 3 to 4 CPU-minutes.
+## P4b Attempt 1 result and PM decisions (2026-10-02)
+- **Result:** all 13 dev editor reports were regenerated live on `9ba3ae3` under `runs/r2-p4b/20261002-075438/` and bound in `configs/dev.yaml`.
+  - The PM reran both checkers on HEAD `6782472`: both exit 0.
+  - Teardown: 0 MiB after every run, ports free, no project process left.
+- **Qwen 1536x1024 references: N = 3 exceeded the budget.** The reference edit peaked at 6,308 MiB board VRAM against the 6,144 MiB budget, and the HTTP run was refused with a resource-budget error (the record names no limit; VRAM is inferred). The run stepped down to N = 2 (peak 5,754 MiB): all four settings changed together, and the base, service, HTTP and route reports passed. N = 1 was not needed.
+- **F2: N = 2 kept** (decision 114 pre-approved the step-down). Four tests that assert N = 3 fail. The agent is updating them so that override tests use a non-default value (1) and the fail-closed cases stay meaningful, and is updating the docs once.
+- **F1: plain rerun required.** The bound SDXL service report came from a rerun through an observe-only diagnostic wrapper, after a first attempt failed with no recorded cause. The PM requires a plain documented CLI rerun, about 2 GPU minutes, before acceptance.
+- **F3:** the FLUX listener needs 16 GiB of available host RAM. Gate later live runs on about 17.5 GB or more available.
+- **F4:** a wrong route id was refused in 11 s, with no GPU use.
+- **Next:** the agent's follow-up (F1 and F2), then fresh Opus 5.5 and Sol 6.1 reviews. Then the PM integrates, runs the full suite once, pushes, and triggers the Windows plus Ubuntu dispatch, because P4b counts as a complete feature (decision 118).
+## P4b follow-up and PM decision on F1 (2026-10-02)
+- **F2 done:** Qwen stays at N = 2. Tests and docs updated: 832 passed in the 21 dev-profile files, 3 of 3 targeted mutants killed, lint and mypy clean.
+- **F1 root cause:** the plain SDXL service CLI failed 2 of 2 correctly routed runs (a third used a wrong route id); the wrapper run passed 1 of 1. The most likely cause, reproduced on CPU but not observed live, is a harness race between caller-side cancellation and scheduler-side expiry of the 25 ms deadline request.
+  - Both outcomes give the same `deadline_exceeded`, but only the first leaves `rejected = 0`, and `_build_report` and the schema demand 0.
+  - Reproduced on the real scheduler on CPU: `runs/r2-p4b/20261002-075438/checks/f1-scheduler-race-probe.{py,txt}`.
+  - This is a harness defect, not a service defect.
+- **PM decision (conservative, pending user review):**
+  - Accept the wrapper-run SDXL service report (`2a38020c...3131`). The wrapper only read state after `service.close`, and the report was built and validated by the unmodified code.
+  - No rerun-until-pass.
+  - No hash-scoped `src` change now. It would stale every P4b service, private HTTP and served report whose closure includes the changed file. Enumerate that closure before planning the requalification (the SDXL base report, for example, hashes only `editor_smoke.py` and `local_editor.py`).
+- **Residual R-F1 (P2, queued for the next requalification batch):**
+  - deterministic deadline accounting in the SDXL service harness;
+  - a failing-check code in the failure record;
+  - a CPU regression test for both orderings.
+  - Details: `tasks/R2_P4B_LIVE_REQUAL_TASK.md`, "PM decision on F1".
+- **Next:**
+  1. Fresh Opus 5.5 and Sol 6.1 reviews of the P4b diff.
+  2. Integration with the full suite once, then one push.
+  3. The Windows + Ubuntu CI dispatch.
+- **P4b reviews (2026-10-02):**
+  - Opus 5.5: READY, with P3 notes.
+  - Sol 6.1: FAIL on the Configuration audit record only (SOL61-F1). Both agree that the F1 acceptance, the bindings and the tests are sound.
+  - The PM fixed every record, doc and claim note directly at integration, including a corrected per-setting audit table.
+  - R-F1 is extended with Opus R1: an unlocked cancel/`set_exception` window in `concurrency.py` that can raise `InvalidStateError` (likely P2, unchanged code, queued with R-F1).
+  - Details: the task file, "PM triage of the P4b reviews".

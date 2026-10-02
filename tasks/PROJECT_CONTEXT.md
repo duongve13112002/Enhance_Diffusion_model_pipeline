@@ -1,5 +1,35 @@
 # Project Context Snapshot
 
+## 2026-10-02 START HERE: P4b live requalification integrated on main
+
+- **State:** TESTING, then delivery.
+  - The full suite runs once on main with the P4b commit, then one push.
+  - After that, the Windows + Ubuntu CI dispatch (decision 118: P4b is a completed feature).
+  - The user is away; PM decisions are logged in [STATUS.md](STATUS.md) as pending user review.
+- **Done since the previous snapshot:**
+  - The pre-P4b residuals were pushed, and CI is green on Windows and Ubuntu.
+  - Decision 118 CI schedule: Ubuntu runs per push with xdist `-n 2` plus a serial lifecycle phase, and coverage is measured on Ubuntu only.
+  - Decision 117 cleanup.
+- **P4b:**
+  - All 13 dev editor reports were requalified live under `runs/r2-p4b/20261002-075438/` and rebound in `configs/dev.yaml`.
+  - The Qwen dev references stepped down to N = 2: the N = 3 reference edit peaked at 6,308 MiB, and its HTTP run failed resource admission.
+  - The SDXL service report comes from an observe-only wrapper run. This is a PM decision pending user review: the plain CLI loses a harness deadline-accounting race (residual R-F1).
+  - Reviews: Opus 5.5 READY; Sol 6.1 FAIL on the audit record only. The PM fixed the record, docs and claims.
+- **Next, in order:**
+  1. Push, then the CI dispatch.
+  2. D2 live: at most 2 Gemini calls, using the runbook in `R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md`.
+  3. P5 WP10; P6 B3 smoke; P7 WP8 E2E; missing-object placement; P8 Astra audit; final Vietnamese report.
+- **Open residuals:**
+  - R-F1 (P2, harness and scheduler; see `tasks/R2_P4B_LIVE_REQUAL_TASK.md`). It stales the dependent service, HTTP and served reports, so it lands with the next requalification batch.
+  - D7b pending-tuple loss on asset switch, and the conflict-create key reset.
+  - SAM exact-budget test; UNC and CA F2.
+  - Opus RESID3 notes.
+  - Hash-scope test caching (task chip).
+- **Must not be repeated:**
+  - the N = 3 Qwen 1536 chain on the 8 GB GPU;
+  - an SDXL service rerun until it passes;
+  - rebinding the kept failure directories;
+  - the P4b reviews and probes.
 ## 2026-10-02 START HERE: pre-P4b residuals, D2 revision and the Windows ACL fix integrated on main
 
 - **State:** TESTING. The canonical full suite runs on main at merge `883beda`, then one batched push and one CI read follow. The user is away; the PM continues Plan R2 with conservative, reversible decisions logged in [STATUS.md](STATUS.md).

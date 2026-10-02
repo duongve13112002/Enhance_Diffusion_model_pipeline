@@ -1583,23 +1583,28 @@ def test_plan_binds_ordered_references_for_a_maskless_route(dev, tmp_path: Path)
     ]
 
 
-def test_the_dev_qwen_route_plans_exactly_its_three_references(dev, tmp_path: Path) -> None:
-    """R2 P4a (PM decision pending user review): the dev profile serves N = 3."""
+def test_the_dev_qwen_route_plans_exactly_its_two_references(dev, tmp_path: Path) -> None:
+    """R2 P4b (user decision 114): the dev profile serves N = 2 (N = 3 exceeded the VRAM budget)."""
 
     resolved, sha256 = _tmp_project(dev, tmp_path, source=_qwen_source())
     three = (*REFERENCES, _reference_png((120, 30, 90)))
     references = _write_references(resolved, three)
     plan = plan_images_edit_qualification(
         resolved,
-        **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references),
+        **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references[:2]),
     )
-    assert plan.probe.served_reference_limit == 3 and plan.probe.references == three
+    assert plan.probe.served_reference_limit == 2 and plan.probe.references == REFERENCES
     # Qwen forbids a client-side reference cap: each reference is sent at its size.
     assert plan.binding.reference_max_pixels is None
     with pytest.raises(ImagesEditQualificationError, match="max_reference_images"):
         plan_images_edit_qualification(
             resolved,
-            **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references[:2]),
+            **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references[:1]),
+        )
+    with pytest.raises(ImagesEditQualificationError, match="max_reference_images"):
+        plan_images_edit_qualification(
+            resolved,
+            **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references),
         )
 
 

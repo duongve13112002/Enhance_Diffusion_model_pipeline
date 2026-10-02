@@ -1107,3 +1107,14 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom.** Removing `AttributeError` from a budget catch broke `test_selected_registration_and_import_refuse_before_registry`, whose double lacks `evidence`. The implementer, two Attempt 2 reviewers and two final reviewers all passed the change. Only the full suite on main caught it.
 - **Root cause.** The test needs the Qwen processor under `models/`, which worktrees lack, so it was skipped everywhere except on main. The earlier rule (grep `tests/` for each changed symbol) was followed for the edited functions, but not for the helpers whose exceptions now propagate.
 - **Prevention.** When a change makes an exception propagate that was swallowed before, grep `tests/` for every caller path of the helper (here `_qwen_route_budget_fits`: registration, import and pre-review). Run any processor-dependent file among them from the main checkout, which has `models/`, with `PYTHONPATH` pointing at the candidate's `src`. Run it before the review is accepted, not only in the full suite.
+
+## 2026-10-02 P4b: a live qualification asserted one side of a deadline race
+
+- **Symptom.** The plain SDXL service qualification CLI failed 2 of 2 correctly routed live runs (a third run used a wrong route id and was refused in 11 s) with only `error_type: EditorServiceConcurrencyError` in its failure record. One run through an observe-only wrapper passed. Two attempts suspected the wrapper's timing, and a GPU run was spent before the cause was known.
+- **Root cause** (the race is reproduced on CPU; that it fired in the live runs is the most likely explanation, not observed).
+  - The harness requires `scheduler.rejected == 0`. A 25 ms queued deadline is counted as rejected when the scheduler expires it, and not counted when the caller cancels it first. The caller outcome is the same either way.
+  - The generic failure message, and a failure record without a check code, hid which condition failed.
+- **Prevention.**
+  - A live acceptance check must not assert a counter that depends on thread ordering. It must accept every outcome that is correct for the behavior under test, or force the ordering.
+  - Failure records name the failing check with a non-sensitive code.
+  - Before rerunning a failing live job, reproduce the suspected race on CPU against the real component; a CPU probe is cheaper than a GPU rerun.

@@ -224,8 +224,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/sdxl-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "283e43b8a01a3486902ef215e86415f5515e0091a404d0bcf82c64c429bfea53"
+      capability_evidence_path: ./runs/r2-p4b/20261002-075438/sdxl-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "141fbc0ca0d51b9db22f79422de44e2a7c2fd1f44b388f71602f43bf897e2721"
     flux2-klein-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -279,8 +279,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "00f75da74715f4543a69783cdc69072108a3b07a2267e72efb09bbc0c060ead5"
+      capability_evidence_path: ./runs/r2-p4b/20261002-075438/flux-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "f37faa599b043dc9e760590a4d1c5dc9044bc83ef74d4884816b180c093e2d7f"
     qwen-image-images-edit:
       protocol: openai_images_edit
       protocol_revision: openai-3.13.0
@@ -314,9 +314,10 @@ editor:
       fixed_output_width: null
       fixed_output_height: null
       # R2 P4a (user decision 105 item 2; user decision 114, 2026-10-02): the route
-      # sends up to three ordered references, the listener's hard limit. Qwen forbids a
+      # sends up to two ordered references (stepped down from three by P4b after a
+      # measured VRAM budget failure), the listener's hard limit. Qwen forbids a
       # client-side reference cap, so each reference is sent at its own size.
-      max_reference_images: 3
+      max_reference_images: 2
       reference_max_pixels: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
@@ -332,8 +333,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-images-edit-dev/images-edit-capability.json
-      capability_evidence_sha256: "a6ca688fe550c3aeaf87d6611f30761b7ffa0837ec4fd9252f971f011f1c7123"
+      capability_evidence_path: ./runs/r2-p4b/20261002-075438/qwen-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "4b944c83cb6168e2d84d2f428a7c1e683695bc75fa8ffc659cf31a2c7670bf7a"
     # R2 WP12-B2b decision 56: the capacity-one 2048x2048 Qwen-Image listener. It is
     # not in the correction candidate order (config refuses a capacity-one route there);
     # its evidence comes from images_edit_capacity_one_qualification.
@@ -386,8 +387,8 @@ editor:
       max_prompt_characters: 16384
       transport_retries: 0
       backend_extension_policy: forbid
-      capability_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-2048-images-edit/images-edit-capability.json
-      capability_evidence_sha256: "79292b82e569dd995103c3ca3179dceb0ee6a5fe24d3a6b29ebfe79500a6083f"
+      capability_evidence_path: ./runs/r2-p4b/20261002-075438/qwen-2048-images-edit/images-edit-capability.json
+      capability_evidence_sha256: "b8b6bf9b3712eba95bfeb2e662161d88850cf5eeef0f2c78bd51e0592f60a36a"
   gemini:
     enabled: true
     model: gemini-3.1-flash-lite-image
@@ -518,10 +519,10 @@ editor:
         private_key_file: null
         trusted_proxy_addresses: []
       server_header_enabled: false
-      capability_evidence_path: ./runs/r2-wp12b1/sdxl-base/sdxl-editor-qualification.json
-      capability_evidence_sha256: 36020fa60bf935c2b627fe75713de20f93f0aa0d558375c80b4cbfa995b2992d
-      concurrency_evidence_path: ./runs/r2-wp12b1/sdxl-service-4/sdxl-editor-service-concurrency.json
-      concurrency_evidence_sha256: 4c5ac5bedcc1d9ba49a6542f1c629ff46110d79ba6cd60fdbf049a2628d4b806
+      capability_evidence_path: ./runs/r2-p4b/20261002-075438/sdxl-base/sdxl-editor-qualification.json
+      capability_evidence_sha256: 216d36829454775af84250a3bc669302f0b7126c464a580c53f0b73323d687e8
+      concurrency_evidence_path: ./runs/r2-p4b/20261002-075438/sdxl-service-diag/sdxl-editor-service-concurrency.json
+      concurrency_evidence_sha256: 2a38020c0c0e2f940a26e6a2c404bd816cbaa12dc0ec88fdb4a68f65e8803131
   local_services:
     sdxl: *sdxl_editor
     flux2-klein:
@@ -655,10 +656,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-wp12b2/flux-base-dev/flux2-qualification.json
-        capability_evidence_sha256: e32d8264a55f5e2ca3b4d1935431fa442b3f679279e3c5ac65b7df9ff4027b5f
-        concurrency_evidence_path: ./runs/r2-wp12b2/flux-service-dev/flux2-service-concurrency.json
-        concurrency_evidence_sha256: 6ac2ba3071c09fe88ad023acad21f669d4013823c95bd156f1ff0348d803bbb1
+        capability_evidence_path: ./runs/r2-p4b/20261002-075438/flux-base/flux2-qualification.json
+        capability_evidence_sha256: 146765815f4d31636d89553b499cfd8d0d7147d7bea0f0ef1c71f7cbb29343ac
+        concurrency_evidence_path: ./runs/r2-p4b/20261002-075438/flux-service/flux2-service-concurrency.json
+        concurrency_evidence_sha256: 2e09ad07286352c8b386a44e49165a8bc8c8e7c561169675e1e9c931fd5cb1a9
     qwen-image:
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -742,16 +743,18 @@ editor:
       max_image_bytes: 16777216
       max_image_pixels: 16777216
       max_request_body_bytes: 67108864
-      # R2 P4a (user decision 114, 2026-10-02): N = 3 ordered references, each up to
-      # 1536x1024 (3 x 1572864 pixels). P4b steps this down to 2, then 1, if a reference
-      # edit thrashes. A reference request never shares a micro-batch (the service gives
+      # R2 P4b (user decision 114, 2026-10-02): N = 2 ordered references, each up to
+      # 1536x1024 (2 x 1572864 pixels). P4a started at N = 3; the N = 3 reference edit
+      # peaked at 6308 MiB board VRAM, above the 6144 MiB budget (6.0 GB), and the
+      # N = 3 private HTTP run failed on that budget (runs/r2-p4b, task record), so P4b
+      # stepped down. A reference request never shares a micro-batch (the service gives
       # it a unique batch key), and the pinned RoPE counts every reference's frames.
       # Qwen's pipeline resizes each reference itself, so no per-reference cap applies.
       reference_evaluation_enabled: true
-      reference_hard_limit: 3
-      reference_soft_limit: 3
+      reference_hard_limit: 2
+      reference_soft_limit: 2
       reference_overflow_mode: strict
-      max_total_reference_pixels: 4718592
+      max_total_reference_pixels: 3145728
       max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
@@ -807,10 +810,10 @@ editor:
           private_key_file: null
           trusted_proxy_addresses: []
         server_header_enabled: false
-        capability_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-base-1536x1024/qwen21-qualification.json
-        capability_evidence_sha256: 6d4b53e361474789ee6086457b0247cf5792e41ccd7951ec784cdf5cdc9f4435
-        concurrency_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-service-1536x1024/qwen21-service-concurrency.json
-        concurrency_evidence_sha256: 27a39e04f3ba8e8e8d1b60a77b9d96d08bfcbfd70541a9360f6509c1960c451f
+        capability_evidence_path: ./runs/r2-p4b/20261002-075438/qwen-base-1536x1024/qwen21-qualification.json
+        capability_evidence_sha256: 441ad19440a9afe735053509778f99934e2960d986f2184a10d7e328f8b21447
+        concurrency_evidence_path: ./runs/r2-p4b/20261002-075438/qwen-service-1536x1024/qwen21-service-concurrency.json
+        concurrency_evidence_sha256: 0557507fb4275f8929dc6ca791b5bc12688459be37c01db1aa23e75f6bef3bb1
     qwen-image-2048:
       backend: qwen_image_2_1
       qwen_prompt_contract:
@@ -956,8 +959,8 @@ editor:
         server_header_enabled: false
         # Capacity one binds its base report alone; nothing overlaps, so there is no
         # service-concurrency report (decision 56).
-        capability_evidence_path: ./runs/r2-wp12b2f/g1-sol3-20260927-2359/qwen-base-2048/qwen21-qualification.json
-        capability_evidence_sha256: "13c38691da1ceae17cd7094b99c5933dd7c4f3d38d0c78486d367ecf305687b9"
+        capability_evidence_path: ./runs/r2-p4b/20261002-075438/qwen-base-2048/qwen21-qualification.json
+        capability_evidence_sha256: "e2f16d0b832eb4106df412abf8d8a8624620c4d533e44cc009e2a31f6c525a91"
         concurrency_evidence_path: null
         concurrency_evidence_sha256: null
   services:
@@ -973,10 +976,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: false
-      http_evidence_path: ./runs/r2-d76-g1/20260928-093818/flux-http-dev/flux2-http-qualification.json
-      http_evidence_sha256: a6375f6adaf0893501bd87ac68adf38ce9f747f1e3d0f7976264c4eb684a6da3
+      http_evidence_path: ./runs/r2-p4b/20261002-075438/flux-http/flux2-http-qualification.json
+      http_evidence_sha256: 310fdbf63da6e6f312b2d8dd621b64fa4313587069315b0aed73afeab5a5b66d
       http_qualification:
-        output_directory: ./runs/r2-d76-g1/20260928-093818/flux-http-dev
+        output_directory: ./runs/r2-p4b/20261002-075438/flux-http
         startup_timeout_seconds: 120.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
@@ -1005,10 +1008,10 @@ editor:
       production_eligible: true
       evaluation_only: false
       reference_evaluation_enabled: true
-      http_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-http-dev/qwen21-http-qualification.json
-      http_evidence_sha256: 8661d41c85226c781705205bcc5aff5a555fcfb0c0827b6aa45a6770fb0d38b1
+      http_evidence_path: ./runs/r2-p4b/20261002-075438/qwen-http/qwen21-http-qualification.json
+      http_evidence_sha256: e3e0dc3e2673383b7aea4477dcc033aea1a478c62da78097396dc96186a1c107
       http_qualification:
-        output_directory: ./runs/r2-d76-g1/20260928-093818/qwen-http-dev
+        output_directory: ./runs/r2-p4b/20261002-075438/qwen-http
         startup_timeout_seconds: 240.0
         readiness_poll_milliseconds: 200
         teardown_timeout_seconds: 30.0
