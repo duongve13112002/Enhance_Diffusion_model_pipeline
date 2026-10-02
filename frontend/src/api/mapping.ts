@@ -1,5 +1,9 @@
 import {
   CURATOR_MAPPING_VERSION,
+  CONFLICT_TYPES,
+  REFERENCE_ROLES,
+  type ConflictItem,
+  type NormalizedBox,
   KNOWLEDGE_SCHEMA_VERSION,
   type AssetRegion,
   type KnowledgeAsset,
@@ -76,6 +80,8 @@ function titleFor(payload: KnowledgePayload, recordId: string): string {
     case "asset": return string(payload.bundle_path, "asset.bundle_path");
     case "rights_policy": return `Rights policy ${string(nested("rights_policy").policy_id, "rights_policy.policy_id")}`;
     case "transfer_policy": return `Transfer policy ${string(payload.transfer_policy_id, "transfer_policy.transfer_policy_id")}`;
+    case "asset_region": return string(payload.label, "asset_region.label");
+    case "conflict": return string(payload.summary, "conflict.summary");
     default: return recordId;
   }
 }
@@ -95,6 +101,39 @@ export function mapAsset(resourceValue: unknown, regions: readonly AssetRegion[]
   if (record.payload.kind !== "asset") throw new CuratorMappingError("Asset resource must contain an asset payload.");
   const asset = object(record.payload.asset, "asset payload asset");
   return { assetId: string(asset.asset_id, "asset_id"), versionId: string(asset.version_id, "asset.version_id"), bundlePath: string(record.payload.bundle_path, "asset.bundle_path"), mediaType: string(asset.content_type, "asset.content_type"), sha256: string(asset.sha256, "asset.sha256"), roles: strings(asset.roles, "asset.roles"), rightsPolicyId: string(asset.rights_policy_id, "asset.rights_policy_id"), lifecycleState: string(asset.lifecycle_state, "asset.lifecycle_state"), regions: [...regions], etag };
+}
+
+export function validNormalizedBox(box: NormalizedBox): boolean {
+  return Object.values(box).every((value) => Number.isFinite(value) && value >= 0 && value <= 1) && box.x0 < box.x1 && box.y0 < box.y1;
+}
+
+export function mapRegion(value: unknown): AssetRegion {
+  const { record, etag } = parseRecordResource(value);
+  if (record.payload.kind !== "asset_region") throw new CuratorMappingError("Region resource must contain an asset_region payload.");
+  const payload = record.payload; const resource = object(value, "region resource");
+  const geometry = object(payload.geometry, "region.geometry");
+  const box = { x0: geometry.x0, y0: geometry.y0, x1: geometry.x1, y1: geometry.y1 };
+  if (Object.values(box).some((coordinate) => typeof coordinate !== "number") || !validNormalizedBox(box as NormalizedBox)) throw new CuratorMappingError("Region box is invalid.");
+  const role = REFERENCE_ROLES.find((item) => item === payload.role);
+  if (!role || typeof resource.stale !== "boolean") throw new CuratorMappingError("Region role or staleness is invalid.");
+  return { regionId: string(payload.region_id, "region_id"), assetId: string(payload.asset_id, "asset_id"), assetVersionId: string(payload.asset_version_id, "asset_version_id"), assetSha256: string(payload.asset_sha256, "asset_sha256"), label: string(payload.label, "label"), role, geometry: box as NormalizedBox, selector: string(payload.selector, "selector"), assertion_ids: strings(payload.assertion_ids, "assertion_ids"), concept_ids: strings(payload.concept_ids, "concept_ids"), stale: resource.stale, etag };
+}
+
+export function mapConflict(value: unknown): ConflictItem {
+  const { record, etag } = parseRecordResource(value);
+  if (record.payload.kind !== "conflict") throw new CuratorMappingError("Conflict resource must contain a conflict payload.");
+  const payload = record.payload; const resource = object(value, "conflict resource");
+  const conflictType = CONFLICT_TYPES.find((item) => item === payload.conflict_type);
+  const ids = strings(payload.member_record_ids, "member_record_ids"); const pins = object(payload.member_version_ids, "member_version_ids");
+  if (!conflictType || ids.length < 2 || new Set(ids).size !== ids.length || Object.keys(pins).length !== ids.length) throw new CuratorMappingError("Conflict members or type are invalid.");
+  const memberVersionIds = Object.fromEntries(ids.map((id) => [id, string(pins[id], "member version")]));
+  const status = resource.status;
+  if (status !== "open" && status !== "resolved" && status !== "dismissed") throw new CuratorMappingError("Conflict status is invalid.");
+  const resolution = payload.resolution === null ? null : object(payload.resolution, "resolution");
+  const mappedResolution = resolution && { winningRecordId: string(resolution.winning_record_id, "winning_record_id"), reason: string(resolution.reason, "resolution reason") };
+  const dismissalReason = optionalString(payload.dismissal_reason, "dismissal_reason");
+  if ((status === "open" && (mappedResolution || dismissalReason)) || (status === "resolved" && (!mappedResolution || !ids.includes(mappedResolution.winningRecordId) || dismissalReason)) || (status === "dismissed" && (!dismissalReason || mappedResolution))) throw new CuratorMappingError("Conflict decision is inconsistent with its status.");
+  return { conflictId: string(payload.conflict_id, "conflict_id"), conflictType, recordIds: ids, memberVersionIds, summary: string(payload.summary, "summary"), status, resolution: mappedResolution, dismissalReason, etag };
 }
 
 export function mapRightsPolicy(resourceValue: unknown): RightsPolicy {

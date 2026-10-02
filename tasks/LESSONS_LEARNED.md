@@ -1071,3 +1071,26 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** self-review found that a record-scan limit could hide an open conflict or omit existing regions from the curation count.
 - **Root cause:** an ordinary paginated/truncated read was reused as an authorization/counting scan, without proving that all current heads were considered.
 - **Prevention:** use a bounded completeness sentinel for curation authorization/counts and refuse capacity overflow. Keep ordinary pagination separate. Cover a hidden record beyond the scan limit and require no mutation/bundle artifact on refusal.
+# 2026-10-02 D7b: read-only frontend junctions need a write-free test harness
+
+- **Symptom:** Vite's default ESM config loader tried to write `node_modules/.vite-temp`, and the existing browser guard test created fixtures inside the read-only browser junction. A partial filesystem mock initially failed through CommonJS interop.
+- **Root cause:** cacheDir does not control Vite 6.1's config-bundle location; browser tests assumed a writable cache; Node's default filesystem export remained real while named functions were mocked.
+- **Prevention:** inspect the pinned loader before tests; use Vite's runner loader or an in-memory CJS test config, put test scratch in the worktree, and exclude real-filesystem browser-containment tests when they would write through a junction. Keep those guard tests unchanged for PM main integration instead of weakening them with mocks (PM Attempt 2 decision). Never run fixture writes through shared junctions. A scratch Playwright config also needs explicit frontend cwd/testDir/output paths. Explicit selector accessible names avoid a browser exact-label mismatch; verify them in the browser before acceptance.
+
+# 2026-10-02 D7b: local-tool Windows argument filters must be one token
+
+- **Symptom:** multiword Vitest `-t` filters split in local-tool's Windows shell, admitting unrelated files/tests. A DOM matcher failed with `Error: expect(element)` rather than `AssertionError`, so the runner initially misclassified a killed mutant.
+- **Root cause:** spawnSync arguments were subsequently serialized through a `.cmd` shell; the runner assumed one assertion error spelling.
+- **Prevention:** use space-free regex filters, record test-file/test counts and source origins, and require the intended assertion to fail. Correct only the affected harness runs; do not replay valid mutants. Mutant logs, rather than the runner's label alone, are authoritative.
+
+## 2026-10-02 D7b: uncertain creates need complete request identity
+
+- **Symptom:** an unchanged retry after commit/lost response created another region when the asset head advanced. An ordinary refusal with an unchanged head did not expose it.
+- **Root cause:** the form re-read the current head before generating its key and retained only a signature/key, instead of the entire original precondition and body.
+- **Prevention:** preserve the full immutable tuple across uncertain results; replay without a head lookup; invalidate on any edit, explicit new attempt, success or known definitive refusal. Test commit/lost-response/head-movement together, and separately test edit-and-revert. Abandoned pin loops likewise need owned cancellation, verified with a delayed read that completes after unmount.
+
+## 2026-10-02 D7b: browser teardown still waits for preview
+
+- **Symptom:** six browser workflows passed, but Playwright remained in teardown until the owned preview Node process was stopped, recurring from Attempt 1.
+- **Root cause:** the wrapper/Windows shell preview child outlived the expected webServer teardown in this harness; exact lower-level cause remains unverified.
+- **Prevention:** retain the webServer PID emitted by this run, stop only that owned process if teardown stalls, verify exit and report it. Do not relabel passing tests as an unfinished browser check or make a system-wide process claim when CIM inspection is denied.

@@ -1,12 +1,31 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { featureUnavailable, KnowledgeApiError } from "../api/client";
+import { definitiveCreateRefusal } from "../api/errors";
+import { validNormalizedBox } from "../api/mapping";
 import { useKnowledgeClient } from "../api/context";
-import type { RightsDecision, RightsPolicy } from "../api/types";
+import { CONFLICT_TYPES, REFERENCE_ROLES, type ConflictItem, type ConflictType, type KnowledgeRecord, type NormalizedBox, type ReferenceRole, type RegionCreate, type RightsDecision, type RightsPolicy } from "../api/types";
 import { AsyncPanel } from "../components/AsyncPanel";
 import { PageHeader, StatusPill } from "../components/AppShell";
 import { useAsyncResource } from "../hooks/useAsyncResource";
 
 function ActionMessage({ error, message }: { error: string; message: string }) {
   return <>{error && <p role="alert" className="field-error">{error}</p>}{message && <p role="status" className="success">{message}</p>}</>;
+}
+
+function idsFromText(text: string): string[] { return text.split(/[\s,]+/u).filter(Boolean); }
+
+function useCreateKey() {
+  const attempt = useRef({ signature: "", key: "" });
+  const getKey = (body: unknown) => {
+    const signature = JSON.stringify(body);
+    if (attempt.current.signature !== signature) attempt.current = { signature, key: crypto.randomUUID() };
+    return attempt.current.key;
+  };
+  return { getKey, reset: () => { attempt.current = { signature: "", key: "" }; } };
+}
+
+function DisabledFeature({ name }: { name: string }) {
+  return <p className="notice" role="status">{name} is disabled or unavailable in the current backend profile.</p>;
 }
 
 export function GraphPage() {
@@ -16,12 +35,46 @@ export function GraphPage() {
 
 export function AssetsPage() {
   const client = useKnowledgeClient(); const resource = useAsyncResource((signal) => client.listAssets(signal), [client]);
-  const [selected, setSelected] = useState(""); const [label, setLabel] = useState(""); const [selector, setSelector] = useState("");
+  const [selected, setSelected] = useState("");
+  return <><PageHeader eyebrow="Evidence" title="Assets and regions">Inspect immutable asset identities and attach normalized box regions.</PageHeader><AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <section className="panel"><label>Asset<select aria-label="Asset" value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">Select an asset</option>{resource.data.items.map((asset) => <option key={asset.assetId} value={asset.assetId}>{asset.bundlePath}</option>)}</select></label>{!resource.data.items.length && <p>No assets are available.</p>}</section>}</AsyncPanel>{selected && <AssetRegions key={selected} assetId={selected} />}</>;
+}
+
+function AssetRegions({ assetId }: { assetId: string }) {
+  const client = useKnowledgeClient(); const [cursor, setCursor] = useState<string>();
+  const resource = useAsyncResource((signal) => client.listRegions(assetId, signal, cursor), [client, assetId, cursor]);
+  const [label, setLabel] = useState(""); const [role, setRole] = useState<ReferenceRole | "">("");
+  const [coordinates, setCoordinates] = useState({ x0: "", y0: "", x1: "", y1: "" });
+  const [assertions, setAssertions] = useState(""); const [concepts, setConcepts] = useState("");
+  const [pending, setPending] = useState(false); const [disabled, setDisabled] = useState(false);
+  const attempt = useRef<Readonly<{ assetId: string; region: RegionCreate; assetEtag: string; idempotencyKey: string }> | null>(null);
   const [error, setError] = useState(""); const [message, setMessage] = useState("");
-  async function create(event: FormEvent) { event.preventDefault(); setError(""); setMessage(""); const asset = resource.data?.items.find((item) => item.assetId === selected); if (!asset) return;
-    try { await client.createRegion(asset.assetId, { label, selector }, asset.etag); setMessage("Region selector created."); setLabel(""); setSelector(""); resource.reload(); } catch (reason) { setError(reason instanceof Error ? reason.message : "Region creation failed."); }
+  async function create(event: FormEvent) {
+    event.preventDefault(); if (pending) return; setError(""); setMessage("");
+    const geometry = Object.fromEntries(Object.entries(coordinates).map(([key, value]) => [key, value.trim() ? Number(value) : NaN])) as unknown as NormalizedBox;
+    if (!validNormalizedBox(geometry)) { setError("Use finite coordinates between 0 and 1 with x0 < x1 and y0 < y1."); return; }
+    if (!label.trim()) { setError("Enter a nonblank label."); return; }
+    if (!role) { setError("Select a role."); return; }
+    const region = { label: label.trim(), role, geometry, assertion_ids: idsFromText(assertions), concept_ids: idsFromText(concepts) };
+    setPending(true);
+    try {
+      if (!attempt.current) {
+        const asset = await client.getRecord(assetId);
+        attempt.current = { assetId, region, assetEtag: asset.etag, idempotencyKey: crypto.randomUUID() };
+      }
+      const request = attempt.current;
+      await client.createRegion(request.assetId, request.region, request.assetEtag, request.idempotencyKey);
+      attempt.current = null;
+      setMessage("Region created. It remains subject to ordinary review."); setLabel(""); setCursor(undefined); resource.reload();
+    } catch (reason) {
+      if (reason instanceof KnowledgeApiError && definitiveCreateRefusal(reason.status, reason.code)) attempt.current = null;
+      if (featureUnavailable(reason)) setDisabled(true);
+      setError(reason instanceof Error ? reason.message : "Region creation failed.");
+    }
+    finally { setPending(false); }
   }
-  return <><PageHeader eyebrow="Evidence" title="Assets and regions">Inspect immutable asset identities and attach explicit region selectors.</PageHeader><AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <div className="split"><section className="panel"><h2>Assets</h2><ul className="clean-list">{resource.data.items.map((asset) => <li key={asset.assetId}><strong>{asset.bundlePath}</strong><span>{asset.mediaType} · {asset.roles.join(", ")} · {asset.regions.length} selectors</span></li>)}</ul></section><form className="panel form-grid" onSubmit={(event) => void create(event)}><h2 className="full">Add region selector</h2><label className="full">Asset<select required value={selected} onChange={(event) => setSelected(event.target.value)}><option value="">Select an asset</option>{resource.data.items.map((asset) => <option key={asset.assetId} value={asset.assetId}>{asset.bundlePath}</option>)}</select></label><label className="full">Label<input required value={label} onChange={(event) => setLabel(event.target.value)} /></label><label className="full">Selector<input required value={selector} placeholder="xywh=percent:10,20,30,40" onChange={(event) => setSelector(event.target.value)} /></label><button className="primary full">Create region selector</button><div className="full"><ActionMessage error={error} message={message} /></div></form></div>}</AsyncPanel></>;
+  if (disabled || featureUnavailable(resource.error)) return <DisabledFeature name="Asset regions" />;
+  return <><ActionMessage error={error} message={message} /><AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <section className="panel"><h2>Regions ({resource.data.total})</h2><ul className="clean-list">{resource.data.items.map((region) => <li key={region.regionId}><strong>{region.label}</strong><span>{region.role} · {region.selector}</span><span>{region.stale ? "Stale asset pin" : "Current asset pin"} · {region.assetVersionId}</span><span>Assertions: {region.assertion_ids.join(", ") || "None"} · Concepts: {region.concept_ids.join(", ") || "None"}</span></li>)}</ul><div className="button-row"><button onClick={() => { setCursor(undefined); resource.reload(); }}>Refresh regions</button>{resource.data.nextCursor && <button onClick={() => setCursor(resource.data!.nextCursor!)}>Next regions</button>}</div></section>}</AsyncPanel>
+    <form className="panel form-grid" onSubmit={(event) => void create(event)} onChange={() => { attempt.current = null; }}><h2 className="full">Add normalized box region</h2><fieldset className="full" disabled={pending || resource.loading || !!resource.error}><legend>Region details</legend><label>Label<input required value={label} onChange={(event) => setLabel(event.target.value)} /></label><label>Role<select aria-label="Role" required value={role} onChange={(event) => setRole(event.target.value as ReferenceRole)}><option value="">Select a role</option>{REFERENCE_ROLES.map((value) => <option key={value}>{value}</option>)}</select></label>{(["x0", "y0", "x1", "y1"] as const).map((key) => <label key={key}>{key}<input required type="number" min="0" max="1" step="any" value={coordinates[key]} onChange={(event) => setCoordinates((current) => ({ ...current, [key]: event.target.value }))} /></label>)}<label>Assertion IDs (optional)<textarea value={assertions} onChange={(event) => setAssertions(event.target.value)} /></label><label>Concept IDs (optional)<textarea value={concepts} onChange={(event) => setConcepts(event.target.value)} /></label><p>Separate IDs with commas or whitespace. The server validates links and configured area, count and payload limits.</p><button className="primary">Create region</button><button type="button" onClick={() => { attempt.current = null; setError(""); setMessage("Next create will use a fresh asset revision and key."); }}>Start a new attempt</button></fieldset></form></>;
 }
 
 export function RightsPage() {
@@ -45,13 +98,70 @@ export function ReviewsPage() {
 }
 
 export function ConflictsPage() {
-  const client = useKnowledgeClient(); const resource = useAsyncResource((signal) => client.listConflicts(signal), [client]);
-  const [choices, setChoices] = useState<Record<string, string>>({}); const [error, setError] = useState(""); const [message, setMessage] = useState("");
-  async function resolve(conflictId: string, etag: string) { const superseding = choices[conflictId]; if (!superseding) return; setError(""); setMessage("");
-    try { await client.resolveConflict(conflictId, superseding, etag); setMessage("Conflict resolved through explicit supersession."); resource.reload(); }
-    catch (reason) { setError(reason instanceof Error ? reason.message : "Conflict resolution failed."); }
+  const client = useKnowledgeClient(); const [cursor, setCursor] = useState<string>();
+  const resource = useAsyncResource((signal) => client.listConflicts(signal, cursor), [client, cursor]);
+  const [type, setType] = useState<ConflictType | "">(""); const [members, setMembers] = useState(""); const [summary, setSummary] = useState("");
+  const [pins, setPins] = useState<KnowledgeRecord[]>([]); const [pending, setPending] = useState(false); const [disabled, setDisabled] = useState(false);
+  const [error, setError] = useState(""); const [message, setMessage] = useState(""); const createKey = useCreateKey();
+  const pinController = useRef<AbortController | null>(null);
+  useEffect(() => () => { pinController.current?.abort(); }, []);
+  function fail(reason: unknown) { if (featureUnavailable(reason)) setDisabled(true); setError(reason instanceof Error ? reason.message : "Conflict operation failed."); }
+  async function pin() {
+    pinController.current?.abort();
+    const controller = new AbortController(); pinController.current = controller;
+    const ids = idsFromText(members); setError(""); setMessage(""); setPins([]);
+    if (ids.length < 2 || new Set(ids).size !== ids.length) { setError("Enter at least two unique, ordered member record IDs."); return; }
+    setPending(true);
+    try {
+      const loaded: KnowledgeRecord[] = [];
+      for (const id of ids) {
+        if (controller.signal.aborted) return;
+        loaded.push(await client.getRecord(id, controller.signal));
+        if (controller.signal.aborted) return;
+      }
+      if (loaded.some((record) => record.kind === "asset_region" || record.kind === "conflict" || record.domain !== loaded[0]!.domain)) { setError("Members must be ordinary records in the same domain."); return; }
+      setPins(loaded);
+    } catch (reason) { if (!controller.signal.aborted) fail(reason); }
+    finally { if (!controller.signal.aborted) setPending(false); }
   }
-  return <><PageHeader eyebrow="Consistency" title="Conflicts and supersession">Choose which record supersedes the conflicting version.</PageHeader><ActionMessage error={error} message={message} /><AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <section className="card-grid">{resource.data.items.map((conflict) => <article className="panel" key={conflict.conflictId}><StatusPill value={conflict.status} /><h2>{conflict.summary}</h2><fieldset><legend>Superseding record</legend>{conflict.recordIds.map((id) => <label className="radio" key={id}><input type="radio" name={conflict.conflictId} value={id} checked={choices[conflict.conflictId] === id} onChange={() => setChoices((current) => ({ ...current, [conflict.conflictId]: id }))} />{id}</label>)}</fieldset><button className="primary" disabled={!choices[conflict.conflictId]} onClick={() => void resolve(conflict.conflictId, conflict.etag)}>Resolve conflict</button></article>)}</section>}</AsyncPanel></>;
+  async function register(event: FormEvent) {
+    event.preventDefault(); if (pending || pins.length < 2 || !type) return; setError(""); setMessage("");
+    if (!summary.trim()) { setError("Enter a nonblank summary."); return; }
+    setPending(true);
+    const body = { conflict_type: type, member_record_ids: pins.map((record) => record.recordId), member_version_ids: Object.fromEntries(pins.map((record) => [record.recordId, record.versionId])), summary: summary.trim() };
+    try { await client.createConflict(body, pins[0]!.etag, createKey.getKey({ body, etag: pins[0]!.etag })); createKey.reset(); setMessage("Conflict registered with the displayed revision pins."); setPins([]); setMembers(""); setSummary(""); setCursor(undefined); resource.reload(); }
+    catch (reason) { fail(reason); } finally { setPending(false); }
+  }
+  const unavailable = disabled || featureUnavailable(resource.error);
+  return <><PageHeader eyebrow="Consistency" title="Conflicts and supersession">Register pinned members, supersede losers with an active winner, or dismiss with a reason.</PageHeader>{unavailable ? <DisabledFeature name="Conflicts" /> : <><ActionMessage error={error} message={message} />
+    <form className="panel form-grid" onSubmit={(event) => void register(event)}><h2 className="full">Register conflict</h2><fieldset className="full" disabled={pending || resource.loading || !!resource.error}><legend>Conflict details</legend><label>Conflict type<select aria-label="Conflict type" required value={type} onChange={(event) => setType(event.target.value as ConflictType)}><option value="">Select a type</option>{CONFLICT_TYPES.map((value) => <option key={value}>{value}</option>)}</select></label><label>Ordered member record IDs<textarea required value={members} onChange={(event) => { pinController.current?.abort(); setPending(false); setMembers(event.target.value); setPins([]); }} /></label><p>Enter at least two unique IDs, separated by commas or whitespace. The first member supplies the create precondition. Deployment limits are checked by the server.</p><button type="button" onClick={() => void pin()}>Load member pins</button><ol>{pins.map((record) => <li key={record.recordId}>{record.recordId} · {record.versionId} · {record.lifecycleState}</li>)}</ol><label>Summary<textarea required value={summary} onChange={(event) => setSummary(event.target.value)} /></label><button className="primary" disabled={pins.length < 2}>Register conflict</button></fieldset></form>
+    <AsyncPanel loading={resource.loading} error={resource.error} retry={resource.reload}>{resource.data && <><section className="card-grid">{resource.data.items.map((conflict) => <ConflictCard key={`${conflict.conflictId}:${conflict.etag}`} conflict={conflict} onChanged={resource.reload} onDisabled={() => setDisabled(true)} />)}</section><div className="button-row"><button onClick={() => { setCursor(undefined); resource.reload(); }}>Refresh conflicts</button>{resource.data.nextCursor && <button onClick={() => setCursor(resource.data!.nextCursor!)}>Next conflicts</button>}</div></>}</AsyncPanel></>}</>;
+}
+
+function ConflictCard({ conflict, onChanged, onDisabled }: { conflict: ConflictItem; onChanged: () => void; onDisabled: () => void }) {
+  const client = useKnowledgeClient();
+  const members = useAsyncResource(async (signal) => {
+    if (conflict.status !== "open") return [];
+    const loaded: KnowledgeRecord[] = [];
+    for (const id of conflict.recordIds) loaded.push(await client.getRecord(id, signal));
+    return loaded;
+  }, [client, conflict]);
+  const [winner, setWinner] = useState(""); const [reason, setReason] = useState(""); const [pending, setPending] = useState(false);
+  const [error, setError] = useState(""); const [message, setMessage] = useState("");
+  const allActiveCurrent = members.data?.length === conflict.recordIds.length && members.data.every((member) => member.lifecycleState === "active" && member.versionId === conflict.memberVersionIds[member.recordId]);
+  async function decide(resolve: boolean) {
+    if (pending || !reason.trim() || (resolve && (!winner || !allActiveCurrent))) return;
+    setPending(true); setError(""); setMessage("");
+    try {
+      if (resolve) await client.resolveConflict(conflict.conflictId, winner, reason.trim(), conflict.etag);
+      else await client.dismissConflict(conflict.conflictId, reason.trim(), conflict.etag);
+      setMessage(resolve ? "Conflict resolved through explicit supersession." : "Conflict dismissed."); onChanged();
+    } catch (failure) { if (featureUnavailable(failure)) onDisabled(); setError(failure instanceof Error ? failure.message : "Conflict decision failed."); }
+    finally { setPending(false); }
+  }
+  return <article className="panel"><StatusPill value={conflict.status} /><h2>{conflict.summary}</h2><p>{conflict.conflictType}</p><ul>{conflict.recordIds.map((id) => <li key={id}>{id} · pinned {conflict.memberVersionIds[id]}</li>)}</ul>{conflict.resolution && <p>Winner: {conflict.resolution.winningRecordId} · {conflict.resolution.reason}</p>}{conflict.dismissalReason && <p>Dismissal: {conflict.dismissalReason}</p>}<ActionMessage error={error} message={message} />{conflict.status === "open" && <>
+    <AsyncPanel loading={members.loading} error={members.error} retry={members.reload}>{members.data && <fieldset disabled={pending}><legend>Active winner</legend>{members.data.map((member) => { const stale = member.versionId !== conflict.memberVersionIds[member.recordId]; return <label className="radio" key={member.recordId}><input type="radio" name={conflict.conflictId} value={member.recordId} disabled={stale || member.lifecycleState !== "active"} checked={winner === member.recordId} onChange={() => setWinner(member.recordId)} />{member.recordId} · {member.lifecycleState}{stale ? " · stale pin" : " · current pin"}</label>; })}{!allActiveCurrent && <p>Supersession requires every pinned member to remain active and current. This conflict can still be dismissed.</p>}</fieldset>}</AsyncPanel>
+    <label>Decision reason for {conflict.conflictId}<textarea required disabled={pending} value={reason} onChange={(event) => setReason(event.target.value)} /></label><div className="button-row"><button className="primary" disabled={pending || !winner || !reason.trim() || !allActiveCurrent} onClick={() => void decide(true)}>Resolve conflict</button><button disabled={pending || !reason.trim()} onClick={() => void decide(false)}>Dismiss conflict</button><button disabled={pending} onClick={onChanged}>Reload conflict</button></div></>}</article>;
 }
 
 export function IndexPage() {

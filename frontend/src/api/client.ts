@@ -1,6 +1,8 @@
 import type { RuntimeConfig } from "../config/runtime";
 import type {
   AssetRegion,
+  RegionCreate,
+  ConflictCreate,
   AuditEvent,
   ConflictItem,
   DashboardSnapshot,
@@ -22,7 +24,8 @@ import type {
   RightsPolicy,
   RightsMatrixRow,
 } from "./types";
-import { mapAsset, mapAuditEvent, mapPendingReview, mapRecord, mapRecordSummary, mapReferenceBundle, mapRetrievalResult, mapRightsPolicy, rightsMatrixRows, serializeRightsPolicy } from "./mapping";
+import { mapAsset, mapRegion, mapConflict, mapAuditEvent, mapPendingReview, mapRecord, mapRecordSummary, mapReferenceBundle, mapRetrievalResult, mapRightsPolicy, rightsMatrixRows, serializeRightsPolicy } from "./mapping";
+import { refusalMessage } from "./errors";
 
 export class KnowledgeApiError extends Error {
   readonly status: number;
@@ -40,6 +43,10 @@ export class KnowledgeApiError extends Error {
 
 interface ApiFailure {
   error?: { code?: unknown; message?: unknown };
+}
+
+export function featureUnavailable(error: unknown): boolean {
+  return error instanceof KnowledgeApiError && error.status === 404 && (error.code === "not_found" || error.code === "http_404");
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -156,8 +163,7 @@ export class HttpKnowledgeClient implements KnowledgeClient {
       if (!response.ok) {
         const failure = isObject(payload) ? (payload as ApiFailure) : {};
         const code = typeof failure.error?.code === "string" ? failure.error.code : `http_${response.status}`;
-        const message = typeof failure.error?.message === "string" ? failure.error.message : "Knowledge service request failed.";
-        throw new KnowledgeApiError(message, response.status, code, response.headers.get("x-request-id"));
+        throw new KnowledgeApiError(refusalMessage(response.status, code), response.status, code, response.headers.get("x-request-id"));
       }
       try { return parse(payload); }
       catch (error) { if (error instanceof KnowledgeApiError) throw error; throw new KnowledgeApiError("Service response violates the knowledge-v1 mapping contract.", 502, "invalid_response", response.headers.get("x-request-id"), { cause: error }); }
@@ -212,8 +218,12 @@ export class HttpKnowledgeClient implements KnowledgeClient {
     return this.request("/assets", { signal: signal ?? null }, (value) => mapPage(value, "Asset list", mapAsset));
   }
 
-  createRegion(assetId: string, region: Omit<AssetRegion, "regionId">, etag: string): Promise<KnowledgeAsset> {
-    return this.request(`/assets/${encoded(assetId)}/regions`, this.json("POST", { mapping_version: "curator-mapping-v1", ...region }, { "If-Match": etag }), (value) => requireFields(value, "Mapped asset", ["assetId", "versionId", "bundlePath", "mediaType", "sha256", "roles", "rightsPolicyId", "regions", "etag"]));
+  listRegions(assetId: string, signal?: AbortSignal, cursor?: string): Promise<Page<AssetRegion>> {
+    return this.request(`/assets/${encoded(assetId)}/regions${this.pageQuery(cursor)}`, { signal: signal ?? null }, (value) => mapPage(value, "Region list", mapRegion));
+  }
+
+  createRegion(assetId: string, region: RegionCreate, etag: string, idempotencyKey: string): Promise<AssetRegion> {
+    return this.request(`/assets/${encoded(assetId)}/regions`, this.json("POST", { mapping_version: "curator-mapping-v1", ...region }, { "If-Match": etag, "Idempotency-Key": idempotencyKey }), mapRegion);
   }
 
   listRights(signal?: AbortSignal): Promise<Page<RightsMatrixRow>> {
@@ -236,12 +246,26 @@ export class HttpKnowledgeClient implements KnowledgeClient {
     return this.request(`/reviews/${encoded(reviewId)}/decisions`, this.json("POST", { state: decision, reason: note || null }, { "If-Match": etag }), mapRecordSummary);
   }
 
-  listConflicts(signal?: AbortSignal): Promise<Page<ConflictItem>> {
-    return this.request("/conflicts", { signal: signal ?? null }, (value) => requirePage(value, "Conflict list"));
+  private pageQuery(cursor?: string): string {
+    const params = new URLSearchParams({ limit: String(this.config.pageSize) });
+    if (cursor) params.set("cursor", cursor);
+    return `?${params}`;
   }
 
-  resolveConflict(conflictId: string, supersedingRecordId: string, etag: string): Promise<ConflictItem> {
-    return this.request(`/conflicts/${encoded(conflictId)}/supersession`, this.json("POST", { supersedingRecordId }, { "If-Match": etag }));
+  listConflicts(signal?: AbortSignal, cursor?: string): Promise<Page<ConflictItem>> {
+    return this.request(`/conflicts${this.pageQuery(cursor)}`, { signal: signal ?? null }, (value) => mapPage(value, "Conflict list", mapConflict));
+  }
+
+  createConflict(conflict: ConflictCreate, etag: string, idempotencyKey: string): Promise<ConflictItem> {
+    return this.request("/conflicts", this.json("POST", { mapping_version: "curator-mapping-v1", ...conflict }, { "If-Match": etag, "Idempotency-Key": idempotencyKey }), mapConflict);
+  }
+
+  resolveConflict(conflictId: string, supersedingRecordId: string, reason: string, etag: string): Promise<ConflictItem> {
+    return this.request(`/conflicts/${encoded(conflictId)}/supersession`, this.json("POST", { supersedingRecordId, reason }, { "If-Match": etag }), mapConflict);
+  }
+
+  dismissConflict(conflictId: string, reason: string, etag: string): Promise<ConflictItem> {
+    return this.request(`/conflicts/${encoded(conflictId)}/dismissal`, this.json("POST", { reason }, { "If-Match": etag }), mapConflict);
   }
 
   getIndexStatus(signal?: AbortSignal): Promise<IndexStatus> {
