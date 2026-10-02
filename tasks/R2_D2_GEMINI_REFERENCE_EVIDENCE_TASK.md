@@ -1145,3 +1145,358 @@ The two survivors are the previously documented equivalents: v12 removes a resta
 - New create-only accounting namespace under `.tmp/` with a fixed safety-bound name; provisioning stays explicit.
 - Fixture, metric and schema identities are artifact-bound constants.
 - No YAML key, profile, route-evidence field, model, endpoint, transport, timeout, resource or lifecycle change. `max_reference_images` stays 4 in every profile; the canonical ledger path is unchanged.
+
+## Attempt 1 (two-reference experiment)
+
+### Task brief (AGENT_TASK_TEMPLATE)
+
+- **Task name:** R2-D2 diagonal-two experiment revision.
+- **Responsible role:** implementer; Codex CLI, GPT-6.1 Sol, tier 2 attempt 1, high effort for evidence binding.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md` and `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** baseline then slot-2, at most two canonical-ledger calls, never route qualification.
+- **Current status:** IMPLEMENTING.
+- **What was already done:** specification and N051 inspected; canonical read-only venv and worktree import origin confirmed.
+- **Scope and affected files:** existing reference smoke module and tests, evidence-scope checks, task/plan/status/context, editor docs and N051/index.
+- **Expected output:** uncommitted reviewed CPU candidate, manifest and durable handoff.
+- **Acceptance criteria:** all six required behaviours and CPU acceptance criteria in the final specification above.
+- **Constraints and security cautions:** no network/client/provider, secrets inspection, live evidence access, profiles, new Python module, commit/push or full suite.
+- **What must not be repeated:** four-reference baseline, broad mutation replays, parallel pytest, prior live provisioning.
+
+### Configuration impact (completed before runtime edits)
+
+`GeminiReferenceOptions` gains explicit `experiment=diagonal-two`; absent selector preserves the four-reference path. CLI defaults the selected experiment to two calls; schema enforces 1..2 versus the original 5..6. Existing cloud/output/distance/fraction/margin validations are retained and tested in experiment mode. Diagnostics are forbidden. A separate fixed safety-bound `.tmp/gemini-reference-diagonal-two-v1` namespace is explicitly provisioned against the unchanged canonical ledger identity, historical count and rows. New fixture/metric/schema identities are artifact-bound. Model/provider/endpoint/device/resources/concurrency/transport/timeout/lifecycle settings, YAML profiles and `max_reference_images` are unchanged because this is a bounded diagnostic over the existing adapter.
+
+### Implementation plan
+
+1. Extend options, fixture and quadrant metric within the existing module; preserve byte-identical four-reference requests.
+2. Add a distinct non-qualifying experiment report and two-reference call validation; reject the selector in qualification schemas.
+3. Extend create-only provisioning/binding to capture the historical ledger offset and rows in the experiment namespace; use existing lock, zero-cost preflight, witnesses and failure recording.
+4. Add isolated labelled-double tests for order, one-call override, third-call/restart refusal, baseline/gray failure, route refusal, namespace integrity and pre/post-spend failures.
+5. Search cross-file consumers, run bounded serial focused tests, static checks and 3-8 focused copied-source mutants with import-origin assertions.
+6. Self-review every criterion and configuration row; update docs once, freeze manifest, remove owned scratch, hand off for independent review and PM-only live execution.
+
+### Completion report
+
+**Work completed:** diagonal-two selection, two-reference fixture, gray-preservation metric,
+separate schema 6 experiment report, offset/history-bound create-only accounting and
+canonical-ledger grant, and isolated no-network regressions in the existing smoke module
+and test file. No new runtime module or library API/dependency was introduced. The
+existing SDK adapter/preflight contracts were inspected and reused without modification.
+README, editor documentation and N051/index now state that the experiment never qualifies
+a route. Plan/status/context and implementation notes preserve continuation state.
+
+**Result and evidence:** READY for independent CPU/source review; not live or release
+acceptance. All 344 existing focused cases passed in the combined run. One new test used
+the wrong witness hash convention; the assertion was corrected to canonical JSON and all
+37 experiment/self-review cases passed in the delta run. Final collection confirms 381
+unique cases across the five selected files. Initial development runs are retained
+truthfully: new-tests.log 15 failed/14 passed (8-pixel inherited double fixture),
+new-tests-2.log 10 failed/19 passed (equal-nonce request-ID collision), new-tests-3.log
+2 failed/27 passed (double lifecycle/API assertion mistakes). These are superseded by
+focused-1.log plus delta-1.log, not counted as final passing evidence.
+
+**Important changes and reasons:** the experiment request prefix is distinct even at an
+equal nonce. Full four-slot nonce palettes remain provenance, but only the first two are
+uploaded. Gray is expected in uncontrolled ROIs; vetted non-gray colors are their
+counterfactuals. A durable create-once ledger marker prevents lost namespace files from
+renewing budget. Publication failure after marker commit deliberately blocks automatic
+reprovisioning; PM reconciliation is required. This availability tradeoff is covered by
+a regression and the runbook. Normal four-reference provisioning is unchanged.
+
+### Configuration audit
+
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Explicit experiment selector; omission preserves matrix | `GeminiReferenceOptions.experiment`; CLI `--experiment` | Literal diagonal-two or None; qualification schema rejects selector | Runbook below; no YAML key | `test_diagonal_invalid_options`; `test_diagonal_fixture_is_preregistered_and_four_reference_bytes_are_unchanged` | configurable |
+| Call cap 1..2, default 2; matrix still 5..6 | options/CLI `max_calls` | Strict integer, conditional validator; loop cap and durable restart refusal | Runbook `--max-calls 2` | `test_diagonal_cap_override_restart_and_lost_namespace_cannot_spend_third_call` (1); `test_diagonal_invalid_options` (0/3/bool); `test_diagonal_two_completed_cap_refuses_third_call` | configurable |
+| Explicit cloud allowance | options/CLI `allow_cloud` | Must be true before runtime/credentials | Runbook `--allow-cloud`; provisioning separate | `test_diagonal_zero_cost_failures_leave_ledger_and_witnesses_untouched[cloud]` | configurable |
+| Create-only output and project containment | options/CLI `output_directory` | Existing validated project-local runs path; new output only | Runbook `runs/d2-reference/diagonal-two`; isolated roots in tests | `test_diagonal_zero_cost_failures_leave_ledger_and_witnesses_untouched[output]`; existing output collision tests | configurable |
+| Color tolerance | options/CLI `color_distance` | >0 and <= existing fixture-derived cap; all four ROIs | Runbook 0.08 | `test_diagonal_metric_nondefault_distance_and_fraction` (0.05); invalid options | configurable |
+| Minimum expected fraction | options/CLI `minimum_fraction` | >0.5, <=1, finite | Runbook 0.6 | `test_diagonal_metric_nondefault_distance_and_fraction` (0.8); invalid options | configurable |
+| Counterfactual margin | options/CLI `minimum_ab_margin` | Existing fixture-derived floor, <=1, finite | Runbook 0.4 | `test_diagonal_intervention_compares_bottom_right_and_requires_margin` (0.6); invalid options | configurable |
+| Diagnostics unavailable | options `diagnostics`, `diagnostic_only` | Empty/false only in experiment | Runbook has no diagnostic flags | `test_diagonal_invalid_options` | configurable |
+| Explicit provisioning, fixed new namespace and staging | CLI `--provision-ledger`; `_EXPERIMENT_DIRECTORY` | Separate no-cloud step; create-only; never reset old namespace | `.tmp/gemini-reference-diagonal-two-v1` | `test_diagonal_cli_provisioning_selects_the_separate_namespace`; missing/publication failure test; cap/restart tests | safety-bound |
+| Canonical ledger grant and history/count/file identity | Existing `requirement_planner.gemini_call_ledger_path`; `gemini_reference_experiments` | Existing store only; INSERT once; canonical binding digest; offset <=4 leaves two of six | Existing profile unchanged; PM verifies identity/count | `test_diagonal_provisioned_identity_refuses_drift_without_spending`; lost-namespace test; order/isolation test | safety-bound |
+| Ledger schema/table/column names, read/write URI modes | Existing SQL protocol; grant helper | Parameterized SQL; rw only in explicit provisioning, ro during execution | Same canonical store, timeout unchanged | Provisioning and drift tests; zero-cost failure tests | protocol-bound |
+| Two ordered cases; source and reference 1 fixed | `EXPERIMENT_CASE_IDS`, fixture builder | baseline then slot-2; exact source/instruction/other-reference hashes | Registered fixture, not a user setting | `test_diagonal_two_order_binding_and_namespace_isolation`; fixture test | artifact-bound |
+| Diagonal geometry, gray, preservation text and full palette provenance | `_DIAGONAL_QUADRANTS`; existing `_GRAY`/nonce palette | TL/BR controlled, TR/BL gray, four metric fractions; existing distance/fraction/margin gates | New fixed fixture | Every-quadrant failure test; fixture test; metric override test | artifact-bound |
+| New fixture/metric/schema/request prefix and call/reference lengths | Named experiment constants, schema Literals | Schema 6; two refs/calls; separate request IDs; nonce-derived palette | Fixture diagonal-two-v1, metric diagonal-gray-v1 | Order/binding test; route/refusal test; fixture test | artifact-bound |
+| Never qualify; exercised count always 0 | Experiment report `qualifies_route`, `exercised_reference_count`; qualification report/options guard | Literal false/0; loader and production route reject schema | No route/profile bindings changed | `test_diagonal_report_cannot_qualify_or_bind_any_gemini_route`; declaration mutant | safety-bound |
+| Stop after failure; no automatic retry; cleanup and raw retention | Existing adapter/profile; shared execution/failure recorder | Zero transport retries; every scheduled request preflighted; lock released; spend retained | Existing one-attempt PM profile; raw JPEGs retained | Baseline failure, zero-cost and post-spend tests; existing cancellation suite | safety-bound |
+| Hash/codec provenance and report field labels/statuses | Existing implementation/config hash and codec identity functions | Frozen in zero-cost preflight; strict schemas/manifests/witnesses | Same SDK 2.23.0; mock_contract label in CPU tests | Order/binding and codec/client failure tests; existing provenance regressions | protocol-bound |
+| Test RGB paints, fake errors, altered JSON and fixtures | Tests only | Isolated project roots and labelled provider/credential doubles; real client denied | Test-owned fixtures only | All 37 new cases, import-origin guard | test-only |
+
+No changed model/provider/endpoint/device/resource/concurrency/deadline/lifecycle setting
+needs a new profile: the selected experiment reuses the existing configured adapter.
+No ignored field, material hidden default, unclassified literal or defect remains in the
+changed path. New SQL strings, JSON labels, result-status diagnostics and None sentinels
+are protocol-bound; bounds/stop/ownership gates are safety-bound; fixed geometry,
+fixture identities and two-case lengths are artifact-bound. The CLI default values are
+explicit validated configurable choices. `IMPLEMENTATION_FILES` and every scope's
+membership are unchanged. The sole changed hashed runtime member is
+`gemini_reference_smoke.py`, affecting **gemini-reference, flux-http, qwen-http, served
+micro-batch, capacity-one**. No scope expectation or evidence hash was rebound. See
+`.tmp/d2x/hash-scopes.json` and the passing scope tests.
+
+### Commands and results
+
+All Python used `D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe`
+read-only, with `PYTHONPATH=<worktree>\src`, `PYTHONNOUSERSITE=1`,
+`PYTHONDONTWRITEBYTECODE=1`, and TMP/TEMP/TMPDIR `<worktree>\.tmp\d2x\os-temp`.
+Interpreter/pip origins and application import origin were verified. No install, network,
+GPU or real client occurred. Commands below abbreviate that exact interpreter as `$py`.
+
+| Check | Exact command after environment setup | Result and evidence |
+|---|---|---|
+| Focused unit/mock-contract | `& $py -m pytest tests/unit/test_gemini_reference_smoke.py tests/unit/test_gemini_reference_cancellation.py tests/unit/test_gemini_editor.py tests/unit/test_correction_production.py tests/unit/test_evidence_hash_scopes.py -p no:cacheprovider --basetemp=.tmp/d2x/pytest-focused-1 -q` | 372 passed, 1 new test assertion failed; `.tmp/d2x/focused-1.log`; all 344 existing cases passed |
+| Corrected/new delta | `& $py -m pytest tests/unit/test_gemini_reference_smoke.py -k 'diagonal or d2x' -p no:cacheprovider --basetemp=.tmp/d2x/pytest-delta-1 -q` | 37 passed, 220 deselected; `.tmp/d2x/delta-1.log` |
+| Final collection (no execution) | Same five files, `--collect-only -p no:cacheprovider --basetemp=.tmp/d2x/collect-final -q` | 381 unique cases; `.tmp/d2x/collection.log` |
+| Flake8 | `& $py -m flake8 src tests` | exit 0; `.tmp/d2x/flake8.log` |
+| Ruff | `& $py -m ruff check src tests scripts` | exit 0; `.tmp/d2x/ruff.log` |
+| Format | `& $py -m ruff format --check src tests scripts` | exit 0, 383 files formatted; `.tmp/d2x/format.log` |
+| Mypy Windows | `& $py -m mypy --platform win32 --cache-dir .tmp/d2x/mypy-win32` | exit 0, 154 source files; `.tmp/d2x/mypy-win32.log` |
+| Mypy Linux | `& $py -m mypy --platform linux --cache-dir .tmp/d2x/mypy-linux` | exit 0, 154 source files; `.tmp/d2x/mypy-linux.log` |
+| Scope/hash inspection | Task-owned hash script; base bytes via scoped `git show 8ea46e2:src/image_correction/gemini_reference_smoke.py` | Five affected scopes; no membership changes; `.tmp/d2x/hash-scopes.json` |
+
+Cross-file selection search before checks:
+`rg -n 'gemini_reference_smoke|GeminiReferenceOptions|GeminiReferenceReport|ReferenceCall|_binding_directory|_slot_comparisons|ordered_reference_sha256|slot_color_fractions|provision_reference_ledger|load_gemini_reference_evidence' tests --glob '*.py' --files-with-matches`.
+Direct consumers are the smoke, cancellation and evidence-scope files; Gemini editor and
+correction-production files were included as requested. The broader schema_version search
+was narrowed to reference-specific consumers because unrelated service schemas did not
+change. No `-n`/xdist, full suite or simultaneous pytest process was used.
+
+### Targeted mutants
+
+Command per copied tree (one at a time):
+`& $py -m pytest -p no:cacheprovider -o pythonpath=<copy>/src --basetemp=<copy>/.tmp/d2x/basetemp -q --tb=short tests/unit/test_gemini_reference_smoke.py::test_d2x_import_origin tests/unit/test_gemini_reference_smoke.py::<target>`.
+Each child had `PYTHONPATH=<copy>/src`, `D2X_EXPECTED_SOURCE=<copy>/src`, disabled user
+site/bytecode, and temp paths inside its copied tree. The tracked origin assertion passed
+for all seven. No historical mutant runner was replayed. Logs and exact target names:
+`.tmp/d2x/mutant-logs/results.json`; each mutant also has its own log.
+
+| Mutant | Changed line/behavior | Focused target | Result |
+|---|---|---|---|
+| order | Reverse registered cases | order/binding/isolation | KILLED; order assertion |
+| cap | Admit max_calls 3 | invalid options | KILLED; expected validation absent |
+| baseline-stop | Continue experiment after failed baseline | every-quadrant baseline failures | KILLED; forbidden continuation reached report guard |
+| gray-top-right | Score non-gray in top-right | baseline failure quadrant 1 | KILLED; wrong gray accepted |
+| qualification-declaration | Allow qualifies_route true | report/route refusal | KILLED; expected schema rejection absent |
+| renew-grant | INSERT OR REPLACE renews marker | one-call override/lost namespace | KILLED; reprovisioning wrongly succeeds |
+| ignore-grant-binding | Skip durable grant comparison | grant drift | KILLED; corrupted grant admitted |
+
+### Single-pass self-review
+
+| Dimension / acceptance criterion | Evidence and conclusion |
+|---|---|
+| Correctness/order/input/output | Fixture and binding tests; exactly two bytes-backed references, TL/BR labels, unchanged source/instruction/ref 1, only slot 2 changes |
+| Gray/threshold/attribution | Four-quadrant failure tests plus non-default tolerance/fraction/margin; shared prefix/comparison guards stop at first failure |
+| Budget/restart/identity | Two-case loop cap, canonical role cap, offset/history/file/grant checks, lock, lost-namespace tests; no third dispatch/retry |
+| Qualification and routes | Distinct strict schema plus options guard, literal false/0, loader and each configured Gemini route rejected; ceiling/profile unchanged |
+| Four-reference regression | All existing smoke, cancellation, editor, production and scope cases passed; original request text and fixture bytes preserved |
+| Security/secrets/storage | No credential contents or live runs inspected; test-owned roots/ledgers/doubles only; paths contained and create-only; no real client |
+| Preflight/failures/lifecycle | Zero-cost snapshots unchanged on refusal, charged transport/report failure, raw outputs retained, clients/locks closed; existing cancellation cases pass |
+| Configuration/literals/dependencies | Every row above tested/classified; no new external API or dependency; both mypy platforms pass |
+| Evidence closure | No new import/module; exact closure checks pass; five stale hash scopes explicitly listed; no rebinding |
+| Docs/delivery | N051/index/editor docs state never-qualification; runbook and manifest/handoff supplied; no commit/push |
+
+### not_run
+
+- Cloud live/provider/credential/GPU/visual-quality/performance/E2E: forbidden or reserved
+  for the PM; CPU doubles prove contract behavior only.
+- Independent fresh Sol 6.1 and Opus 5.5 review: PM's next step; self-review is not an
+  independent review and no extra agents were spawned.
+- Linux execution/CI and canonical integration full suite: PM integration only; Linux
+  mypy is static checking, not Linux runtime evidence.
+- Historical mutants, broad mutation replays, unrelated test suites: unchanged targets,
+  superseded probes and laptop heat budget; not gaps.
+- Commit/push: explicitly forbidden; branch `codex/d2x-20261002`, HEAD/base remains
+  `8ea46e2ebd76fe346687508e5ce65e9da3965a09`.
+
+### Exact PM live runbook (not executed)
+
+1. Obtain the two independent reviews, integrate and freeze source. Verify the manifest
+   and current hash scopes; do not reuse old scoped evidence as current qualification.
+2. Inspect the opaque staged profile's non-secret settings. It must select the intended
+   model/runtime (`gemini-3.1-flash-lite-image`, google-genai 2.23.0), the canonical R2
+   ledger path/instance and target adapter settings; transport attempts exactly 1. Keep
+   configured reference ceilings unchanged (4). Count all prior/ambiguous reservations,
+   including the original failed baseline, and require room for two more within D2's
+   six total and R2's 50 total. Verify the user allowance still covers these two calls.
+3. Ensure the new experiment namespace/output are absent and no concurrent ledger
+   spender is active. Preserve the existing four-reference binding/witnesses. Confirm
+   codec determinism with the separate zero-cost `--host-check`. The PM records existing
+   ledger count/instance and checks it again after provisioning, without opening keys.
+4. From the canonical project root, set its source explicitly, disable user-site/shared
+   bytecode writes, redirect TMP/TEMP/TMPDIR under that root, and use its explicit venv:
+
+```powershell
+$py = (Resolve-Path .venv/Scripts/python.exe).Path
+$env:PYTHONPATH = "$PWD\src"
+$env:PYTHONNOUSERSITE = '1'
+$env:PYTHONDONTWRITEBYTECODE = '1'
+New-Item -ItemType Directory -Force .tmp/d2x-live/os-temp | Out-Null
+$env:TMP = "$PWD\.tmp\d2x-live\os-temp"
+$env:TEMP = $env:TMP
+$env:TMPDIR = $env:TMP
+& $py -m image_correction.gemini_reference_smoke --host-check
+& $py -m image_correction.gemini_reference_smoke --config configs/evaluation/d2-reference.local.yaml --project-root . --experiment diagonal-two --provision-ledger
+& $py -m image_correction.gemini_reference_smoke --config configs/evaluation/d2-reference.local.yaml --project-root . --experiment diagonal-two --output runs/d2-reference/diagonal-two --max-calls 2 --color-distance 0.08 --minimum-fraction 0.6 --minimum-ab-margin 0.4 --allow-cloud
+```
+
+Provisioning must succeed and report the expected instance before the spending command
+is run. Stop on any failure; the commands are separate, not an unconditional script.
+If baseline fails, the runner spends only that call. Never repeat it. If namespace
+publication fails after grant commit, stop for PM reconciliation; do not delete the
+marker, namespace or any ledger/witness to recover allowance. Afterwards reconcile exact
+rows/witnesses, spending and retained raw/report/failure files, record agent visual review
+separately, and keep `reference_support=none`/0. Do not bind this report or authorize a
+third call/three-reference follow-up; those require the user's later decision.
+
+### Handoff
+
+**Current status:** REVIEWING; CPU/source candidate complete, independent reviews pending.
+**What was already done:** final 37 new cases and all 344 existing focused cases passed;
+static checks pass on both mypy platforms; 7/7 copied-source mutants killed; docs/audit
+and five hash-scope impacts recorded. Candidate remains uncommitted.
+**What the next agent must do:** verify `.tmp/d2x/candidate-manifest.json`, perform fresh
+Sol 6.1 and Opus 5.5 reviews, then PM integration/source freeze and budget checks before
+explicit provisioning and at most two live calls. Report live/visual conclusions separately.
+**What must not be repeated:** four-reference baseline, old provisioning/reset/rebinding,
+provider calls by implementers/reviewers, historical mutation runners, worktree full suite,
+parallel pytest, credential inspection, or automatic retry after any charged failure.
+
+### Final verification and cleanup
+
+A bounded offline comparison loaded the base fixture code from scoped
+`git show 8ea46e2:src/image_correction/gemini_reference_smoke.py` into an in-memory module
+and compared all five original/current requests (including binary source/reference PNGs)
+and compiled instruction hashes. They are exactly equal. Initial JSON-mode serialization
+cannot represent the raw PNG payloads; Python-mode comparison corrected that probe without
+changing runtime code. Evidence: `.tmp/d2x/four-reference-bytes.json`.
+
+Owned pytest roots (including isolated fake ledgers), mutation copies, mypy/Ruff caches,
+OS-temp redirects and scratch helper scripts were deleted. Reclaimed about 535 MiB;
+no deletion failure or retained scratch. Small cited logs/reports, candidate manifest and
+final handoff remain. Exact accounting: `.tmp/d2x/cleanup.json`. All owned subprocesses
+finished; no server, GPU job or worker was started. Final scoped diff/manifest checks
+record no model, credential, profile, AGENTS/CLAUDE, dependency, commit or push change.
+## Attempt 2: close F1-F3 (2026-10-02)
+
+### Task brief
+- Role/model: implementer, Codex CLI, GPT-6.1 Sol, medium effort, easy tier 2 attempt 2.
+- Skills: repository config-audit and handoff-report.
+- Objective: three tracked regression tests and the two PM wording fixes only.
+- Status: IMPLEMENTING; both first reviews READY, three Opus P3 test gaps.
+- Constraints: serial CPU doubles only; no provider/network, secrets, live runs, installs,
+  GPU, broad status, commit or push. Preserve the uncommitted Attempt 1 candidate.
+
+### Configuration impact
+None for deployment settings: model/provider/endpoints, paths, devices, dtype/resources,
+concurrency, inference, deadlines/retries and lifecycle remain unchanged. The sole runtime
+edit selects the existing experiment test identity in failure.json from the already
+selected binding directory (protocol-bound); GeminiReferenceOptions.experiment remains
+the source of truth and profiles do not change. Tests use synthetic isolated roots.
+Template: tasks/AGENT_TASK_TEMPLATE.md, copied to .tmp/d2x2/task-template.md.
+
+### Implementation plan
+1. Extend only the test double to corrupt uncontrolled quadrants on call 2. Add F1's
+   charged unwitnessed first call/fresh-nonce refusal, F2's BR baseline counterfactual,
+   and F3's two uncontrolled-quadrant cases; check the corrected failure label.
+2. Select the experiment failure label using its binding directory; copy environment
+   setup lines from this task's PM runbook into docs/editors.md. No other behavior changes.
+3. Run the two requested tracked files once, changed-file lint/format and both mypy
+   platforms. Run exactly one copied-source mutant per finding, serially, with both
+   PYTHONPATH and pytest pythonpath selecting the copy and an import-origin assertion.
+4. Self-review the delta and configuration audit; chain the base-8ea46e2 manifest, retain
+   small logs, delete owned scratch, and hand off for a fresh delta review and PM integration.
+Risks: fixed nonce could mask F1; editable imports could mask mutants. Explicit fresh
+nonce and import-origin assertions prevent these. Live/visual evidence remains not_run.
+
+### Completion report
+Work completed: three tracked tests (four cases because F3 covers TR and BL), a call-2-only
+corruption option in the no-network double, the experiment failure test label and the
+missing runbook environment lines. Runtime behavior outside that label is unchanged.
+F1 restores the writer before rerun, explicitly changes the nonce, asserts zero dispatch,
+no witnesses, count 2 and unchanged full ledger state on refusal. F2 paints baseline[1]
+and checks BR counterfactual=1. F3 checks successful baseline, failed report and slot
+comparison on a call-2-only gray violation. Existing report-write failure checks the label.
+
+### Configuration audit
+| Operational value or behavior | Validated configuration path | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Experiment failure record test identity | Existing GeminiReferenceOptions.experiment and selected binding directory; no new setting | Fixed experiment namespace chooses existing report test id | docs/editors.md diagonal-two runbook; no profile change | test_diagonal_post_spend_failure_retains_accounting_without_retry[report]; existing four-reference failure tests assert original label | protocol-bound |
+
+All new test colours, nonce, call numbers, fake failure and assertions are test-only.
+The binding-directory constant is existing artifact-bound identity; JSON test ids are
+protocol-bound. No deployment default or configurable value changed. Existing Attempt 1
+configuration audit remains applicable. Environment lines merely document established
+project-local execution policy; they do not change runtime configuration.
+
+### Commands and results
+Exact interpreter `$py`: D:\Project_github\Enhance_Diffusion_model_pipeline\.venv\Scripts\python.exe,
+read-only. Interpreter/pip and worktree application origins verified. All runs set
+PYTHONPATH=<worktree>/src, PYTHONNOUSERSITE=1, PYTHONDONTWRITEBYTECODE=1,
+TMP=TEMP=TMPDIR=<worktree>/.tmp/d2x2/os-temp; Ruff cache under .tmp/d2x2/ruff-cache.
+No pytest concurrency or -n; every basetemp unique. No installs.
+
+| Check | Command after environment setup | Result / evidence |
+|---|---|---|
+| Unit/mock_contract, once | `& $py -m pytest tests/unit/test_gemini_reference_smoke.py tests/unit/test_evidence_hash_scopes.py -p no:cacheprovider --basetemp=.tmp/d2x2/bt-tracked -q` | 314 passed, 198.18s; .tmp/d2x2/tracked.log |
+| Flake8 | `& $py -m flake8 src/image_correction/gemini_reference_smoke.py tests/unit/test_gemini_reference_smoke.py` | exit 0; .tmp/d2x2/flake8.log |
+| Ruff | `& $py -m ruff check src/image_correction/gemini_reference_smoke.py tests/unit/test_gemini_reference_smoke.py` | passed; .tmp/d2x2/ruff.log |
+| Format | `& $py -m ruff format --check src/image_correction/gemini_reference_smoke.py tests/unit/test_gemini_reference_smoke.py` | 2 files formatted; .tmp/d2x2/format.log |
+| Mypy Windows | `& $py -m mypy --platform win32 --cache-dir .tmp/d2x2/mypy-win32` | 154 source files, passed; .tmp/d2x2/mypy-win32.log |
+| Mypy Linux | `& $py -m mypy --platform linux --cache-dir .tmp/d2x2/mypy-linux` | 154 source files, passed; .tmp/d2x2/mypy-linux.log |
+| Scoped diff | `git diff --check -- <the eleven manifest paths>` | exit 0; no whitespace defects |
+
+### Targeted mutants (one per finding)
+Copies included src/tests/configs/prompts and pyproject.toml, excluding bytecode. Each run
+set PYTHONPATH=<copy>/src and D2X_EXPECTED_SOURCE=<copy>/src and ran:
+`& $py -m pytest -p no:cacheprovider -o pythonpath=<copy>/src --basetemp=<unique .tmp/d2x2/bt-F*> tests/unit/test_gemini_reference_smoke.py -k 'test_d2x_import_origin or <target>' -v`
+Exact argv and results: .tmp/d2x2/mutants.json. Serial, no earlier runner replay.
+
+| Finding | Mutation | Target tracked test | Result / intended failure |
+|---|---|---|---|
+| F1 | Remove used_before != saved[ledger_used_before], retain witness guard | test_diagonal_unwitnessed_charge_refuses_fresh_nonce_restart | KILLED: DID NOT RAISE already-attempted refusal; origin passed; .tmp/d2x2/F1-offset.log |
+| F2 | Replace other=(other[0],other[2],other[3],other[1]) with identity tuple | test_diagonal_slot_two_bottom_right_counterfactual_uses_baseline_colour | KILLED: counterfactual BR 0.0 != 1.0; origin passed; .tmp/d2x2/F2-counterfactual.log |
+| F3 | Narrow others to _DIAGONAL_QUADRANTS in experiment mode | test_diagonal_intervention_checks_uncontrolled_gray_quadrants | KILLED twice: corrupted call 2 report incorrectly passed for TR/BL; origin passed; .tmp/d2x2/F3-gray.log |
+
+### Self-review and not_run
+Self-review covered PM acceptance criteria, correct mutant targets/import origins,
+full-state spending refusal, fresh nonce, baseline versus intervention scope, gray and
+counterfactual assertions, protocol-label-only runtime diff, config audit, docs,
+containment/lifecycle and preservation of earlier candidate files. All five untouched
+candidate files matched the previous manifest. No new dependency, API or import.
+No recurring implementation error or new lesson. Both first reviews were read; this is
+self-review, not a fresh independent delta review. Source label change stales the same
+five evidence hash scopes recorded in Attempt 1; no existing evidence was rebound.
+
+not_run: provider/network/cloud/GPU/live/visual/E2E/performance; real secrets or runs;
+Linux runtime/CI, full suite and PM integration; independent fresh delta review;
+commit/push (forbidden); earlier author/reviewer mutants and probes (superseded or
+unchanged targets, not gaps). No ledger recovery, grant reset or qualification performed.
+
+### Handoff
+**Current status:** REVIEWING; scoped Attempt 2 complete, fresh delta review pending.
+**What was already done:** 314 tests, all requested static checks and 3/3 targeted
+mutants passed; two wording fixes and audit complete. Branch codex/d2x-20261002,
+HEAD/base 8ea46e2ebd76fe346687508e5ce65e9da3965a09, uncommitted; no push attempted.
+**What the next agent must do:** verify the chained .tmp/d2x2/candidate-manifest.json,
+review only this delta, then PM integration/CI/source freeze and the previously approved
+budget/provisioning steps before at most two live calls. Live/visual conclusions separate.
+**What must not be repeated:** old probes/mutation runners, worktree full suite,
+four-reference baseline, provider calls by implementer/reviewer, concurrent pytest,
+ledger/namespace resets, rebinding, secret inspection, automatic charged-failure retry.
+
+### Cleanup limitation
+All owned test/static/mutant processes exited; no server, persistent worker or GPU task
+started. Recursive deletion was attempted only after resolving every target and checking
+containment within .tmp/d2x2. Automatic approval review rejected that action with
+`blocked by policy`; approval escalation is unavailable. No deletion executed and no
+alternative deletion mechanism was attempted. Reclaimed: 0 bytes. Retained scratch:
+535,359,182 logical bytes (510.56 MiB), detailed in .tmp/d2x2/cleanup.json.
+The complete retained list under .tmp/d2x2 is: bt-tracked, bt-F1-offset,
+bt-F2-counterfactual, bt-F3-gray, copies, mypy-win32, mypy-linux, ruff-cache, os-temp,
+mutants.py, task-template.md. These contain only copied source, isolated synthetic test
+roots/dummy fixtures and tool caches. PM must remove those exact owned paths after
+confirming no task uses them; keep cited logs/reports and the chained manifest.

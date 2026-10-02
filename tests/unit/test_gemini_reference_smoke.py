@@ -73,6 +73,11 @@ TEST_NONCE = "0123456789abcdef0123456789abcdef"
 REAL_FRESH_NONCE = module._fresh_nonce
 
 
+def test_d2x_import_origin() -> None:
+    expected = Path(os.environ.get("D2X_EXPECTED_SOURCE", str(Path(__file__).parents[2] / "src")))
+    assert Path(module.__file__).resolve().is_relative_to(expected.resolve())
+
+
 @pytest.fixture
 def project_root(project_root: Path, tmp_path: Path) -> Path:
     """Isolated project copy: never open the worktree or canonical ledger."""
@@ -3277,3 +3282,583 @@ async def test_loader_refuses_completed_report_with_failure_record(
     sha = rewrite(path, payload)
     with pytest.raises(GeminiReferenceError, match=r"directory contains failure\.json"):
         load_gemini_reference_evidence(resolved, path, sha)
+
+
+class DiagonalFollowingDouble(FakeInteractions):
+    """No-network double: read only the two uploaded swatches and retain source gray."""
+
+    def __init__(
+        self,
+        bad_quadrant: int | None = None,
+        fail_case: int | None = None,
+        bad_case: int | None = None,
+    ) -> None:
+        super().__init__(interaction())
+        self.bad_quadrant = bad_quadrant
+        self.fail_case = fail_case
+        self.bad_case = bad_case
+
+    async def create(self, **kwargs: object) -> object:
+        self.calls.append(kwargs)
+        encoded = decoded(kwargs)
+        assert len(encoded) == 3
+        if len(self.calls) == self.fail_case:
+            raise RuntimeError("test-owned transport failure")
+        colors = [first_pixel(encoded[1]), module._GRAY, module._GRAY, first_pixel(encoded[2])]
+        if self.bad_quadrant is not None and (
+            self.bad_case is None or len(self.calls) == self.bad_case
+        ):
+            colors[self.bad_quadrant] = module.VETTED_PALETTE[0]
+        return interaction(((paint(lambda i: colors[i], encoded[0]), "image/jpeg"),))
+
+
+def diagonal_options(project_tmp: Path, **overrides: object) -> GeminiReferenceOptions:
+    return options(project_tmp, experiment="diagonal-two", max_calls=2, **overrides)
+
+
+async def diagonal_profile(project_root: Path, project_tmp: Path) -> ResolvedRuntimeSettings:
+    """Reproduce an earlier failed four-reference baseline in an isolated ledger."""
+    resolved = reference_profile(project_root)
+    await run_reference_qualification(
+        resolved,
+        options(project_tmp, output_directory=f"runs/test-d2/{project_tmp.name}/old"),
+        client_factory=FakeClientFactory(
+            FakeInteractions(
+                interaction(
+                    ((paint(lambda _: module._GRAY, module._fixture_image(None)), "image/jpeg"),)
+                )
+            )
+        ),
+        secret_loader=FakeSecretLoader(),
+    )
+    assert module._ledger_snapshot(resolved)[1] == 1
+    provision_reference_ledger(resolved, experiment="diagonal-two")
+    return resolved
+
+
+@pytest.mark.asyncio
+async def test_diagonal_two_order_binding_and_namespace_isolation(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    directory = module._binding_directory(resolved)
+    before = {p.name: p.read_bytes() for p in directory.iterdir()}
+    before_rows = ledger_state(resolved)[1]
+    double = DiagonalFollowingDouble()
+    factory = FakeClientFactory(double)
+    report = await run_reference_qualification(
+        resolved,
+        diagonal_options(project_tmp),
+        client_factory=factory,
+        secret_loader=FakeSecretLoader(),
+    )
+    assert isinstance(report, module.GeminiReferenceExperimentReport)
+    assert [c.case_id for c in report.calls] == ["baseline", "slot-2"]
+    assert report.passed and not report.qualifies_route and report.exercised_reference_count == 0
+    assert report.evidence_type == "mock_contract"
+    assert report.schema_version == module.EXPERIMENT_SCHEMA_VERSION != "5"
+    assert report.fixture_revision == module.EXPERIMENT_FIXTURE_REVISION
+    assert report.metric_revision == module.EXPERIMENT_METRIC_REVISION
+    assert (report.ledger_used_before, report.ledger_used_after) == (1, 3)
+    assert [c.sequence_number for c in report.calls] == [2, 3]
+    assert all(c.expected_fractions == (1.0,) * 4 for c in report.calls)
+    assert report.slot_comparisons[0].slot == 2 and report.slot_comparisons[0].passed
+    assert len(double.calls) == 2 and all(c.closed and c.aio.closed for c in factory.clients)
+    base, changed = report.calls
+    assert base.source_sha256 == changed.source_sha256
+    assert base.instruction_sha256 == changed.instruction_sha256
+    assert base.ordered_reference_sha256[0] == changed.ordered_reference_sha256[0]
+    assert base.ordered_reference_sha256[1] != changed.ordered_reference_sha256[1]
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == before
+    assert ledger_state(resolved)[1][0] == before_rows[0]
+    witnesses = module._binding_directory(resolved, "diagonal-two")
+    assert module._witness_numbers(witnesses) == [2, 3]
+    for call in report.calls:
+        assert (
+            module._canonical_sha256(
+                json.loads((witnesses / f"call-{call.sequence_number}.json").read_bytes())
+            )
+            == (report.witness_sha256[call.sequence_number - 2])
+        )
+    assert report.implementation_sha256 == module._implementation_hash()
+    assert report.config_sha256 == module._config_hash(resolved)
+    assert report.image_codecs == module._image_codec_identity()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_quadrant", [0, 1, 2, 3])
+async def test_diagonal_failed_baseline_checks_every_quadrant_and_stops(
+    project_root: Path, project_tmp: Path, bad_quadrant: int
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    double = DiagonalFollowingDouble(bad_quadrant=bad_quadrant)
+    report = await run_reference_qualification(
+        resolved,
+        diagonal_options(project_tmp),
+        client_factory=FakeClientFactory(double),
+        secret_loader=FakeSecretLoader(),
+    )
+    assert not report.passed and len(report.calls) == len(double.calls) == 1
+    assert report.calls[0].expected_fractions[bad_quadrant] == 0.0
+    assert report.ledger_used_after == 2
+
+
+@pytest.mark.asyncio
+async def test_diagonal_unwitnessed_charge_refuses_fresh_nonce_restart(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    directory = module._binding_directory(resolved, "diagonal-two")
+    selected = diagonal_options(project_tmp)
+    double = DiagonalFollowingDouble()
+    original = module._write_new_json
+
+    def fail_witness(path: Path, payload: object) -> None:
+        if path == directory / "call-2.json":
+            raise OSError("test-owned pre-dispatch witness write failure")
+        original(path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module, "_write_new_json", fail_witness)
+        report = await run_reference_qualification(
+            resolved,
+            selected,
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+    assert not report.passed and len(report.calls) == 1
+    assert module._ledger_snapshot(resolved)[1] == 2
+    assert not module._witness_numbers(directory) and not double.calls
+    fresh_nonce = "fedcba9876543210fedcba9876543210"
+    assert fresh_nonce != report.nonce
+    monkeypatch.setattr(module, "_fresh_nonce", lambda: fresh_nonce)
+    before = ledger_state(resolved)
+    with pytest.raises(GeminiReferenceError, match="already attempted"):
+        await run_reference_qualification(
+            resolved,
+            diagonal_options(project_tmp, output_directory=selected.output_directory + "-retry"),
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+    assert not double.calls and ledger_state(resolved) == before
+    assert module._ledger_snapshot(resolved)[1] == 2
+
+
+def test_diagonal_slot_two_bottom_right_counterfactual_uses_baseline_colour() -> None:
+    baseline, _ = module.derive_palette(TEST_NONCE)
+    data = paint(lambda _: baseline[1], module._fixture_image(None))
+    expected, counterfactual = module.slot_color_fractions(
+        data, "slot-2", 0.08, 65536, TEST_NONCE, experiment="diagonal-two"
+    )
+    assert expected[3] == 0.0
+    assert counterfactual[3] == 1.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_quadrant", [1, 2])
+async def test_diagonal_intervention_checks_uncontrolled_gray_quadrants(
+    project_root: Path, project_tmp: Path, bad_quadrant: int
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    double = DiagonalFollowingDouble(bad_quadrant=bad_quadrant, bad_case=2)
+    report = await run_reference_qualification(
+        resolved,
+        diagonal_options(project_tmp),
+        client_factory=FakeClientFactory(double),
+        secret_loader=FakeSecretLoader(),
+    )
+    assert len(report.calls) == len(double.calls) == 2
+    assert report.calls[0].expected_fractions == (1.0,) * 4
+    assert report.calls[1].expected_fractions[bad_quadrant] == 0.0
+    assert not report.passed
+    assert len(report.slot_comparisons) == 1 and not report.slot_comparisons[0].passed
+    assert report.slot_comparisons[0].other_regions_min_expected == 0.0
+
+
+@pytest.mark.asyncio
+async def test_diagonal_cap_override_restart_and_lost_namespace_cannot_spend_third_call(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    double = DiagonalFollowingDouble()
+    selected = options(project_tmp, experiment="diagonal-two", max_calls=1)
+    report = await run_reference_qualification(
+        resolved,
+        selected,
+        client_factory=FakeClientFactory(double),
+        secret_loader=FakeSecretLoader(),
+    )
+    assert len(double.calls) == 1 and not report.passed
+    assert report.ledger_used_after == 2
+    with pytest.raises(GeminiReferenceError, match="already attempted"):
+        await run_reference_qualification(
+            resolved,
+            diagonal_options(project_tmp, output_directory=selected.output_directory + "-next"),
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+    assert len(double.calls) == 1
+    directory = module._binding_directory(resolved, "diagonal-two")
+    shutil.rmtree(directory)
+    with pytest.raises(GeminiReferenceError, match="already exists"):
+        provision_reference_ledger(resolved, experiment="diagonal-two")
+    assert not directory.exists() and module._ledger_snapshot(resolved)[1] == 2
+
+
+@pytest.mark.asyncio
+async def test_diagonal_two_completed_cap_refuses_third_call(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    double = DiagonalFollowingDouble()
+    selected = diagonal_options(project_tmp)
+    await run_reference_qualification(
+        resolved,
+        selected,
+        client_factory=FakeClientFactory(double),
+        secret_loader=FakeSecretLoader(),
+    )
+    with pytest.raises(GeminiReferenceError, match="already attempted"):
+        await run_reference_qualification(
+            resolved,
+            diagonal_options(project_tmp, output_directory=selected.output_directory + "-next"),
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+    assert len(double.calls) == 2 and module._ledger_snapshot(resolved)[1] == 3
+    with pytest.raises(FileExistsError):
+        provision_reference_ledger(resolved, experiment="diagonal-two")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"max_calls": 0},
+        {"max_calls": 3},
+        {"max_calls": True},
+        {"experiment": "unknown"},
+        {"diagnostic_only": True},
+        {"diagnostics": (("slot-2", "forbidden"),)},
+        {"color_distance": 0.0},
+        {"color_distance": module.MAX_COLOR_DISTANCE + 0.001},
+        {"minimum_fraction": 0.5},
+        {"minimum_fraction": float("nan")},
+        {"minimum_ab_margin": module.MIN_AB_MARGIN - 0.001},
+    ],
+)
+def test_diagonal_invalid_options(project_tmp: Path, overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        options(project_tmp, **{"experiment": "diagonal-two", "max_calls": 2, **overrides})
+
+
+@pytest.mark.asyncio
+async def test_diagonal_report_cannot_qualify_or_bind_any_gemini_route(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved = load_runtime_settings(C06, project_root)
+    r2_ledger(resolved)
+    provision_reference_ledger(resolved, experiment="diagonal-two")
+    report = await run_reference_qualification(
+        resolved,
+        diagonal_options(project_tmp),
+        client_factory=FakeClientFactory(DiagonalFollowingDouble()),
+        secret_loader=FakeSecretLoader(),
+    )
+    path = project_root / report.options.output_directory / REPORT_NAME
+    payload = report.model_dump(mode="json")
+    payload["evidence_type"] = "cloud_live"  # Parser fixture only; never a live claim.
+    sha = rewrite(path, payload)
+    for mask in (MaskTransport.NONE, MaskTransport.VISUAL_HINT):
+        with pytest.raises(GeminiReferenceError, match="schema"):
+            load_gemini_reference_evidence(resolved, path, sha, mask_transport=mask)
+    raw = resolved.settings.model_dump(mode="python")
+    for name, route in raw["editor"]["services"].items():
+        if route["protocol"] != "gemini_interactions":
+            continue
+        route["gemini_reference_evidence_path"] = path.relative_to(project_root).as_posix()
+        route["gemini_reference_evidence_sha256"] = sha
+        bound = resolve_runtime_settings(RuntimeSettings.model_validate(raw), project_root)
+        with pytest.raises(CorrectionProductionError, match="capability evidence"):
+            _load_route_capabilities(bound, name)
+    assert (
+        gemini_editor_capabilities_from_settings(
+            resolved, mask_transport=MaskTransport.NONE
+        ).reference_support
+        is ReferenceSupport.NONE
+    )
+    assert (
+        gemini_editor_capabilities_from_settings(
+            resolved, mask_transport=MaskTransport.NONE
+        ).max_reference_images
+        == 0
+    )
+    for field, value in [("qualifies_route", True), ("passed", False), ("schema_version", "5")]:
+        with pytest.raises(ValidationError):
+            module.GeminiReferenceExperimentReport.model_validate({**payload, field: value})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["cloud", "output", "codec", "client", "retries"])
+async def test_diagonal_zero_cost_failures_leave_ledger_and_witnesses_untouched(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    double = DiagonalFollowingDouble()
+    factory = FakeClientFactory(double)
+    selected = diagonal_options(project_tmp)
+    if failure == "cloud":
+        selected = selected.model_copy(update={"allow_cloud": False})
+    elif failure == "output":
+        selected = selected.model_copy(update={"output_directory": "../outside"})
+    elif failure == "codec":
+
+        def fail_codec():
+            raise RuntimeError("test-owned codec unavailable")
+
+        monkeypatch.setattr(module, "_image_codec_identity", fail_codec)
+    elif failure == "client":
+
+        def fail_client(**kwargs: object):
+            raise RuntimeError("test-owned unusable client")
+
+        factory = fail_client
+    else:
+        resolved = variant(
+            resolved,
+            project_root,
+            lambda p: p["correction"]["cloud_budget"].update(max_safe_transport_attempts=3),
+        )
+    before = ledger_state(resolved)
+    directory = module._binding_directory(resolved, "diagonal-two")
+    files = {p.name: p.read_bytes() for p in directory.iterdir()}
+    with pytest.raises((GeminiReferenceError, ValueError)):
+        await run_reference_qualification(
+            resolved,
+            selected,
+            client_factory=factory,
+            secret_loader=FakeSecretLoader(),
+        )
+    assert ledger_state(resolved) == before and not double.calls
+    assert {p.name: p.read_bytes() for p in directory.iterdir()} == files
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["transport", "report"])
+async def test_diagonal_post_spend_failure_retains_accounting_without_retry(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    double = DiagonalFollowingDouble(fail_case=1 if failure == "transport" else None)
+    selected = diagonal_options(project_tmp)
+    if failure == "report":
+        original = module._write_new_json
+
+        def fail_report(path: Path, payload: object) -> None:
+            if path.name == REPORT_NAME:
+                raise OSError("test-owned report write failure")
+            original(path, payload)
+
+        monkeypatch.setattr(module, "_write_new_json", fail_report)
+        with pytest.raises(OSError):
+            await run_reference_qualification(
+                resolved,
+                selected,
+                client_factory=FakeClientFactory(double),
+                secret_loader=FakeSecretLoader(),
+            )
+        failure_report = json.loads(
+            (project_root / selected.output_directory / "failure.json").read_bytes()
+        )
+        assert failure_report["ledger_used"] == 3
+        assert failure_report["test"] == "gemini_reference_diagonal_two_experiment"
+        assert failure_report["witnessed_dispatch_numbers"] == [2, 3]
+    else:
+        report = await run_reference_qualification(
+            resolved,
+            selected,
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+        assert not report.passed and report.calls[0].attempt_count == 1
+        assert len(double.calls) == 1
+    assert not (module._binding_directory(resolved, "diagonal-two") / "invocation.lock").exists()
+    with pytest.raises(GeminiReferenceError, match="already attempted"):
+        await run_reference_qualification(
+            resolved,
+            diagonal_options(project_tmp, output_directory=selected.output_directory + "-retry"),
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+
+
+def test_diagonal_cli_default_and_cap_validation_before_settings(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured = []
+
+    def stop(config: str, root: str):
+        captured.append((config, root))
+        raise RuntimeError("test-owned stop before runtime")
+
+    monkeypatch.setattr(module, "load_runtime_settings", stop)
+    args = [
+        "--config",
+        "dummy.yaml",
+        "--experiment",
+        "diagonal-two",
+        "--allow-cloud",
+        "--output",
+        "runs/test",
+    ]
+    assert module.main([*args, "--max-calls", "3"]) == 1 and not captured
+    assert module.main(args) == 1 and len(captured) == 1
+
+
+def test_diagonal_metric_nondefault_distance_and_fraction(project_tmp: Path) -> None:
+    palette = module.derive_palette(TEST_NONCE)[0]
+    shifted = tuple(c + 18 if c == 25 else c - 18 for c in palette[0])
+    source = module._fixture_image(None)
+    data = paint(lambda i: shifted if i == 0 else palette[1] if i == 3 else module._GRAY, source)
+    tight, _ = module.slot_color_fractions(
+        data, "baseline", 0.05, 65536, TEST_NONCE, experiment="diagonal-two"
+    )
+    broad, _ = module.slot_color_fractions(
+        data, "baseline", 0.08, 65536, TEST_NONCE, experiment="diagonal-two"
+    )
+    assert tight[0] == 0.0 and broad == (1.0,) * 4
+    call = fake_call("baseline", [0.7, 1.0, 1.0, 1.0], [0.0] * 4)
+    assert module._baseline_passes(call, diagonal_options(project_tmp))
+    assert not module._baseline_passes(call, diagonal_options(project_tmp, minimum_fraction=0.8))
+
+
+def test_diagonal_fixture_is_preregistered_and_four_reference_bytes_are_unchanged(
+    project_root: Path,
+) -> None:
+    resolved = reference_profile(project_root)
+    original = build_reference_matrix(resolved, TEST_NONCE)
+    diagonal = build_reference_matrix(resolved, TEST_NONCE, experiment="diagonal-two")
+    assert len(original) == 5 and all(len(r.references) == 4 for r in original)
+    assert len(diagonal) == 2 and all(len(r.references) == 2 for r in diagonal)
+    assert diagonal[0].source == original[0].source
+    assert [r.role_description for r in diagonal[0].references] == [
+        "Use this swatch's color only in the top-left quadrant.",
+        "Use this swatch's color only in the bottom-right quadrant.",
+    ]
+    assert "top-right and bottom-left quadrants source gray" in diagonal[0].preservation[0].text
+    assert (
+        compile_edit_instruction(diagonal[0]).sha256 == compile_edit_instruction(diagonal[1]).sha256
+    )
+    assert [ref.image.data for ref in diagonal[0].references] == [
+        ref.image.data for ref in original[0].references[:2]
+    ]
+    assert diagonal[1].references[0] == diagonal[0].references[0]
+    assert (
+        first_pixel(diagonal[1].references[1].image.data) == module.derive_palette(TEST_NONCE)[1][1]
+    )
+    assert build_reference_matrix(resolved, TEST_NONCE) == original
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["count", "history", "grant", "binding"])
+async def test_diagonal_provisioned_identity_refuses_drift_without_spending(
+    project_root: Path, project_tmp: Path, change: str
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    directory = module._binding_directory(resolved, "diagonal-two")
+    if change == "count":
+        edit_ledger(
+            resolved,
+            "DELETE FROM gemini_call_reservations WHERE role = ?",
+            (GeminiCallRole.REFERENCE_EVIDENCE.value,),
+        )
+    elif change == "history":
+        edit_ledger(
+            resolved,
+            "UPDATE gemini_call_reservations SET logical_call_sha256 = ? WHERE role = ?",
+            ("a" * 64, GeminiCallRole.REFERENCE_EVIDENCE.value),
+        )
+    elif change == "grant":
+        edit_ledger(
+            resolved, "UPDATE gemini_reference_experiments SET binding_sha256 = ?", ("a" * 64,)
+        )
+    else:
+        path = directory / "binding.json"
+        raw = json.loads(path.read_bytes())
+        raw["ledger_used_before"] = True
+        rewrite(path, raw)
+    before = ledger_state(resolved)
+    double = DiagonalFollowingDouble()
+    with pytest.raises(GeminiReferenceError):
+        await run_reference_qualification(
+            resolved,
+            diagonal_options(project_tmp),
+            client_factory=FakeClientFactory(double),
+            secret_loader=FakeSecretLoader(),
+        )
+    assert not double.calls and ledger_state(resolved) == before
+    assert not module._witness_numbers(directory) and not (directory / "invocation.lock").exists()
+
+
+def test_diagonal_provisioning_missing_ledger_and_publication_failure_are_fail_closed(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = one_attempt_profile(project_root)
+    with pytest.raises(GeminiReferenceError, match="missing"):
+        provision_reference_ledger(resolved, experiment="diagonal-two")
+    directory = module._binding_directory(resolved, "diagonal-two")
+    assert not directory.exists()
+    r2_ledger(resolved)
+
+    def fail_publish(source: Path, destination: Path) -> None:
+        raise OSError("test-owned publication failure")
+
+    monkeypatch.setattr(module.os, "rename", fail_publish)
+    with pytest.raises(OSError, match="publication failure"):
+        provision_reference_ledger(resolved, experiment="diagonal-two")
+    assert not directory.exists() and module._ledger_snapshot(resolved)[1] == 0
+    assert not list(directory.parent.glob(directory.name + ".provisioning-*"))
+    with pytest.raises(GeminiReferenceError, match="already exists"):
+        provision_reference_ledger(resolved, experiment="diagonal-two")
+
+
+@pytest.mark.asyncio
+async def test_diagonal_intervention_compares_bottom_right_and_requires_margin(
+    project_root: Path, project_tmp: Path
+) -> None:
+    resolved = await diagonal_profile(project_root, project_tmp)
+    report = await run_reference_qualification(
+        resolved,
+        diagonal_options(project_tmp),
+        client_factory=FakeClientFactory(DiagonalFollowingDouble()),
+        secret_loader=FakeSecretLoader(),
+    )
+    calls = list(report.calls)
+    calls[1] = calls[1].model_copy(
+        update={
+            "expected_fractions": (1.0, 1.0, 1.0, 0.7),
+            "counterfactual_fractions": (0.0, 0.0, 0.0, 0.2),
+        }
+    )
+    assert module._slot_comparisons(calls, diagonal_options(project_tmp))[0].passed
+    assert not module._slot_comparisons(
+        calls, diagonal_options(project_tmp, minimum_ab_margin=0.6)
+    )[0].passed
+    calls[1] = calls[1].model_copy(update={"expected_fractions": (1.0, 1.0, 1.0, 0.0)})
+    assert not module._slot_comparisons(calls, diagonal_options(project_tmp))[0].passed
+
+
+def test_diagonal_cli_provisioning_selects_the_separate_namespace(
+    project_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolved = one_attempt_profile(project_root)
+    r2_ledger(resolved)
+    monkeypatch.setattr(module, "load_runtime_settings", lambda *_args: resolved)
+    assert (
+        module.main(
+            ["--config", "dummy.yaml", "--experiment", "diagonal-two", "--provision-ledger"]
+        )
+        == 0
+    )
+    assert module._binding_directory(resolved, "diagonal-two").exists()
+    assert not module._binding_directory(resolved).exists()
+    assert module._ledger_snapshot(resolved)[1] == 0

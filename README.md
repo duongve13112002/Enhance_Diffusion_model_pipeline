@@ -12,6 +12,8 @@ Gemini reference discovery now requires current hash-bound influence evidence. C
 
 Read [AGENTS.md](AGENTS.md) or [CLAUDE.md](CLAUDE.md) first; both contain the same complete working rules. Then inspect the actual target codebase, read the [design index](docs/README.md), [contracts](contracts/README.md), and [prompt registry](prompts/README.md), and prepare the detailed [implementation plan](tasks/IMPLEMENTATION_PLAN.md). Runtime tasks use the blocking [agent task template](tasks/AGENT_TASK_TEMPLATE.md) and must reconcile their settings against the applicable [Sprint 5](tasks/SPRINT5_CONFIGURATION_AUDIT.md) or [Sprint 6](tasks/SPRINT6_CONFIGURATION_AUDIT.md) configuration audit.
 
+Decision 114 selects a [separate two-reference experiment](docs/editors.md#d2-diagonal-two-experiment-decision-114): diagonal baseline, then only slot-2, at most two additional calls. Its schema 6 report never qualifies a route, even on a pass. The failed four-reference baseline must never be repeated; independent review and PM live execution remain pending.
+
 All repository-authored content is English. The agent's conversational replies follow the user's current chat language, as specified in AGENTS.md and CLAUDE.md. Original multilingual inputs remain valid application data.
 
 ## Project goal

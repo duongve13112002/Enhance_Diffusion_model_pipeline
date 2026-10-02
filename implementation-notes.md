@@ -2800,3 +2800,29 @@ No setting, profile or model changed. See the [N1 section](tasks/R2_D7_KNOWLEDGE
 # 2026-10-02 D7b curator SPA attempt 1
 
 The curator UI now maps D7a region/conflict envelopes, registers ordered knowledge-revision pins, requires mutation preconditions and create keys, displays stale regions and conflict decisions, and uses fixed local refusal messages. Backend, profile, dependency and static public runtime bytes remain unchanged against ba9b3b5. Deployment curation limits are not exposed by the API, so the UI leaves them server-owned. Six copied-source mutants are killed; all static/unit/build gates are recorded in the task. The initial E2E asset-label failure is superseded by the PM rerun: 6/6 passed using frontend/.tmp/d7b-playwright.config.ts, recorded in .tmp/d7b/pm-e2e-rerun.md. Both first reviews completed; their merged findings are addressed in Attempt 2, awaiting fresh delta review. See [the D7b audit and handoff](tasks/R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-1-d7b). No commit, push, live backend or model claim.
+
+## R2-D2 diagonal-two experiment revision (2026-10-02)
+
+The user-selected decision 114 experiment is implemented in the existing reference smoke
+module: reference 1 top-left, reference 2 bottom-right, source gray in the other two
+quadrants, then only slot-2 changes. Its schema 6 report never qualifies a route. No
+profile, adapter labels, thinking level, library API, model or resource setting changes.
+The original five-case schema 5 path and its checks remain intact. See the Attempt 1
+configuration audit and checks in tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md.
+
+The separate fixed accounting namespace binds the existing canonical ledger instance,
+file identity, starting count and historical reservation hash. A create-once experiment
+marker in the same ledger prevents namespace deletion from reopening the allowance.
+If marker commit succeeds but namespace publication fails, stop for explicit PM recovery;
+never delete or replace the marker. This is an intentional fail-closed availability
+tradeoff. Execution reuses preflight, codec/hash provenance, locks, witnesses and failure
+recording. Separate request-ID prefixes prevent old/new fixture collisions at an equal
+nonce. Full nonce palettes are retained as provenance; only the first two slots are
+uploaded and mapped to diagonal quadrants.
+
+Only CPU doubles and static analysis ran. Source changes stale gemini-reference,
+flux-http, qwen-http, served micro-batch and capacity-one hash scopes; their membership
+and test expectations remain unchanged because no imports or modules were added.
+Independent fresh Sol 6.1 and Opus 5.5 review, PM integration/CI and all live/quality
+checks remain pending. Nothing under live runs or the main accounting namespace was
+accessed, committed, rebound or reset.

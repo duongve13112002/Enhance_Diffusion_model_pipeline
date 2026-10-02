@@ -2819,3 +2819,22 @@ IMPLEMENTING the single PM-triaged fix list from both Attempt 1 reviews. The con
 Attempt 2 update: TESTING. Runtime fixes and 17 tracked regression cases implemented; initial 4 fixture errors were corrected to respect the unchanged nested-version contract. Serial focused knowledge/evidence suite is running. No new runtime setting or profile change; audit delta covers graph/evidence checks, scan metadata and protocol refusals.
 
 Attempt 2 final: REVIEWING. All PM fixes implemented; 352 focused CPU/unit/mock passes, 6 Windows symlink skips; five required static gates pass, six new-line copied mutants killed, model/protected-path invariants pass. No configuration/profile/model/hash change in this delta. See task audit and .tmp/d7a2-final.md; .tmp/d7a2/candidate-manifest.json chains to Attempt 1. Scratch cleanup rejected by policy before execution: 254 retained targets, 205761839 bytes, 0 reclaimed; exact inventory in .tmp/d7a2/cleanup.json. Fresh independent delta review, PM policy review/integration and cleanup remain pending; no publication/live qualification.
+
+## R2-D2 diagonal-two attempt 1 (2026-10-02)
+IMPLEMENTING: CPU-only two-call experiment revision. Never qualifies a route; no profile change, live call, secrets access or runs edits. Detailed plan/configuration impact: R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md, Attempt 1.
+
+
+## R2-D2 diagonal-two attempt 1 completion (2026-10-02)
+
+REVIEWING: CPU/source candidate ready for independent review. All 344 existing focused
+cases passed; the corrected/expanded experiment delta passed 37 cases (381 unique final
+cases). Flake8, Ruff, format and win32/linux mypy pass; 7/7 focused copied-source mutants
+killed with import origins asserted. Four-reference requests/instructions match base
+8ea46e2 exactly. Configuration audit and PM runbook are in the task's Attempt 1 section.
+The new report never qualifies a route. Independent fresh Sol 6.1 and Opus 5.5 review,
+PM integration/CI and live/visual checks are not_run. No provider, profile, live ledger,
+secret or Git publication action occurred. Owned scratch reclaimed about 535 MiB with no
+delete failure. Manifest: .tmp/d2x/candidate-manifest.json; handoff: .tmp/d2x-final.md.
+
+R2-D2 Attempt 2: REVIEWING. Three tracked tests (four cases) close F1-F3; 314 requested tests pass, all static checks and both mypy platforms pass, 3/3 copied-source mutants killed with origin asserted. Failure label and runbook wording fixed. See task Attempt 2, .tmp/d2x2/candidate-manifest.json and .tmp/d2x2-final.md. Fresh delta review and PM integration/live steps pending; no live calls or publication.
+Attempt 2 cleanup: automatic approval review rejected scratch deletion (blocked by policy); 535,359,182 bytes remain, 0 reclaimed. PM cleanup list: .tmp/d2x2/cleanup.json.

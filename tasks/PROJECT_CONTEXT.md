@@ -731,3 +731,6 @@ integration and requalification. Verify .tmp/review/candidate-manifest.json agai
 87b5ee5 before dependent review. Current branch remains codex/b3-tls-qualifier-20261001;
 no commit/push/stash/merge, no real keys, no model/GPU/provider/internet calls. Historical
 normal formats/bytes remain preserved; changed source makes bound evidence stale.
+
+## R2-D2 diagonal-two candidate (2026-10-02)
+REVIEWING: uncommitted CPU implementation in codex/d2x-20261002, base 8ea46e2. Decision 114's baseline then slot-2 uses schema 6 and a separate canonical-ledger-bound create-once namespace/grant; never route qualification. No live calls, profiles or live evidence changed. See tasks/R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md Attempt 1 and .tmp/d2x-final.md. Next: independent fresh Sol 6.1 and Opus 5.5 reviews, PM integration/source freeze, then separate provisioning and at most two authorized live calls. Never repeat the four-reference baseline or reset accounting.

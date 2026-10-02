@@ -1480,3 +1480,9 @@ Backend execution plan: see [task brief, Configuration impact and implementation
 ## R2 D7a attempt 2 (2026-10-02)
 
 Implement the PM-triaged fixes only; detailed modules, interfaces, configuration impact, transaction/error handling, tests, docs, risks and delivery steps are in [Attempt 2](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-2-d7a). No cascade, model/hash change, new runtime module or publication. Validate graph inside the write transaction and snapshot evidence before new freezes, promote probes to regressions, run serial focused/static checks and targeted copied mutants, clean owned scratch and chain the manifest.
+
+## R2-D2 diagonal-two revision (2026-10-02)
+Implement the final two-reference specification in R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md, Attempt 1 implementation plan. Scope: existing smoke module, isolated tests and docs. Preserve four-reference requests and qualification gates. Use a distinct report and create-only accounting namespace bound to the canonical ledger offset; reuse preflight, locking, witnesses and failure recording. Validate options, serial CPU tests, static checks and targeted copied-source mutants before uncommitted review handoff.
+
+## R2-D2 Attempt 2 (2026-10-02)
+Close only F1-F3 and PM wording notes; detailed scope, configuration impact, failure handling, tests, risks and delivery are in the task's Attempt 2 section. Serial CPU and three targeted mutants; no live calls or publication.

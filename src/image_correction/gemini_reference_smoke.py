@@ -139,6 +139,14 @@ MAX_COLOR_DISTANCE = _MIN_COLOR_SEPARATION / 2
 MIN_AB_MARGIN = _MIN_COLOR_SEPARATION / 2
 # Safety-bound accounting namespace: cannot follow a CLI or profile ledger switch.
 _BINDING_DIRECTORY = ".tmp/gemini-reference-evidence-v2"
+# Safety-bound separate, non-renewable experiment accounting; never resets D2 witnesses.
+_EXPERIMENT_DIRECTORY = ".tmp/gemini-reference-diagonal-two-v1"
+# Artifact-bound pre-registration: two calls, second reference controls bottom-right.
+EXPERIMENT_CASE_IDS: tuple[MatrixCase, ...] = ("baseline", "slot-2")
+EXPERIMENT_FIXTURE_REVISION = "gemini-reference-diagonal-two-v1"
+EXPERIMENT_METRIC_REVISION = "rgb-diagonal-gray-fraction-v1"
+EXPERIMENT_SCHEMA_VERSION = "6"
+_DIAGONAL_QUADRANTS = (0, 3)
 _SHA256 = r"^[0-9a-f]{64}$"
 _NONCE = r"^[0-9a-f]{32}$"
 # Safety-bound bounded parser limits; no arbitrary filesystem name from a report.
@@ -340,8 +348,9 @@ def derive_palette(nonce: str) -> tuple[tuple[Rgb, ...], tuple[Rgb, ...]]:
     return tuple(colours[:SLOT_COUNT]), tuple(colours[SLOT_COUNT:])
 
 
-def _request_id(case_id: str, nonce: str) -> str:
-    return f"gemini-reference-{case_id}-{nonce}"
+def _request_id(case_id: str, nonce: str, experiment: Literal["diagonal-two"] | None = None) -> str:
+    prefix = "gemini-reference-diagonal-two" if experiment else "gemini-reference"
+    return f"{prefix}-{case_id}-{nonce}"
 
 
 def _logical_sha256(request_id: str) -> str:
@@ -434,7 +443,8 @@ def _codec_drift_note(recorded: ImageCodecIdentity) -> str:
 class GeminiReferenceOptions(_StrictModel):
     """Explicit, recorded CLI choices; defaults live in the CLI parser."""
 
-    max_calls: StrictInt = Field(ge=len(CASE_IDS), le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    experiment: Literal["diagonal-two"] | None = None
+    max_calls: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
     allow_cloud: StrictBool
     output_directory: str = Field(min_length=1, max_length=512)
     color_distance: StrictFloat = Field(gt=0.0, le=MAX_COLOR_DISTANCE)
@@ -445,6 +455,12 @@ class GeminiReferenceOptions(_StrictModel):
 
     @model_validator(mode="after")
     def validate_diagnostics(self) -> Self:
+        if self.experiment is not None:
+            if self.max_calls > len(EXPERIMENT_CASE_IDS):
+                raise ValueError("diagonal-two experiment call cap must be 1..2")
+            if self.diagnostics or self.diagnostic_only:
+                raise ValueError("diagonal-two experiment forbids diagnostics")
+            return self
         # The matrix always precedes a diagnostic on the same ledger, so both modes
         # must fit the five matrix calls plus the diagnostics inside the call cap.
         if (
@@ -549,6 +565,96 @@ class SlotComparison(_StrictModel):
     passed: StrictBool
 
 
+class DiagonalReferenceCall(ReferenceCall):
+    """Two uploaded references; fractions still cover all four quadrants."""
+
+    ordered_reference_sha256: tuple[str, ...] = Field(min_length=2, max_length=2)
+
+
+class GeminiReferenceExperimentReport(_StrictModel):
+    """Diagnostic evidence only; a pass cannot authorize any route references."""
+
+    schema_version: Literal["6"]
+    test: Literal["gemini_reference_diagonal_two_experiment"]
+    fixture_revision: Literal["gemini-reference-diagonal-two-v1"]
+    metric_revision: Literal["rgb-diagonal-gray-fraction-v1"]
+    qualifies_route: Literal[False]
+    exercised_reference_count: Literal[0]
+    evidence_type: Literal["cloud_live", "mock_contract"]
+    provider_id: Literal["gemini"]
+    backend_id: Literal["gemini-interactions"]
+    model_id: Literal["gemini-3.1-flash-lite-image"]
+    model_revision: Literal["gemini-3.1-flash-lite-image-hosted"]
+    runtime_revision: Literal["google-genai-2.23.0"]
+    sdk_version: Literal["2.23.0"]
+    image_codecs: ImageCodecIdentity
+    implementation_sha256: str = Field(pattern=_SHA256)
+    config_sha256: str = Field(pattern=_SHA256)
+    request_manifest_sha256: str = Field(pattern=_SHA256)
+    options: GeminiReferenceOptions
+    nonce: str = Field(pattern=_NONCE)
+    # Retain the complete nonce-derived palette; only its first two slots are uploaded.
+    palette_baseline: tuple[tuple[StrictInt, StrictInt, StrictInt], ...] = Field(
+        min_length=SLOT_COUNT, max_length=SLOT_COUNT
+    )
+    palette_intervention: tuple[tuple[StrictInt, StrictInt, StrictInt], ...] = Field(
+        min_length=SLOT_COUNT, max_length=SLOT_COUNT
+    )
+    calls: tuple[DiagonalReferenceCall, ...] = Field(min_length=1, max_length=2)
+    witness_sha256: tuple[str, ...] = Field(min_length=1, max_length=2)
+    slot_comparisons: tuple[SlotComparison, ...] = Field(max_length=1)
+    ledger_path: str = Field(min_length=1, max_length=512)
+    ledger_instance_id: str = Field(pattern=_NONCE)
+    mask_transport: Literal[MaskTransport.NONE]
+    ledger_used_before: StrictInt = Field(ge=0, le=4)
+    ledger_used_after: StrictInt = Field(ge=1, le=GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT)
+    retries: Literal[0]
+    raw_candidate_retained: Literal[True]
+    client_postprocessing: Literal["none"]
+    visual_review: Literal["not_run"]
+    passed: StrictBool
+
+    @field_validator("ledger_path")
+    @classmethod
+    def normalize_ledger_path(cls, value: str) -> str:
+        return _normalize_wire_path(value)
+
+    @model_validator(mode="after")
+    def validate_report(self) -> Self:
+        if self.options.experiment != "diagonal-two" or not self.options.allow_cloud:
+            raise ValueError("experiment report requires explicit diagonal-two allowance")
+        if tuple(call.case_id for call in self.calls) != EXPERIMENT_CASE_IDS[: len(self.calls)]:
+            raise ValueError("experiment case order changed")
+        if (
+            self.ledger_used_after != self.ledger_used_before + len(self.calls)
+            or len(self.calls) > self.options.max_calls
+        ):
+            raise ValueError("experiment exceeds its durable call cap")
+        if self.request_manifest_sha256 != _manifest_hash(self.calls):
+            raise ValueError("experiment request manifest changed")
+        if (self.palette_baseline, self.palette_intervention) != derive_palette(self.nonce):
+            raise ValueError("experiment palette does not derive from its nonce")
+        for index, call in enumerate(self.calls):
+            if call.sequence_number != self.ledger_used_before + index + 1 or (
+                call.logical_call_sha256
+                != _logical_sha256(_request_id(call.case_id, self.nonce, self.options.experiment))
+            ):
+                raise ValueError("experiment call ledger identity changed")
+        if self.witness_sha256 != tuple(
+            _witness_digest(self.ledger_instance_id, self.nonce, call) for call in self.calls
+        ):
+            raise ValueError("experiment witness digests changed")
+        if _attribution_broken(self.calls):
+            raise ValueError("experiment changed more than its second reference")
+        if self.slot_comparisons != _slot_comparisons(self.calls, self.options):
+            raise ValueError("experiment comparisons changed")
+        if len(self.calls) > 1 and not _baseline_passes(self.calls[0], self.options):
+            raise ValueError("experiment continued after a failed baseline")
+        if self.passed != _experiment_passes(self.calls, self.options):
+            raise ValueError("experiment outcome is inconsistent")
+        return self
+
+
 class GeminiReferenceReport(_StrictModel):
     # Schema 5 adds `image_codecs`; the fixture and metric revisions are unchanged.
     schema_version: Literal["5"]
@@ -599,6 +705,8 @@ class GeminiReferenceReport(_StrictModel):
 
     @model_validator(mode="after")
     def validate_report(self) -> Self:
+        if self.options.experiment is not None:
+            raise ValueError("an experiment never qualifies a route")
         if not self.options.allow_cloud:
             raise ValueError("reference report lacks explicit cloud allowance")
         diagnostic_ids = tuple(f"diagnostic-{i + 1}" for i in range(len(self.options.diagnostics)))
@@ -719,7 +827,11 @@ def _slot_comparisons(
         expected, counter = call.expected_fractions, call.counterfactual_fractions
         if not _usable(call) or expected is None or counter is None or call.changed_slot is None:
             continue
-        index = call.changed_slot - 1
+        index = (
+            _DIAGONAL_QUADRANTS[call.changed_slot - 1]
+            if options.experiment is not None
+            else call.changed_slot - 1
+        )
         others = [i for i in range(SLOT_COUNT) if i != index]
         other_min_expected = min(expected[i] for i in others)
         other_min_margin = min(expected[i] - counter[i] for i in others)
@@ -757,12 +869,17 @@ def _exercised_count(
 ) -> Literal[0, 4]:
     matrix = _matrix_calls(calls)
     if (
-        any(not call.clients_closed for call in calls)
+        options.experiment is not None
+        or any(not call.clients_closed for call in calls)
         or len(matrix) != len(CASE_IDS)
         or not _matrix_prefix_passes(matrix, options)
     ):
         return 0
     return 4
+
+
+def _experiment_passes(calls: Sequence[ReferenceCall], options: GeminiReferenceOptions) -> bool:
+    return len(calls) == len(EXPERIMENT_CASE_IDS) and _matrix_prefix_passes(calls, options)
 
 
 def _manifest_hash(calls: Sequence[ReferenceCall]) -> str:
@@ -822,7 +939,9 @@ def _case_colors(
     return expected, counter
 
 
-def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, ...]:
+def build_reference_matrix(
+    resolved: object, nonce: str, *, experiment: Literal["diagonal-two"] | None = None
+) -> tuple[EditRequest, ...]:
     """Build synthetic evaluation requests; this capability is never route discovery.
 
     Every request carries the same source, instruction text and four ordered references,
@@ -835,16 +954,19 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
             **base.model_dump(mode="python"),
             "capability_id": "gemini-reference-evaluation-v1",
             "reference_support": ReferenceSupport.MULTIPLE,
-            "max_reference_images": 4,
+            "max_reference_images": 2 if experiment is not None else 4,
         }
     )
     source = _payload("synthetic-source", ImageRole.SOURCE, _fixture_image(None))
     requests = []
-    count = SLOT_COUNT
+    count = len(_DIAGONAL_QUADRANTS) if experiment is not None else SLOT_COUNT
+    positions = tuple(_POSITIONS[i] for i in _DIAGONAL_QUADRANTS) if experiment else _POSITIONS
+    cases = EXPERIMENT_CASE_IDS if experiment else CASE_IDS
+    fixture_revision = EXPERIMENT_FIXTURE_REVISION if experiment else FIXTURE_REVISION
     palette = derive_palette(nonce)
-    for case_id in CASE_IDS:
+    for case_id in cases:
         references = []
-        for index, color in enumerate(_case_colors(case_id, palette)[0]):
+        for index, color in enumerate(_case_colors(case_id, palette)[0][:count]):
             references.append(
                 EditorReferenceBinding(
                     reference_id=f"reference-{index + 1}",
@@ -855,7 +977,7 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
                     ),
                     role=ReferenceRole.COMPONENT_EVIDENCE,
                     role_description=(
-                        f"Use this swatch's color only in the {_POSITIONS[index]} quadrant."
+                        f"Use this swatch's color only in the {positions[index]} quadrant."
                     ),
                     requirement_ids=(f"requirement-{index + 1}",),
                     edit_ids=(f"edit-{index + 1}",),
@@ -866,18 +988,17 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
             )
         requests.append(
             EditRequest(
-                request_id=_request_id(case_id, nonce),
+                request_id=_request_id(case_id, nonce, experiment),
                 plan_id=f"synthetic-plan-{count}",
                 plan_sha256=_canonical_sha256(
-                    {"fixture": FIXTURE_REVISION, "count": count, "nonce": nonce}
+                    {"fixture": fixture_revision, "count": count, "nonce": nonce}
                 ),
                 source=source,
                 requirements=tuple(
                     RequirementBinding(
                         requirement_id=f"requirement-{i + 1}",
                         text=(
-                            f"The {_POSITIONS[i]} quadrant follows "
-                            f"reference {i + 1}'s swatch color."
+                            f"The {positions[i]} quadrant follows reference {i + 1}'s swatch color."
                         ),
                         disposition=RequirementDisposition.REPAIR,
                         mandatory=True,
@@ -887,7 +1008,14 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
                 preservation=(
                     PreservationBinding(
                         preservation_id="preserve-grid",
-                        text="Preserve the square canvas and black quadrant dividers.",
+                        text=(
+                            "Preserve the square canvas and black quadrant dividers."
+                            + (
+                                " Keep the top-right and bottom-left quadrants source gray."
+                                if experiment
+                                else ""
+                            )
+                        ),
                         mandatory=True,
                     ),
                 ),
@@ -899,7 +1027,7 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
                         edit_ids=(f"edit-{i + 1}",),
                         source_sha256=source.descriptor.sha256,
                         description=(
-                            f"Only the {_POSITIONS[i]} quadrant, inside its black dividers."
+                            f"Only the {positions[i]} quadrant, inside its black dividers."
                         ),
                     )
                     for i in range(count)
@@ -912,7 +1040,7 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
                         reference_ids=(f"reference-{i + 1}",),
                         preservation_ids=("preserve-grid",),
                         change_instruction=(
-                            f"Fill only the {_POSITIONS[i]} quadrant with the color "
+                            f"Fill only the {positions[i]} quadrant with the color "
                             f"of reference {i + 1}."
                         ),
                     )
@@ -929,7 +1057,13 @@ def build_reference_matrix(resolved: object, nonce: str) -> tuple[EditRequest, .
 
 
 def slot_color_fractions(
-    data: bytes, case_id: str, distance: float, max_pixels: int, nonce: str
+    data: bytes,
+    case_id: str,
+    distance: float,
+    max_pixels: int,
+    nonce: str,
+    *,
+    experiment: Literal["diagonal-two"] | None = None,
 ) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Fraction within normalized RGB RMS distance, in central 60% of each quadrant."""
 
@@ -960,6 +1094,11 @@ def slot_color_fractions(
         return matched / (int(crop.width) * int(crop.height))
 
     colors, other = _case_colors(case_id, derive_palette(nonce))
+    if experiment is not None:
+        # Artifact-bound diagonal geometry. Uncontrolled regions must stay source gray;
+        # their counterfactual is a vetted non-gray colour, never gray itself.
+        colors = (colors[0], _GRAY, _GRAY, colors[1])
+        other = (other[0], other[2], other[3], other[1])
     return tuple(fraction(i, color) for i, color in enumerate(colors)), tuple(
         fraction(i, color) for i, color in enumerate(other)
     )
@@ -1050,22 +1189,72 @@ def _ledger_snapshot(resolved: ResolvedRuntimeSettings) -> tuple[str, int, tuple
     return instance, len(rows), identity
 
 
-def _binding_directory(resolved: ResolvedRuntimeSettings) -> Path:
-    return resolved.project_paths.resolve(_BINDING_DIRECTORY, approved_directories={".tmp"})
+def _binding_directory(
+    resolved: ResolvedRuntimeSettings, experiment: Literal["diagonal-two"] | None = None
+) -> Path:
+    name = _EXPERIMENT_DIRECTORY if experiment else _BINDING_DIRECTORY
+    return resolved.project_paths.resolve(name, approved_directories={".tmp"})
 
 
 def _witness_numbers(directory: Path) -> list[int]:
     return sorted(int(item.stem.removeprefix("call-")) for item in directory.glob("call-*.json"))
 
 
-def _binding(resolved: ResolvedRuntimeSettings) -> tuple[str, int]:
+def _experiment_grant(resolved: ResolvedRuntimeSettings, binding: dict[str, object] | None) -> str:
+    """Create-once ledger marker survives loss of the experiment accounting directory.
+
+    Provisioning is explicit and may write this marker; execution only reads it. A failed
+    publication after the grant is committed requires PM recovery, never reprovisioning.
+    The table name and key are safety-bound accounting protocol constants.
+    """
+
+    path = _canonical_ledger_path(resolved)
+    planner = resolved.settings.requirement_planner
+    assert planner is not None
+    try:
+        with closing(
+            sqlite3.connect(
+                path.as_uri() + ("?mode=rw" if binding is not None else "?mode=ro"),
+                uri=True,
+                timeout=planner.gemini_ledger_busy_timeout_ms / 1_000,
+            )
+        ) as connection:
+            if binding is not None:
+                with connection:
+                    connection.execute(
+                        "CREATE TABLE IF NOT EXISTS gemini_reference_experiments "
+                        "(fixture_revision TEXT PRIMARY KEY, binding_sha256 TEXT NOT NULL)"
+                    )
+                    connection.execute(
+                        "INSERT INTO gemini_reference_experiments VALUES (?, ?)",
+                        (EXPERIMENT_FIXTURE_REVISION, _canonical_sha256(binding)),
+                    )
+            row = connection.execute(
+                "SELECT binding_sha256 FROM gemini_reference_experiments "
+                "WHERE fixture_revision = ?",
+                (EXPERIMENT_FIXTURE_REVISION,),
+            ).fetchone()
+        if row is None:
+            raise GeminiReferenceError("experiment ledger grant is missing; do not reprovision")
+        return str(row[0])
+    except sqlite3.Error as error:
+        raise GeminiReferenceError(
+            "experiment ledger grant invalid or already exists; do not reset"
+        ) from error
+
+
+def _binding(
+    resolved: ResolvedRuntimeSettings, experiment: Literal["diagonal-two"] | None = None
+) -> tuple[str, int]:
     """Execution-time guard: provisioned, same file, never reset below a witness.
 
     The operating-system file identity is compared only here. The evidence loader checks
     portable facts alone, so a project copy or an identical restore stays usable.
     """
 
-    directory = _binding_directory(resolved)
+    directory = (
+        _binding_directory(resolved, experiment) if experiment else _binding_directory(resolved)
+    )
     path = directory / "binding.json"
     try:
         with path.open("rb") as stream:
@@ -1074,12 +1263,32 @@ def _binding(resolved: ResolvedRuntimeSettings) -> tuple[str, int]:
         instance, used, identity = _ledger_snapshot(resolved)
         if isinstance(saved, dict) and isinstance(saved.get("ledger_path"), str):
             saved = {**saved, "ledger_path": _normalize_wire_path(saved["ledger_path"])}
-        if saved != {
+        expected: dict[str, object] = {
             "ledger_path": _wire_ledger_path(resolved),
             "ledger_instance_id": instance,
             "file_identity": list(identity),
-        }:
+        }
+        if experiment:
+            offset = saved.get("ledger_used_before") if isinstance(saved, dict) else None
+            if type(offset) is not int or not 0 <= offset <= (
+                GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT - len(EXPERIMENT_CASE_IDS)
+            ):
+                raise GeminiReferenceError("experiment provisioning offset is invalid")
+            rows = _ledger_rows(resolved)[1]
+            if used < offset:
+                raise GeminiReferenceError(
+                    "experiment ledger was reset below its provisioning count"
+                )
+            expected.update(
+                ledger_used_before=offset,
+                history_sha256=_canonical_sha256(
+                    {str(i): rows.get(i) for i in range(1, offset + 1)}
+                ),
+            )
+        if saved != expected:
             raise GeminiReferenceError("reference ledger differs from provisioned identity")
+        if experiment and _experiment_grant(resolved, None) != _canonical_sha256(expected):
+            raise GeminiReferenceError("experiment ledger grant differs from provisioned binding")
         witnesses = _witness_numbers(directory)
         if witnesses and used < max(witnesses):
             raise GeminiReferenceError(
@@ -1114,19 +1323,23 @@ def _new_ledger(resolved: ResolvedRuntimeSettings) -> GeminiCallLedger:
     return _open_ledger(resolved, _binding(resolved)[0])
 
 
-def provision_reference_ledger(resolved: ResolvedRuntimeSettings) -> str:
+def provision_reference_ledger(
+    resolved: ResolvedRuntimeSettings, *, experiment: Literal["diagonal-two"] | None = None
+) -> str:
     """Deliberate first provisioning of the existing R2 ledger; returns its instance ID.
 
-    Everything is validated before anything is written, and the accounting namespace is
-    then created atomically, so a refusal leaves no partial state. A missing ledger is
-    refused: provisioning never creates one, so deleting both stores cannot reopen budget.
-    Ordinary runs never call this function.
+    Four-reference provisioning publishes its namespace atomically. Experiment provisioning
+    additionally commits a create-once ledger grant; a subsequent publication failure is
+    fail-closed and requires PM recovery. A missing ledger is refused: provisioning never
+    creates one, so deleting both stores cannot reopen budget. Runs never call this function.
     """
 
     settings = gemini_adapter_settings_from_runtime(resolved)
     if settings.max_safe_transport_attempts != 1:
         raise GeminiReferenceError("reference provisioning requires zero retries")
-    directory = _binding_directory(resolved)
+    directory = (
+        _binding_directory(resolved, experiment) if experiment else _binding_directory(resolved)
+    )
     if directory.exists() or directory.is_symlink():
         raise FileExistsError("reference accounting namespace exists; first provisioning refused")
     if not _canonical_ledger_path(resolved).exists():
@@ -1134,23 +1347,34 @@ def provision_reference_ledger(resolved: ResolvedRuntimeSettings) -> str:
             "the canonical R2 ledger is missing; provisioning never creates a ledger"
         )
     instance, used, identity = _ledger_snapshot(resolved)
-    if used:
+    if (not experiment and used) or (
+        experiment and used + len(EXPERIMENT_CASE_IDS) > GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT
+    ):
         raise GeminiReferenceError("reference role already spent; first provisioning is refused")
     ledger = _open_ledger(resolved, instance)
     assert ledger.instance_id == instance
     staging = resolved.project_paths.resolve(
-        f"{_BINDING_DIRECTORY}.provisioning-{uuid.uuid4().hex}", approved_directories={".tmp"}
+        f"{directory.relative_to(resolved.project_paths.root).as_posix()}"
+        f".provisioning-{uuid.uuid4().hex}",
+        approved_directories={".tmp"},
     )
     try:
         staging.mkdir(parents=True)
-        _write_new_json(
-            staging / "binding.json",
-            {
-                "ledger_path": _wire_ledger_path(resolved),
-                "ledger_instance_id": instance,
-                "file_identity": list(identity),
-            },
-        )
+        binding: dict[str, object] = {
+            "ledger_path": _wire_ledger_path(resolved),
+            "ledger_instance_id": instance,
+            "file_identity": list(identity),
+        }
+        if experiment:
+            binding.update(
+                ledger_used_before=used,
+                history_sha256=_canonical_sha256(
+                    {str(i): row for i, row in _ledger_rows(resolved)[1].items()}
+                ),
+            )
+        _write_new_json(staging / "binding.json", binding)
+        if experiment:
+            _experiment_grant(resolved, binding)
         os.rename(staging, directory)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1229,10 +1453,14 @@ def _held_lock_message(path: Path) -> str:
 
 
 @contextmanager
-def _invocation_lock(resolved: ResolvedRuntimeSettings) -> Iterator[None]:
+def _invocation_lock(
+    resolved: ResolvedRuntimeSettings, experiment: Literal["diagonal-two"] | None = None
+) -> Iterator[None]:
     """Exclusive accounting owner; a crashed lock requires user-directed recovery."""
 
-    directory = _binding_directory(resolved)
+    directory = (
+        _binding_directory(resolved, experiment) if experiment else _binding_directory(resolved)
+    )
     if not (directory / "binding.json").is_file():
         raise GeminiReferenceError(
             "reference accounting is not provisioned; run the separate --provision-ledger step"
@@ -1269,18 +1497,24 @@ async def run_reference_qualification(
     *,
     client_factory: Any = None,
     secret_loader: SecretLoader | None = None,
-) -> GeminiReferenceReport:
+) -> GeminiReferenceReport | GeminiReferenceExperimentReport:
     """Refuse retries before any accounting, output or credential access."""
 
     options = GeminiReferenceOptions.model_validate(options.model_dump(mode="python"))
     if not options.allow_cloud:
         raise GeminiReferenceError("reference qualification requires --allow-cloud")
     settings = gemini_adapter_settings_from_runtime(resolved)
-    if settings.max_reference_images < SLOT_COUNT or settings.max_safe_transport_attempts != 1:
+    required_count = len(_DIAGONAL_QUADRANTS) if options.experiment else SLOT_COUNT
+    if settings.max_reference_images < required_count or settings.max_safe_transport_attempts != 1:
         raise GeminiReferenceError(
-            "reference matrix requires four allowed references and zero retries"
+            f"reference matrix requires {required_count} allowed references and zero retries"
         )
-    with _invocation_lock(resolved):
+    lock = (
+        _invocation_lock(resolved, options.experiment)
+        if options.experiment
+        else _invocation_lock(resolved)
+    )
+    with lock:
         return await _run_reference_qualification(
             resolved, options, client_factory=client_factory, secret_loader=secret_loader
         )
@@ -1292,7 +1526,7 @@ async def _run_reference_qualification(
     *,
     client_factory: Any = None,
     secret_loader: SecretLoader | None = None,
-) -> GeminiReferenceReport:
+) -> GeminiReferenceReport | GeminiReferenceExperimentReport:
     """Execute the baseline and per-slot interventions; stop on the first failure."""
 
     if not isinstance(options, GeminiReferenceOptions):
@@ -1312,13 +1546,29 @@ async def _run_reference_qualification(
     settings = gemini_adapter_settings_from_runtime(resolved)
     nonce = _fresh_nonce()
     palette = derive_palette(nonce)
-    matrix = build_reference_matrix(resolved, nonce)
-    directory = _binding_directory(resolved)
+    matrix = build_reference_matrix(resolved, nonce, experiment=options.experiment)
+    cases = EXPERIMENT_CASE_IDS if options.experiment else CASE_IDS
+    directory = (
+        _binding_directory(resolved, options.experiment)
+        if options.experiment
+        else _binding_directory(resolved)
+    )
     # No accounting rows or tokens are written by this SQL read-only snapshot. SQLite
     # mode=ro may create WAL/SHM sidecars. Opening GeminiCallLedger commits a generation
     # token, so it waits until every zero-cost local check below has passed.
-    instance_id, used_before = _binding(resolved)
-    if options.diagnostic_only:
+    instance_id, used_before = (
+        _binding(resolved, options.experiment) if options.experiment else _binding(resolved)
+    )
+    if options.experiment:
+        with (directory / "binding.json").open("rb") as stream:
+            saved = json.loads(
+                stream.read(_MAX_REPORT_BYTES + 1),
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_constant,
+            )
+        if used_before != saved["ledger_used_before"] or _witness_numbers(directory):
+            raise GeminiReferenceError("experiment already attempted; do not reset it")
+    elif options.diagnostic_only:
         if (
             used_before != len(CASE_IDS)
             or used_before + len(options.diagnostics) > options.max_calls
@@ -1333,7 +1583,7 @@ async def _run_reference_qualification(
             "reference ledger already contains attempted evidence; do not reset it"
         )
     schedule: list[tuple[CallCase, MatrixCase, str | None]] = (
-        [] if options.diagnostic_only else [(case_id, case_id, None) for case_id in CASE_IDS]
+        [] if options.diagnostic_only else [(case_id, case_id, None) for case_id in cases]
     )
     schedule.extend(
         (cast(CallCase, f"diagnostic-{i + 1}"), case, reason)
@@ -1341,7 +1591,7 @@ async def _run_reference_qualification(
     )
     planned = []
     for case_id, matrix_case, reason in schedule:
-        request = matrix[CASE_IDS.index(matrix_case)]
+        request = matrix[cases.index(matrix_case)]
         if reason is not None:
             request = EditRequest.model_validate(
                 {
@@ -1416,7 +1666,8 @@ async def _run_reference_qualification(
             probe.unlink(missing_ok=True)
         if os.path.lexists(probe):
             raise GeminiReferenceError(
-                f"reference accounting probe file {_BINDING_DIRECTORY}/{probe.name} could not "
+                f"reference accounting probe file {directory.relative_to(paths.root).as_posix()}"
+                f"/{probe.name} could not "
                 "be removed and remains; no reservation, witness or dispatch occurred; remove "
                 "only that probe file before rerunning"
             ) from None
@@ -1445,11 +1696,13 @@ async def _run_reference_qualification(
     for index, request in enumerate(matrix):
         for number, reference in enumerate(request.references):
             _write_new_bytes(
-                output / f"{CASE_IDS[index]}-reference-{number + 1}.png", reference.image.data
+                output / f"{cases[index]}-reference-{number + 1}.png", reference.image.data
             )
     calls: list[ReferenceCall] = []
     try:
         for case_id, matrix_case, reason, request, instruction in planned:
+            if options.experiment and len(calls) >= options.max_calls:
+                break
             sequence = used_before + len(calls) + 1
             logical = _logical_sha256(request.request_id)
             witness_path = directory / f"call-{sequence}.json"
@@ -1500,9 +1753,10 @@ async def _run_reference_qualification(
                     options.color_distance,
                     settings.max_output_pixels,
                     nonce,
+                    experiment=options.experiment,
                 )
             calls.append(
-                ReferenceCall.model_validate(
+                (DiagonalReferenceCall if options.experiment else ReferenceCall).model_validate(
                     {
                         "case_id": case_id,
                         "matrix_case": matrix_case,
@@ -1544,47 +1798,62 @@ async def _run_reference_qualification(
     # retried and the allowance is never reopened.
     try:
         exercised = 0 if options.diagnostic_only else _exercised_count(calls, options)
-        report = GeminiReferenceReport(
-            schema_version="5",
-            evidence_type="mock_contract" if client_factory is not None else "cloud_live",
-            test="gemini_reference_influence",
-            fixture_revision=FIXTURE_REVISION,
-            metric_revision=METRIC_REVISION,
-            provider_id="gemini",
-            backend_id=GEMINI_BACKEND_ID,
-            model_id=GEMINI_FLASH_LITE_IMAGE_MODEL,
-            model_revision=GEMINI_MODEL_REVISION,
-            runtime_revision=GEMINI_RUNTIME_REVISION,
-            sdk_version="2.23.0",
-            image_codecs=codecs,
-            implementation_sha256=implementation_sha256,
-            config_sha256=config_sha256,
-            request_manifest_sha256=_manifest_hash(calls),
-            options=options,
-            nonce=nonce,
-            palette_baseline=palette[0],
-            palette_intervention=palette[1],
-            calls=tuple(calls),
-            witness_sha256=tuple(
+        report_data: dict[str, object] = {
+            "schema_version": EXPERIMENT_SCHEMA_VERSION if options.experiment else "5",
+            "evidence_type": "mock_contract" if client_factory is not None else "cloud_live",
+            "test": (
+                "gemini_reference_diagonal_two_experiment"
+                if options.experiment
+                else "gemini_reference_influence"
+            ),
+            "fixture_revision": EXPERIMENT_FIXTURE_REVISION
+            if options.experiment
+            else FIXTURE_REVISION,
+            "metric_revision": EXPERIMENT_METRIC_REVISION
+            if options.experiment
+            else METRIC_REVISION,
+            "provider_id": "gemini",
+            "backend_id": GEMINI_BACKEND_ID,
+            "model_id": GEMINI_FLASH_LITE_IMAGE_MODEL,
+            "model_revision": GEMINI_MODEL_REVISION,
+            "runtime_revision": GEMINI_RUNTIME_REVISION,
+            "sdk_version": "2.23.0",
+            "image_codecs": codecs,
+            "implementation_sha256": implementation_sha256,
+            "config_sha256": config_sha256,
+            "request_manifest_sha256": _manifest_hash(calls),
+            "options": options,
+            "nonce": nonce,
+            "palette_baseline": palette[0],
+            "palette_intervention": palette[1],
+            "calls": tuple(calls),
+            "witness_sha256": tuple(
                 _witness_digest(ledger.instance_id, nonce, call) for call in calls
             ),
-            slot_comparisons=_slot_comparisons(_matrix_calls(calls), options),
-            ledger_path=_wire_ledger_path(resolved),
-            ledger_instance_id=ledger.instance_id,
-            mask_transport=MaskTransport.NONE,
-            ledger_used_before=used_before,
-            ledger_used_after=await ledger.used(GeminiCallRole.REFERENCE_EVIDENCE),
-            retries=0,
-            raw_candidate_retained=True,
-            client_postprocessing="none",
-            visual_review="not_run",
-            exercised_reference_count=exercised,
-            passed=(
+            "slot_comparisons": _slot_comparisons(_matrix_calls(calls), options),
+            "ledger_path": _wire_ledger_path(resolved),
+            "ledger_instance_id": ledger.instance_id,
+            "mask_transport": MaskTransport.NONE,
+            "ledger_used_before": used_before,
+            "ledger_used_after": await ledger.used(GeminiCallRole.REFERENCE_EVIDENCE),
+            "retries": 0,
+            "raw_candidate_retained": True,
+            "client_postprocessing": "none",
+            "visual_review": "not_run",
+            "exercised_reference_count": exercised,
+            "passed": (
                 all(call.result_status == "completed" and call.clients_closed for call in calls)
                 if options.diagnostic_only
-                else exercised > 0
+                else (_experiment_passes(calls, options) if options.experiment else exercised > 0)
             ),
-        )
+        }
+        if options.experiment:
+            report_data["qualifies_route"] = False
+            report: GeminiReferenceReport | GeminiReferenceExperimentReport = (
+                GeminiReferenceExperimentReport.model_validate(report_data)
+            )
+        else:
+            report = GeminiReferenceReport.model_validate(report_data)
         _write_new_json(output / REPORT_NAME, report.model_dump(mode="json"))
     except BaseException as primary:
         cancellation = await _record_spent_failure(
@@ -1634,7 +1903,9 @@ async def _record_spent_failure(
         _write_new_json(
             output / "failure.json",
             {
-                "test": "gemini_reference_influence",
+                "test": "gemini_reference_diagonal_two_experiment"
+                if directory.as_posix().endswith(_EXPERIMENT_DIRECTORY)
+                else "gemini_reference_influence",
                 "passed": False,
                 "ledger_used_before": used_before,
                 "ledger_used": ledger_used,
@@ -1929,7 +2200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--project-root", default=".")
     parser.add_argument("--output")
     parser.add_argument("--provision-ledger", action="store_true")
-    parser.add_argument("--max-calls", type=int, default=6)
+    parser.add_argument("--experiment", choices=("diagonal-two",))
+    parser.add_argument("--max-calls", type=int)
     parser.add_argument("--allow-cloud", action="store_true")
     parser.add_argument("--color-distance", type=float, default=0.08)
     parser.add_argument("--minimum-fraction", type=float, default=0.6)
@@ -1959,7 +2231,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.allow_cloud or args.output or args.diagnostic or args.diagnostic_only:
                 raise GeminiReferenceError("provisioning is a separate no-cloud step")
             instance = provision_reference_ledger(
-                load_runtime_settings(args.config, args.project_root)
+                load_runtime_settings(args.config, args.project_root), experiment=args.experiment
             )
             print(
                 f"D2 canonical ledger provisioned (instance {instance}); no provider call made. "
@@ -1967,7 +2239,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
         options = GeminiReferenceOptions(
-            max_calls=args.max_calls,
+            experiment=args.experiment,
+            max_calls=(
+                args.max_calls
+                if args.max_calls is not None
+                else (
+                    len(EXPERIMENT_CASE_IDS)
+                    if args.experiment
+                    else GEMINI_REFERENCE_EVIDENCE_CALL_LIMIT
+                )
+            ),
             allow_cloud=args.allow_cloud,
             output_directory=args.output,
             color_distance=args.color_distance,
