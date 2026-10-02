@@ -401,6 +401,18 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
       - **D7a committed on its branch** as `ba9b3b5`. It includes the N1 follow-up, which a fresh Sol 6.1 delta review found READY. It merges after D6.
       - **D7b (SPA) started:** GPT-6.1 Sol, tier 2 attempt 1, worktree `.tmp/worktrees/d7b-spa-20261002` from `ba9b3b5`.
       - **D6 Attempt 1 is done** (Sol): 8/8 mutants killed, lint and mypy clean. The first reviews are fresh Opus 5.5 (running) and fresh Sol 6.1 (queued).
+      - **D6 Attempt 1 reviews:** both NOT READY, with three reproduced P2 findings.
+        - Opus F1: a persistence failure leaves a job paused with no reviewable record.
+        - Sol F1: a reviewer `ACCEPT` completes a composite without durable artifact integrity.
+        - Sol F2: omitted measurements serialize as default zeros, so a replay is accepted automatically.
+        - **PM spec clarification (conservative, reversible):** a persistence failure is not a reviewable pause. It goes to terminal `NEEDS_REVIEW` as before D6, the same as native routes.
+        - Attempt 2 (Sol, tier 2 attempt 2) runs with the single triaged list.
+      - **CI of `b35d2ab` (run 36956696174):**
+        - Linux passed (24 min).
+        - Windows failed one test after 50 min: `test_external_production_runtime_crosses_a_real_process_boundary` asserted that two requests overlapped, but relied on an 80 ms sleep, and the slow runner took 45 minutes for the suite.
+        - PM test fix `506e73e` uses a two-party barrier (3 local passes). It is committed locally and pushed with the next batched code push.
+        - A probe of a serializing client was blocked by configuration validation (`not_run`).
+      - **User request (2026-10-02):** minimize GitHub Actions use. The free plan gives about 2000 minutes a month, and one CI run costs about 100 minutes. Code pushes are now batched at milestones; D6, D7 and the pending test fixes go in one push. Docs-only pushes skip CI.
       - **D6 (option B) brief written** in [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md). Assigned to GPT-6.1 Sol tier 2 attempt 1, effort high, from `c0b8b96`. It starts after the full suite finishes (laptop heat limit).
       - **User decisions 114 (2026-10-02, user back):**
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
