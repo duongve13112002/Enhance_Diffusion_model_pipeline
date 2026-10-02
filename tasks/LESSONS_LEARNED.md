@@ -1094,3 +1094,11 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
 - **Symptom:** six browser workflows passed, but Playwright remained in teardown until the owned preview Node process was stopped, recurring from Attempt 1.
 - **Root cause:** the wrapper/Windows shell preview child outlived the expected webServer teardown in this harness; exact lower-level cause remains unverified.
 - **Prevention:** retain the webServer PID emitted by this run, stop only that owned process if teardown stalls, verify exit and report it. Do not relabel passing tests as an unfinished browser check or make a system-wide process claim when CIM inspection is denied.
+
+## 2026-10-02 Residuals: narrowing a broad `except` dropped a documented refusal
+
+- **Symptom.** Attempt 2 narrowed the pre-review `except Exception` to TypeError, ValueError and FluxPromptTokenizerError, so that programming errors would propagate. A cloud-then-local profile then parked a valid request as `planning_outcome_ambiguous`. The cause: `load_request_assets` refuses a disallowed cloud route with `CorrectionRuntimeError`, which no longer reached the "try the next route" branch. One of two delta reviewers missed it.
+- **Root cause.** The new tuple was derived from the budget helpers' errors only. Nobody listed what every other call inside the `try` raises on purpose. In particular, the runtime's own error type wraps the input refusals of the reference pipeline.
+- **Prevention.**
+  - Before narrowing a catch, list every call inside the `try` and its intentional refusal types, including errors that wrap others, such as `ReferencePipelineError` wrapped into `CorrectionRuntimeError`. Add a regression for each refusal type that must keep the old outcome, and one for a programming error that must now propagate.
+  - Reviewers of a catch-narrowing change must read each call inside the `try`, not only the functions named in the brief.

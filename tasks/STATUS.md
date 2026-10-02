@@ -2857,3 +2857,18 @@ delete failure. Manifest: .tmp/d2x/candidate-manifest.json; handoff: .tmp/d2x-fi
 
 R2-D2 Attempt 2: REVIEWING. Three tracked tests (four cases) close F1-F3; 314 requested tests pass, all static checks and both mypy platforms pass, 3/3 copied-source mutants killed with origin asserted. Failure label and runbook wording fixed. See task Attempt 2, .tmp/d2x2/candidate-manifest.json and .tmp/d2x2-final.md. Fresh delta review and PM integration/live steps pending; no live calls or publication.
 Attempt 2 cleanup: automatic approval review rejected scratch deletion (blocked by policy); 535,359,182 bytes remain, 0 reclaimed. PM cleanup list: .tmp/d2x2/cleanup.json.
+
+## R2 pre-P4b residuals: Attempt 2 delta review (2026-10-02, PM)
+REVIEWING. Attempt 2 manifest verified (13 entries, 0 mismatches, chained to Attempt 1). Fresh GPT-6.1 Sol and Opus 5.5 delta re-reviews launched in parallel (two heavy jobs at most). The one worktree-only failure (operator CLI test needs the project `.venv`) is an environment guard and is covered by the PM full suite on main.
+
+PM test-hygiene fix on main (P3, test-only): `tests/unit/test_correction_review_operator.py::test_operator_review_registers_only_current_exact_evidence` wrote one synthetic run (`source.png` plus a scripted VLM audit text) under the real `runs/operator-tests/` per session and never removed it. Its outer `finally` now asserts the directory is a direct child of `runs/operator-tests/` and removes it. Verified: 2 passed, and no new directory remained. Ruff, format and flake8 are clean. It joins the integration batch and gets one fresh reviewer.
+
+Pending user decision: 280 leftover synthetic directories from that test exist on main under `runs/operator-tests/` (557 files, about 0.31 MiB, 2026-09-23 to 2026-10-02). They are test output, not evidence, but they sit under `runs/`, which the rules protect, so the PM has not deleted them.
+Attempt 2 delta review triage (PM): the reviews split. Sol 6.1 found it READY with no findings. Opus 5.5 found it FAIL, with OPUS2-F1 (P2, reproduced) and W1 (P3 wording).
+- **F1, confirmed by the PM against the code.** The narrowed pre-review catch dropped `CorrectionRuntimeError`, which is how `load_request_assets` refuses one route's inputs (cloud disallowed by policy, unusable reference bundle, binding deadline). So a cloud-then-local profile parked a valid request as `planning_outcome_ambiguous`, and the budget refusal evidence was lost. Sol's READY verdict missed this, which is a review miss. **Fixed directly by the PM** (one-line catch plus tracked regressions):
+  - focused tests: 20 passed;
+  - the mutant restoring the narrowed catch failed 4 tests and was killed;
+  - lint and mypy are clean.
+- **W1: wording fixed by the PM.**
+- **Ladder accounting.** Tier 2 Sol used its 2 attempts. The PM's fix is not an implementer attempt.
+- **Next:** a fresh Sol 6.1 and a fresh Opus 5.5 final delta review (manifest `.tmp/resid3/candidate-manifest.json`, which also covers the operator-test hygiene fix). Then commit, merge, run the full suite once, push once and read CI once.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from argparse import Namespace
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -423,6 +424,11 @@ async def test_operator_review_registers_only_current_exact_evidence(
         )
     finally:
         await runtime.close()
+        # The run directory sits under the real project root, so remove it rather than
+        # leaving one synthetic run per test session under runs/.
+        run_dir = run_source.parent
+        assert run_dir.parent == project_root / "runs" / "operator-tests"
+        shutil.rmtree(run_dir)
 
 
 @pytest.mark.asyncio
