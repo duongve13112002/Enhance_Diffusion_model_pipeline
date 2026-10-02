@@ -115,7 +115,22 @@ def test_report_schemas_bind_exactly_the_pinned_labels() -> None:
     assert literal(SdxlQualificationReport, "runtime_revision") == (SDXL_RUNTIME_REVISION,)
     assert literal(SdxlServiceConcurrencyReport, "runtime_revision") == (SDXL_RUNTIME_REVISION,)
     assert literal(Flux2RuntimeIdentity, "diffusers_version") == (DIFFUSERS_VERSION,)
-    assert literal(Flux2RuntimeIdentity, "runtime_revision") == (FLUX2_RUNTIME_REVISION,)
+    # R2 P4a (D3): the FLUX runtime revision is bound to its provider by a validator.
+    pinned = {
+        "provider_id": flux2_smoke_module.FLUX2_PROVIDER_ID,
+        "runtime_revision": FLUX2_RUNTIME_REVISION,
+        "weellm_version": "0.1.0",
+        "diffusers_version": DIFFUSERS_VERSION,
+        "torch_version": "2.0.0",
+        "torch_cuda_version": "12.0",
+        "gpu_id": 0,
+        "gpu_name": "test-gpu",
+        "gpu_memory_total_mib": 1,
+        "driver_version": "1.0",
+    }
+    assert Flux2RuntimeIdentity.model_validate(pinned).runtime_revision == FLUX2_RUNTIME_REVISION
+    with pytest.raises(ValueError, match="FLUX child runtime identity is inconsistent"):
+        Flux2RuntimeIdentity.model_validate({**pinned, "runtime_revision": SDXL_RUNTIME_REVISION})
     descriptor = flux2_klein_gguf_descriptor(
         component_path="./c", transformer_path="./t.gguf", text_encoder_path="./e.gguf"
     )

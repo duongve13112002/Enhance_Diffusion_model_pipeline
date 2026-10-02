@@ -894,6 +894,25 @@ async def test_disconnect_releases_upload_admission() -> None:
 
 
 @pytest.mark.asyncio
+async def test_rounding_above_the_endpoint_budget_is_clamped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A coarse clock with a large value can round the remaining time past the budget."""
+
+    service = _single_admission_service(FakeAdapter(), 0.5)
+    budget = service.config.end_to_end_deadline_seconds
+    # Simulate the Windows case: started_at == now, and (now + budget) - now > budget.
+    monkeypatch.setattr(service_module, "_remaining_seconds", lambda _deadline: budget + 1e-12)
+    app = create_sam3_app(service)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="https://sam.example:443"
+    ) as client:
+        response = await client.post("/v1/segment", files=multipart(request(13)))
+    service.close()
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
 async def test_inference_receives_only_remaining_endpoint_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

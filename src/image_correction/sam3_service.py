@@ -647,7 +647,13 @@ def create_sam3_app(
                     image_content_type,
                     service.config.max_image_pixels,
                 )
-                remaining = _remaining_seconds(request_deadline)
+                # On a coarse monotonic clock with a large value (Windows uptime) the
+                # subtraction can exceed the endpoint budget by a rounding error, which
+                # the service would refuse as invalid; the budget is the true upper bound.
+                remaining = min(
+                    _remaining_seconds(request_deadline),
+                    service.config.end_to_end_deadline_seconds,
+                )
                 result = await asyncio.to_thread(
                     service.segment,
                     SamWorkItem(request=sam_request, image_bytes=image_bytes),

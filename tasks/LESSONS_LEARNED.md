@@ -1041,3 +1041,24 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Before changing a shared profile's capability, grep every test that loads that profile and listener. Pin the old capability explicitly in tests that exercise the old path (for example `_qwen_instruction_only`).
   - Give temporary roots the reviewed manifests (`copy_gguf_package_manifests`).
   - Before editing an assertion that skips locally, list every refusal cause in its path. Put new semantics in a test that runs everywhere.
+
+## Worktree reviews missed tests that need project-local models
+
+- **Symptom:** after the P4a merge, the PM full suite failed three tests that neither the author nor two reviewers had seen fail: `test_qwen_route_uses_sent_geometry_and_refuses_unknown_references`, `test_qwen_reference_ceiling_is_the_artifact_bound_constant` and `test_report_schemas_bind_exactly_the_pinned_labels`.
+- **Root cause:**
+  - Worktrees have no `models/`, so the processor-dependent tests skip there. They run only in the main checkout.
+  - Two of the files were outside the focused file list, although the change altered the shapes those files assert on.
+- **Prevention:**
+  - When a change alters a shared constant's shape or a report field type, grep `tests/` for every use and run those files too.
+  - Reviewers report which skipped tests cover the delta. The PM treats those as `not_run` until the main-checkout full suite runs them.
+
+## A rounding error on a coarse clock refused valid SAM 3 requests
+
+- **Symptom:** three SAM 3 ASGI tests failed on every run on a long-running Windows laptop, but passed in CI. Valid requests returned 422 `invalid_request`.
+- **Root cause:**
+  - On Windows, `time.monotonic()` is the system uptime, with roughly 15.6 ms resolution.
+  - With a large value and no tick between two reads, `(started_at + budget) - now` rounds above `budget`.
+  - The service then refused that value as an invalid timeout.
+- **Prevention:**
+  - Clamp a derived remaining time to the bound the callee validates.
+  - Test the clamp with an injected value. Never rely on the host clock to trigger the edge case.

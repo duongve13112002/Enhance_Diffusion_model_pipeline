@@ -278,7 +278,8 @@ def test_qwen_rejects_template_control_tokens_as_an_input_rejection(
 def test_qwen_reference_ceiling_is_the_artifact_bound_constant() -> None:
     """R2 P3-8: the service reference ceiling is the named Qwen constant, not a literal."""
 
-    prefix, _provider, ceiling = _REFERENCE_CAPABILITY_PREFIXES[QWEN21_BACKEND_ID]
+    # R2 P4a (D3): the provider moved to the package identity, so the entry is a pair.
+    prefix, ceiling = _REFERENCE_CAPABILITY_PREFIXES[QWEN21_BACKEND_ID]
     assert prefix == "qwen21-references-"
     assert ceiling is QWEN21_MAX_REFERENCE_IMAGES
 

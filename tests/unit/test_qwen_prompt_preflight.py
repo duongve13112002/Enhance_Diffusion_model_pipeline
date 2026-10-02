@@ -404,6 +404,9 @@ def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
     recorded: list[tuple[tuple[int, int], ...]] = []
 
     class RecordingCounter:
+        # R2 P4a: pre-review budgets read the pinned condition resolution for references.
+        contract = counter.contract
+
         def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
             recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
 
