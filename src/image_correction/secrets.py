@@ -17,9 +17,9 @@ _SDDL_ACE_PATTERN = re.compile(
 )
 _SDDL_OWNER_PATTERN = re.compile(r"O:(?P<owner>.*?)(?=(?:G|D|S):|$)")
 _WINDOWS_ALLOW_ACE_TYPES = frozenset({"A", "OA", "XA", "ZA"})
-# Platform-probe bound, not a user setting: the ACL read starts a PowerShell process, whose
-# cold start exceeded 5 seconds on a loaded CI runner and refused a valid credential. A
-# healthy host answers in well under a second; the bound only stops a hung probe.
+# Safety-bound, not a user setting: it only stops a hung fail-closed ACL probe. The probe
+# starts PowerShell, whose cold start exceeded 5 seconds on a loaded CI runner and refused
+# a valid credential; a healthy host answers in well under a second.
 _WINDOWS_ACL_PROBE_TIMEOUT_SECONDS = 30.0
 
 
