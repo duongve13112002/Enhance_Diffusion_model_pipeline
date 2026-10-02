@@ -3081,3 +3081,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - Sol P3: the bare relative POSIX `\\?\UNC\` rewrite;
   - Opus notes N1-N6.
   All 19 affected bound reports were already stale after R-F1.
+- **125. WP8 excludes Qwen this time (user, 2026-10-03).** WP8 compares SDXL and FLUX.2 Klein only. The Qwen-Image-2.1 rows are recorded `not_run` (stale evidence, decision 121), and the Qwen chain is not requalified in this batch. Qwen is deferred to a later batch.
+- 2026-10-03 PM: the readiness inventory found two items without code. The B3 launcher (P6) is missing, and so is the whole WP8 harness (P7); they are added to the code-first phase (decision 122).
+  - **P6:** Sol 6.1 is implementing it. It stopped at a `needs_PM` gate: an idle `service-info` does not report the configured device. **PM ruling** (conservative, pending user review): no producer-contract change. The device is checked with a bounded active-lease observation; if no sample catches it, the outcome is `not_observed`, never a pass.
+  - **P7:** Sol 6.1 wrote `tasks/R2_P7_WP8_PLAN.md` (48 slots: 16 case or variant rows times 3 routes). A fresh Sol review is running (decision 90).
+  - **C2:** Attempt 4 (the last tier-3 attempt) is in delta review by Sol 6.1 and Opus 5.5.
