@@ -6,7 +6,7 @@ export type LifecycleState = "draft" | "active" | "rejected" | "superseded" | "w
 export type Domain = "vietnamese_uniform" | "hanoi_landmark" | "other";
 export type RightsDecision = "granted" | "denied" | "unknown";
 export type RightsAction = "store" | "index_text" | "index_image" | "display_to_user" | "send_to_cloud" | "use_as_editor_input" | "create_derivative" | "publish_output" | "train_or_finetune";
-export type KnowledgeKind = "publisher" | "source_document" | "provenance_activity" | "applicability" | "concept" | "edge" | "assertion" | "asset" | "rights_policy" | "transfer_policy";
+export type KnowledgeKind = "publisher" | "source_document" | "provenance_activity" | "applicability" | "concept" | "edge" | "assertion" | "asset" | "rights_policy" | "transfer_policy" | "asset_region" | "conflict";
 
 export interface Page<T> { items: T[]; nextCursor: string | null; total: number; }
 export interface ReviewDecision { state: ReviewState; reviewed_by: string | null; reviewed_at: string | null; reason: string | null; }
@@ -66,7 +66,14 @@ export interface KnowledgeRecord extends KnowledgeRecordSummary {
   payload: KnowledgePayload;
 }
 
-export interface AssetRegion { regionId: string; label: string; selector: string; }
+// These choices and box bounds are knowledge-v1 protocol constants, not deployment limits.
+export const REFERENCE_ROLES = ["binding_standard", "identity_reference", "component_evidence", "context_reference", "illustration", "negative_example", "verification_only", "placement_guide"] as const;
+export type ReferenceRole = typeof REFERENCE_ROLES[number];
+export const CONFLICT_TYPES = ["version", "identity", "jurisdiction", "context", "negation", "provenance", "rights"] as const;
+export type ConflictType = typeof CONFLICT_TYPES[number];
+export interface NormalizedBox { x0: number; y0: number; x1: number; y1: number; }
+export interface RegionCreate { label: string; role: ReferenceRole; geometry: NormalizedBox; assertion_ids: string[]; concept_ids: string[]; }
+export interface AssetRegion extends RegionCreate { regionId: string; assetId: string; assetVersionId: string; assetSha256: string; selector: string; stale: boolean; etag: string; }
 export interface KnowledgeAsset {
   assetId: string;
   versionId: string;
@@ -100,7 +107,8 @@ export interface GraphNode { recordId: string; label: string; reviewState: Revie
 export interface GraphEdge { edgeId: string; fromRecordId: string; toRecordId: string; relation: string; }
 export interface GraphSnapshot { nodes: GraphNode[]; edges: GraphEdge[]; }
 export interface ReviewQueueItem { reviewId: string; recordId: string; recordTitle: string; submittedAt: string; submittedBy: string; etag: string; }
-export interface ConflictItem { conflictId: string; recordIds: [string, string]; summary: string; status: "open" | "resolved"; etag: string; }
+export interface ConflictCreate { conflict_type: ConflictType; member_record_ids: string[]; member_version_ids: Record<string, string>; summary: string; }
+export interface ConflictItem { conflictId: string; conflictType: ConflictType; recordIds: string[]; memberVersionIds: Record<string, string>; summary: string; status: "open" | "resolved" | "dismissed"; resolution: { winningRecordId: string; reason: string } | null; dismissalReason: string | null; etag: string; }
 export interface IndexStatus { buildId: string | null; state: "idle" | "building" | "ready" | "failed"; activeRevision: string | null; candidateRevision: string | null; indexedRecords: number; startedAt: string | null; finishedAt: string | null; failureCode: string | null; etag: string; }
 export interface RetrievalCandidate { recordId: string; title: string; lexicalScore: number; denseScore: number; fusedScore: number; decision: "accepted" | "rejected" | "needs_review"; reasonCodes: string[]; }
 export interface WireRequirementRetrievalResult { snapshot_id: string; requirement_id: string; query_text: string; candidates: unknown[]; }
@@ -123,13 +131,16 @@ export interface KnowledgeClient {
   importRecords(content: string, idempotencyKey: string): Promise<ImportReceipt>;
   getGraph(signal?: AbortSignal): Promise<GraphSnapshot>;
   listAssets(signal?: AbortSignal): Promise<Page<KnowledgeAsset>>;
-  createRegion(assetId: string, region: Omit<AssetRegion, "regionId">, etag: string): Promise<KnowledgeAsset>;
+  listRegions(assetId: string, signal?: AbortSignal, cursor?: string): Promise<Page<AssetRegion>>;
+  createRegion(assetId: string, region: RegionCreate, etag: string, idempotencyKey: string): Promise<AssetRegion>;
   listRights(signal?: AbortSignal): Promise<Page<RightsMatrixRow>>;
   updateRights(recordId: string, rights: RightsPolicy, etag: string): Promise<RightsPolicy>;
   listReviews(signal?: AbortSignal): Promise<Page<ReviewQueueItem>>;
   decideReview(reviewId: string, decision: "approved" | "rejected", etag: string, note: string): Promise<KnowledgeRecordSummary>;
-  listConflicts(signal?: AbortSignal): Promise<Page<ConflictItem>>;
-  resolveConflict(conflictId: string, supersedingRecordId: string, etag: string): Promise<ConflictItem>;
+  listConflicts(signal?: AbortSignal, cursor?: string): Promise<Page<ConflictItem>>;
+  createConflict(conflict: ConflictCreate, etag: string, idempotencyKey: string): Promise<ConflictItem>;
+  resolveConflict(conflictId: string, supersedingRecordId: string, reason: string, etag: string): Promise<ConflictItem>;
+  dismissConflict(conflictId: string, reason: string, etag: string): Promise<ConflictItem>;
   getIndexStatus(signal?: AbortSignal): Promise<IndexStatus>;
   startIndexBuild(idempotencyKey: string): Promise<IndexStatus>;
   activateIndex(buildId: string, etag: string): Promise<IndexStatus>;

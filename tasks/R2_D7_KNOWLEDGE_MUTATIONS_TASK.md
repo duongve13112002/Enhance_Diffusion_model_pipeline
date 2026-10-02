@@ -1,5 +1,216 @@
 # R2 D7: Knowledge Asset-Region and Conflict Mutations
 
+## Attempt 2 (D7b)
+
+### Task brief and Configuration impact
+
+- **Task name / responsible role:** R2 D7b PM-triaged fix list; implementer, Codex CLI, user-assigned `gpt-6.1-sol`, high effort, tier 2 attempt 2, medium difficulty. No subagents. High effort covers replay identity and asynchronous ownership.
+- **Skills:** repository config-audit and handoff-report; template copied into `.tmp/d7b2/task-handoff.md` with Configuration impact completed before runtime edits.
+- **Objective / acceptance:** close every merged Sol61/Sonnet item with tracked regressions, preserve D7a wire identity, run checks once and serially, and supply a chained manifest over ba9b3b5.
+- **Current status:** REVIEWING; implementation and self-review complete, local checks pass, fresh independent delta reviews and PM integration remain.
+- **What was already done:** both reviews and Sol probe source, Attempt 1, section 13, start documents, lessons and backend region replay path read. Canonical AGENTS.md equals this worktree's file by SHA-256. Branch `codex/d7b-spa-20261002`, HEAD/base `ba9b3b50b3878fcd90d0fa2d2bb77ddc062bea25`.
+- **Scope / output:** OperationsPages.tsx, errors.ts, three focused test files and requested docs/task/status; uncommitted `.tmp/d7b2/candidate-manifest.json` chained to `.tmp/d7b/candidate-manifest.json`, concise `.tmp/d7b2-final.md`.
+- **Constraints:** no backend/config/public-runtime/hash-scope/package/lockfile changes; no installs, external network, secrets, runs writes, GPU/providers, broad Git status, commit or push. Dependency/browser junctions remain read-only; one heavy process at a time.
+- **What must not be repeated:** old probe suites, unaffected mutants or successful checks on unchanged hashes; PM runs the canonical integration suite on main.
+
+**Configuration impact: None.** No setting, schema/default/profile or operational budget changes. Existing RuntimeConfig in `frontend/src/config/runtime.ts` supplies same-origin API path, payload/deadline/page/retrieval bounds and features; static public runtime remains unchanged. Backend KnowledgeCurationLimits and profiles remain authoritative. Request replay and cancellation change protocol/UI ownership, without adding retry counts, timers, concurrency limits or resource budgets. No model/provider/device/dtype/inference/artifact/download/output setting is touched.
+
+### Implementation plan and decisions
+
+Preserve `{assetId, region, assetEtag, idempotencyKey}` in a component-owned immutable tuple. Region input changes bubble through the form and clear it immediately, including edit-and-revert; asset changes unmount that form. Explicit Start a new attempt also clears it. Known fixed 4xx refusals clear it; unknown codes, transport/response failures and 5xx retain it. Success clears it. The backend at `knowledge_api.py:994-1046` loads the historical asset for replay and checks the original ETag/body before returning the existing region, so neither fresh key nor fresh head is allowed during an unchanged retry. A pin controller is aborted on replacement/unmount, passed to every read, and checked before continuing or updating state. Add fixed local vocabulary and field errors, then promote reviewer probes and cover their isolated test gaps. Restore the browser guard without weakening it. Update documentation with PM 6/6 browser evidence. Validate serially, self-review, clean scratch and hash the final candidate.
+
+### Completion report: fix-by-fix
+
+| PM item | Change | Tracked regression / result |
+|---|---|---|
+| SOL61-D7B-01 | Preserve whole tuple across uncertain response; no fresh head; reset on edits/new attempt/success/definitive refusal | `d7b-regressions`: retry committed region after asset moves (same body object/key/ETag, one head read, one committed region); four ambiguous failures; fresh head/key after edit/explicit/success. `d7b-pages`: definitive 422 refusal resets key. Passed. |
+| SOL61-D7B-02 | Owned pin AbortController, cancellation guards and signal forwarding | `d7b-regressions`: delayed first read, unmount, signal aborted, release, no further reads; `d7b-pages`: replaced pin signal aborted. Passed. |
+| SOL61-D7B-03 + F1 | Ten fixed messages; unknown 404 generic; server text never used | `d7b-client`: ten parameterized backend status/code pairs, confidentiality and non-gate assertions; missing-review HTTP probe now tracked. Passed. |
+| F2 / M1-M3 + page gaps | Isolated regressions for missing-resource 404s, version-only mismatch and pin invalidation; card refusals, freeze conflict and create-region gate | `d7b-client`: record/asset 404 do not disable; `d7b-pages`: only revision mismatch blocks resolution, member edits clear pins, both decision codes rendered in card; `d7b-regressions`: freeze 409 safe text/no success and region-create 404 gate. Passed. |
+| F4 | Nonblank label/summary errors instead of silent returns | `d7b-pages`: whitespace-only label and summary refuse with a field alert and no mutation. Passed. |
+| F5 | Restored `playwright-config.test.ts` to exact base bytes | Byte equality with `git show ba9b3b5:...` verified. Path-scoped checkout failed on canonical index.lock permissions; direct base-blob restoration changed only the permitted file, no index mutation. Real-filesystem tests `not_run` here, PM main integration. |
+| F3 | Correct SPA delivery/retry docs and historical browser claims | knowledge-platform, frontend README, implementation notes and Attempt 1 now account for PM `.tmp/d7b/pm-e2e-rerun.md`: 6/6 using `frontend/.tmp/d7b-playwright.config.ts`. Attempt 2 also 6/6 once. |
+
+All requested codes exist; none skipped. Source/status confirmation in `knowledge_api.py`: review_not_found 404 (1212), bundle_not_found 404 (1521), invalid_import 422 (901; also an HTTP 200 validation-report code at 874), production_service_unavailable 503 (1725-1728), record_kind_changed 422 (848), record_not_editable 409 (842-845, 1121-1124), retrieval_limit_exceeded 422 (1490-1491), review_stale 409 (1223), review_submission_invalid 409 (1175-1178), rights_identity_changed 422 (1114-1115). No backend edits or Python execution.
+
+Eight preserved Sol probes are now tracked in `d7b-regressions.test.tsx`; both reviewers' overlapping refusal/gate probes and Sonnet's three isolated gaps are in tracked tests. Sonnet's real-resource mapping probe is represented by the existing region/conflict/closed-decision mapping regressions. Old reviewer probe files/suites are superseded (`not_run`), not replayed.
+
+### Checks and harness
+
+Windows CPU/jsdom/mock_contract only. Node 26.5.0; existing pinned React 19.1.1, Testing Library 16.2.0, TypeScript 5.7.3, Vite 6.1.0, Vitest 3.0.5, Playwright 1.51.1. Existing client signal contract and installed APIs are exercised by typecheck/tests; no new package/API dependency.
+
+All checks from frontend through `scripts/local-tool.mjs`, one heavy process at a time. `.tmp/d7b2/run-check.ps1` redirects logs to `.tmp/d7b2`. A task-only NODE_OPTIONS CommonJS preload skips exactly the wrapper's mkdir on the existing browser junction (stat verifies it is a directory), forwards other calls unchanged and redirects Node child TEMP/TMP/TMPDIR to frontend/.tmp/d7b2/os-temp; NODE_COMPILE_CACHE is worktree-local. It never modifies shared files. Initial Windows backslash quoting prevented tool startup; using a forward-slash absolute preload path corrected only the harness. ESM Vite uses runner loader; CJS Vitest compiles in memory, cacheDir `.tmp/d7b2/vitest-cache`, include `tests/**/*.test.{ts,tsx}`, exclude only `tests/playwright-config.test.ts`, jsdom/setup/automatic JSX unchanged. Explicit browser selection is confined to the preexisting task-owned Playwright config, with outputs moved to `.tmp/d7b2/playwright` and one worker.
+
+| Command after `node scripts/local-tool.mjs` | Result | Report |
+|---|---|---|
+| `eslint . --max-warnings=0` | exit 0 | `.tmp/d7b2/lint.log` |
+| `tsc -b --pretty false` | exit 0 | `typecheck.log` |
+| `vitest run --config .tmp/d7b-vitest.cjs --maxWorkers=1 --minWorkers=1 --no-file-parallelism` | 128 passed, 8 files; exit 0 | `vitest.log` |
+| `vite build --configLoader runner` | 48 modules; exit 0 | `build.log` |
+| `playwright test --config .tmp/d7b-playwright.config.ts` | 6/6 passed once; exit 0 | `e2e.log` |
+
+The restored two browser-containment tests are excluded solely to avoid junction writes, not reported as passes. PM runs them on main. The full Vitest suite otherwise ran once. E2E finished all tests but preview teardown stalled again; the run-owned web-server Node PID 20868 was stopped, allowing Playwright exit 0 (2.0m). Recorded worker/main PIDs 39908/17504 and preview PID are absent afterwards. CIM/network process inspection was denied; no system-wide lifecycle claim. Router future warnings and Node deprecation/color warnings are non-failing.
+
+### Configuration audit delta
+
+No configurable value changed; the delta is behavioral. All original configuration rows remain unchanged, with original override/failure coverage and the additional regressions below.
+
+| Operational value or behavior | Configuration path/source | Validation | Example/profile | Override or failure evidence | Retained-literal class |
+|---|---|---|---|---|---|
+| Complete create replay, explicit abandonment and refusal reset | Versioned If-Match/Idempotency-Key; no setting | Original tuple retained; fixed 4xx only; HTTP 400/500 boundary is protocol-bound | All existing profiles unchanged | committed retry, four ambiguous cases, edit/explicit/success, definitive 422 refusal; M01/M02/M06 | protocol-bound |
+| Cancel replaced/abandoned pin reads | Existing KnowledgeClient.getRecord signal; no budget | Abort on unmount/replacement; guard loop/catch/finally | Existing RuntimeConfig.requestTimeoutMs unchanged | delayed-read/unmount and replacement; M03 | safety-bound |
+| Ten fixed messages and sanitized unknown 404 | Backend fixed code/status vocabulary; no setting | own-property lookup; no server body/message | Every current profile unchanged | ten actual-status contract tests, unknown/inherited code and missing-resource 404s; M04 | safety-bound |
+| Member text invalidates pins; current/active eligibility retained | Existing D7a pins/head rules; no setting | clear pins on edit; version-only blocker asserted | Existing curation features unchanged | isolated pin edit and version mismatch; M05 | safety-bound |
+| Nonblank label/summary and new-attempt control text | Existing required protocol fields | trim checks return explicit local field errors | No added profile field | both whitespace failures; no create calls | protocol-bound |
+| Harness paths, serial schedule, restored guard exclusion | Temporary test harness, no runtime setting | original-source reject hook; no junction mkdir or fixture writes | Test-only; base production browser guard unchanged | eight eligible test files, six browser cases, six focused mutants, base-byte equality | test-only |
+
+Existing normalized bounds, enum values, minimum two members, UUID generation and HTTP/schema keys remain protocol-bound. Fixed sanitized guidance/eligibility/cancellation is safety-bound. Fixture IDs, dates, synthetic geometry, caches and browser paths are test-only. No material default, ignored setting, artifact-bound identity, defect or unclassified literal is introduced.
+
+### Targeted mutants
+
+Copied only frontend/src to frontend/.tmp/d7b2/copied/src. The pre-resolver redirects source imports; load rejects any original candidate source and logs every copied origin. Six serial runs through local-tool, each one focused file/test, one worker; source restored between runs. `.tmp/d7b2/mutation-results.json` records original/mutant SHA-256, exact argv, copied origin, status and assertion; M01-M06 logs confirm all six kills.
+
+| Mutant | Target | Focused result |
+|---|---|---|
+| M01 | Fresh key on unchanged retry | same-key assertion fails |
+| M02 | Fresh ETag on unchanged retry | replay double rejects mismatched ETag; expected created success absent |
+| M03 | Skip unmount abort | aborted signal assertion fails |
+| M04 | Missing review uses gate text | exact local-guidance assertion fails |
+| M05 | Skip pin clear on member edit (Sonnet M3) | loaded-pin absence assertion fails |
+| M06 | Skip tuple reset on form edit | fresh-head read count fails |
+
+Attempt 1 author mutants and Sonnet M1/M2 replay: `not_run`, unchanged runtime targets. M1/M2 regression assertions directly cover their specific faulty predicates; only changed lines were mutated. Other reviewer/author runners and old probe suites are superseded, not a permanent replay suite.
+
+### Single-pass self-review and handoff
+
+| Dimension | Evidence / outcome |
+|---|---|
+| Correctness and every fix | Whole-tuple retry and all seven PM rows mapped above; tracked assertions and six sensitivity checks pass. No known implementation blocker. |
+| Edge/failure paths | Ambiguous transport/5xx/unknown-4xx/oversized-response retained; fixed refusal clears; edit-and-revert resets; head movement replays once; field errors and stale-only eligibility covered. |
+| Security / secrets | Fixed own-property vocabulary, sanitized unknowns, existing same-origin/encoded-ID/client boundary; no secrets, installs, network/provider calls or authorization expansion. |
+| Evidence / compatibility | Backend historical replay source is authoritative; original key/body/ETag preserved; protected Git diff empty, base guard bytes match, no evidence rebound. |
+| Configuration / literals | None impact; six behavior rows classified and tested; existing defaults/profiles untouched. |
+| Lifecycle / concurrency | Pin loop stops after abort even when delayed test read ignores signal; catch/finally skip aborted state updates; replaced signal verified. Existing pending guards and request bounds unchanged. Owned preview stopped; test processes exited. |
+| Tests / platform limits | Serial Windows mock/browser evidence only; real store, Linux, live services, quality/performance remain unqualified. |
+| Documentation / maintainability | Existing hooks/types reused; no package change; PM 6/6 evidence and new retry contract documented once; historical mock rewrite reverted. |
+
+- **Current status:** REVIEWING. Uncommitted candidate; manifest and final cleanup/result report under `.tmp/d7b2` and `.tmp/d7b2-final.md`.
+- **What was already done:** all triaged fixes, tracked reviewer regressions, serial checks, six mutants, row-by-row audit and self-review. PM's old 6/6 remains accounted for and this attempt also passed 6/6.
+- **What the next agent must do:** verify manifest chain; two fresh reviews limited to these fixes and regressions (P2 rule); PM runs restored browser-containment tests on main, then integrates. Consult cleanup.json for any retained owned scratch.
+- **What must not be repeated:** old reviewer probes/runners, unaffected mutants, successful full frontend/E2E checks on identical hashes, protected edits, junction writes, installs, secrets/provider/GPU/network work, commit/push or evidence rebinding.
+- **not_run:** real-filesystem browser guard in junctioned worktree; old probes/mutants as specified; full Python/canonical integration suite, Linux execution, real backend/store, cloud/model/GPU/provider, quality/performance; fresh delta reviews; commit/push. Cleanup evidence is recorded in `.tmp/d7b2/cleanup.json` and the final handoff.
+
+**Cleanup result:** 10,831,599 bytes reclaimed (partial tree removal plus dist and temporary drivers). Copied source and compile cache are gone. Three files / 467,742 bytes remain: frontend/.tmp/d7b2/playwright/report/index.html (467,067), playwright/results/.last-run.json (45), vitest-cache/results.json (630); empty/restricted os-temp/Intel directories remain too. The whole-tree command encountered “Access to the path is denied.” Automatic approval review rejected the follow-up removal of the owned Playwright/Vitest directories before execution with **“blocked by policy.”** No alternate deletion or escalation followed. The small `.tmp/d7b2/cleanup.ps1` driver remains; existing TS build metadata, other agents' scratch and both junctions were preserved. Exact reports: cleanup.json and cleanup-remaining.json. Restored guard content is byte-equal to the base and absent from the semantic candidate diff.
+
+## Attempt 1 (D7b)
+
+### Task brief
+
+- **Task name:** R2 D7b curator SPA for asset regions and conflicts.
+- **Responsible role:** implementer, Codex CLI; user assignment GPT-6.1 Sol, tier 2, attempt 1.
+- **Task difficulty and assigned model:** medium, moderate risk authorization UI; GPT-6.1 Sol.
+- **Reasoning effort and reason:** high; exact reviewed backend pins, preconditions and refusal boundaries.
+- **Preloaded skills:** `.claude/skills/config-audit/SKILL.md`, `.claude/skills/handoff-report/SKILL.md`.
+- **Objective:** region listing/create, conflict register/resolve/dismiss and dashboard count over D7a `ba9b3b5`.
+- **Current status:** REVIEWING (historical Attempt 1, superseded by Attempt 2). PM browser rerun passed 6/6; its fix list is addressed below.
+- **What was already done:** contract/source inspection; base and branch verified.
+- **Scope and affected files:** frontend source, focused Vitest/Playwright fixtures, frontend documentation and task/plan/status handoffs.
+- **Expected output:** uncommitted candidate, SHA-256 manifest and concise `.tmp/d7b-final.md`.
+- **Acceptance criteria:** exact wire bodies and headers; safe fixed errors; disabled gates; server-owned limits; focused tests and one serial E2E run; 3-6 copied-source mutants.
+- **Constraints and security cautions:** no backend/config/hash-scope/public runtime edits, secrets, installs, provider/GPU calls, runs edits, commit/push or junction writes; one heavy process at a time.
+- **What must not be repeated:** D7a review/qualification, broad Git status, full Python suite or unrelated mutants.
+
+### Configuration impact
+
+No backend setting/profile changes. `KnowledgeCurationLimits` in `src/image_correction/config.py` remains authoritative and is not exposed by the public API, so the UI does not invent deployment bounds. Existing `RuntimeConfig` in `frontend/src/config/runtime.ts` supplies API base path, page size, payload bytes, timeout and feature flags. `frontend/public/runtime-config.json` remains byte-identical (curation flags false). Normalized geometry, roles/types, member uniqueness and minimum two members are protocol constraints. No model/provider/device/resource/inference/retry/cache/output/lifecycle setting is added; existing same-origin requests and cancellation are reused. A gate-code 404 disables the affected feature; fixed refusal messages never render server bodies.
+
+### Implementation plan
+
+1. Add typed region input/resource and conflict input/resource; map D7a envelopes and preserve server staleness, pins, decisions and ETags. Correct createRegion to return a region.
+2. Add paged lists and exact create/decision methods. Send asset/first-member/conflict If-Match and create Idempotency-Key. Replace server-supplied error text with fixed local messages for every reachable refusal.
+3. Replace obsolete forms with normalized box/role/optional links and ordered member registration; fetch members to pin knowledge revisions. Show current pins and active winner eligibility, mandatory reasons and closed states. Disable features on 404, block duplicate pending actions, refresh after mutations.
+4. Add mapping/client/page regression tests, stateful fake fixtures and a Playwright region/register/resolve/dismiss workflow. Use only existing dependencies/APIs already used in the pinned React/Testing Library/Playwright versions.
+5. Run lint, typecheck, test, build in order, then E2E once with one worker; run 3-6 focused mutants on copied source serially. Self-review all dimensions, update frontend docs once, remove owned scratch and freeze changed tracked/new files against ba9b3b5.
+
+### Completion report
+
+- **Work completed:** D7a region/conflict types, mappings and client methods; normalized region form/list/staleness; explicit member-pin registration, active-current supersession and reasoned dismissal; paginated curation lists and closed decisions; safe local refusal messages and 404 gates; stateful fake fixtures, 55 D7b Vitest cases and a new combined browser workflow. Dashboard's existing count field is covered, with stateful fake counts. The historical browser-path mock rewrite is reverted to base bytes in Attempt 2; its real-filesystem tests are reserved for main integration. Frontend docs updated once; backend, profiles, dependency manifests, public runtime config and qualification scopes unchanged.
+- **Result and evidence:** final lint and typecheck exit 0; final Vitest **97 passed / 8 files**, including 8 page cases, 44 client cases and 3 mapping cases; build exit 0, 48 modules. Six unique focused copied-source mutants killed with asserted origins. One browser execution: **5 passed, 1 failed**; its new workflow timed out waiting for the exact asset label before any mutation. Explicit accessible names for Asset/Role/Conflict type were added afterwards and pass unit/static/build checks. The corrected workflow subsequently passed in the PM rerun: **6/6** with `frontend/.tmp/d7b-playwright.config.ts`, report `.tmp/d7b/pm-e2e-rerun.md`. That supersedes the browser blocker; both first reviews supplied the Attempt 2 fix list.
+- **Important changes and reasons:** deployment curation bounds are server-owned because the public API does not expose them. Pins are loaded as knowledge record revisions, not nested content versions. Creates retain their key on unchanged failed retries and reset after success. A disabled-feature 404 is distinct from record/asset-not-found errors. Every HTTP failure uses local fixed text, never server messages. Use of the provided dependency/browser junctions is read-only.
+- **Problems, risks and remaining work:** The PM completed the corrected D7b browser run and both first reviews; fresh delta review of Attempt 2 remains before acceptance. The initial E2E harness startup failed without executing tests (relative cwd/testDir); it was corrected before the single test execution. Playwright then finished its tests but waited on the preview server; stopping the owned Vite PID allowed reporting and exit. No product timeout/lifecycle setting was changed. No live backend, Linux/browser portability, provider or model qualification is claimed.
+
+### Exact checks and harness
+
+All commands ran from `frontend/`, serially, through `scripts/local-tool.mjs`; no installation or dependency-junction modification. Node 26.5.0, TypeScript 5.7.3, Vite 6.1.0, Vitest 3.0.5 and Playwright 1.51.1. Existing React/useRef/state and Testing Library/Playwright APIs were verified against the installed pinned packages and checks; no new dependency or model API. Tool temp/cache paths remain in the worktree.
+
+1. `node scripts/local-tool.mjs eslint . --max-warnings=0` -> exit 0 (`.tmp/d7b/lint-final.log`).
+2. `node scripts/local-tool.mjs tsc -b --pretty false` -> exit 0 (`typecheck-final.log`).
+3. `node scripts/local-tool.mjs vitest run --config .tmp/d7b-vitest.cjs --maxWorkers=1 --minWorkers=1 --no-file-parallelism` -> 97 passed (`test-final-bytes.log`).
+4. `node scripts/local-tool.mjs tsc -b`, then `node scripts/local-tool.mjs vite build --configLoader runner` -> exit 0 (`build-final.log`).
+5. `node scripts/local-tool.mjs playwright test --config .tmp/d7b-playwright.config.ts --workers=1` -> 5 passed, 1 failed (`e2e-final.log`). Post-label-fix E2E: not_run. Initial harness startup log `e2e.log` has zero executed tests.
+
+Vite's default ESM config loader tried to write `node_modules/.vite-temp` and was denied; no junction bytes were changed. The task-owned CJS Vitest config used `module.exports = {cacheDir: ".cache/vitest", esbuild:{jsx:"automatic"}, test:{environment:"jsdom",setupFiles:["./tests/setup.ts"],include:["tests/**/*.test.{ts,tsx}"]}}`, compiling configuration in memory. The Playwright harness spread the existing config with explicit frontend cwd/testDir/result/report paths, workers 1/fullyParallel false, the authorized junction's `chromium-1161/chrome-win/chrome.exe` launch path and Vite preview `--configLoader runner`. The original containment guard and all package scripts remain unchanged. Scratch harness deletion was policy-blocked; retained paths are inventoried below and these instructions preserve reproducibility.
+
+Development failures are retained in the logs: fixture Response-body reuse and filesystem named/default export interop were repaired; path-resolution mocks do no filesystem writes. Lint/typecheck initially caught fixture typing/import issues. Final checks cover the corrected bytes. A full unit run was repeated only after the accessible-name source fix; no E2E test or unrelated backend mutant was repeated.
+
+### Configuration audit
+
+No backend setting, profile, material default, device/model/provider/resource/inference policy or runtime flag changed. All new TS literals are classified below. Labels and JSON keys are protocol-bound presentation/schema vocabulary; fixture IDs/dates/numbers/browser paths and harness alterations are test-only. There are no artifact-bound or defect literals and no unclassified operational values.
+
+| Operational value or behavior | Configuration path/source | Validation | Example/profile | Non-default override or failure test | Retained-literal class |
+|---|---|---|---|---|---|
+| Existing API path, request payload bytes and deadline | RuntimeConfig in frontend/src/config/runtime.ts | Existing validated same-origin path, finite bounds and bounded requests | Static public profile unchanged | client.test oversized request/response and transport tests; d7b-client non-default path/4096-byte/1000ms profile | configurable |
+| Curation list page size/cursor | Existing RuntimeConfig.pageSize; D7a cursor/limit | Client forwards runtime page size and cursor; maps resource pages | Static profile unchanged; test pageSize 7 | d7b-client `maps paged lists using the runtime page-size override` | configurable |
+| Runtime feature flags and backend-disabled gate | Existing RuntimeConfig.features.assetRegions/conflicts; HTTP 404 not_found | App's existing runtime gate; affected forms/actions hidden after backend gate; missing records remain errors | Static curation flags remain false | d7b-pages list/create conflict gates and region gate; d7b-client gate/validation/unknown failure test; protected-path invariant | configurable |
+| Geometry, role and label/optional typed links | D7a RegionCreateBody/NormalizedRegionBox/ReferenceRole; KnowledgeCurationLimits unchanged | Finite [0,1] ordered positive box locally; configured area/count/link bounds refused by server, not mirrored | Backend profiles unchanged; no public limit invented | region mapping malformed/NaN refusal; pages order and server minimum-area refusal; client all four region refusal codes | protocol-bound |
+| Conflict type, unique ordered 2..N members and exact pins | D7a ConflictCreateBody/ConflictPayload | Load current getRecord revisions; ordinary same-domain members; server configured member/summary/byte bounds authoritative | All backend profiles unchanged | pages three-member first-ETag registration and duplicates; mapping N pins/malformed coverage; client member/summary/payload refusals | protocol-bound |
+| Mutation preconditions and create keys | If-Match/Idempotency-Key wire headers | Asset ETag, first member ETag, conflict ETag; UUID key per create; reuse unchanged failed request, reset successful key | Existing gateway/same-origin profile | client exact body/header tests; pages idempotent failed retry; M01-M03 | protocol-bound |
+| Region response, staleness, decision enums and reasons | curator-record-resource-v1 / knowledge-v1 | Region resource rather than mapped asset; strict stale boolean; preserve ordered pins, ETags, resolution/dismissal reason; no closed mutation | Versioned API, no setting | d7b-mapping three cases; client decision bodies; pages resolve/closed decision; M04 | protocol-bound |
+| Active-current supersession, stale dismissal and pending actions | Existing backend head/active guards; no new resource budget | Winner eligible only when active/current; every member required current/active; nonempty decision reason; UI pending disabled; backend remains final authority | Existing enabled backend profiles unchanged | pages stale/inactive dismissal and active winner/reason; M06; fixed backend refusal tests | safety-bound |
+| Fixed refusal messages and 404/422 fallback | D7a fixed error codes/statuses; frontend/src/api/errors.ts | Never render server error message/body; own-property lookup prevents inherited code values; no payload-specific error text | All profiles | 40 fixed-code HTTP cases; unknown/422/__proto__/404 test; M05 | safety-bound |
+| Dashboard open-conflict count | Existing DashboardSnapshot.unresolvedConflicts | Render backend count; stateful fake updates open statuses | Existing public runtime flags unchanged | pages dashboard count; browser fixture count update passed in the PM 6/6 rerun | protocol-bound |
+| Read-only test tooling/browser fixture paths and one-worker schedule | Task-owned temporary harness; existing package scripts | CJS config in memory; Vite runner loader; base real-filesystem guard restored in Attempt 2 and not_run locally; authorized browser read only | Test harness only, never public runtime | final serial checks; browser guard file/external-cache refusal tests; E2E startup corrected, one failing execution recorded | test-only |
+
+### Targeted mutants and self-review
+
+Each run copied only `frontend/src` to `frontend/.tmp/d7b-mutants/src`. A Vite alias redirected every test import and a pre-load hook rejected any original source path; logs enumerate the copied origins. No copied dependency tree or junction mutation. Results include original/mutant SHA-256, argv and observed assertion. Commands used one worker, one focused file and a space-free `-t` regex.
+
+| ID | Changed TS mutation | Focused test | Result |
+|---|---|---|---|
+| M01 | Drop region If-Match | d7b-client / creates.a.region.resource | killed |
+| M02 | Drop conflict create Idempotency-Key | d7b-client / sends first-member | killed |
+| M03 | Drop supersession reason | d7b-client / sends first-member | killed |
+| M04 | Force stale false | d7b-mapping / preserves region staleness | killed |
+| M05 | Replace loser-reference refusal message | d7b-client / maps.fixed.refusal.conflict_loser_referenced | killed |
+| M06 | Skip all-members active/current eligibility | d7b-pages / blocks.stale.or.inactive | killed |
+
+M01/M05/M06's initial filters split at spaces through the Windows `.cmd` shell, selecting extra files/cases; their corrected focused runs supersede those initial logs. M06 was initially labelled NOT KILLED because its matcher throws `Error: expect(element)`, although its target assertion did fail. The final result is based on the recorded assertion, not that label. M02-M04 already ran one file/one target assertion and were not replayed. All other D7a/unrelated mutants are not_run (unchanged/out of scope). No broad mutant suite was run.
+
+| Review dimension | Evidence / outcome |
+|---|---|
+| Correctness and acceptance | All scope functions implemented; 55 D7b unit cases and six killed mutants. Historical browser failure superseded by the PM 6/6 rerun; Attempt 2 closes review findings. |
+| Edge/failure paths | Ordered N pins, duplicates, malformed geometry/resources, stale/inactive members, reason/closed guards, server-configured refusals, list cursor and gate tests; pass. |
+| Security and secrets | No credentials, backend/provider/install/network calls; same-origin requests, encoded IDs, both mutation headers, fixed messages and inherited-code guard; pass. |
+| Evidence binding/compatibility | D7a protected-path Git diff empty; asset knowledge revision differs from nested content version in fixtures; current ETags/pins preserved; no evidence rebinding or backend write; pass. |
+| Configuration | Every row above classified/tested; public flags and backend bounds unchanged; no hidden default; pass. |
+| Lifecycle/concurrency/cleanup | Pending actions bounded by existing client timeout; effect loads receive AbortSignal; no model/worker pool. Owned preview PID stopped after Playwright teardown stalled, recorded worker/main PIDs exited. Scratch cleanup inventory below. No system-wide process-census claim (CIM access denied). |
+| Tests/platform | Serial lint/typecheck/97-unit/build and six copied mutants pass; one browser suite 5 pass/1 fail. Linux/live/quality/performance not_run. |
+| Docs/maintainability | Existing components/dependencies reused; frontend README and notes record wire/gate/server-limit behavior and the PM passing E2E rerun; pass. |
+
+### Cleanup
+
+Resolved every cleanup target under this worktree and rejected reparse points before deletion; no dependency/browser junction was targeted. Removed the copied mutant source/cache, initial nested scratch report, build output, TS build caches and Vitest cache. Explicit successful removals reclaimed 438,652 bytes; partial removal of frontend/.tmp reclaimed another 575,562 bytes, for **1,014,214 bytes** total. The task-owned preview/main/worker PIDs 37964, 39024, 12960 and 6048 are gone. Browser trace/report output was incomplete until the stalled preview server was stopped; its failure log and small screenshot are retained as evidence.
+
+Initial recursive frontend/.tmp removal hit `Access to the path is denied.` Follow-up cleanup commands, including explicit harness-file removal, were rejected before execution by automatic approval review with `blocked by policy`; no approval escalation or junction/permission workaround was attempted. **8,340,497 bytes / 958 files** remain in frontend/.tmp, including Intel/, node-compile-cache/, playwright/ and the two harness files; `.tmp/d7b/cleanup.ps1` (2,179 bytes) also remains. Full file inventory: `.tmp/d7b/cleanup-remaining.json`; successful/failed targets: `cleanup.json`. The combined retained scratch is **8,342,676 bytes**. Logs/manifests/audit reports and `.tmp/d7b/e2e-failure.png` are intentional cited evidence, not cleanup targets. PM cleanup when allowed remains pending.
+
+### Handoff
+
+- **Current status:** REVIEWING, superseded by Attempt 2. Uncommitted candidate on codex/d7b-spa-20261002, base ba9b3b5; PM browser rerun passed 6/6.
+- **What was already done:** frontend implementation, 97 passing unit tests, static/build checks, six unique killed copied-source mutants, Configuration audit and self-review; one failing browser run and its accessible-name fix recorded. Manifest at `.tmp/d7b/candidate-manifest.json`; concise handoff `.tmp/d7b-final.md`.
+- **What the next agent must do:** verify the Attempt 2 chained manifest and arrange fresh delta review, then PM acceptance. The PM already tested the complete new mocked browser workflow.
+- **What must not be repeated:** broad/full Python suites, backend/config/hash-scope edits, unaffected mutants, repeated whole E2E suite without authorization, junction writes/installs, secret inspection, commit/push or stale qualification rebinding.
+- **not_run:** live browser/backend integration (mocked PM rerun passed); live Python backend/store integration; Linux; providers/GPU/model/cloud/quality/performance; fresh Attempt 2 delta review; commit/push (explicitly forbidden).
+
 Source: [R2 capability audit](R2_CAPABILITY_AUDIT_REPORT.md) item D7. User decision 105 item 4 (2026-10-01) asks for a tracked task. Plan R2 position: after D6, before the P8 Astra audit. This position is a PM proposal.
 
 ## Task brief

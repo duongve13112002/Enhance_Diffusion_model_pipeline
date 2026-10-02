@@ -26,7 +26,7 @@ node scripts/pnpm-local.mjs run e2e
 Remove-Item Env:PLAYWRIGHT_EXECUTABLE_PATH
 ```
 
-The `chromium-1161` path above documents the bounded Windows 2026-09-23 run; use only the verified browser version installed for the pinned Playwright package on another host. Linux uses its own project-local executable path and the same containment rule. The five Playwright workflows use mocked API routes and do not qualify live Python or image-model behavior.
+The `chromium-1161` path above documents the bounded Windows 2026-09-23 run; use only the verified browser version installed for the pinned Playwright package on another host. Linux uses its own project-local executable path and the same containment rule. The six Playwright workflows use mocked API routes and do not qualify live Python or image-model behavior. The PM D7b rerun passed **6/6**, including the complete curation workflow, using `frontend/.tmp/d7b-playwright.config.ts`; its report is `.tmp/d7b/pm-e2e-rerun.md`. Attempt 2 also passed the six workflows once. See [the attempt report](../tasks/R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-2-d7b).
 
 ## Runtime integration
 
@@ -36,7 +36,7 @@ The gateway must expose the versioned operations implemented by `src/api/client.
 
 ### Knowledge contract mapping
 
-`src/api/types.ts` mirrors the backend `knowledge-v1` record vocabulary: immutable `record_id`/`version_id` revisions, `draft|active|rejected|superseded|withdrawn` lifecycle states, `draft|pending_review|approved|rejected` review states, all ten discriminated payload kinds, and `RightsAction` decisions `granted|denied|unknown`. The gateway wraps each record and its HTTP concurrency token in this explicit resource contract:
+`src/api/types.ts` mirrors the backend `knowledge-v1` record vocabulary: immutable `record_id`/`version_id` revisions, `draft|active|rejected|superseded|withdrawn` lifecycle states, `draft|pending_review|approved|rejected` review states, all twelve discriminated payload kinds (including `asset_region` and `conflict`), and `RightsAction` decisions `granted|denied|unknown`. The gateway wraps each record and its HTTP concurrency token in this explicit resource contract:
 
 ```json
 {
@@ -49,3 +49,15 @@ The gateway must expose the versioned operations implemented by `src/api/client.
 `src/api/mapping.ts` is the only production translation boundary. It maps every payload discriminator to a human label, maps asset and rights-policy payloads without inventing absent metadata, derives the review queue only from `pending_review` record resources, maps the exact append-only audit fields, preserves `RequirementRetrievalResult` binding decisions and `reference_bundle_v1` projections, displays an omitted rights permission as the backend's conservative `denied` decision, and serializes rights revisions with `curator-mapping-v1`. Mapping tests cover every discriminator, asset fields, all RightsAction rows, conservative omission, review/audit translation, retrieval/bundle translation, and version/schema rejection. Record editing operates on one typed payload and creates a revision; it is not the former aggregate source/assertion DTO.
 
 The API contract and runtime response shapes must be confirmed during S6-01/S6-02 integration. In particular, region mutations require an asset ETag, index activation requires a build concurrency token, and error responses are expected as `{ "error": { "code": string, "message": string } }`.
+
+### Regions and conflicts (D7b)
+
+Select an asset to page through its regions and see the server-computed stale/current asset pin. Create a normalized box with a label, one explicit reference role and optional assertion/concept IDs separated by commas or whitespace. The server derives the selector and pins the knowledge asset revision and hash. `createRegion` maps that region resource, not an asset response. Regions still use the ordinary review lifecycle.
+
+Conflict registration accepts at least two unique ordered ordinary record IDs. Load and inspect their current knowledge revision pins before registering a type and summary; the first member supplies the create ETag. An open conflict offers current active winners, but supersession requires every member to remain active and match its pin. Provide a reason for supersession or dismissal; closed cards show the decision and offer no mutation. Stale and draft-member conflicts can still be dismissed. Refresh returns to the first list page. The dashboard displays the backend's open-conflict count.
+
+The client sends `If-Match` on region/conflict mutations and `Idempotency-Key` on their creates. After an ambiguous region-create failure (network/timeout/5xx or an unrecognized reply), an unchanged retry replays the exact original asset ID, body, asset ETag and key without another head lookup, even if the asset has moved. Any input edit or **Start a new attempt** discards that tuple so the next create uses a fresh head and key. Success or a known definitive 4xx refusal clears it too. Conflict creation retains its key for unchanged displayed pins. Pin lookups are aborted on replacement and page exit; editing member text invalidates loaded pins. Blank labels and summaries show field errors. Backend gate codes hide the feature's actions, while missing assets, records, reviews and bundles remain specific errors. Unknown codes stay sanitized. Server messages and raw bodies are never rendered. The mappings preserve D7a staleness, ordered pins, ETags and both decision shapes. These contracts and refusals are documented in [knowledge-platform.md](../docs/knowledge-platform.md#d7b-wire-contract).
+
+No backend curation limits are exposed in the public runtime contract. The UI checks only protocol geometry/uniqueness/type requirements and relies on server refusal codes for configured area, region/link/member/summary/payload limits. Page size, transport bounds and feature flags continue to come from the existing validated runtime configuration. The static public profile stays unchanged with curation disabled.
+
+For a worktree with authorized read-only dependency/browser junctions, avoid Vite's default ESM loader, which writes `node_modules/.vite-temp`. Use Vite 6's `--configLoader runner` for build/preview and an in-memory CommonJS Vitest config with the same setup/include/environment and automatic JSX. The D7b task records the exact temporary harness and commands. Keep the real filesystem browser-containment tests unchanged; exclude their execution when their fixtures would write through the browser junction, and run them on main at integration. Explicit shared-browser selection belongs only in the task-owned Playwright harness; the production browser containment guard is unchanged.

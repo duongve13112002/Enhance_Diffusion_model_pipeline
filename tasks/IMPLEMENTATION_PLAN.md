@@ -1,5 +1,13 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-02 R2 D7b SPA attempt 2
+
+Fix the single PM-triaged list over ba9b3b5. In OperationsPages preserve the complete pending region-create tuple across ambiguous failures, clear it on edits/new-attempt/success/fixed 4xx refusal, and own pin-read cancellation. In errors.ts add ten backend-confirmed fixed messages and sanitize unknown 404s. Add tracked page/client regressions for both reviewers' findings, version-only mismatch, pin invalidation and whitespace validation. Restore the base browser-containment test and exclude its junction-writing execution locally. Update behavior/browser evidence docs once. Run serial eslint, tsc, Vitest, build, E2E and 3-6 focused copied-source mutants; write chained manifest and handoff, then remove owned scratch. Configuration impact: none; existing RuntimeConfig, profiles and protected source remain byte-unchanged. Main risk: replay must retain the old ETag as well as key/body; mock/browser checks do not qualify a live store.
+
+## 2026-10-02 R2 D7b SPA attempt 1
+
+The detailed modules, contracts, configuration impact, failure handling, tests, risks and delivery steps are recorded in [the D7b task plan](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-1-d7b). Extend only the curator SPA over frozen D7a ba9b3b5; preserve backend, profiles and hash-scope bytes. Deliver serial frontend checks, focused copied-source mutation evidence and an uncommitted manifest for PM review. No live backend or model acceptance is implied.
+
 ## 2026-10-01 R2 D2 Gemini reference evidence (CPU implementer)
 
 1. Add paired route evidence fields to `EditorServiceSelectionSettings`, resolve reports under `runs/`, and leave every checked-in Gemini route explicitly unbound. Preserve the configured reference ceiling and all provider/resource/timeout settings.
