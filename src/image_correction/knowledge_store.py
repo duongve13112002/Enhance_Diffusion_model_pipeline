@@ -28,11 +28,17 @@ from image_correction.commit_identity import (
     new_commit_token,
 )
 from image_correction.knowledge_contracts import (
+    AssetPayload,
+    AssetRegionPayload,
     AuditAction,
+    ConflictPayload,
     KnowledgeAuditEvent,
     KnowledgeContractError,
+    KnowledgeLifecycleState,
     KnowledgeRecord,
+    ReviewState,
     canonical_json_bytes,
+    validate_curation_record,
     validate_hierarchy_acyclic,
     validate_knowledge_links,
     validate_revision_transition,
@@ -70,6 +76,14 @@ def _missing_commit_token_message(generation: int) -> str:
 
 class KnowledgeConflictError(KnowledgeStoreError):
     """Raised for duplicate identities, stale heads, or idempotency conflicts."""
+
+
+class KnowledgeLoserReferencedError(KnowledgeConflictError):
+    """A conflict resolution would invalidate the active index graph."""
+
+
+class KnowledgeActiveGraphInvalidError(KnowledgeConflictError):
+    """A conflict resolution would leave an already invalid active index graph invalid."""
 
 
 class KnowledgeStoreLimitError(KnowledgeStoreError):
@@ -140,7 +154,9 @@ class KnowledgeSnapshot:
             self._validate_connection()
         return None if row is None else _verified_record(row)
 
-    def list_current(self, limit: int) -> tuple[KnowledgeRecord, ...]:
+    def list_current(
+        self, limit: int, *, require_complete: bool = False
+    ) -> tuple[KnowledgeRecord, ...]:
         validated_limit = _validate_read_limit(limit, self._max_read_records)
         self._validate_connection()
         try:
@@ -152,19 +168,22 @@ class KnowledgeSnapshot:
                 ORDER BY heads.record_id
                 LIMIT ?
                 """,
-                (validated_limit,),
+                # Safety-bound sentinel: incomplete authorization scans must refuse.
+                (validated_limit + 1 if require_complete else validated_limit,),
             ).fetchall()
         finally:
             self._validate_connection()
+        if require_complete and len(rows) > validated_limit:
+            raise KnowledgeStoreLimitError("knowledge snapshot exceeds the complete scan bound")
         return tuple(_verified_record(row) for row in rows)
 
 
 class KnowledgeStore:
     """Append-only record store with optimistic heads and a durable audit trail."""
 
-    # Version 3 adds the immutable per-commit token table (R2 WP12-A0 P3-1).
-    _SCHEMA_VERSION = 3
-    _MIGRATABLE_SCHEMA_VERSIONS = (1, 2)
+    # Version 4 adds curation record kinds without changing tables or old records.
+    _SCHEMA_VERSION = 4
+    _MIGRATABLE_SCHEMA_VERSIONS = (1, 2, 3)
     _COMMIT_TOKEN_TABLE = "knowledge_commit_tokens"
 
     def __init__(
@@ -292,10 +311,13 @@ class KnowledgeStore:
         idempotency_key: str,
         expected_heads: Mapping[str, str | None],
         import_event: bool = False,
+        guard_heads: Mapping[str, str] | None = None,
     ) -> KnowledgeWriteResult:
         """Atomically append bounded revision chains under explicit expected heads."""
 
         validated_records = tuple(records)
+        for record in validated_records:
+            validate_curation_record(record)
         if not validated_records:
             raise KnowledgeStoreLimitError("a knowledge transaction must contain records")
         if len(validated_records) > self._limits.max_records_per_transaction:
@@ -308,11 +330,18 @@ class KnowledgeStore:
         for value in expected_heads.values():
             if value is not None:
                 _validate_operation_id(value, "expected_version_id")
+        guards = dict(guard_heads or {})
+        for record_id, version_id in guards.items():
+            _validate_operation_id(record_id, "guard_record_id")
+            _validate_operation_id(version_id, "guard_version_id")
+        if len(guards) > self._limits.max_read_records:
+            raise KnowledgeStoreLimitError("knowledge guards exceed the read bound")
         operation_sha256 = _operation_sha256(
             validated_records,
             expected_heads,
             actor_id,
             import_event,
+            guards,
         )
         idempotency_sha256 = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
 
@@ -330,6 +359,11 @@ class KnowledgeStore:
                 if replay is not None:
                     connection.execute("COMMIT")
                     return replay
+
+                for record_id, version_id in guards.items():
+                    guarded = self._load_current(connection, record_id)
+                    if guarded is None or guarded.version_id != version_id:
+                        raise KnowledgeConflictError("knowledge guard has a stale expected head")
 
                 chains = _group_chains(validated_records)
                 prior_by_id: dict[str, KnowledgeRecord | None] = {}
@@ -468,9 +502,11 @@ class KnowledgeStore:
         with self.read_snapshot() as snapshot:
             return snapshot.get_version(version_id)
 
-    def list_current(self, limit: int) -> tuple[KnowledgeRecord, ...]:
+    def list_current(
+        self, limit: int, *, require_complete: bool = False
+    ) -> tuple[KnowledgeRecord, ...]:
         with self.read_snapshot() as snapshot:
-            return snapshot.list_current(limit)
+            return snapshot.list_current(limit, require_complete=require_complete)
 
     def list_audit_events(self, limit: int) -> tuple[KnowledgeAuditEvent, ...]:
         validated_limit = _validate_read_limit(limit, self._limits.max_read_records)
@@ -866,7 +902,7 @@ class KnowledgeStore:
                     "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
                     (self._COMMIT_TOKEN_TABLE,),
                 ).fetchone()
-                if existing_schema == self._SCHEMA_VERSION and token_table_exists is None:
+                if existing_schema in (3, self._SCHEMA_VERSION) and token_table_exists is None:
                     raise KnowledgeStoreError("knowledge database commit token is missing")
                 mode = connection.execute("PRAGMA journal_mode = WAL").fetchone()
                 if mode is None or str(mode[0]).lower() != "wal":
@@ -981,7 +1017,7 @@ class KnowledgeStore:
                     commit_generation = int(identity_rows[0][1])
                 else:
                     raise KnowledgeStoreError("knowledge database persistent identity is invalid")
-                if existing_schema != self._SCHEMA_VERSION:
+                if existing_schema is None or existing_schema < 3:
                     # A new or migrated store gets the token of its current generation, so
                     # the first read already has a commit identity to compare.
                     self._insert_initial_commit_token(connection, commit_generation)
@@ -1043,11 +1079,63 @@ class KnowledgeStore:
         if len(rows) + len(chains) > self._limits.max_read_records:
             raise KnowledgeStoreLimitError("knowledge graph validation exceeds its read bound")
         current = {record.record_id: record for record in (_verified_record(row) for row in rows)}
+        before_records = tuple(current.values())
         for record_id, chain in chains.items():
             current[record_id] = chain[-1]
         current_records = tuple(current.values())
         validate_hierarchy_acyclic(current_records)
         validate_knowledge_links(current_records)
+        if any(
+            isinstance(chain[-1].payload, ConflictPayload)
+            and chain[-1].payload.resolution is not None
+            and chain[-1].lifecycle_state is KnowledgeLifecycleState.ACTIVE
+            for chain in chains.values()
+        ):
+            # PM policy pending user review: refuse, rather than cascade to dependants.
+            # The check reuses the index's active graph and validators under the write
+            # transaction. A resolution may not break a valid graph, and may not leave an
+            # already invalid graph invalid; one that makes it valid again is the repair
+            # path, because retiring a broken record is the only API route out.
+            graph_valid_before = _active_graph_valid(before_records)
+            graph_valid_after = _active_graph_valid(current_records)
+            if graph_valid_before and not graph_valid_after:
+                raise KnowledgeLoserReferencedError(
+                    "conflict resolution would invalidate active links"
+                )
+            if not graph_valid_before and not graph_valid_after:
+                raise KnowledgeActiveGraphInvalidError(
+                    "the active knowledge graph is invalid and this resolution does not repair it"
+                )
+        new_versions = {r.version_id: r for chain in chains.values() for r in chain}
+        for record in new_versions.values():
+            payload = record.payload
+            pins: Mapping[str, str] = {}
+            if isinstance(payload, AssetRegionPayload):
+                pins = {payload.asset_id: payload.asset_version_id}
+            elif isinstance(payload, ConflictPayload):
+                pins = payload.member_version_ids
+            for record_id, version_id in pins.items():
+                pinned = new_versions.get(version_id)
+                if pinned is None:
+                    row = connection.execute(
+                        "SELECT record_json, record_etag FROM knowledge_records "
+                        "WHERE version_id = ?",
+                        (version_id,),
+                    ).fetchone()
+                    pinned = None if row is None else _verified_record(row)
+                if (
+                    pinned is None
+                    or pinned.record_id != record_id
+                    or pinned.domain != record.domain
+                ):
+                    raise KnowledgeContractError(
+                        "curation pin must bind the exact record and domain"
+                    )
+                if isinstance(payload, AssetRegionPayload) and (
+                    not isinstance(pinned.payload, AssetPayload)
+                    or pinned.payload.asset.sha256 != payload.asset_sha256
+                ):
+                    raise KnowledgeContractError("region pin must bind the exact asset bytes")
 
     @staticmethod
     def _insert_audit(
@@ -1290,6 +1378,7 @@ def _operation_sha256(
     expected_heads: Mapping[str, str | None],
     actor_id: str,
     import_event: bool,
+    guard_heads: Mapping[str, str] | None = None,
 ) -> str:
     content = {
         "actor_id": actor_id,
@@ -1297,6 +1386,8 @@ def _operation_sha256(
         "import_event": import_event,
         "records": [record.model_dump(mode="python") for record in records],
     }
+    if guard_heads:
+        content["guard_heads"] = dict(sorted(guard_heads.items()))
     return hashlib.sha256(canonical_json_bytes(content)).hexdigest()
 
 
@@ -1333,9 +1424,27 @@ def _validate_read_limit(value: int, maximum: int) -> int:
 
 def _verified_record(row: Sequence[object]) -> KnowledgeRecord:
     record = KnowledgeRecord.model_validate_json(str(row[0]))
+    validate_curation_record(record)
     if len(row) < 2 or not hmac_compare(record.etag, str(row[1])):
         raise KnowledgeStoreError("stored knowledge record integrity check failed")
     return record
+
+
+def _active_graph_valid(records: Sequence[KnowledgeRecord]) -> bool:
+    """Apply the index's active-approved ordinary-record filter and its validators."""
+    active = tuple(
+        record
+        for record in records
+        if record.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+        and record.review.state is ReviewState.APPROVED
+        and not isinstance(record.payload, (AssetRegionPayload, ConflictPayload))
+    )
+    try:
+        validate_hierarchy_acyclic(active)
+        validate_knowledge_links(active)
+    except ValueError:
+        return False
+    return True
 
 
 def _rollback(connection: sqlite3.Connection) -> None:

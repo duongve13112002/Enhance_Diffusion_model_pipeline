@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -13,7 +14,8 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
 
-from image_correction.config import KnowledgeApiSettings
+import image_correction.knowledge_api as knowledge_api_module
+from image_correction.config import KnowledgeApiSettings, KnowledgeCurationLimits
 from image_correction.knowledge_api import (
     GatewayAuthContext,
     GatewayPrincipal,
@@ -30,10 +32,12 @@ from image_correction.knowledge_contracts import (
     ApplicabilityPayload,
     AssertionPayload,
     AssetPayload,
+    AssetRegionPayload,
     ConceptPayload,
     EdgePayload,
     KnowledgeDomain,
     KnowledgeLifecycleState,
+    KnowledgePayload,
     KnowledgeRecord,
     ProvenanceActivityPayload,
     PublisherPayload,
@@ -43,12 +47,17 @@ from image_correction.knowledge_contracts import (
     SourceDocumentPayload,
     TransferPolicyPayload,
     knowledge_payload_sha256,
+    payload_identity,
 )
 from image_correction.knowledge_import import KnowledgeImportLimits
 from image_correction.knowledge_store import KnowledgeStore, KnowledgeStoreLimits
 from image_correction.reference_bundles import BundleStatus, FrozenReferenceBundle
 from image_correction.reference_retrieval import RequirementRetrievalResult
-from image_correction.references import RightsDecision, RightsPolicy
+from image_correction.references import (
+    ReferenceAsset,
+    RightsDecision,
+    RightsPolicy,
+)
 
 NOW = datetime(2026, 9, 19, 10, 0, tzinfo=UTC)
 
@@ -99,6 +108,14 @@ def _api_settings(**overrides: object) -> KnowledgeApiSettings:
         "public_retrieval_max_limit": 20,
         "enable_asset_regions": False,
         "enable_conflicts": False,
+        "curation_limits": {
+            "max_regions_per_asset": 128,
+            "region_min_normalized_area": 0.0001,
+            "max_region_links": 32,
+            "max_conflict_members": 8,
+            "max_conflict_summary_chars": 2048,
+            "max_conflict_payload_bytes": 4096,
+        },
         "enable_index": False,
         "enable_retrieval": False,
         "enable_bundles": False,
@@ -113,6 +130,8 @@ def _public_runtime(
     gateway_required: bool = True,
     production_enabled: bool = False,
     audit_history: bool = True,
+    asset_regions: bool = False,
+    conflicts: bool = False,
 ) -> KnowledgePublicRuntimeConfig:
     return KnowledgePublicRuntimeConfig(
         schema_version="curator-runtime-v1",
@@ -124,8 +143,8 @@ def _public_runtime(
         retrieval_default_limit=3,
         retrieval_max_limit=9,
         features=RuntimeFeatures(
-            asset_regions=False,
-            conflicts=False,
+            asset_regions=asset_regions,
+            conflicts=conflicts,
             index=production_enabled,
             retrieval=production_enabled,
             bundles=production_enabled,
@@ -236,6 +255,8 @@ def _client(
             gateway_required=settings.trusted_gateway_required,
             production_enabled=production_service is not None,
             audit_history=settings.enable_audit_history,
+            asset_regions=settings.enable_asset_regions,
+            conflicts=settings.enable_conflicts,
         ),
         record_scan_limit=17,
         authorizer=authorizer or FixedAuthorizer(GatewayPrincipal("curator-7")),
@@ -374,7 +395,7 @@ def test_public_features_fail_closed_when_backend_capability_is_unavailable(
             )
         }
     )
-    with pytest.raises(ValueError, match="unavailable durable"):
+    with pytest.raises(ValueError, match="public curation features"):
         create_knowledge_app(
             store=_store(project_root, project_tmp),
             import_limits=_import_limits(),
@@ -1048,8 +1069,8 @@ def test_unconfigured_production_routes_fail_explicitly(
     assert index.status_code == retrieval.status_code == 503
     assert index.json()["error"]["code"] == "production_service_unavailable"
     assert retrieval.json()["error"]["code"] == "production_service_unavailable"
-    assert conflict.status_code == 501
-    assert conflict.json()["error"]["code"] == "conflict_registry_unavailable"
+    assert conflict.status_code == 404
+    assert conflict.json()["error"]["code"] == "not_found"
     assert over_limit.status_code == 422
     assert over_limit.json()["error"]["code"] == "retrieval_limit_exceeded"
 
@@ -1185,8 +1206,8 @@ def test_record_review_and_disabled_mutation_failure_paths_are_explicit(
         json={"supersedingRecordId": "record-1"},
         headers={"If-Match": '"conflict-etag"'},
     )
-    assert region.status_code == 501
-    assert conflict.status_code == 501
+    assert region.status_code == 404
+    assert conflict.status_code == 404
 
 
 def test_rights_revisions_are_immutable_and_identity_bound(
@@ -1319,3 +1340,1052 @@ def test_production_adapter_routes_preserve_identity_and_concurrency_tokens(
         "bundle",
         "bundle",
     ]
+
+
+def _curation_record(owner: KnowledgeRecord, payload: KnowledgePayload) -> KnowledgeRecord:
+    return KnowledgeRecord.model_validate(
+        {
+            **owner.model_dump(mode="python"),
+            "record_id": payload_identity(payload),
+            "version_id": f"{payload_identity(payload)}-v1",
+            "payload": payload,
+            "payload_sha256": knowledge_payload_sha256(payload),
+        }
+    )
+
+
+def _seed_asset(store: KnowledgeStore) -> KnowledgeRecord:
+    from image_correction.knowledge_contracts import FacetValue
+    from image_correction.references import TransferPolicy
+
+    owner = _record("asset-1", name="asset")
+    payloads = (
+        ApplicabilityPayload(
+            applicability_id="app-1",
+            subject_id="asset-1",
+            facets={"context": FacetValue(state="unknown")},
+        ),
+        TransferPolicyPayload(
+            transfer_policy_id="transfer-1", subject_id="asset-1", transfer_policy=TransferPolicy()
+        ),
+        RightsPolicyPayload(
+            rights_policy=RightsPolicy(
+                policy_id="rights-1", version_id="rights-v1", permissions={"index_text": "denied"}
+            )
+        ),
+        AssetPayload(
+            asset=ReferenceAsset(
+                asset_id="asset-1",
+                version_id="asset-reference-v1",
+                sha256="a" * 64,
+                content_type="image/png",
+                roles=("component_evidence",),
+                assertion_ids=(),
+                rights_policy_id="rights-1",
+            ),
+            bundle_path="assets/test.png",
+            applicability_id="app-1",
+            transfer_policy_id="transfer-1",
+        ),
+    )
+    records = tuple(_curation_record(owner, p) for p in payloads)
+    store.create_versions(
+        records,
+        actor_id="seed-curator",
+        idempotency_key="seed-asset",
+        expected_heads={r.record_id: None for r in records},
+    )
+    return records[-1]
+
+
+def _region_body(**overrides: object) -> dict[str, object]:
+    return {
+        "mapping_version": "curator-mapping-v1",
+        "label": "badge",
+        "role": "component_evidence",
+        "geometry": {"x0": 0.1, "y0": 0.1, "x1": 0.6, "y1": 0.6},
+        **overrides,
+    }
+
+
+def _active_members(store: KnowledgeStore, count: int = 2) -> tuple[KnowledgeRecord, ...]:
+    records = tuple(
+        _record(
+            f"member-{i}",
+            name=f"Member {i}",
+            lifecycle=KnowledgeLifecycleState.ACTIVE,
+            review=ReviewDecision(
+                state=ReviewState.APPROVED, reviewed_by="seed-curator", reviewed_at=NOW
+            ),
+        )
+        for i in range(count)
+    )
+    for record in records:
+        _seed(store, record, f"seed-{record.record_id}")
+    return records
+
+
+def _conflict_body(members: tuple[KnowledgeRecord, ...], **overrides: object) -> dict[str, object]:
+    return {
+        "mapping_version": "curator-mapping-v1",
+        "conflict_type": "identity",
+        "summary": "Disputed identity",
+        "member_record_ids": [r.record_id for r in members],
+        "member_version_ids": {r.record_id: r.version_id for r in members},
+        **overrides,
+    }
+
+
+def _create_conflict(
+    client: TestClient, members: tuple[KnowledgeRecord, ...], key: str = "conflict-once"
+):
+    return client.post(
+        "/knowledge-v1/conflicts",
+        json=_conflict_body(members),
+        headers={"If-Match": f'"{members[0].etag}"', "Idempotency-Key": key},
+    )
+
+
+def test_d7a_import_origin(project_root: Path) -> None:
+    assert (
+        Path(knowledge_api_module.__file__).resolve()
+        == project_root / "src/image_correction/knowledge_api.py"
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/assets/missing/regions",
+        "/conflicts",
+        "/conflicts/missing/supersession",
+        "/conflicts/missing/dismissal",
+    ],
+)
+def test_disabled_curation_gate_precedes_body_validation(
+    project_root: Path, project_tmp: Path, path: str
+) -> None:
+    client = _client(_store(project_root, project_tmp))
+    response = client.post(
+        f"/knowledge-v1{path}",
+        content=b"{invalid JSON",
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "not_found"
+
+
+@pytest.mark.parametrize("path", ["/assets/missing/regions", "/conflicts"])
+def test_curation_reads_require_actor_even_without_gateway_requirement(
+    project_root: Path, project_tmp: Path, path: str
+) -> None:
+    client = _client(
+        _store(project_root, project_tmp),
+        api_settings=_api_settings(
+            trusted_gateway_required=False, enable_asset_regions=True, enable_conflicts=True
+        ),
+        authorizer=FixedAuthorizer(None),
+    )
+    assert client.get(f"/knowledge-v1{path}").status_code == 401
+
+
+def test_region_create_is_pinned_idempotent_and_read_staleness_is_computed(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    client = _client(store, api_settings=_api_settings(enable_asset_regions=True))
+    path = "/knowledge-v1/assets/asset-1/regions"
+    headers = {"If-Match": f'"{asset.etag}"', "Idempotency-Key": "region-once"}
+    assert (
+        client.post(
+            path, json=_region_body(), headers={"If-Match": headers["If-Match"]}
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            path, json=_region_body(), headers={"Idempotency-Key": "region-once"}
+        ).status_code
+        == 422
+    )
+    created = client.post(path, json=_region_body(), headers=headers)
+    assert created.status_code == 200, created.text
+    record = KnowledgeRecord.model_validate(created.json()["record"])
+    assert isinstance(record.payload, AssetRegionPayload)
+    assert record.payload.asset_version_id == asset.version_id
+    assert record.payload.asset_sha256 == asset.payload.asset.sha256
+    assert record.payload.selector == "box:0.1,0.1,0.6,0.6"
+    assert created.json()["stale"] is False
+    events = store.list_audit_events(17)
+    assert client.post(path, json=_region_body(), headers=headers).json() == created.json()
+    assert store.list_audit_events(17) == events
+    assert client.post(path, json=_region_body(label="changed"), headers=headers).status_code == 409
+    assert (
+        client.post(
+            path,
+            json=_region_body(),
+            headers={**headers, "Idempotency-Key": "new", "If-Match": '"old"'},
+        ).status_code
+        == 412
+    )
+    revised = knowledge_api_module._revised_record(
+        asset, asset.payload, "seed-curator", ReviewDecision(state=ReviewState.DRAFT)
+    )
+    store.create_version(
+        revised,
+        actor_id="seed-curator",
+        idempotency_key="move-asset",
+        expected_version_id=asset.version_id,
+    )
+    listed = client.get(path).json()["items"][0]
+    assert listed["stale"] is True
+    assert listed["etag"] == created.json()["etag"]
+    assert client.post(path, json=_region_body(), headers=headers).json()["stale"] is True
+    assert store.get_version(record.version_id) == record
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "body", "code"),
+    [
+        ("region_min_normalized_area", 0.3, {}, "region_area_too_small"),
+        (
+            "max_region_links",
+            1,
+            {"concept_ids": ["concept-1", "concept-2"]},
+            "region_links_exceeded",
+        ),
+    ],
+)
+def test_region_limits_nondefault_failure(
+    project_root: Path, project_tmp: Path, setting: str, value: object, body: dict, code: str
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    limits = _api_settings().curation_limits.model_dump()
+    limits[setting] = value
+    client = _client(
+        store, api_settings=_api_settings(enable_asset_regions=True, curation_limits=limits)
+    )
+    response = client.post(
+        "/knowledge-v1/assets/asset-1/regions",
+        json=_region_body(**body),
+        headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "limited"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == code
+    assert len(store.list_current(17)) == 4
+
+
+def test_region_count_limit_nondefault_and_normal_review(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    limits = _api_settings().curation_limits.model_dump()
+    limits["max_regions_per_asset"] = 1
+    client = _client(
+        store, api_settings=_api_settings(enable_asset_regions=True, curation_limits=limits)
+    )
+    path = "/knowledge-v1/assets/asset-1/regions"
+    headers = {"If-Match": f'"{asset.etag}"', "Idempotency-Key": "first"}
+    first = client.post(path, json=_region_body(), headers=headers)
+    assert first.status_code == 200, first.text
+    second = client.post(
+        path, json=_region_body(), headers={**headers, "Idempotency-Key": "second"}
+    )
+    assert second.status_code == 422 and second.json()["error"]["code"] == "region_count_exceeded"
+    record = first.json()["record"]
+    submitted = client.post(
+        f"/knowledge-v1/records/{record['record_id']}/submit-review",
+        headers={"If-Match": first.json()["etag"], "Idempotency-Key": "review-region"},
+    )
+    assert submitted.status_code == 200
+    approved = client.post(
+        f"/knowledge-v1/reviews/{submitted.json()['record']['version_id']}/decisions",
+        json={"state": "approved"},
+        headers={"If-Match": submitted.json()["etag"]},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["record"]["lifecycle_state"] == "active"
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "count", "summary", "code"),
+    [
+        ("max_conflict_members", 2, 3, "Dispute", "conflict_members_exceeded"),
+        ("max_conflict_summary_chars", 3, 2, "four", "conflict_summary_exceeded"),
+        ("max_conflict_payload_bytes", 100, 2, "Dispute", "conflict_payload_exceeded"),
+    ],
+)
+def test_conflict_limits_nondefault_failure(
+    project_root: Path,
+    project_tmp: Path,
+    setting: str,
+    value: int,
+    count: int,
+    summary: str,
+    code: str,
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store, count)
+    limits = _api_settings().curation_limits.model_dump()
+    limits[setting] = value
+    client = _client(
+        store, api_settings=_api_settings(enable_conflicts=True, curation_limits=limits)
+    )
+    response = client.post(
+        "/knowledge-v1/conflicts",
+        json=_conflict_body(members, summary=summary),
+        headers={"If-Match": f'"{members[0].etag}"', "Idempotency-Key": "limited"},
+    )
+    assert response.status_code == 422 and response.json()["error"]["code"] == code
+    assert len(store.list_current(17)) == count
+
+
+@pytest.mark.parametrize("field", list(KnowledgeCurationLimits.model_fields))
+def test_every_curation_limit_is_required_and_invalid_values_fail(field: str) -> None:
+    limits = _api_settings().curation_limits.model_dump()
+    del limits[field]
+    with pytest.raises(ValueError):
+        _api_settings(curation_limits=limits)
+    limits = _api_settings().curation_limits.model_dump()
+    limits[field] = 0.0 if field == "region_min_normalized_area" else 0
+    with pytest.raises(ValueError):
+        _api_settings(curation_limits=limits)
+
+
+def test_curation_limits_finite_and_payload_cross_boundary() -> None:
+    limits = _api_settings().curation_limits.model_dump()
+    limits["region_min_normalized_area"] = float("nan")
+    with pytest.raises(ValueError):
+        _api_settings(curation_limits=limits)
+    limits = _api_settings().curation_limits.model_dump()
+    limits["max_conflict_payload_bytes"] = 4097
+    with pytest.raises(ValueError, match="public payload"):
+        _api_settings(curation_limits=limits)
+
+
+def test_conflict_create_resolve_is_atomic_and_preserves_loser_payload(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store, 3)
+    client = _client(store, api_settings=_api_settings(enable_conflicts=True))
+    created = _create_conflict(client, members)
+    assert created.status_code == 200, created.text
+    assert created.json()["status"] == "open"
+    assert _create_conflict(client, members).json() == created.json()
+    assert client.get("/knowledge-v1/dashboard").json()["unresolvedConflicts"] == 1
+    conflict_id = created.json()["record"]["record_id"]
+    assert (
+        client.post(
+            f"/knowledge-v1/records/{conflict_id}/submit-review",
+            headers={"If-Match": created.json()["etag"], "Idempotency-Key": "bypass"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.put(
+            f"/knowledge-v1/records/{conflict_id}",
+            json={
+                "mapping_version": "curator-mapping-v1",
+                "payload": created.json()["record"]["payload"],
+            },
+            headers={"If-Match": created.json()["etag"]},
+        ).status_code
+        == 422
+    )
+    imported = client.post(
+        "/knowledge-v1/imports/validate",
+        json={"content": json.dumps(created.json()["record"]) + "\n"},
+    )
+    assert imported.json()["valid"] is False
+    path = f"/knowledge-v1/conflicts/{conflict_id}/supersession"
+    body = {"supersedingRecordId": members[0].record_id, "reason": "Trusted source wins"}
+    assert client.post(path, json=body).status_code == 422
+    resolved = client.post(path, json=body, headers={"If-Match": created.json()["etag"]})
+    assert resolved.status_code == 200, resolved.text
+    assert resolved.json()["status"] == "resolved"
+    assert store.get_current(members[0].record_id) == members[0]
+    for loser in members[1:]:
+        superseded = store.get_current(loser.record_id)
+        assert superseded.lifecycle_state is KnowledgeLifecycleState.SUPERSEDED
+        assert superseded.payload_sha256 == loser.payload_sha256
+        assert superseded.payload == loser.payload
+        assert superseded.review.reviewed_by == "curator-7"
+    assert client.get("/knowledge-v1/dashboard").json()["unresolvedConflicts"] == 0
+    assert (
+        client.post(path, json=body, headers={"If-Match": resolved.json()["etag"]}).status_code
+        == 409
+    )
+
+
+def test_conflict_mid_transaction_failure_rolls_back_every_head_and_audit(
+    project_root: Path, project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store, 3)
+    client = _client(store, api_settings=_api_settings(enable_conflicts=True))
+    created = _create_conflict(client, members)
+    assert created.status_code == 200
+    before = store.list_current(17)
+    audits = store.list_audit_events(17)
+    original = store._insert_audit
+    calls = 0
+
+    def fail_second(connection, event):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("test-owned midway failure")
+        original(connection, event)
+
+    monkeypatch.setattr(store, "_insert_audit", fail_second)
+    conflict_id = created.json()["record"]["record_id"]
+    response = client.post(
+        f"/knowledge-v1/conflicts/{conflict_id}/supersession",
+        json={"supersedingRecordId": members[0].record_id, "reason": "Winner"},
+        headers={"If-Match": created.json()["etag"]},
+    )
+    assert response.status_code == 500
+    assert calls == 2
+    assert store.list_current(17) == before
+    assert store.list_audit_events(17) == audits
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM knowledge_records").fetchone()[0] == len(
+            before
+        )
+
+
+@pytest.mark.parametrize("mode", ["stale", "inactive", "winner"])
+def test_supersession_refuses_bad_members_without_partial_write(
+    project_root: Path, project_tmp: Path, mode: str
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store)
+    if mode == "inactive":
+        draft = _record("draft-member", name="Draft")
+        _seed(store, draft, "seed-draft")
+        members = (members[0], draft)
+    client = _client(store, api_settings=_api_settings(enable_conflicts=True))
+    created = _create_conflict(client, members)
+    assert created.status_code == 200
+    if mode == "stale":
+        updated = knowledge_api_module._revised_record(
+            members[0],
+            members[0].payload,
+            "curator-7",
+            members[0].review,
+            lifecycle=KnowledgeLifecycleState.ACTIVE,
+        )
+        store.create_version(
+            updated,
+            actor_id="curator-7",
+            idempotency_key="move-head",
+            expected_version_id=members[0].version_id,
+        )
+    before = store.list_current(17)
+    response = client.post(
+        f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}/supersession",
+        json={
+            "supersedingRecordId": "outsider" if mode == "winner" else members[0].record_id,
+            "reason": "Winner",
+        },
+        headers={"If-Match": created.json()["etag"]},
+    )
+    assert response.status_code == (422 if mode == "winner" else 409)
+    assert (
+        response.json()["error"]["code"]
+        == {
+            "stale": "conflict_stale",
+            "inactive": "conflict_member_not_active",
+            "winner": "conflict_winner_invalid",
+        }[mode]
+    )
+    assert store.list_current(17) == before
+
+
+def test_conflict_dismissal_is_approved_and_does_not_change_members(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store)
+    client = _client(store, api_settings=_api_settings(enable_conflicts=True))
+    created = _create_conflict(client, members)
+    path = f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}/dismissal"
+    assert client.post(path, json={"reason": "No contradiction"}).status_code == 422
+    dismissed = client.post(
+        path, json={"reason": "No contradiction"}, headers={"If-Match": created.json()["etag"]}
+    )
+    assert dismissed.status_code == 200, dismissed.text
+    assert dismissed.json()["status"] == "dismissed"
+    assert dismissed.json()["record"]["review"]["state"] == "approved"
+    assert all(store.get_current(m.record_id) == m for m in members)
+    assert client.get("/knowledge-v1/conflicts").json()["items"][0] == dismissed.json()
+
+
+@pytest.mark.parametrize("flag", ["enable_asset_regions", "enable_conflicts"])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_public_curation_flags_must_equal_backend(
+    project_root: Path, project_tmp: Path, flag: str, enabled: bool
+) -> None:
+    settings = _api_settings(**{flag: enabled})
+    feature = "asset_regions" if flag == "enable_asset_regions" else "conflicts"
+    runtime = _public_runtime(**{feature: not enabled})
+    with pytest.raises(ValueError, match="public curation features"):
+        create_knowledge_app(
+            store=_store(project_root, project_tmp),
+            import_limits=_import_limits(),
+            api_settings=settings,
+            public_runtime=runtime,
+            record_scan_limit=17,
+            authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+        )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/assets/asset-1/regions",
+        "/conflicts",
+        "/conflicts/missing/supersession",
+        "/conflicts/missing/dismissal",
+    ],
+)
+def test_curation_mutations_always_require_actor(
+    project_root: Path, project_tmp: Path, path: str
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    members = _active_members(store)
+    settings = _api_settings(
+        enable_asset_regions=True, enable_conflicts=True, trusted_gateway_required=False
+    )
+    client = _client(store, api_settings=settings, authorizer=FixedAuthorizer(None))
+    body = (
+        _region_body()
+        if "regions" in path
+        else _conflict_body(members)
+        if path == "/conflicts"
+        else {"reason": "Dismissed"}
+        if "dismissal" in path
+        else {"supersedingRecordId": "member-0", "reason": "Winner"}
+    )
+    response = client.post(
+        f"/knowledge-v1{path}",
+        json=body,
+        headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "auth"},
+    )
+    assert response.status_code == 401 and response.json()["error"]["code"] == "identity_required"
+
+
+def test_conflict_create_requires_headers_and_actor_scopes_idempotency(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    members = _active_members(store)
+    settings = _api_settings(enable_conflicts=True)
+    client = _client(store, api_settings=settings)
+    assert (
+        client.post(
+            "/knowledge-v1/conflicts",
+            json=_conflict_body(members),
+            headers={"Idempotency-Key": "key"},
+        ).status_code
+        == 422
+    )
+    assert (
+        client.post(
+            "/knowledge-v1/conflicts",
+            json=_conflict_body(members),
+            headers={"If-Match": f'"{members[0].etag}"'},
+        ).status_code
+        == 422
+    )
+    first = _create_conflict(client, members)
+    assert first.status_code == 200
+    changed = client.post(
+        "/knowledge-v1/conflicts",
+        json=_conflict_body(members, summary="Changed"),
+        headers={"If-Match": f'"{members[0].etag}"', "Idempotency-Key": "conflict-once"},
+    )
+    assert changed.status_code == 409
+    other_actor = _client(
+        store, api_settings=settings, authorizer=FixedAuthorizer(GatewayPrincipal("curator-8"))
+    )
+    other = _create_conflict(other_actor, members)
+    assert (
+        other.status_code == 200
+        and first.json()["record"]["record_id"] != other.json()["record"]["record_id"]
+    )
+    assert len(client.get("/knowledge-v1/conflicts").json()["items"]) == 2
+
+
+def test_region_link_validation_and_generic_edit_refusal(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from image_correction.references import ReferenceConcept
+
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    concept = _curation_record(
+        _record("owner", name="owner"),
+        ConceptPayload(
+            concept=ReferenceConcept(
+                concept_id="concept-1",
+                version_id="concept-reference-v1",
+                kind="insignia",
+                preferred_label="Badge",
+            )
+        ),
+    )
+    _seed(store, concept, "seed-concept")
+    client = _client(store, api_settings=_api_settings(enable_asset_regions=True))
+    path = "/knowledge-v1/assets/asset-1/regions"
+    headers = {"If-Match": f'"{asset.etag}"', "Idempotency-Key": "links"}
+    for ids in (["missing"], ["rights-1"]):
+        response = client.post(path, json=_region_body(concept_ids=ids), headers=headers)
+        assert (
+            response.status_code == 422
+            and response.json()["error"]["code"] == "region_link_invalid"
+        )
+    created = client.post(path, json=_region_body(concept_ids=["concept-1"]), headers=headers)
+    assert created.status_code == 200
+    record = created.json()["record"]
+    response = client.put(
+        f"/knowledge-v1/records/{record['record_id']}",
+        json={"mapping_version": "curator-mapping-v1", "payload": record["payload"]},
+        headers={"If-Match": created.json()["etag"]},
+    )
+    assert (
+        response.status_code == 422
+        and response.json()["error"]["code"] == "dedicated_route_required"
+    )
+    assert client.get(f"/knowledge-v1/records/{record['record_id']}").json()["stale"] is False
+
+
+def test_concurrent_region_creates_enforce_count_once(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    limits = _api_settings().curation_limits.model_dump()
+    limits["max_regions_per_asset"] = 1
+    with _client(
+        store, api_settings=_api_settings(enable_asset_regions=True, curation_limits=limits)
+    ) as client:
+
+        def create(key: str):
+            return client.post(
+                "/knowledge-v1/assets/asset-1/regions",
+                json=_region_body(),
+                headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": key},
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(create, key) for key in ("one", "two")]
+            responses = [future.result(timeout=10) for future in futures]
+        assert sorted(r.status_code for r in responses) == [200, 422]
+        assert client.get("/knowledge-v1/assets/asset-1/regions").json()["total"] == 1
+
+
+def test_curation_complete_scan_enforces_nondefault_api_bound(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    settings = _api_settings(enable_asset_regions=True, record_scan_limit=7, public_page_size=7)
+    app = create_knowledge_app(
+        store=store,
+        import_limits=_import_limits(),
+        api_settings=settings,
+        public_runtime=_public_runtime(asset_regions=True),
+        record_scan_limit=settings.record_scan_limit,
+        authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for i in range(4):
+            _seed(store, _record(f"extra-{i}", name="Extra"), f"extra-{i}")
+        response = client.post(
+            "/knowledge-v1/assets/asset-1/regions",
+            json=_region_body(),
+            headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "bounded"},
+        )
+        assert response.status_code == 503
+        assert response.json()["error"]["code"] == "store_capacity_exhausted"
+        assert client.get("/knowledge-v1/conflicts").status_code == 404
+        assert len(store.list_current(17)) == 8
+
+
+def test_region_list_staleness_uses_asset_head_outside_scan(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    settings = _api_settings(enable_asset_regions=True, record_scan_limit=7, public_page_size=7)
+    app = create_knowledge_app(
+        store=store,
+        import_limits=_import_limits(),
+        api_settings=settings,
+        public_runtime=_public_runtime(asset_regions=True),
+        record_scan_limit=7,
+        authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        created = client.post(
+            "/knowledge-v1/assets/asset-1/regions",
+            json=_region_body(),
+            headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "list-staleness"},
+        )
+        assert created.status_code == 200, created.text
+        region_id = created.json()["record"]["record_id"]
+        for i in range(6):
+            _seed(store, _record(f"000-{i}", name="Earlier"), f"earlier-{i}")
+        assert "asset-1" not in {r.record_id for r in store.list_current(7)}
+        direct = client.get(f"/knowledge-v1/records/{region_id}")
+        listed = client.get("/knowledge-v1/records", params={"search": region_id})
+        assert direct.status_code == listed.status_code == 200
+        assert listed.json()["total"] == 1
+        assert listed.json()["items"][0]["stale"] is direct.json()["stale"] is False
+        assert store.get_current("asset-1") == asset
+        overflow = client.get("/knowledge-v1/dashboard")
+        assert overflow.status_code == 503
+        assert overflow.json()["error"]["code"] == "store_capacity_exhausted"
+
+
+def test_region_create_key_squat_returns_fixed_409_without_write(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    squatted = knowledge_api_module._derived_key("region", "curator-7", "victim-key")
+    _seed(store, _record(squatted, name="Private squatter payload"), "squat")
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+    with _client(store, api_settings=_api_settings(enable_asset_regions=True)) as client:
+        response = client.post(
+            "/knowledge-v1/assets/asset-1/regions",
+            json=_region_body(),
+            headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "victim-key"},
+        )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "idempotency_conflict"
+    assert "Private squatter payload" not in response.text
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+
+
+def test_cross_domain_conflict_members_return_422_without_write(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    first = _record("member-a", name="Private first payload")
+    second = KnowledgeRecord.model_validate(
+        {
+            **_record("member-b", name="Private second payload").model_dump(mode="python"),
+            "domain": KnowledgeDomain.VIETNAMESE_UNIFORM,
+        }
+    )
+    _seed(store, first, "first")
+    _seed(store, second, "second")
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+    with _client(store, api_settings=_api_settings(enable_conflicts=True)) as client:
+        response = _create_conflict(client, (first, second))
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "conflict_member_invalid"
+    assert "Private" not in response.text
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+
+
+def test_cross_domain_region_links_return_422_without_write(
+    project_root: Path, project_tmp: Path
+) -> None:
+    from image_correction.references import ReferenceConcept
+
+    store = _store(project_root, project_tmp)
+    asset = _seed_asset(store)
+    owner = KnowledgeRecord.model_validate(
+        {
+            **_record("owner", name="owner").model_dump(mode="python"),
+            "domain": KnowledgeDomain.VIETNAMESE_UNIFORM,
+        }
+    )
+    concept = _curation_record(
+        owner,
+        ConceptPayload(
+            concept=ReferenceConcept(
+                concept_id="foreign-concept",
+                version_id="foreign-reference-v1",
+                kind="insignia",
+                preferred_label="Private foreign payload",
+            )
+        ),
+    )
+    _seed(store, concept, "foreign")
+    heads, audit = store.list_current(17), store.list_audit_events(17)
+    with _client(store, api_settings=_api_settings(enable_asset_regions=True)) as client:
+        response = client.post(
+            "/knowledge-v1/assets/asset-1/regions",
+            json=_region_body(concept_ids=[concept.record_id]),
+            headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "foreign-link"},
+        )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "region_link_invalid"
+    assert "Private foreign payload" not in response.text
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+
+
+@pytest.mark.parametrize("loser_id", ["assertion-2", "asset-1"])
+def test_linked_loser_resolution_refuses_atomically_and_index_still_builds(
+    project_root: Path, project_tmp: Path, loser_id: str
+) -> None:
+    from image_correction.knowledge_index import prepare_knowledge_index_build
+    from tests.unit import test_knowledge_index as index_tests
+
+    store = index_tests._store(project_root, project_tmp)
+    index_tests._write(store, index_tests._corpus(extra_assertion_value="blue"))
+    settings = index_tests._settings(project_tmp)
+    before = prepare_knowledge_index_build(
+        store, settings, max_records=32, evaluated_at=index_tests.NOW
+    )
+    assert before.documents
+    winner = store.get_current("assertion-1")
+    loser = store.get_current(loser_id)
+    assert winner is not None and loser is not None
+    with _client(store, api_settings=_api_settings(enable_conflicts=True)) as client:
+        created = _create_conflict(client, (winner, loser))
+        assert created.status_code == 200, created.text
+        heads, audit = store.list_current(64), store.list_audit_events(64)
+        response = client.post(
+            f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}/supersession",
+            json={"supersedingRecordId": winner.record_id, "reason": "Newer source"},
+            headers={"If-Match": created.json()["etag"]},
+        )
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "conflict_loser_referenced"
+    assert (
+        response.json()["error"]["message"] == "Conflict resolution would invalidate active links."
+    )
+    assert store.list_current(64) == heads and store.list_audit_events(64) == audit
+    after = prepare_knowledge_index_build(
+        store, settings, max_records=32, evaluated_at=index_tests.NOW
+    )
+    assert after.documents == before.documents
+
+
+def _approve_asset_with_draft_dependencies(client: TestClient, store: KnowledgeStore) -> None:
+    """Approve the seeded asset through the API while its policy records stay draft."""
+    asset = store.get_current("asset-1")
+    assert asset is not None
+    submitted = client.post(
+        "/knowledge-v1/records/asset-1/submit-review",
+        headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "submit-asset"},
+    )
+    assert submitted.status_code == 200, submitted.text
+    decided = client.post(
+        f"/knowledge-v1/reviews/{submitted.json()['record']['version_id']}/decisions",
+        json={"state": "approved"},
+        headers={"If-Match": submitted.json()["etag"]},
+    )
+    assert decided.status_code == 200, decided.text
+    head, policy = store.get_current("asset-1"), store.get_current("app-1")
+    assert head is not None and policy is not None
+    assert head.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+    assert policy.lifecycle_state is KnowledgeLifecycleState.DRAFT
+
+
+@pytest.mark.parametrize("graph_already_invalid", [False, True])
+def test_unlinked_loser_resolution_depends_on_prewrite_active_graph(
+    project_root: Path, project_tmp: Path, graph_already_invalid: bool
+) -> None:
+    store = _store(project_root, project_tmp)
+    _seed_asset(store)
+    members = _active_members(store, 2)
+    with _client(store, api_settings=_api_settings(enable_conflicts=True)) as client:
+        if graph_already_invalid:
+            _approve_asset_with_draft_dependencies(client, store)
+        created = _create_conflict(client, members)
+        assert created.status_code == 200, created.text
+        heads, audit = store.list_current(17), store.list_audit_events(17)
+        response = client.post(
+            f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}/supersession",
+            json={"supersedingRecordId": members[0].record_id, "reason": "Unrelated winner"},
+            headers={"If-Match": created.json()["etag"]},
+        )
+    if graph_already_invalid:
+        assert response.status_code == 409, response.text
+        error = response.json()["error"]
+        assert error["code"] == "active_graph_invalid"
+        assert error["message"] == (
+            "The active knowledge graph is invalid and this resolution would not repair it."
+        )
+        assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+        loser = store.get_current(members[1].record_id)
+        assert loser is not None and loser.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+    else:
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "resolved"
+        loser = store.get_current(members[1].record_id)
+        assert loser is not None and loser.lifecycle_state is KnowledgeLifecycleState.SUPERSEDED
+
+
+def _decide_through_api(
+    client: TestClient, store: KnowledgeStore, record_id: str, state: str, key: str
+):
+    head = store.get_current(record_id)
+    assert head is not None
+    submitted = client.post(
+        f"/knowledge-v1/records/{record_id}/submit-review",
+        headers={"If-Match": f'"{head.etag}"', "Idempotency-Key": key},
+    )
+    assert submitted.status_code == 200, submitted.text
+    body = {"state": state} if state == "approved" else {"state": state, "reason": "wrong"}
+    return client.post(
+        f"/knowledge-v1/reviews/{submitted.json()['record']['version_id']}/decisions",
+        json=body,
+        headers={"If-Match": submitted.json()["etag"]},
+    )
+
+
+def _assert_active_graph(store: KnowledgeStore, *, valid: bool) -> None:
+    """Apply the index's active-approved filter and link validators directly."""
+    from image_correction.knowledge_contracts import (
+        AssetRegionPayload,
+        ConflictPayload,
+        KnowledgeContractError,
+        validate_knowledge_links,
+    )
+
+    active = tuple(
+        record
+        for record in store.list_current(17)
+        if record.lifecycle_state is KnowledgeLifecycleState.ACTIVE
+        and record.review.state is ReviewState.APPROVED
+        and not isinstance(record.payload, (AssetRegionPayload, ConflictPayload))
+    )
+    if valid:
+        validate_knowledge_links(active)
+    else:
+        with pytest.raises(KnowledgeContractError):
+            validate_knowledge_links(active)
+
+
+def test_resolution_that_repairs_an_invalid_active_graph_is_allowed(
+    project_root: Path, project_tmp: Path
+) -> None:
+    """OPUS-D7A3-N1: a rejected dependency left no API path back; now a repair resolves."""
+    from image_correction.knowledge_index import KnowledgeIndexError, prepare_knowledge_index_build
+    from tests.unit import test_knowledge_index as index_tests
+
+    store = _store(project_root, project_tmp)
+    _seed_asset(store)
+    members = _active_members(store, 1)
+    settings = index_tests._settings(project_tmp)
+    with _client(store, api_settings=_api_settings(enable_conflicts=True)) as client:
+        _approve_asset_with_draft_dependencies(client, store)
+        rejected = _decide_through_api(client, store, "app-1", "rejected", "submit-app")
+        assert rejected.status_code == 200, rejected.text
+        _assert_active_graph(store, valid=False)
+        with pytest.raises(KnowledgeIndexError, match="active knowledge graph is invalid"):
+            prepare_knowledge_index_build(
+                store, settings, max_records=17, evaluated_at=index_tests.NOW
+            )
+        asset = store.get_current("asset-1")
+        assert asset is not None
+        created = _create_conflict(client, (members[0], asset))
+        assert created.status_code == 200, created.text
+        response = client.post(
+            f"/knowledge-v1/conflicts/{created.json()['record']['record_id']}/supersession",
+            json={"supersedingRecordId": members[0].record_id, "reason": "Retire broken asset"},
+            headers={"If-Match": created.json()["etag"]},
+        )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "resolved"
+    head = store.get_current("asset-1")
+    assert head is not None and head.lifecycle_state is KnowledgeLifecycleState.SUPERSEDED
+    _assert_active_graph(store, valid=True)
+    # The seeded rights policy denies text indexing, so the build now reaches its
+    # indexable-asset stage instead of failing on the graph.
+    with pytest.raises(KnowledgeIndexError, match="no indexable authoritative assets"):
+        prepare_knowledge_index_build(store, settings, max_records=17, evaluated_at=index_tests.NOW)
+
+
+def test_approval_refuses_a_link_to_a_rejected_record_without_writing(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    _seed_asset(store)
+    with _client(store, api_settings=_api_settings()) as client:
+        rejected = _decide_through_api(client, store, "app-1", "rejected", "submit-app")
+        assert rejected.status_code == 200, rejected.text
+        asset = store.get_current("asset-1")
+        assert asset is not None
+        submitted = client.post(
+            "/knowledge-v1/records/asset-1/submit-review",
+            headers={"If-Match": f'"{asset.etag}"', "Idempotency-Key": "submit-asset"},
+        )
+        assert submitted.status_code == 200, submitted.text
+        heads, audit = store.list_current(17), store.list_audit_events(17)
+        response = client.post(
+            f"/knowledge-v1/reviews/{submitted.json()['record']['version_id']}/decisions",
+            json={"state": "approved"},
+            headers={"If-Match": submitted.json()["etag"]},
+        )
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["code"] == "review_links_unresolved"
+    assert error["message"] == (
+        "Approval refused: the record links to a missing, rejected, superseded, "
+        "withdrawn or incompatible record."
+    )
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit
+    head = store.get_current("asset-1")
+    assert head is not None and head.lifecycle_state is KnowledgeLifecycleState.DRAFT
+    assert head.review.state is ReviewState.PENDING_REVIEW
+
+
+def test_approval_still_succeeds_when_links_are_active_or_awaiting_review(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = _store(project_root, project_tmp)
+    _seed_asset(store)
+    with _client(store, api_settings=_api_settings()) as client:
+        for record_id in ("app-1", "transfer-1", "rights-1", "asset-1"):
+            decided = _decide_through_api(client, store, record_id, "approved", f"s-{record_id}")
+            assert decided.status_code == 200, decided.text
+            assert decided.json()["record"]["lifecycle_state"] == "active"
+    _assert_active_graph(store, valid=True)
+
+
+def test_approval_scan_enforces_nondefault_api_bound(project_root: Path, project_tmp: Path) -> None:
+    store = _store(project_root, project_tmp)
+    _seed_asset(store)
+    settings = _api_settings(record_scan_limit=7, public_page_size=7)
+    app = create_knowledge_app(
+        store=store,
+        import_limits=_import_limits(),
+        api_settings=settings,
+        public_runtime=_public_runtime(),
+        record_scan_limit=settings.record_scan_limit,
+        authorizer=FixedAuthorizer(GatewayPrincipal("curator-7")),
+    )
+    with TestClient(app, raise_server_exceptions=False) as client:
+        rights = store.get_current("rights-1")
+        assert rights is not None
+        submitted = client.post(
+            "/knowledge-v1/records/rights-1/submit-review",
+            headers={"If-Match": f'"{rights.etag}"', "Idempotency-Key": "submit-rights"},
+        )
+        assert submitted.status_code == 200, submitted.text
+        for i in range(4):
+            _seed(store, _record(f"extra-{i}", name="Extra"), f"extra-{i}")
+        heads, audit = store.list_current(17), store.list_audit_events(17)
+        response = client.post(
+            f"/knowledge-v1/reviews/{submitted.json()['record']['version_id']}/decisions",
+            json={"state": "approved"},
+            headers={"If-Match": submitted.json()["etag"]},
+        )
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "store_capacity_exhausted"
+    assert store.list_current(17) == heads and store.list_audit_events(17) == audit

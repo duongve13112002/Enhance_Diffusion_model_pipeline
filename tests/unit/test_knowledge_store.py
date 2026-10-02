@@ -787,7 +787,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
     )
     with sqlite3.connect(legacy_path) as connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
-            (3,)
+            (4,)
         ]
         identity_rows = connection.execute(
             "SELECT store_instance_id, commit_generation "
@@ -819,7 +819,7 @@ def test_store_migrates_v1_identity_once_and_rejects_newer_schema(
     newer_path = project_tmp / "newer.sqlite3"
     with sqlite3.connect(newer_path) as connection:
         connection.execute("CREATE TABLE knowledge_store_meta (schema_version INTEGER PRIMARY KEY)")
-        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (4)")
+        connection.execute("INSERT INTO knowledge_store_meta (schema_version) VALUES (5)")
     with pytest.raises(KnowledgeStoreError, match="schema is incompatible"):
         KnowledgeStore(
             project_root,
@@ -868,7 +868,7 @@ def test_store_migrates_schema_two_additively_and_keeps_its_records(
     assert migrated.list_current(10) == (first,)
     with sqlite3.connect(store.database_path) as connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
-            (3,)
+            (4,)
         ]
         assert (
             connection.execute(
@@ -950,7 +950,7 @@ def test_concurrent_openers_migrate_a_schema_two_store_exactly_once(
     assert outcomes == ["opened", "opened"]
     with sqlite3.connect(store.database_path) as connection:
         assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
-            (3,)
+            (4,)
         ]
         generation = connection.execute(
             "SELECT commit_generation FROM knowledge_store_identity"
@@ -1272,3 +1272,153 @@ def test_blob_existing_file_replacement_during_open_is_rejected(
     with pytest.raises(KnowledgeStoreError, match="unsafe or different content"):
         store._materialize_blob(asset)
     assert replaced is True
+
+
+def test_schema_three_migration_preserves_legacy_golden_records_etags_audit_and_tokens(
+    project_root: Path, project_tmp: Path
+) -> None:
+    # Generated using the unmodified base knowledge_contracts.py at 30ff5cb.
+    raw = (project_root / "tests/fixtures/knowledge-legacy-golden.json").read_text(encoding="utf-8")
+    record = KnowledgeRecord.model_validate_json(raw)
+    assert record.etag == "30cf277176010c45323d4a75eeb0adfbdd00eddd9f4e04d5bd3005ab9bd7fdda"
+    assert (
+        record.payload_sha256 == "36f265627fc038544423d5659ecbee50cc05a0f4326453db4ab641d1b1ed1155"
+    )
+    store = make_store(project_root, project_tmp)
+    store.create_version(
+        record, actor_id="curator-1", idempotency_key="legacy-golden", expected_version_id=None
+    )
+    with sqlite3.connect(store.database_path) as connection:
+        connection.execute("UPDATE knowledge_store_meta SET schema_version = 3")
+        records_before = connection.execute("SELECT * FROM knowledge_records").fetchall()
+        audit_before = connection.execute("SELECT * FROM knowledge_audit_events").fetchall()
+        tokens_before = connection.execute("SELECT * FROM knowledge_commit_tokens").fetchall()
+        idempotency_before = connection.execute("SELECT * FROM knowledge_idempotency").fetchall()
+        assert idempotency_before[0][1] == (
+            "439c61d790c29897fadfc4d62c42a3ef1cce939642f4ee286378cd942211fd9e"
+        )
+    migrated = make_store(project_root, project_tmp)
+    stored = migrated.get_current(record.record_id)
+    assert stored == record
+    assert stored.etag == record.etag and stored.payload_sha256 == record.payload_sha256
+    with sqlite3.connect(store.database_path) as connection:
+        assert connection.execute("SELECT schema_version FROM knowledge_store_meta").fetchall() == [
+            (4,)
+        ]
+        assert connection.execute("SELECT * FROM knowledge_records").fetchall() == records_before
+        assert connection.execute("SELECT * FROM knowledge_audit_events").fetchall() == audit_before
+        assert (
+            connection.execute("SELECT * FROM knowledge_commit_tokens").fetchall() == tokens_before
+        )
+        assert (
+            connection.execute("SELECT * FROM knowledge_idempotency").fetchall()
+            == idempotency_before
+        )
+    replay = migrated.create_versions(
+        (record,),
+        actor_id="curator-1",
+        idempotency_key="legacy-golden",
+        expected_heads={record.record_id: None},
+        guard_heads={},
+    )
+    assert replay.created is False and replay.records == (record,)
+
+
+def test_guard_heads_check_unwritten_winner_inside_transaction(
+    project_root: Path, project_tmp: Path
+) -> None:
+    store = make_store(project_root, project_tmp)
+    winner = publisher_record("winner", "winner-v1")
+    loser = publisher_record("loser", "loser-v1")
+    store.create_versions(
+        (winner, loser),
+        actor_id="curator-1",
+        idempotency_key="seed-pair",
+        expected_heads={"winner": None, "loser": None},
+    )
+    revised = publisher_record("loser", "loser-v2", revision_number=2, revision_of="loser-v1")
+    with pytest.raises(KnowledgeConflictError, match="guard"):
+        store.create_versions(
+            (revised,),
+            actor_id="curator-1",
+            idempotency_key="guarded",
+            expected_heads={"loser": "loser-v1"},
+            guard_heads={"winner": "stale-v1"},
+        )
+    assert store.get_current("loser") == loser
+    assert store.get_version("loser-v2") is None
+    assert len(store.list_audit_events(10)) == 2
+    committed = store.create_versions(
+        (revised,),
+        actor_id="curator-1",
+        idempotency_key="guarded",
+        expected_heads={"loser": "loser-v1"},
+        guard_heads={"winner": "winner-v1"},
+    )
+    assert committed.created is True
+    with pytest.raises(KnowledgeConflictError, match="idempotency"):
+        store.create_versions(
+            (revised,),
+            actor_id="curator-1",
+            idempotency_key="guarded",
+            expected_heads={"loser": "loser-v1"},
+            guard_heads={"winner": "different-v1"},
+        )
+
+
+@pytest.mark.parametrize("corruption", ["sha", "version"])
+def test_region_store_refuses_forged_asset_pin(
+    project_root: Path, project_tmp: Path, corruption: str
+) -> None:
+    from image_correction.knowledge_contracts import AssetRegionPayload, NormalizedRegionBox
+
+    store = make_store(project_root, project_tmp)
+    asset = asset_record()
+    records = (*asset_link_records(), asset)
+    store.create_versions(
+        records,
+        actor_id="curator-1",
+        idempotency_key="seed-asset",
+        expected_heads={r.record_id: None for r in records},
+    )
+    box = NormalizedRegionBox(x0=0.0, y0=0.0, x1=0.5, y1=0.5)
+    payload = AssetRegionPayload(
+        region_id="region-1",
+        asset_id=asset.record_id,
+        asset_version_id="absent-version" if corruption == "version" else asset.version_id,
+        asset_sha256="f" * 64 if corruption == "sha" else asset.payload.asset.sha256,
+        label="badge",
+        role="component_evidence",
+        geometry=box,
+        selector=box.selector,
+    )
+    region = KnowledgeRecord.model_validate(
+        {
+            **asset.model_dump(mode="python"),
+            "record_id": "region-1",
+            "version_id": "region-v1",
+            "payload": payload,
+            "payload_sha256": knowledge_payload_sha256(payload),
+        }
+    )
+    with pytest.raises(KnowledgeConflictError):
+        store.create_version(
+            region, actor_id="curator-1", idempotency_key="forged-region", expected_version_id=None
+        )
+    assert store.get_current("region-1") is None
+    assert store.get_version("region-v1") is None
+
+
+def test_complete_curation_scan_refuses_truncation(project_root: Path, project_tmp: Path) -> None:
+    store = make_store(project_root, project_tmp)
+    records = (publisher_record("a", "a-v1"), publisher_record("z", "z-v1"))
+    store.create_versions(
+        records,
+        actor_id="curator-1",
+        idempotency_key="complete-scan",
+        expected_heads={r.record_id: None for r in records},
+    )
+    assert store.list_current(1) == records[:1]
+    with pytest.raises(KnowledgeStoreLimitError, match="complete scan"):
+        store.list_current(1, require_complete=True)
+    assert store.list_current(2, require_complete=True) == records

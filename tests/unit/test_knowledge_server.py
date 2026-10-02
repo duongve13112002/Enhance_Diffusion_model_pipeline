@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from fastapi.testclient import TestClient
 
 import image_correction.knowledge_server as knowledge_server_module
 from image_correction.config import (
+    KnowledgeSettings,
     ResolvedRuntimeSettings,
     RuntimeSettings,
     load_runtime_settings,
@@ -50,8 +52,8 @@ def test_composition_serves_same_origin_config_without_loading_models(
     assert body["apiBasePath"] == "/knowledge-v1"
     assert body["maxPayloadBytes"] == 16_777_216
     assert body["features"] == {
-        "assetRegions": False,
-        "conflicts": False,
+        "assetRegions": True,
+        "conflicts": True,
         "index": True,
         "retrieval": True,
         "bundles": True,
@@ -143,8 +145,8 @@ def test_enabled_production_features_compose_the_concrete_service(
 
     assert response.status_code == 200
     assert response.json()["features"] == {
-        "assetRegions": False,
-        "conflicts": False,
+        "assetRegions": True,
+        "conflicts": True,
         "index": True,
         "retrieval": True,
         "bundles": True,
@@ -223,7 +225,7 @@ def test_external_embedding_has_no_owned_health_reason() -> None:
 
 
 @pytest.mark.parametrize("flag", ["enable_asset_regions", "enable_conflicts"])
-def test_unsupported_curator_mutations_fail_at_composition(
+def test_curation_feature_flags_can_be_disabled_at_composition(
     project_root: Path,
     project_tmp: Path,
     flag: str,
@@ -235,11 +237,13 @@ def test_unsupported_curator_mutations_fail_at_composition(
     assert isinstance(knowledge, dict)
     api = knowledge["api"]
     assert isinstance(api, dict)
-    api[flag] = True
+    api[flag] = False
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_tmp)
 
-    with pytest.raises(ValueError, match="unavailable durable curator features"):
-        compose_curator_service(resolved)
+    composition = compose_curator_service(resolved)
+    with TestClient(composition.app) as client:
+        feature = "assetRegions" if flag == "enable_asset_regions" else "conflicts"
+        assert client.get("/runtime-config.json").json()["features"][feature] is False
 
 
 def test_server_runner_receives_every_operational_value(
@@ -272,3 +276,45 @@ def test_server_runner_receives_every_operational_value(
             "ssl_keyfile": None,
         }
     ]
+
+
+def test_every_checked_in_knowledge_api_profile_declares_curation_limits(
+    project_root: Path,
+) -> None:
+    profiles = [
+        "dev.yaml",
+        "linux-h200.yaml",
+        "external-knowledge.example.yaml",
+        "services/knowledge.example.yaml",
+        "services/embedding.example.yaml",
+        "external-sglang-qwen-image-2-1.example.yaml",
+        "external-vllm-omni-flux2-klein-9b.example.yaml",
+        "external-vllm-omni-flux2-klein.example.yaml",
+        "r1-c06-three-route-evaluation.example.yaml",
+        "r1-gemini-planner-e2e.example.yaml",
+        "r1-private-flux-evaluation.example.yaml",
+        "r1-white-mug-e2e.example.yaml",
+    ]
+    enabled = {
+        "dev.yaml",
+        "linux-h200.yaml",
+        "external-knowledge.example.yaml",
+        "services/knowledge.example.yaml",
+    }
+    for profile in profiles:
+        raw = yaml.safe_load((project_root / "configs" / profile).read_text(encoding="utf-8"))
+        api = KnowledgeSettings.model_validate(raw["knowledge"]).api
+        assert len(api.curation_limits.model_dump()) == 6
+        assert api.enable_asset_regions is (profile in enabled)
+        assert api.enable_conflicts is (profile in enabled)
+
+
+def test_curation_member_limit_cannot_exceed_atomic_store_capacity(project_root: Path) -> None:
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    payload["knowledge"]["api"]["curation_limits"]["max_conflict_members"] = 256
+    payload["knowledge"]["store"]["max_records_per_transaction"] = 255
+    payload["knowledge"]["import_limits"]["max_records"] = 255
+    with pytest.raises(ValueError, match="atomic store transaction"):
+        RuntimeSettings.model_validate(payload)

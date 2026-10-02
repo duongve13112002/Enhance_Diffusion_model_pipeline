@@ -640,6 +640,28 @@ def test_complete_typed_knowledge_links_validate() -> None:
     validate_knowledge_links(complete_link_records())
 
 
+def test_link_validation_subjects_scope_the_check_to_their_own_links() -> None:
+    records = complete_link_records()
+    assertion = next(record for record in records if record.record_id == "assertion-1")
+    asset = next(record for record in records if record.record_id == "asset-1")
+    assert isinstance(assertion.payload, AssertionPayload)
+    broken = replace_link_record(
+        records,
+        "assertion-1",
+        AssertionPayload(
+            assertion=assertion.payload.assertion.model_copy(update={"subject_id": "publisher-1"})
+        ),
+    )
+    broken_assertion = next(record for record in broken if record.record_id == "assertion-1")
+    with pytest.raises(KnowledgeContractError, match="assertion subject kind"):
+        validate_knowledge_links(broken)
+    with pytest.raises(KnowledgeContractError, match="assertion subject kind"):
+        validate_knowledge_links(broken, subjects=(broken_assertion,))
+    validate_knowledge_links(broken, subjects=(asset,))
+    with pytest.raises(KnowledgeContractError, match="dangling"):
+        validate_knowledge_links((asset,), subjects=(asset,))
+
+
 def test_edge_source_and_target_are_typed_domain_bound_links() -> None:
     records = complete_link_records()
     edge = next(record for record in records if record.record_id == "edge-1")
@@ -732,3 +754,91 @@ def test_assertion_source_publisher_identity_and_authority_are_consistent() -> N
     )
     with pytest.raises(KnowledgeContractError, match="authority tiers conflict"):
         validate_knowledge_links(replace_link_record(records, "assertion-1", conflicting_authority))
+
+
+@pytest.mark.parametrize(
+    "geometry",
+    [
+        {"x0": 0.5, "y0": 0.0, "x1": 0.5, "y1": 1.0},
+        {"x0": 0.6, "y0": 0.0, "x1": 0.5, "y1": 1.0},
+        {"x0": 0.0, "y0": 1.0, "x1": 0.5, "y1": 0.8},
+        {"x0": -0.1, "y0": 0.0, "x1": 0.5, "y1": 1.0},
+        {"x0": 0.0, "y0": 0.0, "x1": float("nan"), "y1": 1.0},
+        {"x0": 0.0, "y0": 0.0, "x1": 0.5, "y1": float("inf")},
+    ],
+)
+def test_region_contract_refuses_invalid_normalized_geometry(geometry: dict) -> None:
+    from image_correction.knowledge_contracts import NormalizedRegionBox
+
+    with pytest.raises(ValidationError):
+        NormalizedRegionBox.model_validate(geometry)
+
+
+def test_curation_contracts_have_hard_ceilings_and_unique_pins() -> None:
+    from image_correction.knowledge_contracts import (
+        AssetRegionPayload,
+        ConflictPayload,
+        NormalizedRegionBox,
+    )
+
+    box = NormalizedRegionBox(x0=0.0, y0=0.0, x1=0.5, y1=0.5)
+    region = {
+        "region_id": "region-1",
+        "asset_id": "asset-1",
+        "asset_version_id": "asset-v1",
+        "asset_sha256": SHA,
+        "label": "badge",
+        "role": "component_evidence",
+        "geometry": box,
+        "selector": box.selector,
+    }
+    assert payload_identity(AssetRegionPayload.model_validate(region)) == "region-1"
+    for change in (
+        {"selector": "client selector"},
+        {"concept_ids": ["same", "same"]},
+        {"concept_ids": [f"c-{i}" for i in range(257)]},
+    ):
+        with pytest.raises(ValidationError):
+            AssetRegionPayload.model_validate({**region, **change})
+    conflict = {
+        "conflict_id": "conflict-1",
+        "conflict_type": "identity",
+        "member_record_ids": ["a", "b"],
+        "member_version_ids": {"a": "a-v1", "b": "b-v1"},
+        "summary": "Dispute",
+    }
+    parsed = ConflictPayload.model_validate(conflict)
+    assert payload_identity(parsed) == "conflict-1"
+    with pytest.raises(TypeError):
+        parsed.member_version_ids["a"] = "changed"
+    for change in (
+        {"member_record_ids": ["a", "a"]},
+        {"member_version_ids": {"a": "a-v1"}},
+        {"summary": "x" * 4097},
+        {
+            "member_record_ids": [f"m-{i}" for i in range(257)],
+            "member_version_ids": {f"m-{i}": f"v-{i}" for i in range(257)},
+        },
+        {"resolution": {"winning_record_id": "outside", "reason": "Winner"}},
+        {
+            "resolution": {"winning_record_id": "a", "reason": "Winner"},
+            "dismissal_reason": "Dismissed",
+        },
+    ):
+        with pytest.raises(ValidationError):
+            ConflictPayload.model_validate({**conflict, **change})
+
+
+def test_conflict_contract_payload_byte_ceiling_is_independent_of_member_count() -> None:
+    from image_correction.knowledge_contracts import ConflictPayload
+
+    ids = tuple(f"{i:03d}-" + "r" * 120 for i in range(200))
+    pins = {record_id: f"{i:03d}-" + "v" * 120 for i, record_id in enumerate(ids)}
+    with pytest.raises(ValidationError, match="protocol ceiling"):
+        ConflictPayload(
+            conflict_id="conflict-1",
+            conflict_type="identity",
+            member_record_ids=ids,
+            member_version_ids=pins,
+            summary="Dispute",
+        )

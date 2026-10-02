@@ -33,6 +33,13 @@ from .deterministic_composite import (
     MIN_ROUTE_RESOLUTION,
 )
 from .flux_prompt_contract import FluxPromptContract
+from .knowledge_contracts import (
+    MAX_CONFLICT_MEMBERS,
+    MAX_CONFLICT_PAYLOAD_BYTES,
+    MAX_CONFLICT_SUMMARY_CHARS,
+    MAX_REGION_LINKS,
+    MAX_REGIONS_PER_ASSET,
+)
 from .openai_transport_safety import validate_openai_model_identifier
 from .outbound_tls import (
     OutboundTlsError,
@@ -3770,6 +3777,22 @@ class ManagedEmbeddingApiSettings(FrozenConfigModel):
         return self
 
 
+class KnowledgeCurationLimits(FrozenConfigModel):
+    max_regions_per_asset: StrictInt = Field(ge=1, le=MAX_REGIONS_PER_ASSET)
+    region_min_normalized_area: StrictFloat = Field(gt=0.0, le=1.0)
+    max_region_links: StrictInt = Field(ge=1, le=MAX_REGION_LINKS)
+    max_conflict_members: StrictInt = Field(ge=2, le=MAX_CONFLICT_MEMBERS)
+    max_conflict_summary_chars: StrictInt = Field(ge=1, le=MAX_CONFLICT_SUMMARY_CHARS)
+    max_conflict_payload_bytes: StrictInt = Field(ge=1, le=MAX_CONFLICT_PAYLOAD_BYTES)
+
+    @field_validator("region_min_normalized_area")
+    @classmethod
+    def finite_area(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("region minimum area must be finite")
+        return value
+
+
 class KnowledgeApiSettings(FrozenConfigModel):
     bind_host: str = Field(min_length=1, max_length=253)
     port: StrictInt = Field(ge=1, le=65_535)
@@ -3801,6 +3824,7 @@ class KnowledgeApiSettings(FrozenConfigModel):
     public_retrieval_max_limit: StrictInt = Field(ge=1, le=100)
     enable_asset_regions: StrictBool
     enable_conflicts: StrictBool
+    curation_limits: KnowledgeCurationLimits
     enable_index: StrictBool
     enable_retrieval: StrictBool
     enable_bundles: StrictBool
@@ -3845,6 +3869,8 @@ class KnowledgeApiSettings(FrozenConfigModel):
             raise ValueError("server shutdown must cover the API cleanup deadline")
         if self.public_max_payload_bytes > min(self.max_request_bytes, self.max_response_bytes):
             raise ValueError("public payload limit exceeds the API transport boundary")
+        if self.curation_limits.max_conflict_payload_bytes > self.public_max_payload_bytes:
+            raise ValueError("conflict payload limit exceeds the public payload boundary")
         if self.public_request_timeout_ms > self.request_timeout_seconds * 1_000:
             raise ValueError("public request timeout exceeds the API request deadline")
         if self.public_page_size > self.record_scan_limit:
@@ -3882,6 +3908,8 @@ class KnowledgeSettings(FrozenConfigModel):
             raise ValueError("knowledge import record limit exceeds one atomic store transaction")
         if self.api.record_scan_limit > self.store.max_read_records:
             raise ValueError("knowledge API scan limit exceeds the store read limit")
+        if self.api.curation_limits.max_conflict_members > self.store.max_records_per_transaction:
+            raise ValueError("conflict resolution exceeds the atomic store transaction limit")
         if self.api.public_retrieval_max_limit > self.index.per_requirement_limit:
             raise ValueError("public retrieval maximum exceeds the index result limit")
         service = self.embedding_service

@@ -1442,3 +1442,10 @@ new-line mutants; preserve prior evidence and clean ca4 scratch. No publication.
 Attempt 4 author outcome: REVIEWING. All PM fixes implemented/recorded; full
 Configuration audit, check failures/corrections and mutant evidence are in the
 task file and .tmp/ca4-final.md. Both mypy platforms pass. Cleanup policy-blocked.
+
+## R2 D7a attempt 1 (2026-10-02)
+Backend execution plan: see [task brief, Configuration impact and implementation plan](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-1-d7a). Additive contracts, schema-4 migration/head guards, bounded curator routes, index filtering and conflict freeze gate; focused tests and static/mutation checks precede uncommitted handoff. SPA remains D7b.
+
+## R2 D7a attempt 2 (2026-10-02)
+
+Implement the PM-triaged fixes only; detailed modules, interfaces, configuration impact, transaction/error handling, tests, docs, risks and delivery steps are in [Attempt 2](R2_D7_KNOWLEDGE_MUTATIONS_TASK.md#attempt-2-d7a). No cascade, model/hash change, new runtime module or publication. Validate graph inside the write transaction and snapshot evidence before new freezes, promote probes to regressions, run serial focused/static checks and targeted copied mutants, clean owned scratch and chain the manifest.

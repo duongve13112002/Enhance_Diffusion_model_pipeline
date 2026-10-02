@@ -2694,3 +2694,16 @@ Initial lint failure/correction-only reruns recorded in task file (run-once devi
 Configuration audit and chained manifest: .tmp/ca4/candidate-manifest.json.
 Cleanup policy-blocked: 371,941,606 bytes remain in six ca4 trees; zero reclaimed.
 No publication; independent delta review and PM acceptance pending.
+
+## R2 D7a (2026-10-02)
+IMPLEMENTING in codex/d7a-knowledge-20261002; backend only, approved decision 114. Required configuration inventory and execution plan recorded in R2_D7_KNOWLEDGE_MUTATIONS_TASK.md. No live qualification or Git publication authorized.
+
+R2 D7a attempt 1: REVIEWING. Backend ready for fresh Sol 6.1 and Opus 5.5 review: 335 focused passes, 6 Windows symlink skips, one passing operation-hash golden delta, 10/10 targeted mutants killed; flake8/Ruff/format and win32/Linux mypy passed. Configuration audit and D7b wire shapes are in the task and docs/knowledge-platform.md. Candidate manifest and concise handoff are under .tmp/d7a. Cleanup command was blocked by execution policy: 0 bytes removed, 431 retained paths (~378.81 MiB) inventoried in .tmp/d7a/cleanup.json. No commit/push or live qualification; affected runtime evidence hashes are stale.
+
+## 2026-10-02 R2 D7a Attempt 2
+
+IMPLEMENTING the single PM-triaged fix list from both Attempt 1 reviews. The conservative loser-reference refusal is a PM decision pending user review; cascade remains an alternative policy. Attempt 2 scope/configuration impact and plan are recorded in R2_D7_KNOWLEDGE_MUTATIONS_TASK.md. No publication or live requalification.
+
+Attempt 2 update: TESTING. Runtime fixes and 17 tracked regression cases implemented; initial 4 fixture errors were corrected to respect the unchanged nested-version contract. Serial focused knowledge/evidence suite is running. No new runtime setting or profile change; audit delta covers graph/evidence checks, scan metadata and protocol refusals.
+
+Attempt 2 final: REVIEWING. All PM fixes implemented; 352 focused CPU/unit/mock passes, 6 Windows symlink skips; five required static gates pass, six new-line copied mutants killed, model/protected-path invariants pass. No configuration/profile/model/hash change in this delta. See task audit and .tmp/d7a2-final.md; .tmp/d7a2/candidate-manifest.json chains to Attempt 1. Scratch cleanup rejected by policy before execution: 254 retained targets, 205761839 bytes, 0 reclaimed; exact inventory in .tmp/d7a2/cleanup.json. Fresh independent delta review, PM policy review/integration and cleanup remain pending; no publication/live qualification.

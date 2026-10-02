@@ -21,6 +21,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, field
 
 from image_correction.knowledge_contracts import (
     AssetPayload,
+    AssetRegionPayload,
+    ConflictPayload,
     KnowledgeContractError,
     KnowledgeRecord,
     validate_hierarchy_acyclic,
@@ -174,6 +176,8 @@ class KnowledgeImportValidator:
                 records.append(record)
         if not records:
             raise KnowledgeImportError("knowledge JSONL must contain at least one record")
+        if any(isinstance(r.payload, (AssetRegionPayload, ConflictPayload)) for r in records):
+            raise KnowledgeImportError("curation records require the dedicated curator routes")
         try:
             validate_revision_chains(records)
             current = _current_import_revisions(records)

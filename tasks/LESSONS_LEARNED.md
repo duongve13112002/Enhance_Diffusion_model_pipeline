@@ -1025,3 +1025,8 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Measure the output against the expected values.
   - Read the provider's documented limits.
   - State the confidence and the hypotheses that are not ruled out.
+## 2026-10-02 D7a: bounded scans must establish completeness
+
+- **Symptom:** self-review found that a record-scan limit could hide an open conflict or omit existing regions from the curation count.
+- **Root cause:** an ordinary paginated/truncated read was reused as an authorization/counting scan, without proving that all current heads were considered.
+- **Prevention:** use a bounded completeness sentinel for curation authorization/counts and refuse capacity overflow. Keep ordinary pagination separate. Cover a hidden record beyond the scan limit and require no mutation/bundle artifact on refusal.

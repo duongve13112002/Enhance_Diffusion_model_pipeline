@@ -25,10 +25,16 @@ from image_correction.knowledge_api import (
     IndexStatus,
     KnowledgeApiError,
     RetrievalRequest,
+    _run_owned_thread,
 )
 from image_correction.knowledge_contracts import (
+    AssertionPayload,
+    AssetPayload,
+    ConflictPayload,
     FacetValue,
     KnowledgeDomain,
+    KnowledgeLifecycleState,
+    ReviewState,
     canonical_json_bytes,
 )
 from image_correction.knowledge_index import (
@@ -75,7 +81,7 @@ from image_correction.reference_retrieval import (
     RetrievalSnapshot,
     RetrievalSnapshotDescriptor,
 )
-from image_correction.references import BindingDecision
+from image_correction.references import BindingDecision, ReferenceAsset
 from image_correction.requirement_ledger import LedgerRequirement
 from image_correction.resources import wait_non_abandonable_task
 from image_correction.safe_artifact_io import (
@@ -712,6 +718,88 @@ class ConcreteKnowledgeProductionService:
                 "bundle_selection_not_accepted",
                 "Bundle selection contains evidence that did not pass deterministic gates.",
             )
+        active = self._active
+        if active is None or active.snapshot.descriptor.snapshot_id != recomputed.snapshot_id:
+            raise KnowledgeApiError(
+                409, "retrieval_result_changed", "The active trusted snapshot changed."
+            )
+        documents = {record.record_id: record for record in active.snapshot.records}
+        selected_assets: list[ReferenceAsset] = []
+        snapshot_assertions: list[Mapping[str, object]] = []
+        for item in candidates:
+            try:
+                # The verified immutable document already contains full asset and assertion
+                # metadata, keyed by the assertion identity the index joined.
+                snapshot_document = json.loads(documents[item.record_id].searchable_text)
+                asset = ReferenceAsset.model_validate(snapshot_document["asset"])
+                snapshot_assertions.append(
+                    {
+                        entry["assertion"]["assertion_id"]: entry["assertion"]
+                        for entry in snapshot_document["evidence"]
+                    }
+                )
+            except (KeyError, ValueError, TypeError):
+                raise KnowledgeApiError(
+                    409, "evidence_not_current", "Selected evidence is not current."
+                ) from None
+            if (
+                asset.asset_id != item.candidate.reference_asset_id
+                or asset.version_id != item.candidate.reference_version_id
+                or asset.sha256 != item.candidate.reference_sha256
+            ):
+                raise KnowledgeApiError(
+                    409, "evidence_not_current", "Selected evidence is not current."
+                )
+            selected_assets.append(asset)
+        current_records = await _run_owned_thread(
+            self._store.list_current, self._runtime.api.record_scan_limit, require_complete=True
+        )
+        by_id = {record.record_id: record for record in current_records}
+        touched_ids = {asset.asset_id for asset in selected_assets}
+        for asset in selected_assets:
+            touched_ids.update(asset.assertion_ids)
+        for item in candidates:
+            if item.candidate.source_assertion_id is not None:
+                touched_ids.add(item.candidate.source_assertion_id)
+            for gate in item.candidate.applicability_gates:
+                touched_ids.update(gate.evidence_assertion_ids)
+        if any(
+            isinstance(record.payload, ConflictPayload)
+            and record.lifecycle_state is KnowledgeLifecycleState.DRAFT
+            and touched_ids.intersection(record.payload.member_record_ids)
+            for record in current_records
+        ):
+            raise KnowledgeApiError(409, "open_conflict", "Selected evidence has an open conflict.")
+        for asset, frozen_assertions in zip(selected_assets, snapshot_assertions, strict=True):
+            head = by_id.get(asset.asset_id)
+            if (
+                head is None
+                or not isinstance(head.payload, AssetPayload)
+                or head.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                or head.review.state is not ReviewState.APPROVED
+                or head.payload.asset.version_id != asset.version_id
+                or head.payload.asset.sha256 != asset.sha256
+            ):
+                raise KnowledgeApiError(
+                    409, "evidence_not_current", "Selected evidence is not current."
+                )
+            for assertion_id in asset.assertion_ids:
+                assertion = by_id.get(assertion_id)
+                if (
+                    assertion is None
+                    or not isinstance(assertion.payload, AssertionPayload)
+                    or assertion.lifecycle_state is not KnowledgeLifecycleState.ACTIVE
+                    or assertion.review.state is not ReviewState.APPROVED
+                    # A revised assertion (new nested version or content) no longer matches
+                    # the immutable snapshot copy the bundle would be derived from.
+                    or json.loads(
+                        canonical_json_bytes(assertion.payload.assertion.model_dump(mode="python"))
+                    )
+                    != frozen_assertions.get(assertion_id)
+                ):
+                    raise KnowledgeApiError(
+                        409, "evidence_not_current", "Selected evidence is not current."
+                    )
         selected_result = recomputed.model_copy(update={"candidates": candidates})
         try:
             bundle = build_frozen_reference_bundle(

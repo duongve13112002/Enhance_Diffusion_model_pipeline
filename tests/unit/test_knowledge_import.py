@@ -568,3 +568,40 @@ def test_import_paths_reject_network_locator_outside_root_and_symlink_escape(
         pytest.skip("file symlinks are unavailable on this host")
     with pytest.raises(KnowledgeImportError, match="inside the project"):
         validator.validate(link, None)
+
+
+@pytest.mark.parametrize("kind", ["asset_region", "conflict"])
+def test_file_import_refuses_curator_owned_kinds(
+    project_root: Path, project_tmp: Path, kind: str
+) -> None:
+    from image_correction.knowledge_contracts import (
+        AssetRegionPayload,
+        ConflictPayload,
+        NormalizedRegionBox,
+    )
+
+    if kind == "asset_region":
+        box = NormalizedRegionBox(x0=0.0, y0=0.0, x1=0.5, y1=0.5)
+        payload = AssetRegionPayload(
+            region_id="region-1",
+            asset_id="asset-1",
+            asset_version_id="asset-v1",
+            asset_sha256="a" * 64,
+            label="badge",
+            role="component_evidence",
+            geometry=box,
+            selector=box.selector,
+        )
+    else:
+        payload = ConflictPayload(
+            conflict_id="conflict-1",
+            conflict_type="identity",
+            member_record_ids=("a", "b"),
+            member_version_ids={"a": "a-v1", "b": "b-v1"},
+            summary="Dispute",
+        )
+    record = record_for(payload, "curation-v1")
+    path = project_tmp / "curation.jsonl"
+    path.write_text(record.model_dump_json() + "\n", encoding="utf-8")
+    with pytest.raises(KnowledgeImportError, match="dedicated curator routes"):
+        KnowledgeImportValidator(project_root, limits()).validate(path, None)

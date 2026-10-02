@@ -432,6 +432,13 @@ knowledge:
     public_retrieval_max_limit: 20
     enable_asset_regions: false
     enable_conflicts: false
+    curation_limits:
+      max_regions_per_asset: 128
+      region_min_normalized_area: 0.0001
+      max_region_links: 32
+      max_conflict_members: 32
+      max_conflict_summary_chars: 2048
+      max_conflict_payload_bytes: 65536
     enable_index: true
     enable_retrieval: true
     enable_bundles: true
