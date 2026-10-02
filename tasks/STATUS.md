@@ -360,7 +360,13 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         - Sol: SOL-D7A-01, the freeze conflict check reads the current head instead of the snapshot; SOL-D7A-02, staleness shown on a truncated listing. Opus disputes both as P3, and the PM agrees.
         - Opus: OPUS-D7A-01 (P1, reproduced). Resolving a conflict whose loser is still linked from an active record, for example an asset's `assertion_ids`, breaks every later index build with no repair path, and a later freeze can select superseded evidence.
         - **PM decision pending user review (conservative, reversible):** refuse that resolution with 409 `conflict_loser_referenced` instead of cascading, and re-check the snapshot scope at freeze. **Question for the user:** refuse (current) or cascade to the dependent records?
-        - Attempt 2 (GPT-6.1 Sol, the second Sol attempt) is running with one triaged fix list: P1, both P3s, two test gaps, the `assert` and the docs.
+        - Attempt 2 (GPT-6.1 Sol, the second Sol attempt) ran with one triaged fix list: P1, both P3s, two test gaps, the `assert` and the docs.
+        - Attempt 2 delta reviews:
+          - Fresh Sol: READY, with SOL-D7A2-01 (P3, latent): a changed active assertion is not compared at freeze.
+          - Opus: NOT READY, OPUS-D7A2-01 (P2, reproduced, a regression). The new check refuses even an unlinked loser whenever the active graph is already invalid.
+        - **PM decision pending user review:** refuse with `conflict_loser_referenced` only when the pre-write graph passes and the post-write graph fails. When the graph is already invalid, refuse with a separate fixed code, `active_graph_invalid`.
+        - Residual follow-up: `decide_review` approves records whose links are inactive; this is unchanged code.
+        - Attempt 3 (Sonnet 5.5, tier 2 attempt 3) is running with the P2 fix, the P3 fix and the docs.
       - **User decisions 114 (2026-10-02, user back):**
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
         2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.
