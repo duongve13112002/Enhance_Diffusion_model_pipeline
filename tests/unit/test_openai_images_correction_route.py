@@ -47,6 +47,7 @@ from image_correction.correction_production import (
 )
 from image_correction.deterministic_composite import (
     NATIVE_ONLY_PRESERVATION,
+    PreservationStrategyName,
     canonical_rgba8,
     downscaled_png,
 )
@@ -383,6 +384,7 @@ def coordinator_for(
                 production_eligible=False,
                 evaluation_only=True,
                 resource_domain="remote-vllm-omni",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=executor.supports,
                 execute=executor.execute,
                 cancel_and_cleanup=executor.cancel_and_cleanup,

@@ -1426,9 +1426,9 @@ The row-by-row configuration audit and the handoff are in [the task](tasks/R2_WP
 **Fixes:**
 - **P2-1, 16-bit PNG.** Pillow 12.3.0 opens a 16-bit PNG silently as 8-bit `RGB`/`RGBA` (rawmode `RGB;16B`, high byte only; confirmed with a probe). `canonical_rgba8` now reads the IHDR bit depth itself and refuses any PNG source or candidate whose depth is not 8 with `composite_source_pixel_format_unsupported` or `composite_candidate_pixel_format_unsupported`.
 - **P3-1, stored mask.** The exact support mask (at most `MAX_MASK_IMAGE_BYTES`) is stored as a new `support_mask` artifact kind. `CompositeRecord` carries it and checks its SHA-256 against the provenance. The final report links it as `composite.support_mask_artifact_id`. The new `verify_stored_composite` re-measures a stored composite from the job's source, raw, mask and final artifacts alone.
-- **P3-2, automatic review.** Configuration loading refuses `correction.review.mode: automatic` while any ordered route uses `deterministic_composite`, "until review evidence is bound first". PM decision pending user review.
+- **P3-2, automatic review.** User decision 114 (2026-10-02) permits `correction.review.mode: automatic` with `deterministic_composite` behind the D6 runtime gate: explicit existing measured verification, final-bound automated reports and persisted source/mask/raw/final/provenance binding. Missing or mismatched evidence pauses with `composite_evidence_unbound` only with exactly one reviewable stored candidate; persistence failures or absent/unreviewable records settle in terminal `needs_review`. This is composite-final preservation evidence, never editor preservation evidence.
 - **P3-3, empty mask.** The coordinator pauses the empty-mask no-op in `needs_review` with its own reason `candidate_support_mask_empty` instead of `candidate_outcome_not_retry_safe`. The no-op must be exactly the zero-call PREFLIGHT shape with the single code `composite_support_mask_empty`. PM decision pending user review.
-- **P3-4, mixed strategies.** Configuration loading refuses an `ordered_service_ids` list whose routes use different strategies, so a fallback never changes preservation semantics mid-job. A route outside the ordered list may differ. PM decision pending user review.
+- **P3-4, mixed strategies.** User decision 114 (2026-10-02) approves the existing refusal of an `ordered_service_ids` list whose routes use different strategies, so a fallback never changes preservation semantics mid-job. A route outside the ordered list may differ. The validation is unchanged.
 - **P3-5, colour metadata.**
   - The final carries the source's ICC profile and its `gAMA`, `cHRM` and `sRGB` chunks unchanged.
   - A candidate whose colour signature differs from the source's is refused with `composite_candidate_color_mismatch`. Absence counts as part of the signature, and the composite never converts colour spaces.
@@ -2736,3 +2736,28 @@ P4a lands every CPU-side change that the P4b GPU requalification needs, in one f
   - `editor-live-smoke-manifest` and its loader bound the source by the selected editor's `max_image_pixels`, so a standalone editor profile without a correction block works.
 - **Stale evidence.** P4a itself stales 12 of the 13 `configs/dev.yaml` editor reports: the SDXL service-concurrency report (its scope hashes `editor_service.py` and `editor_process.py`) and the SDXL Images Edit route report (served schema v7); the FLUX.2 Klein base, service, private HTTP and Images Edit route reports; the Qwen-Image-2.1 base, service, private HTTP and Images Edit route reports; and the Qwen-Image-2.1 2048 capacity-one base and Images Edit route reports. It does not stale the SDXL base capability report, whose implementation digest covers only `editor_smoke.py` and `local_editor.py`, both unchanged; the stale inventory lists it for regeneration as a plan choice. The D2 Gemini reference report also becomes stale: `gemini_reference_smoke.py` itself changed, and its validator compares the recorded `implementation_sha256` with the current scope hash. A re-bind cannot make it current. It needs a budgeted `cloud_live` re-run within the user's Gemini call budget; user decision 114 schedules that two-reference experiment after the last hash-scope merge.
 - **Not run.** All live runs: P4b, D3 materialized safetensors, and served safetensors.
+
+
+## 2026-10-02 R2 D6 Attempt 1: composite evidence in automatic review
+
+User decision 114 lifts only the automatic/composite configuration refusal. Candidate
+routes now carry their configured preservation strategy explicitly; the coordinator
+requires existing measured composite verification, final-bound technical/independent
+visual/result-gate evidence and the persisted candidate report plus source, exact
+support mask, retained raw and final artifacts before automatic completion. The
+primitive explicitly writes its measured outside/core/band zero counts rather than
+relying on schema defaults. Missing/mismatched evidence pauses with the fixed protocol
+reason `composite_evidence_unbound` only with exactly one reviewable persisted record;
+persistence failure or absent/unreviewable records settle in terminal `needs_review`.
+Attempt 2 preserves absent measurements as null and requires an explicit durable
+verification identity for automation. Human ACCEPT shares durable artifact integrity
+checks without requiring automated visual quality. A composite never
+establishes editor preservation. Native automatic acceptance, mixed-strategy and
+non-production refusals and empty-mask pause stay unchanged.
+
+The standalone correction example documents a non-default automatic override; dev.yaml
+stays frozen. No new module, dependency or setting. CPU contract regressions use tiny
+synthetic rasters and explicit model doubles; no live/provider/GPU evidence is added.
+See [Attempt 1](tasks/R2_D6_COMPOSITE_RULES_TASK.md#attempt-1) for the audit, checks,
+mutants and review handoff. Independent review and P4b requalification remain pending;
+source changes stale existing served evidence and must never be rebound.

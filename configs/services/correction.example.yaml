@@ -331,6 +331,11 @@ correction:
     retention_seconds: 604800
     recovery_policy: pause_incomplete
   review:
+    # User decision 114 / D6: a local override may set mode: automatic for this
+    # production-eligible deterministic_composite route. Completion additionally
+    # requires bound source/mask/raw/final artifacts, explicit zero-outside decoded
+    # verification, final-bound automated checks and persisted composite provenance.
+    # Missing evidence pauses with composite_evidence_unbound; qualification stays required.
     mode: policy_selectable
   candidate_policy:
     mode: ordered

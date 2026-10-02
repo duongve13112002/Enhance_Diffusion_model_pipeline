@@ -4354,17 +4354,10 @@ class CorrectionSettings(FrozenConfigModel):
         strategies = {
             self.preservation[item].strategy for item in ordered if item in self.preservation
         }
-        # PM decision pending user review: one strategy per ordered policy, so advancing to
+        # User decision 114: one strategy per ordered policy, so advancing to
         # the next route can never silently change how a job's final image is produced.
         if len(strategies) > 1:
             raise ValueError("ordered correction routes must share one preservation strategy")
-        # PM decision pending user review: a composite final is accepted automatically only
-        # after bound review evidence exists for the strategy.
-        if self.review.mode == "automatic" and "deterministic_composite" in strategies:
-            raise ValueError(
-                "automatic review cannot accept deterministic_composite finals until review "
-                "evidence is bound first"
-            )
         return self
 
 

@@ -20,6 +20,7 @@ from test_correction_pipeline import (
 
 from image_correction.candidate_coordinator import (
     CandidateCoordinator,
+    CandidateCoordinatorError,
     CandidateCoordinatorSettings,
     CandidateExecutionContext,
     CandidatePolicyMode,
@@ -31,6 +32,7 @@ from image_correction.candidate_coordinator import (
 from image_correction.correction_jobs import (
     CorrectionArtifactKind,
     CorrectionAuthorizationRecord,
+    CorrectionJobLimitError,
     CorrectionJobState,
     CorrectionJobStore,
     CorrectionStoreLimits,
@@ -39,16 +41,20 @@ from image_correction.correction_pipeline import (
     SOURCE_GEOMETRY_UNSUPPORTED,
     CorrectionPipeline,
     CorrectionPipelineResult,
+    PipelineReplayRecord,
     PipelineStage,
     PipelineStatus,
     SourceGeometryBounds,
     SupportStatus,
+    _replay_hit,
     route_capability_preflight,
 )
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
     NATIVE_ONLY_PRESERVATION,
     CompositeCode,
+    CompositeProvenance,
+    PreservationStrategyName,
 )
 from image_correction.editor_contracts import EditorResultStatus
 from image_correction.result_gate import FinalResultStatus
@@ -73,7 +79,9 @@ def job_store(project_tmp) -> CorrectionJobStore:
     )
 
 
-def queue_candidate(store: CorrectionJobStore, job_id: str, *service_ids: str):
+def queue_candidate(
+    store: CorrectionJobStore, job_id: str, *service_ids: str, capability_id: str | None = None
+):
     job = store.create_job(
         job_id,
         actor_id="actor-1",
@@ -101,7 +109,7 @@ def queue_candidate(store: CorrectionJobStore, job_id: str, *service_ids: str):
                 job_id=job_id,
                 actor_id="actor-1",
                 service_id=service_id,
-                capability_id=f"{service_id}-capability",
+                capability_id=capability_id or f"{service_id}-capability",
                 request_sha256=job.request_sha256,
                 review_bundle_sha256="a" * 64,
                 config_sha256="b" * 64,
@@ -234,6 +242,7 @@ def route(
         production_eligible=production_eligible,
         evaluation_only=evaluation_only,
         resource_domain=resource_domain,
+        preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
         supports=lambda _job_id: True,
         execute=execute,
         cancel_and_cleanup=lambda _job_id: cleanup(),
@@ -282,6 +291,7 @@ def test_candidate_route_callbacks_require_exact_callable_capabilities() -> None
             replace(valid, **changed)
     for changed in (
         {"supports": None},
+        {"preservation_strategy": "native_only"},
         {"execute": None},
         {"cancel_and_cleanup": None},
     ):
@@ -1049,6 +1059,7 @@ async def test_deadline_requests_stop_drains_and_then_reports_timed_out(project_
                 production_eligible=True,
                 evaluation_only=False,
                 resource_domain="gpu-editors",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=lambda _job_id: True,
                 execute=execute,
                 cancel_and_cleanup=cleanup_jobs.append,
@@ -1100,6 +1111,7 @@ async def test_request_scoped_cancel_does_not_stop_same_service_sibling(project_
                 production_eligible=True,
                 evaluation_only=False,
                 resource_domain="gpu-editors",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=lambda _job_id: True,
                 execute=execute,
                 cancel_and_cleanup=cleanup,
@@ -1291,3 +1303,720 @@ async def test_empty_support_mask_no_op_pauses_with_its_own_reason(
     assert paused.state is CorrectionJobState.NEEDS_REVIEW
     assert paused.reason_code == reason
     assert calls == ["flux"]
+
+
+# D6: real composite/pixel/gate flow with synthetic editor and visual-verifier doubles.
+def composite_result(job_id: str = "job-1", *, dilation: int = 0) -> CorrectionPipelineResult:
+    from test_composite_pipeline import _compose, _strategy
+
+    binding, _editor, _visual = _compose(replace(_strategy(), mask_dilation_px=dilation))
+    return _with_job(binding.runner(binding.work), job_id)
+
+
+def composite_route(execute) -> CandidateRoute:
+    return replace(
+        route("sdxl", execute, lambda: None),
+        preservation_strategy=PreservationStrategyName.DETERMINISTIC_COMPOSITE,
+        capability_id="sdxl-inpaint-capability",
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dilation", [0, 1])
+async def test_automatic_composite_completes_with_bound_stored_evidence(
+    project_tmp, dilation: int
+) -> None:
+    from test_support_assembly import SOURCE
+
+    result = composite_result("automatic-composite", dilation=dilation)
+    store = job_store(project_tmp)
+    selected = composite_route(lambda _ctx: result)
+    # Fixture capability identity comes from the real support composer.
+    selected = replace(selected, capability_id=result.replay_key.capability_id)
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is CorrectionJobState.COMPLETED
+    assert outcome.reason_code == "candidate_accepted_automatically"
+    record = store.candidates_for_job(job.job_id)[0]
+    summary = json.loads(store.read_artifact(record.result_artifact_id))
+    assert result.composite is not None
+    assert summary["composite"]["provenance"] == result.composite.provenance.model_dump(mode="json")
+    assert (
+        summary["technical_report"]["candidate_sha256"] == result.composite.provenance.final_sha256
+    )
+    from image_correction.candidate_coordinator import verify_stored_composite
+
+    measured = verify_stored_composite(store, record, max_image_pixels=64)
+    assert measured.outside_mismatch_pixels == 0
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "composite_missing",
+        "composite_provenance_missing",
+        "raw_technical_missing",
+        "strategy_mismatch",
+        "route_native",
+        "outcome_no_op",
+        "outside_record_missing",
+        "core_record_missing",
+        "band_record_missing",
+        "outside_nonzero",
+        "core_nonzero",
+        "band_nonzero",
+        "editor_claim",
+        "source_hash",
+        "mask_hash",
+        "raw_hash",
+        "final_hash",
+        "raw_provenance_missing",
+        "raw_provenance_hash",
+        "raw_bytes",
+        "final_bytes",
+        "mask_bytes",
+        "technical_missing",
+        "technical_raw",
+        "technical_source",
+        "technical_metrics_missing",
+        "technical_outside_missing",
+        "technical_outside_nonzero",
+        "technical_support_mismatch",
+        "visual_missing",
+        "visual_raw",
+        "visual_source",
+        "decision_missing",
+        "decision_raw",
+        "decision_not_passed",
+        "decision_not_independent",
+        "stage_mismatch",
+        "persisted_candidate_missing",
+        "persisted_candidate_duplicate",
+        "persisted_source_missing",
+        "persisted_source_wrong",
+        "persisted_report_missing",
+        "persisted_report_corrupt",
+        "persisted_composite_missing",
+        "persisted_mask_missing",
+        "persisted_raw_missing",
+        "persisted_ordinal_mismatch",
+        "persisted_provenance_missing",
+        "persisted_provenance_wrong",
+        "persisted_technical_raw",
+        "persisted_visual_raw",
+        "persisted_final_unlinked",
+        "persisted_mask_unlinked",
+        "persisted_reviewed_mask_unlinked",
+        "persisted_record_not_reviewable",
+        "technical_checks_missing",
+        "technical_check_failed",
+        "visual_not_independent",
+        "native_labels_with_composite",
+    ],
+)
+@pytest.mark.asyncio
+async def test_automatic_composite_missing_or_mismatched_evidence_pauses(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, defect: str
+) -> None:
+    from test_support_assembly import SOURCE
+
+    from image_correction.candidate_coordinator import COMPOSITE_EVIDENCE_UNBOUND
+
+    result = composite_result(
+        "automatic-composite", dilation=1 if defect == "persisted_reviewed_mask_unlinked" else 0
+    )
+    assert result.composite is not None and result.editor_result is not None
+    composite = result.composite
+    provenance = composite.provenance
+    technical = result.technical_report
+    assert technical is not None and technical.pixel_metrics is not None
+    visual = result.visual_report
+    decision = result.final_decision
+    raw = result.editor_result.candidate
+    assert visual is not None and decision is not None and raw is not None
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    if defect == "composite_missing":
+        result = result.model_copy(update={"composite": None})
+    elif defect == "composite_provenance_missing":
+        composite = composite.model_copy(update={"provenance": None})
+    elif defect == "raw_technical_missing":
+        composite = composite.model_copy(update={"raw_technical_report": None})
+    elif defect == "strategy_mismatch":
+        result = result.model_copy(
+            update={"preservation_strategy": PreservationStrategyName.NATIVE_ONLY}
+        )
+    elif defect == "native_labels_with_composite":
+        result = result.model_copy(
+            update={"preservation_strategy": PreservationStrategyName.NATIVE_ONLY}
+        )
+        selected = replace(selected, preservation_strategy=PreservationStrategyName.NATIVE_ONLY)
+    elif defect == "route_native":
+        selected = replace(selected, preservation_strategy=PreservationStrategyName.NATIVE_ONLY)
+    elif defect == "outcome_no_op":
+        provenance = provenance.model_copy(update={"outcome": "no_op"})
+    elif defect.endswith("_record_missing"):
+        field = {
+            "outside": "outside_mismatch_pixels",
+            "core": "core_mismatch_pixels",
+            "band": "band_out_of_range_pixels",
+        }[defect.split("_")[0]]
+        values = provenance.model_dump()
+        values.pop(field)
+        provenance = type(provenance).model_validate(values)
+    elif defect in {"outside_nonzero", "core_nonzero", "band_nonzero"}:
+        field = {
+            "outside": "outside_mismatch_pixels",
+            "core": "core_mismatch_pixels",
+            "band": "band_out_of_range_pixels",
+        }[defect.split("_")[0]]
+        provenance = provenance.model_copy(update={field: 1})
+    elif defect == "editor_claim":
+        provenance = provenance.model_copy(update={"editor_outside_preservation_claimed": True})
+    elif defect in {"source_hash", "mask_hash", "raw_hash", "final_hash"}:
+        field = {
+            "source": "source_sha256",
+            "mask": "support_mask_sha256",
+            "raw": "raw_candidate_sha256",
+            "final": "final_sha256",
+        }[defect.split("_")[0]]
+        provenance = provenance.model_copy(update={field: "d" * 64})
+    elif defect.startswith("raw_provenance"):
+        editor_provenance = result.editor_result.provenance
+        assert editor_provenance is not None
+        result = result.model_copy(
+            update={
+                "editor_result": result.editor_result.model_copy(
+                    update={
+                        "provenance": None
+                        if defect.endswith("missing")
+                        else editor_provenance.model_copy(update={"raw_candidate_sha256": "d" * 64})
+                    }
+                )
+            }
+        )
+    elif defect == "raw_bytes":
+        result = result.model_copy(
+            update={
+                "editor_result": result.editor_result.model_copy(
+                    update={"candidate": raw.model_copy(update={"data": raw.data + b"corrupt"})}
+                )
+            }
+        )
+    elif defect == "final_bytes":
+        composite = composite.model_copy(
+            update={
+                "final": composite.final.model_copy(
+                    update={"data": composite.final.data + b"corrupt"}
+                )
+            }
+        )
+    elif defect == "mask_bytes":
+        composite = composite.model_copy(
+            update={"support_mask_png": composite.support_mask_png + b"corrupt"}
+        )
+    elif defect.startswith("technical_"):
+        if defect == "technical_missing":
+            technical = None
+        elif defect == "technical_raw":
+            technical = technical.model_copy(update={"candidate_sha256": raw.descriptor.sha256})
+        elif defect == "technical_source":
+            technical = technical.model_copy(update={"source_sha256": "d" * 64})
+        elif defect == "technical_checks_missing":
+            technical = technical.model_copy(update={"checks": technical.checks[:-1]})
+        elif defect == "technical_check_failed":
+            technical = technical.model_copy(
+                update={
+                    "checks": (
+                        technical.checks[0].model_copy(
+                            update={"status": TechnicalCheckStatus.FAILED}
+                        ),
+                        *technical.checks[1:],
+                    )
+                }
+            )
+        elif defect == "technical_metrics_missing":
+            technical = technical.model_copy(update={"pixel_metrics": None})
+        else:
+            metric, value = {
+                "technical_outside_missing": ("outside_support_changed_pixels", None),
+                "technical_outside_nonzero": ("outside_support_changed_pixels", 1),
+                "technical_support_mismatch": ("support_pixels", 1),
+            }[defect]
+            technical = technical.model_copy(
+                update={"pixel_metrics": technical.pixel_metrics.model_copy(update={metric: value})}
+            )
+        result = result.model_copy(update={"technical_report": technical})
+    elif defect.startswith("visual_"):
+        if defect == "visual_missing":
+            visual = None
+        elif defect == "visual_not_independent":
+            visual = visual.model_copy(
+                update={
+                    "provenance": visual.provenance.model_copy(
+                        update={
+                            "verifier_provider_id": visual.provenance.planner_provider_id,
+                            "verifier_model_id": visual.provenance.planner_model_id,
+                        }
+                    )
+                }
+            )
+        else:
+            field, value = (
+                ("candidate_sha256", raw.descriptor.sha256)
+                if defect == "visual_raw"
+                else ("source_sha256", "d" * 64)
+            )
+            visual = visual.model_copy(
+                update={"provenance": visual.provenance.model_copy(update={field: value})}
+            )
+        result = result.model_copy(update={"visual_report": visual})
+    elif defect.startswith("decision_"):
+        if defect == "decision_missing":
+            decision = None
+        else:
+            field, value = {
+                "decision_raw": ("candidate_retained_sha256", raw.descriptor.sha256),
+                "decision_not_passed": ("status", FinalResultStatus.NEEDS_REVIEW),
+                "decision_not_independent": ("independent_visual_evidence", False),
+            }[defect]
+            decision = decision.model_copy(update={field: value})
+        result = result.model_copy(update={"final_decision": decision})
+    elif defect == "stage_mismatch":
+        result = result.model_copy(update={"terminal_stage": PipelineStage.TECHNICAL_VERIFY})
+    if defect != "composite_provenance_missing":
+        composite = composite.model_copy(update={"provenance": provenance})
+    if defect != "composite_missing":
+        result = result.model_copy(update={"composite": composite})
+    store = job_store(project_tmp)
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    if defect != "persisted_source_missing":
+        store.add_artifact(
+            job.job_id,
+            CorrectionArtifactKind.SOURCE_IMAGE,
+            "image/png",
+            SOURCE if defect != "persisted_source_wrong" else b"wrong-source",
+        )
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    if defect.startswith("persisted_") and defect in {
+        "persisted_provenance_missing",
+        "persisted_provenance_wrong",
+        "persisted_technical_raw",
+        "persisted_visual_raw",
+        "persisted_final_unlinked",
+        "persisted_mask_unlinked",
+        "persisted_reviewed_mask_unlinked",
+        "persisted_record_not_reviewable",
+    }:
+        original_persist = coordinator._persist_candidate
+        original_records = store.candidates_for_job
+
+        def persist(*args):
+            original_persist(*args)
+            record = original_records(job.job_id)[0]
+            summary = json.loads(store.read_artifact(record.result_artifact_id))
+            if defect == "persisted_provenance_missing":
+                del summary["composite"]["provenance"]
+            elif defect == "persisted_provenance_wrong":
+                summary["composite"]["provenance"]["source_sha256"] = "d" * 64
+            elif defect == "persisted_technical_raw":
+                summary["technical_report"]["candidate_sha256"] = raw.descriptor.sha256
+            elif defect == "persisted_visual_raw":
+                summary["visual_report"]["provenance"]["candidate_sha256"] = raw.descriptor.sha256
+            elif defect in {
+                "persisted_final_unlinked",
+                "persisted_mask_unlinked",
+                "persisted_reviewed_mask_unlinked",
+            }:
+                field = {
+                    "persisted_final_unlinked": "artifact_id",
+                    "persisted_mask_unlinked": "support_mask_artifact_id",
+                    "persisted_reviewed_mask_unlinked": "reviewed_support_mask_artifact_id",
+                }[defect]
+                summary["composite"][field] = None
+            artifact, _ = store.add_artifact(
+                job.job_id,
+                CorrectionArtifactKind.FINAL_REPORT,
+                "application/json",
+                json.dumps(summary).encode(),
+            )
+            modified = replace(
+                record,
+                result_artifact_id=artifact.artifact_id,
+                result_sha256=artifact.sha256,
+                reviewable=defect != "persisted_record_not_reviewable",
+            )
+            monkeypatch.setattr(store, "candidates_for_job", lambda _job_id: (modified,))
+
+        monkeypatch.setattr(coordinator, "_persist_candidate", persist)
+    elif defect == "persisted_candidate_missing":
+        monkeypatch.setattr(coordinator, "_persist_candidate", lambda *_a: None)
+    elif defect == "persisted_candidate_duplicate":
+        original_records = store.candidates_for_job
+        monkeypatch.setattr(
+            store, "candidates_for_job", lambda job_id: original_records(job_id) * 2
+        )
+    elif defect == "persisted_ordinal_mismatch":
+        original_records = store.candidates_for_job
+        monkeypatch.setattr(
+            store,
+            "candidates_for_job",
+            lambda job_id: tuple(replace(item, ordinal=9) for item in original_records(job_id)),
+        )
+    elif defect in {
+        "persisted_composite_missing",
+        "persisted_mask_missing",
+        "persisted_raw_missing",
+    }:
+        original_artifacts = store.artifacts_for_job
+        missing_kind = {
+            "persisted_composite_missing": CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+            "persisted_mask_missing": CorrectionArtifactKind.SUPPORT_MASK,
+            "persisted_raw_missing": CorrectionArtifactKind.RAW_CANDIDATE,
+        }[defect]
+        monkeypatch.setattr(
+            store,
+            "artifacts_for_job",
+            lambda job_id: tuple(
+                item for item in original_artifacts(job_id) if item.kind is not missing_kind
+            ),
+        )
+    elif defect in {"persisted_report_missing", "persisted_report_corrupt"}:
+        original_read = store.read_artifact
+
+        def read(artifact_id):
+            data = original_read(artifact_id)
+            if b'"composite"' in data:
+                if defect == "persisted_report_missing":
+                    from image_correction.correction_jobs import CorrectionJobConflictError
+
+                    raise CorrectionJobConflictError("test-owned missing report")
+                return data + b"corrupt"
+            return data
+
+        monkeypatch.setattr(store, "read_artifact", read)
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    unreviewable = defect in {
+        "persisted_candidate_duplicate",
+        "technical_missing",
+        "composite_provenance_missing",
+        "raw_technical_missing",
+        "persisted_candidate_missing",
+        "persisted_ordinal_mismatch",
+        "persisted_record_not_reviewable",
+        "mask_hash",
+        "raw_hash",
+        "final_hash",
+        "raw_bytes",
+        "final_bytes",
+        "mask_bytes",
+        "persisted_report_corrupt",
+    }
+    assert outcome.state is (
+        CorrectionJobState.NEEDS_REVIEW
+        if unreviewable
+        else CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    )
+    assert outcome.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+    records = [item for item in store.candidates_for_job(job.job_id) if item.ordinal == 0]
+    if not unreviewable:
+        assert len(records) == 1 and records[0].reviewable
+    else:
+        assert outcome.state.is_terminal
+
+
+@pytest.mark.asyncio
+async def test_automatic_composite_empty_mask_keeps_no_op_pause(project_tmp) -> None:
+    from test_composite_pipeline import _direct, _instruction_only_work, _mask, _strategy
+
+    work = _instruction_only_work().model_copy(
+        update={
+            "diagnostic_support_mask_png": _mask((0, 0, 0, 0)),
+        }
+    )
+    no_op, editor = _direct(_strategy(), work)
+    result = _with_job(no_op, "empty-composite")
+    store = job_store(project_tmp)
+    selected = replace(composite_route(lambda _ctx: result), capability_id="sdxl-capability")
+    job = queue_candidate(store, result.job_id)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.reason_code == "candidate_support_mask_empty"
+    assert editor.calls == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["record", "composite_artifact"])
+async def test_automatic_composite_store_failure_is_terminal(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from test_support_assembly import SOURCE
+
+    from image_correction.candidate_coordinator import COMPOSITE_EVIDENCE_UNBOUND
+
+    result = composite_result("store-failure")
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    if failure == "record":
+
+        def record_failure(_record):
+            raise CorrectionJobLimitError("test-owned store failure")
+
+        monkeypatch.setattr(store, "record_candidate", record_failure)
+    else:
+        original_add = store.add_artifact
+
+        def artifact_failure(job_id, kind, media_type, data, **kwargs):
+            if kind is CorrectionArtifactKind.COMPOSITE_CANDIDATE:
+                raise OSError("test-owned store failure")
+            return original_add(job_id, kind, media_type, data, **kwargs)
+
+        monkeypatch.setattr(store, "add_artifact", artifact_failure)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is CorrectionJobState.NEEDS_REVIEW
+    assert outcome.state.is_terminal
+    assert outcome.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+    assert store.candidates_for_job(job.job_id) == ()
+    assert store.get_job(job.job_id) == outcome
+    for decision in CandidateReviewDecision:
+        with pytest.raises(CandidateCoordinatorError, match="not awaiting review"):
+            coordinator.review_candidate(job.job_id, decision=decision, expected_etag=outcome.etag)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing", "mismatch"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        CorrectionArtifactKind.SOURCE_IMAGE,
+        CorrectionArtifactKind.RAW_CANDIDATE,
+        CorrectionArtifactKind.COMPOSITE_CANDIDATE,
+        CorrectionArtifactKind.SUPPORT_MASK,
+        CorrectionArtifactKind.FINAL_REPORT,
+        "reviewed_mask",
+        "unbound_source",
+    ],
+)
+async def test_review_accept_requires_durable_composite_integrity(
+    project_tmp, kind: CorrectionArtifactKind | str, fault: str
+) -> None:
+    from test_support_assembly import SOURCE
+
+    from image_correction.candidate_coordinator import COMPOSITE_EVIDENCE_UNBOUND
+
+    result = composite_result("review-integrity", dilation=1)
+    # Quality evidence is deliberately absent: only artifact integrity is mandatory for humans.
+    result = result.model_copy(update={"visual_report": None})
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    if kind != "unbound_source":
+        store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert paused.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+    if kind != "unbound_source":
+        assert result.composite is not None
+        if kind == "reviewed_mask":
+            artifact = next(
+                item
+                for item in store.artifacts_for_job(job.job_id)
+                if item.sha256 == result.composite.provenance.reviewed_support_mask_sha256
+            )
+        else:
+            artifact = next(
+                item for item in store.artifacts_for_job(job.job_id) if item.kind is kind
+            )
+        path = project_tmp / "candidate-artifacts" / artifact.relative_path
+        assert path.is_file()
+        if fault == "missing":
+            path.unlink()
+        else:
+            path.write_bytes(b"x" * path.stat().st_size)
+    with pytest.raises(CandidateCoordinatorError, match=f"^{COMPOSITE_EVIDENCE_UNBOUND}$"):
+        coordinator.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+        )
+    assert store.get_job(job.job_id) == paused
+    rejected = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+    )
+    assert rejected.state is CorrectionJobState.CANDIDATE_QUEUED
+    assert rejected.candidate_index == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", list(CandidateReviewMode))
+@pytest.mark.parametrize("legacy_measurements", [False, True])
+async def test_review_can_accept_intact_composite_without_automated_visual_checks(
+    project_tmp, mode: CandidateReviewMode, legacy_measurements: bool
+) -> None:
+    from test_support_assembly import SOURCE
+
+    result = composite_result("human-quality")
+    result = result.model_copy(update={"visual_report": None})
+    if legacy_measurements:
+        assert result.composite is not None
+        values = result.composite.provenance.model_dump(mode="json")
+        for field in (
+            "verification_schema",
+            "outside_mismatch_pixels",
+            "core_mismatch_pixels",
+            "band_out_of_range_pixels",
+        ):
+            values.pop(field)
+        result = result.model_copy(
+            update={
+                "composite": result.composite.model_copy(
+                    update={"provenance": CompositeProvenance.model_validate(values)}
+                )
+            }
+        )
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    coordinator = CandidateCoordinator(
+        store=store, routes=(selected,), settings=settings("sdxl", review_mode=mode)
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    accepted = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+    )
+    assert accepted.state is CorrectionJobState.COMPLETED
+    assert accepted.reason_code == "candidate_accepted_by_review"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "missing",
+    [
+        "outside_mismatch_pixels",
+        "core_mismatch_pixels",
+        "band_out_of_range_pixels",
+        "all_measurements",
+        "verification_schema",
+        "legacy_zeros",
+        "none",
+    ],
+)
+async def test_serialized_omitted_measurements_never_authorize_replay(
+    project_tmp, missing: str
+) -> None:
+    from test_support_assembly import SOURCE
+
+    from image_correction.candidate_coordinator import COMPOSITE_EVIDENCE_UNBOUND, _result_summary
+
+    fields = {"outside_mismatch_pixels", "core_mismatch_pixels", "band_out_of_range_pixels"}
+    result = composite_result("replay-absence")
+    assert result.composite is not None
+    values = result.composite.provenance.model_dump(mode="json")
+    removed = (
+        set()
+        if missing == "none"
+        else fields
+        if missing == "all_measurements"
+        else {"verification_schema" if missing == "legacy_zeros" else missing}
+    )
+    for field in removed:
+        values.pop(field)
+    omitted = CompositeProvenance.model_validate(values)
+    result = result.model_copy(
+        update={"composite": result.composite.model_copy(update={"provenance": omitted})}
+    )
+    summary = _result_summary(result, composite_artifact_id=None)
+    # Use the actual durable JSON round trip, not field-set bookkeeping.
+    restored_values = json.loads(json.dumps(summary))["composite"]["provenance"]
+    for field in removed:
+        assert restored_values[field] is None
+    restored = CompositeProvenance.model_validate(restored_values)
+    for field in removed:
+        assert getattr(restored, field) is None
+    result = result.model_copy(
+        update={"composite": result.composite.model_copy(update={"provenance": restored})}
+    )
+    replay = PipelineReplayRecord(key=result.replay_key, result=result)
+    hit = _replay_hit(replay, replay.key)
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: hit), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert outcome.state is (
+        CorrectionJobState.COMPLETED
+        if missing == "none"
+        else CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    )
+    assert outcome.reason_code == (
+        "candidate_accepted_automatically" if missing == "none" else COMPOSITE_EVIDENCE_UNBOUND
+    )
+
+
+@pytest.mark.asyncio
+async def test_resumed_later_composite_route_rechecks_durable_evidence(project_tmp) -> None:
+    from image_correction.candidate_coordinator import COMPOSITE_EVIDENCE_UNBOUND
+
+    result = composite_result("later-composite")
+    store = job_store(project_tmp)
+    first = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    second = replace(first, service_id="later")
+    job = queue_candidate(store, result.job_id, "sdxl", "later", capability_id=first.capability_id)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(first, second),
+        settings=settings("sdxl", "later", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+    queued = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+    )
+    outcome = await coordinator.run_until_pause(job.job_id, expected_etag=queued.etag)
+    assert outcome.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert outcome.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+    assert outcome.candidate_index == 1
+    assert len(store.candidates_for_job(job.job_id)) == 2

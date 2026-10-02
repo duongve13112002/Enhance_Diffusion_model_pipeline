@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-10-02 R2 D6 Attempt 1
+
+REVIEWING in codex/d6-composite-20261002 from b35d2ab. Automatic composite
+review requires bound existing verification and persisted artifacts; decision 114
+keeps mixed-strategy refusal. All 694 selected tests have passing evidence across the focused
+run and repaired coordinator/hash-scope rerun; 8/8 targeted mutants killed. Flake8, Ruff
+lint/format and both mypy platforms pass. Self-review and configuration audit complete;
+independent review and P4b qualification pending. No new settings or live work; uncommitted.
+Cleanup was attempted but automatic approval review rejected deletion; 0 bytes reclaimed,
+234,821,952 bytes of owned scratch retained (exact inventory: .tmp/d6/cleanup.json).
+See R2_D6_COMPOSITE_RULES_TASK.md.
+
 ## 2026-10-01 D2 Attempt 4 isolated CPU implementation
 
 `codex/d2-gemini-refs-20261001`, base `0cd0099`, is REVIEWING the [Attempt 4 candidate](R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md) (Sonnet 5.5, tier 2 attempt 4, the last Sonnet attempt). Both Attempt 3 reviews are repaired before the freeze. P1-A: each run draws a nonce that derives which of eight vetted RGB-cube colours every slot carries at baseline and intervention (report schema 4 binds the nonce and palettes; tolerance cap 0.2); the threat model is a stateless provider without fixture knowledge and the evidence is two-state per slot. P1-B: the report, witness and loader bind each call's exact ledger row (logical digest, sequence, state, attempt count), so a forged same-instance ledger is refused; wholesale forgery by an administrator who rebuilds the exact rows is out of scope. P2-C: ledger paths are project-relative POSIX. P3-A: preflight also builds and closes one client and probes the accounting namespace. P3-C/D: tracked tests kill Opus v2 and v10, and the claim wording states its assumptions. PM decision P2-2 stays **pending user review**; record the printed ledger instance ID here at first provisioning. Focused CPU selection 482 passed/one Windows symlink skip; Ruff/format and win32 mypy pass; 79 of 81 adapted Sol/Opus and new Attempt 4 mutants killed (n5 and n6 are equivalent by construction); Opus v8 and v12 are equivalent by construction. Full suite, Linux/CI, live calls and visual review are not_run. Almost any later commit to scoped modules stales a D2 report; renewal needs a new budget decision. Fresh independent reviews and PM integration with 4c2a6d6 remain pending. No provider, GPU, install, canonical ledger, credential-content or Git-delivery action occurred. The refrozen candidate is `.tmp/review/candidate-manifest.json`; the task file holds the audit/handoff.
@@ -2735,3 +2747,9 @@ Initial lint failure/correction-only reruns recorded in task file (run-once devi
 Configuration audit and chained manifest: .tmp/ca4/candidate-manifest.json.
 Cleanup policy-blocked: 371,941,606 bytes remain in six ca4 trees; zero reclaimed.
 No publication; independent delta review and PM acceptance pending.
+
+R2 D6 Attempt 2: IMPLEMENTING. One PM-triaged P2 list; Configuration impact complete in .tmp/d6a2/task-brief.md. Existing uncommitted b35d2ab candidate; no publication.
+
+R2 D6 Attempt 2 author outcome: REVIEWING. OPUS-F1 and SOL-F1/F2 fixed; 288 tracked cases have passing CPU/replay evidence, required lint/format and win32/linux mypy pass, eight targeted mutants killed with copied origins. Exact audit/self-review and run-once correction history are in R2_D6_COMPOSITE_RULES_TASK.md. Chained .tmp/d6a2/candidate-manifest.json; no publication. Fresh Sol/Opus delta reviews and PM integration remain pending; old reviewer probes superseded.
+
+D6 Attempt 2 cleanup: automatic approval review rejected the containment-checked request before execution (blocked by policy). Zero bytes reclaimed; 390,081,058 bytes in 205 owned paths remain, exactly inventoried in .tmp/d6a2/cleanup.json. No retry. All owned processes exited.
