@@ -46,6 +46,7 @@ from image_correction.correction_runtime import (
     CorrectionRuntimeAdmissionError,
     CorrectionRuntimeError,
 )
+from image_correction.deterministic_composite import PreservationStrategyName
 
 
 def api_limits(*, concurrent: int = 2, queued: int = 2) -> CorrectionJobsApiLimits:
@@ -204,6 +205,7 @@ def reviewable_runtime(project_tmp: Path, calls: list[str]):
                 production_eligible=True,
                 evaluation_only=False,
                 resource_domain="test-editor-domain",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=lambda _job_id: True,
                 execute=lambda context: (
                     calls.append(context.authorization_id) or passed_result(context.job_id)
@@ -741,6 +743,7 @@ async def test_api_review_authorization_runs_candidate_then_human_decides(
                 production_eligible=True,
                 evaluation_only=False,
                 resource_domain="test-editor-domain",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=lambda _job_id: True,
                 execute=lambda context: (
                     candidate_calls.append(context.authorization_id)

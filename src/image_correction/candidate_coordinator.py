@@ -19,6 +19,7 @@ from image_correction.correction_jobs import (
     CorrectionJobConflictError,
     CorrectionJobState,
     CorrectionJobStore,
+    CorrectionJobStoreError,
     DurableCorrectionJob,
 )
 from image_correction.correction_pipeline import (
@@ -30,15 +31,18 @@ from image_correction.correction_pipeline import (
 )
 from image_correction.deterministic_composite import (
     COMPOSITE_PRECALL_REFUSALS,
+    COMPOSITE_VERIFICATION_SCHEMA,
     CompositeCode,
     CompositeInputs,
     CompositeMeasurements,
     CompositeOutcome,
     CompositeProvenance,
+    PreservationStrategyName,
     verify_composite_outcome,
 )
 from image_correction.editor_contracts import EditorResultStatus, EditorSupportCode
 from image_correction.resources import run_non_abandonable_thread
+from image_correction.result_gate import FinalResultStatus
 from image_correction.technical_verifier import (
     TechnicalCheckId,
     TechnicalCheckStatus,
@@ -47,6 +51,8 @@ from image_correction.technical_verifier import (
 
 # Job reason for an empty reviewed support mask on a composite route (verified no-op).
 COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
+# Protocol-bound refusal: missing or mismatched durable composite evidence.
+COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -106,6 +112,7 @@ class CandidateRoute:
     production_eligible: bool
     evaluation_only: bool
     resource_domain: str
+    preservation_strategy: PreservationStrategyName
     supports: CandidateCompatibility
     execute: CandidateExecutor
     cancel_and_cleanup: Callable[[str], None]
@@ -118,6 +125,8 @@ class CandidateRoute:
         ):
             if not isinstance(value, str) or not value:
                 raise ValueError(f"candidate {label} is invalid")
+        if not isinstance(self.preservation_strategy, PreservationStrategyName):
+            raise TypeError("candidate preservation strategy is invalid")
         if self.evaluation_only and self.production_eligible:
             raise ValueError("evaluation-only routes cannot be production eligible")
         if not callable(self.supports):
@@ -542,10 +551,50 @@ class CandidateCoordinator:
                     expected_etag=current.etag,
                     reason_code="candidate_job_identity_mismatch",
                 )
-            self._persist_candidate(route, ordinal, result)
+            composite_automation = (
+                self._settings.review_mode is CandidateReviewMode.AUTOMATIC
+                and result.status is PipelineStatus.PASSED_AUTOMATED_CHECKS
+                and (
+                    route.preservation_strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                    or result.preservation_strategy
+                    is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                    or result.composite is not None
+                )
+            )
+            try:
+                self._persist_candidate(route, ordinal, result)
+            except (CorrectionJobStoreError, ValueError, TypeError, AttributeError, OSError):
+                if not composite_automation:
+                    raise
+                return self._store.transition(
+                    job_id,
+                    CorrectionJobState.NEEDS_REVIEW,
+                    expected_etag=current.etag,
+                    reason_code=COMPOSITE_EVIDENCE_UNBOUND,
+                )
             current = self._store.get_job(job_id)
             if current is None:
                 raise CandidateCoordinatorError("candidate job disappeared")
+            if composite_automation and not self._has_automatic_composite_evidence(
+                route, ordinal, result
+            ):
+                records = [
+                    item
+                    for item in self._store.candidates_for_job(job_id)
+                    if item.ordinal == ordinal
+                ]
+                # A persistence failure cannot advertise a candidate that nobody can review.
+                reviewable = len(records) == 1 and records[0].reviewable
+                return self._store.transition(
+                    job_id,
+                    (
+                        CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+                        if reviewable
+                        else CorrectionJobState.NEEDS_REVIEW
+                    ),
+                    expected_etag=current.etag,
+                    reason_code=COMPOSITE_EVIDENCE_UNBOUND,
+                )
             if _is_reviewable(result):
                 if (
                     self._settings.review_mode is CandidateReviewMode.AUTOMATIC
@@ -624,6 +673,14 @@ class CandidateCoordinator:
             raise CandidateCoordinatorError("current candidate is not human-reviewable")
         candidate = matching[0]
         if decision is CandidateReviewDecision.ACCEPT:
+            routes = self._eligible_routes(job_id)
+            if (
+                routes[job.candidate_index].preservation_strategy
+                is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                or job.reason_code == COMPOSITE_EVIDENCE_UNBOUND
+            ) and not self._has_durable_composite_integrity(candidate):
+                # A reviewer can resolve quality, but cannot waive durable artifact integrity.
+                raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND)
             if candidate.production_eligible and not candidate.evaluation_only:
                 return self._store.transition(
                     job_id,
@@ -800,6 +857,161 @@ class CandidateCoordinator:
             )
         )
 
+    def _has_automatic_composite_evidence(
+        self, route: CandidateRoute, ordinal: int, result: CorrectionPipelineResult
+    ) -> bool:
+        """Bind existing decoded-pixel verification and final checks to durable artifacts."""
+
+        composite = result.composite
+        technical = result.technical_report
+        visual = result.visual_report
+        decision = result.final_decision
+        if (
+            composite is None
+            or route.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE
+            or result.preservation_strategy is not PreservationStrategyName.DETERMINISTIC_COMPOSITE
+            or not _has_bound_raw_candidate(result)
+            or result.replay_key.capability_id != route.capability_id
+            or result.terminal_stage is not PipelineStage.RESULT_GATE
+            or technical is None
+            or visual is None
+            or decision is None
+        ):
+            return False
+        provenance = composite.provenance
+        metrics = technical.pixel_metrics
+        # Safety-bound: legacy/defaulted zeros alone are not a measured verification record.
+        if (
+            provenance.outcome != "composited"
+            or provenance.verification_schema != COMPOSITE_VERIFICATION_SCHEMA
+            or provenance.outside_mismatch_pixels != 0
+            or provenance.core_mismatch_pixels != 0
+            or provenance.band_out_of_range_pixels != 0
+            or provenance.editor_outside_preservation_claimed is not False
+            or metrics is None
+            or metrics.support_pixels != provenance.support_pixels
+            or metrics.outside_support_changed_pixels != 0
+            or technical.outcome is not TechnicalOutcome.PASSED
+            or {check.check_id for check in technical.checks} != set(TechnicalCheckId)
+            or any(
+                check.status in {TechnicalCheckStatus.FAILED, TechnicalCheckStatus.UNVERIFIABLE}
+                for check in technical.checks
+            )
+            or visual.provenance.source_sha256 != provenance.source_sha256
+            or visual.provenance.candidate_sha256 != provenance.final_sha256
+            or not visual.provenance.is_independent_from_planner
+            or decision.status is not FinalResultStatus.PASSED_AUTOMATED_CHECKS
+            or not decision.independent_visual_evidence
+        ):
+            return False
+        try:
+            records = [
+                item
+                for item in self._store.candidates_for_job(result.job_id)
+                if item.ordinal == ordinal
+            ]
+            if len(records) != 1:
+                return False
+            record = records[0]
+            if (
+                record.service_id != route.service_id
+                or record.pipeline_status != result.status.value
+                or record.reason_codes != result.reason_codes
+                or record.production_eligible != route.production_eligible
+                or record.evaluation_only != route.evaluation_only
+                or not record.reviewable
+            ):
+                return False
+            return self._has_durable_composite_integrity(record, expected_result=result)
+        except (CorrectionJobStoreError, ValueError, TypeError, OSError):
+            return False
+
+    def _has_durable_composite_integrity(
+        self,
+        record: CandidateAttemptRecord,
+        *,
+        expected_result: CorrectionPipelineResult | None = None,
+    ) -> bool:
+        """Require hash-bound persisted provenance and bytes, independently of visual quality."""
+
+        try:
+            artifacts = {
+                item.artifact_id: item for item in self._store.artifacts_for_job(record.job_id)
+            }
+
+            def bound(artifact_id: object, kind: CorrectionArtifactKind, digest: str) -> bool:
+                artifact = artifacts.get(artifact_id) if isinstance(artifact_id, str) else None
+                return (
+                    artifact is not None
+                    and artifact.job_id == record.job_id
+                    and artifact.kind is kind
+                    and artifact.sha256 == digest
+                    and hashlib.sha256(self._store.read_artifact(artifact.artifact_id)).hexdigest()
+                    == digest
+                )
+
+            if not bound(
+                record.result_artifact_id, CorrectionArtifactKind.FINAL_REPORT, record.result_sha256
+            ):
+                return False
+            summary = json.loads(self._store.read_artifact(record.result_artifact_id))
+            stored = summary.get("composite") if isinstance(summary, dict) else None
+            if not isinstance(stored, dict):
+                return False
+            if (
+                summary.get("job_id") != record.job_id
+                or summary.get("preservation_strategy")
+                != PreservationStrategyName.DETERMINISTIC_COMPOSITE.value
+            ):
+                return False
+            provenance = CompositeProvenance.model_validate(stored.get("provenance"))
+            final_id = stored.get("artifact_id")
+            mask_id = stored.get("support_mask_artifact_id")
+            reviewed_id = stored.get("reviewed_support_mask_artifact_id")
+            if expected_result is not None and summary != _result_summary(
+                expected_result,
+                composite_artifact_id=final_id,
+                support_mask_artifact_id=mask_id,
+                reviewed_support_mask_artifact_id=reviewed_id,
+            ):
+                return False
+            sources = [
+                item
+                for item in artifacts.values()
+                if item.kind is CorrectionArtifactKind.SOURCE_IMAGE
+                and item.sha256 == provenance.source_sha256
+            ]
+            return (
+                len(sources) == 1
+                and bound(
+                    sources[0].artifact_id,
+                    CorrectionArtifactKind.SOURCE_IMAGE,
+                    provenance.source_sha256,
+                )
+                and bound(
+                    record.raw_candidate_artifact_id,
+                    CorrectionArtifactKind.RAW_CANDIDATE,
+                    provenance.raw_candidate_sha256,
+                )
+                and bound(
+                    final_id, CorrectionArtifactKind.COMPOSITE_CANDIDATE, provenance.final_sha256
+                )
+                and bound(
+                    mask_id, CorrectionArtifactKind.SUPPORT_MASK, provenance.support_mask_sha256
+                )
+                and (
+                    reviewed_id is None
+                    if provenance.reviewed_support_mask_sha256 is None
+                    else bound(
+                        reviewed_id,
+                        CorrectionArtifactKind.SUPPORT_MASK,
+                        provenance.reviewed_support_mask_sha256,
+                    )
+                )
+            )
+        except (CorrectionJobStoreError, ValueError, TypeError, OSError):
+            return False
+
     def _persist_unsupported_skip(
         self,
         job_id: str,
@@ -940,6 +1152,9 @@ def candidate_routes_from_runtime(
                 production_eligible=selected.production_eligible,
                 evaluation_only=selected.evaluation_only,
                 resource_domain=selected.resource_domain,
+                preservation_strategy=PreservationStrategyName(
+                    correction.preservation[service_id].strategy
+                ),
                 supports=callback.supports,
                 execute=callback.execute,
                 cancel_and_cleanup=callback.cancel_and_cleanup,
@@ -1211,6 +1426,7 @@ def _result_summary(
 
 __all__ = [
     "COMPOSITE_EMPTY_MASK_JOB_REASON",
+    "COMPOSITE_EVIDENCE_UNBOUND",
     "CandidateAdmissionError",
     "CandidateCoordinator",
     "CandidateCoordinatorError",

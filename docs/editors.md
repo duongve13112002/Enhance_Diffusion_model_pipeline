@@ -542,10 +542,30 @@ Every correction route declares an explicit preservation strategy in `correction
 
 **Stored evidence:** the exact support mask is stored as a `support_mask` artifact (at most `MAX_MASK_IMAGE_BYTES`), and the final report links it as `composite.support_mask_artifact_id`; its SHA-256 is bound in the provenance. `CorrectionJobStore.record_candidate` checks the job, kind and SHA-256 of the raw, composite and mask artifacts named by the hash-bound report, as it does for the raw artifact. `verify_stored_composite(store, candidate, max_image_pixels=...)` re-measures a stored composite from the job's source, raw, mask and final artifacts alone.
 
-**Configuration rules (PM decisions pending user review):**
+**Configuration rules (user decision 114, 2026-10-02):**
 
 - All routes in `correction.candidate_policy.ordered_service_ids` must share one strategy, so a fallback never switches preservation semantics mid-job. A route outside the ordered list may differ.
-- `correction.review.mode: automatic` is refused when any ordered route uses `deterministic_composite`, until review evidence for composite finals is bound.
+- `correction.review.mode: automatic` is valid with `deterministic_composite` routes.
+  Completion requires `outcome: composited`, retained raw evidence, explicitly recorded
+  zero decoded-pixel mismatch outside the mask (plus the existing core/band checks),
+  final-bound technical, independent visual and result-gate reports, and the hash-bound
+  persisted composite provenance and same-job source/mask/raw/final artifacts. Missing
+  or mismatched evidence pauses in `awaiting_candidate_review` with
+  `composite_evidence_unbound` only when exactly one reviewable candidate record exists.
+  Persistence failures or absent/unreviewable records settle in terminal `needs_review`
+  with that code. Missing measurements remain null through serialization; automation
+  also requires the explicit `decoded_composite_verification_v1` identity, so composite
+  records written before this change (zero counts, no identity) always go to human
+  review and never complete automatically. Human ACCEPT
+  requires the same durable artifact integrity but can resolve automated visual quality.
+  This measures the composite final, never the editor's preservation. Empty-mask no-ops
+  retain their existing pause; native-only automatic acceptance is unchanged.
+- Example override: copy `configs/services/correction.example.yaml` to an ignored local
+  profile and set `correction.review.mode: automatic`, retaining its production-eligible
+  `editor-images-edit` composite route and every other explicit setting. The tracked
+  example documents this override; `test_automatic_composite_example_override_reaches_configured_route`
+  loads it without changing the frozen dev profile. Real deployment still needs fresh
+  qualified endpoint evidence. Non-production automatic routes remain refused.
 
 **`inner_feather_px`:**
 

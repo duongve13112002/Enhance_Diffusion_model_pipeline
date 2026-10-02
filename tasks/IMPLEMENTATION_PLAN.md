@@ -1,5 +1,22 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-02 R2 D6 Attempt 1 plan
+
+1. Bind each configured preservation strategy to CandidateRoute; lift only the
+   automatic/composite configuration refusal (user decision 114).
+2. Gate automatic completion on explicit existing zero mismatch measurements,
+   source/mask/raw/final hashes, final-bound technical/visual/decision evidence,
+   and the persisted candidate report and artifacts. Missing/mismatched evidence
+   pauses with composite_evidence_unbound; native acceptance and no-op pause stay.
+3. Add focused positive and individual failure regressions plus an example override.
+4. Run bounded focused CPU tests, 3-8 copied-source mutants with import-origin
+   assertions, flake8/Ruff and both mypy platforms; no full suite or live calls.
+5. Update requested docs once, finish configuration audit and self-review, freeze
+   changed tracked bytes against b35d2ab, remove scratch and hand off uncommitted.
+
+Risk: composites measure final preservation, never editor preservation. Served evidence
+becomes stale; requalification/rebinding and independent review remain PM-owned.
+
 ## 2026-10-01 R2 D2 Gemini reference evidence (CPU implementer)
 
 1. Add paired route evidence fields to `EditorServiceSelectionSettings`, resolve reports under `runs/`, and leave every checked-in Gemini route explicitly unbound. Preserve the configured reference ceiling and all provider/resource/timeout settings.
@@ -1442,3 +1459,9 @@ new-line mutants; preserve prior evidence and clean ca4 scratch. No publication.
 Attempt 4 author outcome: REVIEWING. All PM fixes implemented/recorded; full
 Configuration audit, check failures/corrections and mutant evidence are in the
 task file and .tmp/ca4-final.md. Both mypy platforms pass. Cleanup policy-blocked.
+
+## R2 D6 Attempt 2 (2026-10-02)
+
+Implement the PM-triaged persistence, reviewer integrity and serialized measurement fixes only. Configuration impact: .tmp/d6a2/task-brief.md. Extract shared durable integrity; require it at human ACCEPT without automated quality checks. Settle persistence/non-reviewable records in NEEDS_REVIEW. Preserve absent measurement counts and require explicit measured-verification identity after replay. Convert both reviews' probes into tracked regressions; old probes superseded. Run focused coordinator/primitive/pipeline/runtime/hash-scope tests, required static checks, both mypy platforms and 3-8 sequential changed-line copied-source mutants with origin assertions. Self-review every dimension, complete the audit, correct contradicting docs, chain manifest, hand off and clean owned scratch. No new module, dev profile change, native/mixed/non-production/no-op semantic change, credentials, runs, installs, network, GPU/provider, commit or push. Risks: legacy zero summaries must pause; human quality acceptance must still reject corrupt bytes.
+
+D6 Attempt 2 author outcome: REVIEWING. One PM list fixed; 288 tracked cases covered by passing evidence, all required static checks and eight changed-line mutants pass. See task file audit/self-review and .tmp/d6a2-final.md. No full suite, provider/GPU or publication; fresh delta review next.

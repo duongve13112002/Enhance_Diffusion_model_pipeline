@@ -159,13 +159,17 @@ def test_ordered_routes_must_share_one_strategy() -> None:
     RuntimeSettings.model_validate(payload)
 
 
-def test_automatic_review_is_refused_for_composite_routes() -> None:
+def test_automatic_review_loads_for_composite_routes() -> None:
     payload = _payload()
     correction = payload["correction"]
     assert isinstance(correction, dict)
     correction["review"]["mode"] = "automatic"
-    with pytest.raises(ValueError, match="review evidence is bound first"):
-        RuntimeSettings.model_validate(payload)
+    resolved = _resolved(RuntimeSettings.model_validate(payload))
+    assert resolved.settings.correction is not None
+    assert resolved.settings.correction.review.mode == "automatic"
+    from image_correction.candidate_coordinator import candidate_settings_from_runtime
+
+    assert candidate_settings_from_runtime(resolved).review_mode.value == "automatic"
 
 
 def test_feather_work_is_bounded_by_max_feather_pixel_passes() -> None:
@@ -330,3 +334,43 @@ def test_preservation_block_and_route_entries_are_mandatory() -> None:
     )
     with pytest.raises(ValueError, match="exactly the verified routes"):
         RuntimeSettings.model_validate(extra_route)
+
+
+def test_automatic_composite_example_override_reaches_configured_route() -> None:
+    from image_correction.candidate_coordinator import (
+        CandidateRouteCallbacks,
+        candidate_routes_from_runtime,
+        candidate_settings_from_runtime,
+    )
+
+    resolved = load_runtime_settings("configs/services/correction.example.yaml", ROOT)
+    payload = resolved.settings.model_dump(mode="python")
+    payload["correction"]["review"]["mode"] = "automatic"
+    resolved = replace(resolved, settings=RuntimeSettings.model_validate(payload))
+    assert candidate_settings_from_runtime(resolved).review_mode.value == "automatic"
+    callbacks = {
+        "editor-images-edit": CandidateRouteCallbacks(
+            capability_id="configured-capability",
+            supports=lambda _job: True,
+            execute=lambda _ctx: None,
+            cancel_and_cleanup=lambda _job: None,
+        )
+    }
+    routes = candidate_routes_from_runtime(resolved, callbacks)
+    assert routes[0].preservation_strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+
+
+@pytest.mark.parametrize("strategy", [NATIVE_ENTRY, None])
+def test_automatic_review_still_refuses_non_production(strategy) -> None:
+    payload = _payload()
+    correction = payload["correction"]
+    correction["review"]["mode"] = "automatic"
+    payload["editor"]["services"]["sdxl-images-edit"].update(
+        production_eligible=False,
+        evaluation_only=True,
+    )
+    if strategy is not None:
+        for route in correction["candidate_policy"]["ordered_service_ids"]:
+            correction["preservation"][route] = dict(strategy)
+    with pytest.raises(ValueError, match="automatic review cannot use non-production"):
+        RuntimeSettings.model_validate(payload)

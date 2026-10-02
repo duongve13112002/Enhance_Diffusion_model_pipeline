@@ -57,6 +57,7 @@ from image_correction.correction_runtime import (
     correction_store_from_runtime,
     planning_request,
 )
+from image_correction.deterministic_composite import PreservationStrategyName
 from image_correction.gemini_call_ledger import GeminiCallLedger
 from image_correction.prompts import PromptFormat, PromptRole, build_prompt_envelope
 from image_correction.qwen_client import LocalImageAttachment
@@ -241,6 +242,7 @@ def composed_runtime(
                 production_eligible=True,
                 evaluation_only=False,
                 resource_domain="gpu-editors",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=lambda _job_id: True,
                 execute=unreachable,  # type: ignore[arg-type]
                 cancel_and_cleanup=lambda _job_id: None,

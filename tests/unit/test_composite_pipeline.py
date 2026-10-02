@@ -322,6 +322,10 @@ def test_local_composite_keeps_raw_and_delivers_exact_outside_pixels() -> None:
             assert final.getpixel((x, y)) == expected
     provenance = composite.provenance
     assert provenance.editor_outside_preservation_claimed is False
+    assert provenance.verification_schema == "decoded_composite_verification_v1"
+    assert {"outside_mismatch_pixels", "core_mismatch_pixels", "band_out_of_range_pixels"}.issubset(
+        provenance.model_fields_set
+    )
     assert provenance.raw_candidate_sha256 == raw.descriptor.sha256
     assert (
         provenance.support_mask_sha256

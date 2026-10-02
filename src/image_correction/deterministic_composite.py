@@ -29,6 +29,10 @@ from image_correction.editor_contracts import MAX_MASK_IMAGE_BYTES
 from image_correction.image_headers import read_png_structure
 
 COMPOSITE_PROVENANCE_SCHEMA: Literal["deterministic_composite_v1"] = "deterministic_composite_v1"
+# Protocol identity emitted only after decoded-pixel verification, never by a default.
+COMPOSITE_VERIFICATION_SCHEMA: Literal["decoded_composite_verification_v1"] = (
+    "decoded_composite_verification_v1"
+)
 # Bounded validation limit for the inner seam band: one 3x3 erosion pass per pixel.
 MAX_INNER_FEATHER_PX = 64
 # Bounded validation limit of zlib/PNG compression levels (protocol-bound).
@@ -802,9 +806,11 @@ class CompositeProvenance(BaseModel):
     feather_band_pixels: StrictInt = Field(ge=0)
     inside_changed_pixels: StrictInt = Field(ge=0)
     raw_outside_changed_pixels: StrictInt = Field(ge=0)
-    outside_mismatch_pixels: Literal[0] = 0
-    core_mismatch_pixels: Literal[0] = 0
-    band_out_of_range_pixels: Literal[0] = 0
+    verification_schema: Literal["decoded_composite_verification_v1"] | None = None
+    # Legacy/omitted measurements stay absent through dump/reconstruction.
+    outside_mismatch_pixels: Literal[0] | None = None
+    core_mismatch_pixels: Literal[0] | None = None
+    band_out_of_range_pixels: Literal[0] | None = None
     editor_outside_preservation_claimed: Literal[False] = False
 
     @model_validator(mode="after")
@@ -1110,6 +1116,11 @@ def deterministic_composite(
         feather_band_pixels=measurements.feather_band_pixels,
         inside_changed_pixels=measurements.inside_changed_pixels,
         raw_outside_changed_pixels=measurements.raw_outside_changed_pixels,
+        # Explicit measured evidence: schema defaults alone cannot authorize automation.
+        verification_schema=COMPOSITE_VERIFICATION_SCHEMA,
+        outside_mismatch_pixels=measurements.outside_mismatch_pixels,
+        core_mismatch_pixels=measurements.core_mismatch_pixels,
+        band_out_of_range_pixels=measurements.band_out_of_range_pixels,
     )
     return CompositeOutcome(final_png=final_png, provenance=provenance)
 

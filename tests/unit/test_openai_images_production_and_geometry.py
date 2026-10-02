@@ -70,6 +70,7 @@ from image_correction.correction_production import (
     _load_route_capabilities,
     _openai_images_route_config,
 )
+from image_correction.deterministic_composite import PreservationStrategyName
 from image_correction.edit_compiler import (
     compile_edit_instruction,
     compile_flux_correction_edit_instruction,
@@ -598,6 +599,7 @@ async def _run_with_fallback(
                 production_eligible=False,
                 evaluation_only=True,
                 resource_domain="remote-vllm-omni",
+                preservation_strategy=PreservationStrategyName.NATIVE_ONLY,
                 supports=executor.supports,
                 execute=images,
                 cancel_and_cleanup=executor.cancel_and_cleanup,
