@@ -29,6 +29,7 @@ from image_correction.contracts import CorrectionRequest, RegistryId, Sha256Dige
 from image_correction.correction_api import ReviewedCorrectionBinding
 from image_correction.correction_composition import ReviewedCorrectionComposer
 from image_correction.evaluation_replay import canonical_plan_sha256
+from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
 from image_correction.requirement_ledger import CoverageVerdict, LedgerStatus, RequirementLedger
 from image_correction.requirement_planner import (
     PlannerServiceDecision,
@@ -258,7 +259,7 @@ class RequirementAuditCoordinator:
         if self._pre_review_check is not None:
             try:
                 fits = self._pre_review_check(execution.plan, invocation)
-            except Exception:
+            except (TypeError, ValueError, FluxPromptTokenizerError):
                 fits = False
             if fits is not True:
                 return _blocked(

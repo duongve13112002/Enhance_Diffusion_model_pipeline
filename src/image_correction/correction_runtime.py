@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import math
 import threading
 import time
@@ -39,6 +40,8 @@ from image_correction.reference_pipeline import (
 )
 from image_correction.requirement_runtime import RequirementAuditRuntime
 from image_correction.resources import run_non_abandonable_thread, wait_non_abandonable_task
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class CorrectionRuntimeError(RuntimeError):
@@ -809,7 +812,12 @@ class DurableCorrectionRuntime:
                         reason_code="candidate_outcome_ambiguous",
                     )
             raise
-        except Exception:
+        except Exception as error:
+            # Only the class is safe to log; exception text can contain credentials or paths.
+            _LOGGER.error(
+                "candidate_coordination_exception",
+                extra={"exception_class": type(error).__name__},
+            )
             current = self._store.get_job(job_id)
             if current is None or current.state.is_terminal or current.state.is_review_pause:
                 raise

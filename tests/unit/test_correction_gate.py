@@ -350,6 +350,39 @@ async def test_structurally_complete_untrusted_coverage_blocks_no_op(tmp_path: P
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["programming", "unexpected", "type", "value", "qwen", "flux"])
+async def test_pre_review_budget_input_errors_refuse_and_programming_errors_propagate(
+    tmp_path: Path, failure: str
+) -> None:
+    from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+    from image_correction.qwen_prompt_tokens import QwenPromptError
+
+    error = {
+        "programming": AttributeError("test-owned programming defect"),
+        "unexpected": RuntimeError("test-owned unexpected defect"),
+        "type": TypeError("test-owned invalid input"),
+        "value": ValueError("test-owned invalid input"),
+        "qwen": QwenPromptError("test_owned", "test-owned prompt refusal"),
+        "flux": FluxPromptTokenizerError("test-owned prompt refusal"),
+    }[failure]
+
+    def check(_plan, _invocation):
+        raise error
+
+    coordinator = _coordinator(ScriptedAuditor(mode="edit"))
+    coordinator._pre_review_check = check
+    if failure in {"programming", "unexpected"}:
+        with pytest.raises(type(error)) as raised:
+            await coordinator.run(_gate_invocation(tmp_path))
+        assert raised.value is error
+    else:
+        outcome = await coordinator.run(_gate_invocation(tmp_path))
+        assert outcome.status is PreEditorStatus.NEEDS_REVIEW
+        assert outcome.reason_codes == ("flux_prompt_budget_unsupported",)
+        assert outcome.review_bundle is None
+
+
+@pytest.mark.asyncio
 async def test_incomplete_planner_and_audit_failure_fail_closed(tmp_path: Path) -> None:
     invocation = _gate_invocation(tmp_path)
     failed_auditor = ScriptedAuditor(mode="fail")

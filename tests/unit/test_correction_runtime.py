@@ -1297,6 +1297,66 @@ async def test_candidate_coordinator_exception_has_state_appropriate_durable_res
 
 
 @pytest.mark.asyncio
+async def test_persistence_programming_error_reaches_generic_runtime_recovery(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from test_candidate_coordinator import (
+        composite_result,
+        composite_route,
+        queue_candidate,
+        settings,
+    )
+
+    runtime = composed_runtime(project_tmp)
+    store = runtime.store
+    result = composite_result("runtime-programming-regression")
+    cleaned: list[str] = []
+    selected = replace(
+        composite_route(lambda _ctx: result),
+        capability_id=result.replay_key.capability_id,
+        cancel_and_cleanup=cleaned.append,
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    runtime._candidates = coordinator
+    error = AttributeError("test-owned secret/path must not appear in logs")
+
+    def broken_record(_record):
+        raise error
+
+    monkeypatch.setattr(store, "record_candidate", broken_record)
+    try:
+        with caplog.at_level("ERROR", logger="image_correction.correction_runtime"):
+            settled = await runtime.run_candidates(job.job_id, expected_etag=job.etag)
+        assert settled.state is CorrectionJobState.NEEDS_REVIEW
+        assert settled.reason_code == "candidate_outcome_ambiguous"
+        assert store.get_job(job.job_id) == settled
+        assert store.candidates_for_job(job.job_id) == ()
+        assert cleaned == [job.job_id]
+        assert coordinator._admitted == 0
+        assert coordinator._active_routes == {}
+        assert coordinator._domain_gates[selected.resource_domain]._leases == 0
+        records = [
+            record
+            for record in caplog.records
+            if record.name == "image_correction.correction_runtime"
+        ]
+        assert len(records) == 1
+        assert records[0].getMessage() == "candidate_coordination_exception"
+        assert records[0].exception_class == "AttributeError"
+        assert records[0].args == ()
+        assert records[0].exc_info is None and records[0].stack_info is None
+        assert str(error) not in caplog.text
+        assert job.job_id not in caplog.text
+    finally:
+        await runtime.close()
+
+
+@pytest.mark.asyncio
 async def test_cancelled_candidate_task_preserves_ambiguous_running_outcome(
     project_tmp: Path,
 ) -> None:
