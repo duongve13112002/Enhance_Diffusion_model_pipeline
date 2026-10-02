@@ -2954,3 +2954,13 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - `test_sam3_process.py:84-85` (fixture cleanup waits);
   - `test_linux_process_ownership.py:4158` (deposit-queue refusal, intentionally tight);
   - `test_editor_service.py:385` (sibling-deadline batch timing).
+## CI run 36986577337 (`31c4cb7`, Ubuntu, xdist): 2 failed, 6955 passed, 161 skipped (19 min 22 s; slower runner)
+- **Failures:** two other `test_editor_process.py` cases, both Linux guardian timing under xdist:
+  - `test_transient_process_reaps_each_generation_and_recovers`: cleanup unverified;
+  - `test_editor_caller_deadline_during_startup_is_deadline_exceeded`: subreaper handshake TimeoutError.
+- **Decision (PM, within user decision 118):** widening deadlines test by test is whack-a-mole.
+  - New `serial_lifecycle` marker, applied in `tests/conftest.py` to the 6 modules that start real owned child processes (640 tests).
+  - CI runs `-n 2 -m "not serial_lifecycle"` (6478 tests), then the lifecycle group on one worker, as all earlier passing runs did.
+  - Coverage is appended across both phases, and the final `coverage report --fail-under=85` keeps the gate.
+  - The local serial suite is unchanged.
+- **Next:** one fresh Sol 6.1 review, then push.- Sol 6.1 review of the serial_lifecycle split: READY, no P0-P2 findings. The selections are disjoint and their union is 7118 tests. The coverage threshold 0 and append behaviour were confirmed from the installed sources.

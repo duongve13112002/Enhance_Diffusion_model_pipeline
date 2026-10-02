@@ -110,12 +110,18 @@ jobs:
           $python = if ($IsWindows) { ".venv/Scripts/python.exe" } else { ".venv/bin/python" }
           # Decision 118: two xdist workers match the 2-core private-repo runner, the
           # slowest tests are listed for follow-up, and the 85% coverage gate is measured
-          # on Ubuntu only because coverage tracing slows the Windows leg most.
+          # on Ubuntu only because coverage tracing slows the Windows leg most. Tests
+          # marked serial_lifecycle (tests/conftest.py) start real owned child processes
+          # under short deadlines, so they run afterwards on one worker.
           if ($IsWindows) {
-            & $python -m pytest -q -n 2 --durations=30
+            & $python -m pytest -q -n 2 --durations=30 -m "not serial_lifecycle"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            & $python -m pytest -q --durations=15 -m serial_lifecycle
             exit $LASTEXITCODE
           }
-          & $python -m pytest -q -n 2 --durations=30 --cov=image_correction --cov-report=term-missing --cov-fail-under=85
+          & $python -m pytest -q -n 2 --durations=30 -m "not serial_lifecycle" --cov=image_correction --cov-report= --cov-fail-under=0
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $python -m pytest -q --durations=15 -m serial_lifecycle --cov=image_correction --cov-append --cov-report=term-missing --cov-fail-under=0
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $python -m coverage report --fail-under=85
           exit $LASTEXITCODE

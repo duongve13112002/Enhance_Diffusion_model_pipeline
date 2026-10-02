@@ -13,6 +13,26 @@ from uuid import uuid4
 
 import pytest
 
+# Modules that start real owned child processes under short lifecycle deadlines. CI runs
+# them on one worker after the parallel phase, because two xdist workers on a 2-core
+# runner made their reap and handshake deadlines expire (decision 118).
+_SERIAL_LIFECYCLE_MODULES = frozenset(
+    {
+        "test_editor_process.py",
+        "test_flux2_private_http.py",
+        "test_gpu_lease.py",
+        "test_linux_process_ownership.py",
+        "test_sam3_process.py",
+        "test_windows_atomic_job_launch.py",
+    }
+)
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    for item in items:
+        if item.path.name in _SERIAL_LIFECYCLE_MODULES:
+            item.add_marker(pytest.mark.serial_lifecycle)
+
 
 @pytest.fixture
 def linux_guardian_setup_failure(monkeypatch: pytest.MonkeyPatch):
