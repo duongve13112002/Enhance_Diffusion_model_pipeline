@@ -366,7 +366,28 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           - Opus: NOT READY, OPUS-D7A2-01 (P2, reproduced, a regression). The new check refuses even an unlinked loser whenever the active graph is already invalid.
         - **PM decision pending user review:** refuse with `conflict_loser_referenced` only when the pre-write graph passes and the post-write graph fails. When the graph is already invalid, refuse with a separate fixed code, `active_graph_invalid`.
         - Residual follow-up: `decide_review` approves records whose links are inactive; this is unchanged code.
-        - Attempt 3 (Sonnet 5.5, tier 2 attempt 3) is running with the P2 fix, the P3 fix and the docs.
+        - Attempt 3 (Sonnet 5.5, tier 2 attempt 3) ran with the P2 fix, the P3 fix and the docs: 205 tests passed, 5/5 mutants killed, manifest of 36 entries.
+        - Attempt 3 delta reviews: fresh Sol 6.1 READY (36/36 hashes, 59 selected tests passed); fresh Opus 5.5 READY. Both fixes confirmed.
+          - Opus non-blocking finding OPUS-D7A3-N1 (reproduced): once `decide_review` approves a record linked to a draft that is later rejected, the graph is invalid and every conflict resolution, including a repairing one, is refused with `active_graph_invalid`. There is no API repair path.
+          - **PM decision pending user review (conservative, reversible):** a P3 follow-up (Sonnet 5.5, `sonnet-implementer-high`) allows a resolution that turns an invalid graph valid, and makes `decide_review` refuse an approval whose links are inactive. This closes the `decide_review` residual. One fresh cross-family reviewer (Sol) checks the delta.
+      - **P4a integrated (2026-10-02).**
+        - The P3 follow-up delta review by fresh Sol 6.1 was READY: 50/50 hashes, 295 passed and 14 skipped, 5 mutants killed, and the `dev.yaml` change proven comments-only.
+        - The PM fixed W1 (audit wording on byte versus pixel caps).
+        - Branch commit `d80ba2f`, merged to main as `c0b8b96` with the N051/N052 index rows reconciled.
+        - Canonical flake8, ruff and format checks are clean, and mypy passes on win32 and linux (154 files).
+        - The full suite on `c0b8b96` gave 5 failed, 6,790 passed and 47 skipped, with coverage at 88.15%.
+          - Three failures were P4a test fallout that no worktree run had seen. The processor-dependent tests skip without `models/`, and two of the files were outside the focused list.
+          - The other two were a real SAM 3 defect. On Windows, the endpoint's remaining time rounded above its budget when `time.monotonic()` was large, so valid requests got 422. The defect predates P4a (it reproduces on `a1a9aba`) and is a recurrence of the editor bug fixed in R2 P2-B.
+        - PM fix commit `ab4c6e7`:
+          - clamps the SAM 3 remaining time to its budget, with a regression test that injects the rounding (mutant killed);
+          - updates the three tests to the P4a shapes;
+          - adds two LESSONS entries.
+        - Reviews of `ab4c6e7`: fresh Sol 6.1 READY (144 passed, mutant detected); fresh Opus 5.5 READY.
+          - Residual P3 (Opus): the new SAM 3 test does not assert the exact budget passed to `segment`, so a halved clamp passes. Queued as a test-strengthening follow-up.
+          - Note: `correction_production.py:565` swallows `AttributeError` as "does not fit".
+        - The affected files were rerun after the fix (91 passed). Lint and mypy are clean. The full suite was not rerun; CI covers both platforms.
+        - `src` and `configs/dev.yaml` are now frozen for P4b, except for the D6, D7 and D2 hash-scope changes still planned. `sam3_service.py` is in the served-evidence scopes, so this fix also lands before P4b.
+      - **D6 (option B) brief written** in [R2_D6_COMPOSITE_RULES_TASK.md](R2_D6_COMPOSITE_RULES_TASK.md). Assigned to GPT-6.1 Sol tier 2 attempt 1, effort high, from `c0b8b96`. It starts after the full suite finishes (laptop heat limit).
       - **User decisions 114 (2026-10-02, user back):**
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
         2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.

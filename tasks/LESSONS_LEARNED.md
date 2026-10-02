@@ -1060,5 +1060,6 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - With a large value and no tick between two reads, `(started_at + budget) - now` rounds above `budget`.
   - The service then refused that value as an invalid timeout.
 - **Prevention:**
+  - This is a recurrence: the editor endpoint had the same bug and was clamped in R2 P2-B. When fixing one `_remaining_*` computation, check every other endpoint that validates a derived remaining time against an upper bound.
   - Clamp a derived remaining time to the bound the callee validates.
   - Test the clamp with an injected value. Never rely on the host clock to trigger the edge case.
