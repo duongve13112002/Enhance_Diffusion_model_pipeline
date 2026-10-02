@@ -55,6 +55,7 @@ from .qwen21_editor import (
     QWEN21_PROMPT_RESERVED_TOKEN,
     QWEN21_PROMPT_TOO_LONG,
     Qwen21BackendConfig,
+    Qwen21PositionBudget,
     Qwen21ReferenceEditBackend,
 )
 from .resource_envelope import validate_managed_cuda_environment
@@ -334,6 +335,13 @@ class EditorProcessAdapter:
 
         if isinstance(self._admission, Qwen21ReferenceEditBackend):
             self._admission.prepare_admission()
+
+    def qwen_position_budget(self, request: EditRequest) -> Qwen21PositionBudget:
+        """Return a Qwen request's counted RoPE budget from the parent admission state."""
+
+        if not isinstance(self._admission, Qwen21ReferenceEditBackend):
+            raise LocalEditorError("unsupported", "Only a Qwen editor counts a position budget.")
+        return self._admission.position_budget(request)
 
     def compatibility_key(self, request: EditRequest) -> BackendCompatibilityKey:
         backend_key = self._admission.compatibility_key(request)

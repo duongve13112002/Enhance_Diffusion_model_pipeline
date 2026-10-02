@@ -18,7 +18,11 @@ import pytest
 import yaml
 from pydantic import ValidationError
 from test_audit_plan import valid_plan, validate
-from test_flux_correction_prompt_budget import job_f_plan, job_f_request
+from test_flux_correction_prompt_budget import (
+    _two_edit_reference_plan,
+    job_f_plan,
+    job_f_request,
+)
 
 from image_correction.config import (
     QWEN21_METADATA_MANIFEST_PATH,
@@ -406,11 +410,104 @@ def test_qwen_route_uses_sent_geometry_and_refuses_unknown_references(
     route = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 0)  # type: ignore[arg-type]
     assert _qwen_route_budget_fits(plan, SimpleNamespace(width=2048, height=1000), route)
     assert recorded == [((512, 224),)]
+    # Without a resolution cap the unscaled 1000-pixel side is not a multiple of 32.
     assert not _qwen_route_budget_fits(
         plan,
         SimpleNamespace(width=2048, height=1000),
         _QwenRouteBudget(counter, 16384, None, 32, 1),
     )
+
+
+def _png(size: tuple[int, int], color: tuple[int, int, int]) -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_qwen_route_budget_counts_every_ordered_reference() -> None:
+    """R2 P4a: the pinned Qwen RoPE counts the source plus each ordered reference."""
+
+    plan, context = _two_edit_reference_plan(two_references=True)
+    first, second = _png((640, 320), (200, 10, 10)), _png((96, 800), (10, 10, 200))
+    digests = {
+        "reference-1": hashlib.sha256(first).hexdigest(),
+        "reference-2": hashlib.sha256(second).hexdigest(),
+    }
+    bound = SimpleNamespace(
+        destination_bindings=context.destination_bindings,
+        editor_references=tuple(
+            SimpleNamespace(reference_asset_id=asset_id, reference_sha256=digest)
+            for asset_id, digest in digests.items()
+        ),
+    )
+    images = {
+        "reference-1": SimpleNamespace(data=first),
+        "reference-2": SimpleNamespace(data=second),
+    }
+    support = SimpleNamespace(
+        evidence=SimpleNamespace(reference_images=images), max_image_pixels=4_000_000
+    )
+    recorded: list[tuple[tuple[int, int], ...]] = []
+    refuse = {"over": False}
+
+    class RecordingCounter:
+        """Test double: records the counted conditions and can refuse the budget."""
+
+        contract = SimpleNamespace(condition_resolution=1024)
+
+        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
+            recorded.append(tuple(condition_sizes))  # type: ignore[arg-type]
+            if refuse["over"]:
+                raise QwenPromptError(QWEN21_PROMPT_TOO_LONG, "test double: frames exceeded")
+
+    def fits(*args: object) -> bool:
+        return _qwen_route_budget_fits(*args)  # type: ignore[arg-type]
+
+    source = SimpleNamespace(width=2048, height=1000)
+    route = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 2)  # type: ignore[arg-type]
+    # Pre-review has no bytes yet: each reference counts as a square condition.
+    assert fits(plan, source, route, bound)
+    assert recorded.pop() == ((512, 224), (1024, 1024), (1024, 1024))
+    # Registration and import count each exact hash-bound header size in plan order.
+    assert fits(plan, source, route, bound, support)
+    assert recorded.pop() == ((512, 224), (640, 320), (96, 800))
+    # A reference route also carries a plan without references: only the source counts.
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []  # type: ignore[index]
+    assert fits(validate(payload), source, route)
+    assert recorded.pop() == ((512, 224),)
+    # More ordered references than the route carries are refused before counting.
+    narrow = _QwenRouteBudget(RecordingCounter(), 16384, 512, 32, 1)  # type: ignore[arg-type]
+    assert not fits(plan, source, narrow, bound, support)
+    assert recorded == []
+    # Bytes that differ from the destination digest, or absent evidence, never fit.
+    swapped = SimpleNamespace(
+        evidence=SimpleNamespace(
+            reference_images={**images, "reference-2": SimpleNamespace(data=first)}
+        ),
+        max_image_pixels=4_000_000,
+    )
+    assert not fits(plan, source, route, bound, swapped)
+    missing = SimpleNamespace(
+        evidence=SimpleNamespace(reference_images={"reference-1": images["reference-1"]}),
+        max_image_pixels=4_000_000,
+    )
+    assert not fits(plan, source, route, bound, missing)
+    absent = SimpleNamespace(evidence=None, max_image_pixels=4_000_000)
+    assert not fits(plan, source, route, bound, absent)
+    assert not fits(plan, source, route, None, support)
+    # A reference over the configured pixel bound is refused by the bounded header read.
+    tight = SimpleNamespace(evidence=support.evidence, max_image_pixels=640 * 320 - 1)
+    assert not fits(plan, source, route, bound, tight)
+    assert recorded == []
+    # The counter's refusal (frames or text over the RoPE table) is a refusal here.
+    refuse["over"] = True
+    assert not fits(plan, source, route, bound, support)
+    assert recorded.pop() == ((512, 224), (640, 320), (96, 800))
 
 
 def test_selected_registration_and_import_refuse_before_registry(
@@ -476,6 +573,130 @@ def test_selected_registration_and_import_refuse_before_registry(
             job_id="job-1",
             evaluated_at=now,
         )
+
+
+def test_registration_and_import_count_the_exact_reference_sizes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2 P4a T1: registration and import pass ``support_request`` (exact header sizes).
+
+    Pre-review counts each reference as a square. Without the support request,
+    registration and import would repeat that lower bound and admit a plan whose exact
+    reference sizes do not fit the RoPE table.
+    """
+
+    _assert_source_origin()
+    import image_correction.correction_production as production
+
+    plan, context = _two_edit_reference_plan(two_references=True)
+    first, second = _png((640, 320), (200, 10, 10)), _png((96, 800), (10, 10, 200))
+    bound = SimpleNamespace(
+        destination_bindings=context.destination_bindings,
+        editor_references=tuple(
+            SimpleNamespace(
+                reference_asset_id=asset_id, reference_sha256=hashlib.sha256(data).hexdigest()
+            )
+            for asset_id, data in (("reference-1", first), ("reference-2", second))
+        ),
+    )
+    support = SimpleNamespace(
+        reviewed_plan=SimpleNamespace(plan=plan),
+        evidence=SimpleNamespace(
+            reference_images={
+                "reference-1": SimpleNamespace(data=first),
+                "reference-2": SimpleNamespace(data=second),
+            }
+        ),
+        max_image_pixels=4_000_000,
+    )
+    authorization = SimpleNamespace(
+        actor_id="actor-1",
+        job_id="job-1",
+        service_id="qwen",
+        capability_id="capability-1",
+        support_request=support,
+    )
+    settings = SimpleNamespace(
+        editor=SimpleNamespace(
+            services={"qwen": object()},
+            route_uses_cloud_boundary=lambda _id: False,
+        )
+    )
+    recorded: list[tuple[tuple[int, int], ...]] = []
+    calls: list[tuple[str, object]] = []
+
+    class SquareOnlyCounter:
+        """Test double: records the conditions; optionally fits square references only."""
+
+        contract = SimpleNamespace(condition_resolution=1024)
+        squares_only = False
+
+        def check(self, _prompt: str, *, condition_sizes: object, **_kwargs: object) -> None:
+            sizes = tuple(condition_sizes)  # type: ignore[arg-type]
+            recorded.append(sizes)
+            if self.squares_only and any(width != height for width, height in sizes[1:]):
+                raise QwenPromptError(QWEN21_PROMPT_TOO_LONG, "test double: frames exceeded")
+
+    class Runtime:
+        def load_request_assets(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
+            return SimpleNamespace(
+                request=SimpleNamespace(source_size=SimpleNamespace(width=2048, height=1000)),
+                references=bound,
+            )
+
+    class Registry:
+        def register(self, _authorization: object, **kwargs: object) -> tuple[str, bool]:
+            calls.append(("register", kwargs["destination_references"]))
+            return "record", True
+
+        def import_manifest(self, _payload: bytes, **kwargs: object) -> tuple[object, bool]:
+            calls.append(("import", kwargs["destination_references"]))
+            return SimpleNamespace(authorization_id="authorization-1"), True
+
+    counter = SquareOnlyCounter()
+    route = _QwenRouteBudget(counter, 16384, 512, 32, 2)  # type: ignore[arg-type]
+    composition = CorrectionProductionComposition(
+        app=object(),  # type: ignore[arg-type]
+        runtime=Runtime(),  # type: ignore[arg-type]
+        registry=Registry(),  # type: ignore[arg-type]
+        resolved=SimpleNamespace(settings=settings),
+        route_capability_ids={"qwen": "capability-1"},
+        qwen_budget_routes={"qwen": route},
+    )
+    monkeypatch.setattr(
+        production, "decode_reviewed_execution_authorization", lambda _data: authorization
+    )
+    now = datetime(2028, 1, 1, tzinfo=UTC)
+
+    def register() -> object:
+        return composition.register_reviewed_authorization(
+            authorization,  # type: ignore[arg-type]
+            idempotency_key="register-1",
+            evaluated_at=now,
+        )
+
+    def import_manifest() -> object:
+        return composition.import_reviewed_authorization(
+            b"manifest",
+            idempotency_key="import-1",
+            actor_id="actor-1",
+            job_id="job-1",
+            evaluated_at=now,
+        )
+
+    exact = ((512, 224), (640, 320), (96, 800))
+    assert register() == ("record", True)
+    assert import_manifest() == ("authorization-1", True)
+    assert recorded == [exact, exact]
+    assert calls == [("register", bound), ("import", bound)]
+    # The squares pre-review counts would fit; the exact sizes do not, so both refuse.
+    counter.squares_only = True
+    recorded.clear()
+    for action in (register, import_manifest):
+        with pytest.raises(CorrectionProductionError, match="Qwen prompt budget"):
+            action()
+    assert recorded == [exact, exact]
+    assert len(calls) == 2
 
 
 def test_production_composition_wires_qwen_review_guard(

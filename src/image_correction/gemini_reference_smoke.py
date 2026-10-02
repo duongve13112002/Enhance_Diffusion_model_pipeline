@@ -186,6 +186,7 @@ IMPLEMENTATION_FILES = (
     "editor_concurrency_smoke.py",
     "editor_contracts.py",
     "editor_model_packages.py",
+    "editor_package_identity.py",
     "editor_process.py",
     "editor_safetensors.py",
     "editor_service.py",

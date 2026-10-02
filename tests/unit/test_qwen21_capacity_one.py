@@ -36,8 +36,10 @@ from image_correction.config import (
 from image_correction.editor_contracts import ConcurrencyMode, MaskTransport, ReferenceSupport
 from image_correction.editor_service import _QUALIFICATION_BASE_PREFIXES
 from image_correction.qwen21_editor import QWEN21_RUNTIME_REVISION
+from tests.config_factories import gguf_package_identity
 
 LISTENER = "qwen-image-2048"
+QWEN_IDENTITY = gguf_package_identity("qwen_image_2_1")
 SERVICE_ID = "qwen-image-2048-editor"
 
 
@@ -211,6 +213,9 @@ def _fake_base(**changes: Any) -> SimpleNamespace:
     values: dict[str, Any] = {
         "evidence_type": "gpu_live",
         "runtime_revision": QWEN21_RUNTIME_REVISION,
+        "package_identity": QWEN_IDENTITY,
+        "provider_id": QWEN_IDENTITY.provider_id,
+        "model_id": QWEN_IDENTITY.model_id,
         "reference_files": (),
         "model_revision": "qwen-image-test-revision",
         "source_width": 2048,
@@ -227,6 +232,16 @@ def _fake_base(**changes: Any) -> SimpleNamespace:
         ({"evidence_type": "cpu_contract"}, None, "base evidence differs"),
         ({"runtime_revision": "weellm:another-revision"}, None, "base evidence differs"),
         ({"reference_files": ("reference.png",)}, None, "base evidence differs"),
+        # R2 P4a (D3): a report of another package never mints this listener.
+        (
+            {
+                "package_identity": QWEN_IDENTITY.model_copy(
+                    update={"package_id": "qwen-image-2.1-another-package-v1"}
+                )
+            },
+            None,
+            "base evidence differs",
+        ),
         ({}, _fake_base(source_width=1024), "base evidence is invalid"),
     ],
 )
@@ -254,6 +269,8 @@ def test_base_report_claims_are_checked_before_minting(
     if message is None:
         binding = capacity.load_qwen21_capacity_one_binding(dev, LISTENER)
         assert binding.capabilities.model_revision == "qwen-image-test-revision"
+        assert binding.capabilities.provider_id == QWEN_IDENTITY.provider_id
+        assert binding.capabilities.model_id == QWEN_IDENTITY.model_id
         assert binding.capabilities.concurrency_mode is ConcurrencyMode.CAPACITY_ONE
         return
     with pytest.raises(capacity.Qwen21CapacityOneError, match=message):

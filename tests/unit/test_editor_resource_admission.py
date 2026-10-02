@@ -7,6 +7,7 @@ from test_flux2_editor import flux_capabilities
 
 import image_correction.editor_service as service_module
 from image_correction.config import LocalEditorSettings, load_runtime_settings
+from image_correction.editor_package_identity import configured_package_identity
 from image_correction.editor_service import (
     editor_resource_envelope_from_settings,
     editor_service_from_settings,
@@ -87,6 +88,9 @@ def test_every_admission_failure_stops_before_registry_or_model_construction(
         editor_service_from_settings(
             resolved,
             capabilities=flux_capabilities(),
+            package_identity=configured_package_identity(
+                resolved.project_paths, resolved.settings.editor.local
+            ),
             resource_inventory_probe=lambda _timeout, _include_gpus: inventory,
         )
     assert construction_calls == 0
@@ -112,6 +116,9 @@ def test_probe_failure_stops_before_registry_construction_and_redacts_detail(
         editor_service_from_settings(
             resolved,
             capabilities=flux_capabilities(),
+            package_identity=configured_package_identity(
+                resolved.project_paths, resolved.settings.editor.local
+            ),
             resource_inventory_probe=failed_probe,
         )
     assert "secret" not in str(caught.value)

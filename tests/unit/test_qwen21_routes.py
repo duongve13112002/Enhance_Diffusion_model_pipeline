@@ -84,7 +84,20 @@ def test_dev_profile_defines_qwen_outside_the_production_order(project_root: Pat
     # R2 WP12-B2: one two-request batch at 1536x1024 with margin (task record).
     assert local.request_deadline_seconds == 900.0
     assert (local.max_batch_size, local.max_concurrent_requests) == (2, 2)
-    assert local.reference_evaluation_enabled is False
+    # R2 P4a (PM decision pending user review): N = 3 ordered references of up to
+    # 1536x1024 each, with no client-side cap (Qwen forbids one) and a frame that
+    # carries a reference request; the 2048 capacity-one listener keeps none.
+    assert local.reference_evaluation_enabled and route.reference_evaluation_enabled
+    assert (local.reference_hard_limit, local.reference_soft_limit) == (3, 3)
+    assert local.reference_overflow_mode == "strict"
+    assert local.max_total_reference_pixels == 3 * 1536 * 1024
+    assert local.max_pixels_per_reference is None
+    assert local.worker_max_frame_bytes == 268_435_456
+    images = settings.editor.openai_images_routes["qwen-image-images-edit"]
+    assert images.max_reference_images == 3 and images.reference_max_pixels is None
+    large = settings.editor.local_services["qwen-image-2048"]
+    assert large.concurrency_mode == "capacity_one"
+    assert not large.reference_evaluation_enabled and large.reference_hard_limit == 0
     service = settings.correction.service
     assert service.job_timeout_seconds > service.planning_timeout_seconds + len(ordered) * (
         service.candidate_timeout_seconds
@@ -128,6 +141,13 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     route["qwen_prompt_contract"]["condition_resolution"] = 768
     route["qwen_prompt_contract"]["max_prompt_tokens"] = 1024
     local["inference_steps"] = 12
+    # R2 P4a: the dev listener's N = 3 is a profile value; N = 2 is consumed.
+    local.update(
+        reference_hard_limit=2,
+        reference_soft_limit=2,
+        max_total_reference_pixels=2 * 1536 * 1024,
+    )
+    route["max_reference_images"] = 2
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     settings = resolved.settings.editor.local_services["qwen-image"]
     bundle = SimpleNamespace(
@@ -165,8 +185,33 @@ def test_qwen_route_overrides_are_consumed(project_root: Path) -> None:
     assert captured["condition_resolution"] == 768
     assert captured["max_prompt_tokens"] == 1024
     assert captured["inference_steps"] == 12
+    assert captured["reference_evaluation_enabled"] is True
+    assert (captured["reference_hard_limit"], captured["reference_soft_limit"]) == (2, 2)
+    assert captured["max_total_reference_pixels"] == 2 * 1536 * 1024
+    images = resolved.settings.editor.openai_images_routes["qwen-image-images-edit"]
+    assert images.max_reference_images == 2
     assert captured["vram_budget_gb"] == 5.5
     assert captured["ram_budget_gb"] == 12.0
+
+
+def test_dev_qwen_reference_bounds_fail_closed(project_root: Path) -> None:
+    """R2 P4a: the route never carries more than the listener serves, and the
+    listener's worker frame must hold a reference input batch."""
+
+    wide = _dev_payload(project_root)
+    wide["editor"]["openai_images_routes"]["qwen-image-images-edit"]["max_reference_images"] = 4
+    with pytest.raises(ValueError, match="bounds exceed its managed editor"):
+        RuntimeSettings.model_validate(wide)
+    narrow = _dev_payload(project_root)
+    narrow["editor"]["local_services"]["qwen-image"]["worker_max_frame_bytes"] = 134_217_728
+    with pytest.raises(ValueError, match="reference input batch"):
+        RuntimeSettings.model_validate(narrow)
+    capped = _dev_payload(project_root)
+    capped["editor"]["openai_images_routes"]["qwen-image-images-edit"]["reference_max_pixels"] = (
+        1536 * 1024
+    )
+    with pytest.raises(ValueError, match=r"unsupported for qwen-image-2\.1"):
+        RuntimeSettings.model_validate(capped)
 
 
 def test_qwen_production_order_is_restorable_by_config_only(project_root: Path) -> None:
@@ -561,6 +606,14 @@ def test_serve_editor_builds_the_qwen_route_from_its_binding(
     resolved = load_runtime_settings("configs/dev.yaml", project_root)
     events: list[object] = []
     monkeypatch.setattr(server_module, "managed_runtime_environment", lambda *_a: nullcontext())
+    # R2 P4a: the dev route now serves references, so serving first requires its
+    # current HTTP report (test doubles of the binding and the report validator).
+    monkeypatch.setattr(
+        q, "load_qwen21_route_binding", lambda _resolved, route_id: ("binding", route_id)
+    )
+    monkeypatch.setattr(
+        q, "validate_qwen21_http_report", lambda _resolved, binding: events.append(binding)
+    )
     monkeypatch.setattr(
         q,
         "qwen21_service_from_settings",
@@ -573,6 +626,7 @@ def test_serve_editor_builds_the_qwen_route_from_its_binding(
 
     server_module.serve_editor_service(resolved, service_id="qwen-image-editor", run_server=runner)
     assert events == [
+        ("binding", "qwen-image"),
         ("route", "qwen-image"),
         ("gpu_leases", {"0": [0]}),
         ("port", 8102),
@@ -634,20 +688,12 @@ def test_reference_enabled_qwen_route_is_refused_for_correction(project_root: Pa
         _load_route_capabilities,
     )
 
+    # The dev profile enables references (R2 P4a); the private route stays refused.
     payload = _dev_payload(project_root)
-    payload["editor"]["local_services"]["qwen-image"].update(
-        reference_evaluation_enabled=True,
-        reference_hard_limit=1,
-        reference_soft_limit=1,
-        max_total_reference_pixels=1_048_576,
-        worker_max_frame_bytes=268_435_456,
-    )
+    assert payload["editor"]["local_services"]["qwen-image"]["reference_hard_limit"] == 3
     route = payload["editor"]["services"]["qwen-image"]
-    route.update(
-        reference_evaluation_enabled=True,
-        production_eligible=False,
-        evaluation_only=True,
-    )
+    assert route["reference_evaluation_enabled"] is True
+    route.update(production_eligible=False, evaluation_only=True)
     resolved = resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
     with pytest.raises(CorrectionProductionError, match="only through a served Images Edit route"):
         _load_route_capabilities(resolved, "qwen-image")

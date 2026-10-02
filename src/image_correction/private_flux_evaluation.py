@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .config import (
-    FLUX2_KLEIN_REVISION,
     FLUX_REFERENCE_MAX_PIXELS,
     ResolvedRuntimeSettings,
     resolve_runtime_settings,
@@ -30,13 +29,9 @@ from .editor_contracts import (
     MaskTransport,
     ReferenceSupport,
 )
+from .editor_package_identity import PackageIdentityError, configured_package_identity
 from .editor_service import EditorManagedService
-from .flux2_editor import (
-    FLUX2_BACKEND_ID,
-    FLUX2_MODEL_ID,
-    FLUX2_PROVIDER_ID,
-    FLUX2_RUNTIME_REVISION,
-)
+from .flux2_editor import FLUX2_BACKEND_ID
 from .flux2_service_concurrency_smoke import (
     Flux2ServiceConcurrencyError,
     Flux2ServiceReport,
@@ -160,7 +155,6 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
         route.protocol != "project_editor_v1"
         or route.backend != "flux2_klein_native_mask"
         or route.model_id != local.model_package_id
-        or route.model_id != "flux2-klein-4b-distilled-native-mask-gguf-v1"
         or not route.enabled
         or route.reference_evaluation_enabled != local.reference_evaluation_enabled
         or route.allow_remote_endpoint
@@ -183,6 +177,9 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
             update={"editor": editor.model_copy(update={"local": local})}
         )
         validator_resolved = resolve_runtime_settings(route_settings, resolved.project_paths.root)
+        # R2 P4a (D3): the configured package, GGUF or safetensors, is the identity both
+        # reports must name; the base validator refuses evidence of another package.
+        package = configured_package_identity(resolved.project_paths, local)
         base_path, base_bytes = _verified_evidence(
             resolved,
             service,
@@ -215,15 +212,18 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
     if base.evidence_type != "gpu_live" or concurrent.evidence_type != "gpu_live":
         raise FluxRouteError("FLUX requires both live qualification reports")
     if (
-        base.backend_id != FLUX2_BACKEND_ID
+        route.model_id != package.package_id
+        or base.package_identity != package
+        or concurrent.package_identity != package
+        or base.backend_id != FLUX2_BACKEND_ID
         or concurrent.backend_id != FLUX2_BACKEND_ID
-        or base.model_id != FLUX2_MODEL_ID
-        or concurrent.model_id != FLUX2_MODEL_ID
-        or base.model_revision != FLUX2_KLEIN_REVISION
-        or concurrent.model_revision != FLUX2_KLEIN_REVISION
-        or base.runtime_revision != FLUX2_RUNTIME_REVISION
-        or concurrent.runtime_revision != FLUX2_RUNTIME_REVISION
-        or base.provider_id != FLUX2_PROVIDER_ID
+        or base.model_id != package.model_id
+        or concurrent.model_id != package.model_id
+        or base.model_revision != package.model_revision
+        or concurrent.model_revision != package.model_revision
+        or base.runtime_revision != package.runtime_revision
+        or concurrent.runtime_revision != package.runtime_revision
+        or base.provider_id != package.provider_id
         or concurrent.provider_id != base.provider_id
         or concurrent.base_report_sha256 != service.capability_evidence_sha256
         or base.mask_convention != "white pixels identify editable source pixels"
@@ -284,7 +284,7 @@ def load_flux_route_binding(resolved: ResolvedRuntimeSettings, route_id: str) ->
         ),
         backend_id=FLUX2_BACKEND_ID,
         provider_id=base.provider_id,
-        model_id=FLUX2_MODEL_ID,
+        model_id=base.model_id,
         model_revision=base.model_revision,
         runtime_revision=base.runtime_revision,
         mask_transport=MaskTransport.NATIVE_MASK,
@@ -345,25 +345,29 @@ def flux_service_from_settings(
 
     from .editor_service import (
         _registry_factory_from_settings,
-        _require_route_layout_qualification,
         editor_resource_envelope_from_settings,
         editor_service_config_from_settings,
     )
 
-    _require_route_layout_qualification(resolved, route_id)
     binding = load_flux_route_binding(resolved, route_id)
     local = resolved.settings.editor.local_for_route(binding.route_id)
+    if local is None:
+        raise FluxRouteError("FLUX service binding differs")
+    try:
+        package = configured_package_identity(resolved.project_paths, local)
+    except PackageIdentityError as error:
+        raise FluxRouteError("FLUX package identity is unavailable") from error
     if (
-        local is None
-        or local is not resolved.settings.editor.local
+        local is not resolved.settings.editor.local
         or local.service is None
         or local.service.service_id != binding.managed_service_id
         or local.base_url != binding.base_url
         or local.service.capability_evidence_sha256 != binding.base_report_sha256
         or local.service.concurrency_evidence_sha256 != binding.service_report_sha256
-        or binding.capabilities.provider_id != FLUX2_PROVIDER_ID
+        or binding.capabilities.provider_id != package.provider_id
         or binding.capabilities.backend_id != FLUX2_BACKEND_ID
-        or binding.capabilities.model_id != FLUX2_MODEL_ID
+        or binding.capabilities.model_id != package.model_id
+        or binding.capabilities.runtime_revision != package.runtime_revision
         or binding.capabilities.supports_pixel_exact
         or binding.capabilities.max_concurrent_requests != 2
     ):

@@ -1,18 +1,33 @@
 """Explicit test-only configuration factories."""
 
+import shutil
 import time
 from collections.abc import Callable
+from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import yaml
 
 from image_correction.config import (
+    FLUX2_KLEIN_REVISION,
+    QWEN21_REVISION,
     GpuSharingSettings,
     ManagedServiceApiSettings,
     SegmentationSettings,
     ServiceTlsSettings,
     VisionSettings,
 )
+from image_correction.editor_package_identity import (
+    PACKAGE_IDENTITY_SCHEMA,
+    EditorPackageIdentity,
+    configured_package_identity,
+)
+from image_correction.editor_safetensors import (
+    SAFETENSORS_PROVIDER_ID,
+    SAFETENSORS_RUNTIME_REVISION,
+)
+from image_correction.paths import ProjectPaths
 from image_correction.qwen_client import QwenClientConfig as RuntimeQwenClientConfig
 from image_correction.vlm_evidence import EvidenceWriteFailurePolicy, VlmCompletionEvidenceSink
 from image_correction.vlm_runtime import VlmRequestParameters
@@ -90,6 +105,76 @@ class TestQwenClientConfig(RuntimeQwenClientConfig):
                     request_values[new_name] = kwargs.pop(old_name)
             kwargs["request"] = vlm_request_parameters(**request_values)
         super().__init__(**kwargs)  # type: ignore[arg-type]
+
+
+# The reviewed transformer manifests the tracked profiles bind for each GGUF package.
+_GGUF_TRANSFORMER_MANIFESTS = {
+    "flux2_klein_native_mask": (
+        "./configs/artifacts/"
+        "flux2-klein-transformer-q4-k-m-0084d1df98e2e2137fe776d55170bc4792ec1d66.json"
+    ),
+    "qwen_image_2_1": (
+        "./configs/artifacts/"
+        "qwen-image-2.1-transformer-q4-k-m-9413f0d899d055df39504a93561ca4671d11e3b6.json"
+    ),
+}
+
+
+@cache
+def gguf_package_identity(backend: str) -> EditorPackageIdentity:
+    """The approved GGUF package identity, recomputed from the tracked reviewed manifest."""
+
+    root = Path(__file__).resolve().parents[1]
+    local = SimpleNamespace(
+        backend=backend,
+        safetensors_package=None,
+        transformer_artifact_manifest_path=_GGUF_TRANSFORMER_MANIFESTS[backend],
+    )
+    return configured_package_identity(ProjectPaths(root), local)
+
+
+def copy_gguf_package_manifests(root: Path) -> None:
+    """Copy the reviewed GGUF transformer manifests into a test-owned project root.
+
+    The served and package-identity checks recompute a listener's identity from them
+    (R2 P4a, D3); a temporary root otherwise lacks the tracked ``configs/artifacts``.
+    """
+
+    source = Path(__file__).resolve().parents[1]
+    for relative in _GGUF_TRANSFORMER_MANIFESTS.values():
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / relative, target)
+
+
+def safetensors_package_identity(backend: str) -> EditorPackageIdentity:
+    """A synthetic materialized-snapshot identity with the adapter's real labels.
+
+    Test-only digests: no reviewed safetensors package exists locally (D3 live is
+    not_run), so tests use it as the configured package another layout must refuse.
+    """
+
+    flux = backend == "flux2_klein_native_mask"
+    package_id = (
+        "flux2-klein-4b-distilled-safetensors-snapshot-v1"
+        if flux
+        else "qwen-image-2.1-safetensors-snapshot-v1"
+    )
+    return EditorPackageIdentity(
+        schema_version=PACKAGE_IDENTITY_SCHEMA,
+        backend_id=backend,  # type: ignore[arg-type]
+        package_id=package_id,
+        layout="complete_diffusers_snapshot",
+        weight_format="safetensors",
+        quantization_profile="bfloat16",
+        source_key_convention="diffusers",
+        manifest_sha256s=("a" * 64,),
+        transformer_digest="b" * 64,
+        provider_id=SAFETENSORS_PROVIDER_ID,
+        model_id=package_id,
+        model_revision=FLUX2_KLEIN_REVISION if flux else QWEN21_REVISION,
+        runtime_revision=SAFETENSORS_RUNTIME_REVISION,
+    )
 
 
 def managed_vision_payload() -> dict[str, object]:

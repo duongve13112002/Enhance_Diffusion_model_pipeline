@@ -113,6 +113,7 @@ from image_correction.paths import ProjectPaths
 from image_correction.private_flux_evaluation import FluxReferenceListenerService
 from image_correction.qwen21_editor import QWEN21_MODEL_ID
 from image_correction.runtime_pins import DIFFUSERS_RUNTIME_LABEL
+from tests.config_factories import copy_gguf_package_manifests
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
 
@@ -1095,6 +1096,16 @@ def test_binding_selection_refuses_a_keyed_or_unknown_listener(dev) -> None:
         select_served_binding(_with_listener(dev, device="cpu"), ROUTE)
     with pytest.raises(ImagesEditQualificationError, match="not an enabled"):
         select_served_binding(dev.settings, "sdxl")
+    # R2 P4a (D3) residual: a materialized safetensors listener is not served here yet
+    # (test double: model_copy skips the package validation).
+    qwen = editor.local_services["qwen-image"].model_copy(
+        update={"safetensors_package": SimpleNamespace(layout="complete_diffusers_snapshot")}
+    )
+    materialized = editor.model_copy(
+        update={"local_services": {**editor.local_services, "qwen-image": qwen}}
+    )
+    with pytest.raises(ImagesEditQualificationError, match="safetensors listener"):
+        select_served_binding(dev.settings.model_copy(update={"editor": materialized}), QWEN_ROUTE)
 
 
 def test_source_geometry_follows_both_envelopes(dev) -> None:
@@ -1469,6 +1480,8 @@ def _tmp_project(
     (root / "runs").mkdir(parents=True)
     (root / "configs").mkdir()
     (root / "configs" / "dev.yaml").write_bytes((ROOT / "configs" / "dev.yaml").read_bytes())
+    # R2 P4a (D3): the served report records each listener's package identity.
+    copy_gguf_package_manifests(root)
     data = _source() if source is None else source
     (root / "runs" / "source.png").write_bytes(data)
     resolved = dataclasses.replace(
@@ -1511,6 +1524,35 @@ def _qwen_with_references(dev: Any, references: int, **listener: Any) -> Any:
     )
 
 
+def _qwen_instruction_only(dev: Any) -> Any:
+    """Dev settings with the Qwen-Image references off (R2 P4a enabled three)."""
+
+    editor = dev.settings.editor
+    local = editor.local_services["qwen-image"].model_copy(
+        update={
+            "reference_evaluation_enabled": False,
+            "reference_hard_limit": 0,
+            "reference_soft_limit": 0,
+            "max_total_reference_pixels": 1,
+        }
+    )
+    route = editor.services["qwen-image"].model_copy(update={"reference_evaluation_enabled": False})
+    return dev.settings.model_copy(
+        update={
+            "editor": editor.model_copy(
+                update={
+                    "local_services": {**editor.local_services, "qwen-image": local},
+                    "services": {**editor.services, "qwen-image": route},
+                    "openai_images_routes": {
+                        **editor.openai_images_routes,
+                        QWEN_ROUTE: _qwen_binding(dev, 0),
+                    },
+                }
+            )
+        }
+    )
+
+
 def _write_references(resolved: Any, images: tuple[bytes, ...]) -> list[tuple[Path, str]]:
     inputs = []
     for index, data in enumerate(images):
@@ -1539,6 +1581,26 @@ def test_plan_binds_ordered_references_for_a_maskless_route(dev, tmp_path: Path)
         "runs/reference-0.png",
         "runs/reference-1.png",
     ]
+
+
+def test_the_dev_qwen_route_plans_exactly_its_three_references(dev, tmp_path: Path) -> None:
+    """R2 P4a (PM decision pending user review): the dev profile serves N = 3."""
+
+    resolved, sha256 = _tmp_project(dev, tmp_path, source=_qwen_source())
+    three = (*REFERENCES, _reference_png((120, 30, 90)))
+    references = _write_references(resolved, three)
+    plan = plan_images_edit_qualification(
+        resolved,
+        **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references),
+    )
+    assert plan.probe.served_reference_limit == 3 and plan.probe.references == three
+    # Qwen forbids a client-side reference cap: each reference is sent at its size.
+    assert plan.binding.reference_max_pixels is None
+    with pytest.raises(ImagesEditQualificationError, match="max_reference_images"):
+        plan_images_edit_qualification(
+            resolved,
+            **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None, references=references[:2]),
+        )
 
 
 def test_plan_refuses_references_the_route_cannot_carry(dev, tmp_path: Path) -> None:
@@ -1762,7 +1824,9 @@ def _runner_plan(
 
     app: dict[str, Any] | None = None
     if qwen:
-        resolved, sha256 = _tmp_project(dev, tmp_path, source=_qwen_source())
+        resolved, sha256 = _tmp_project(
+            dev, tmp_path, source=_qwen_source(), settings=_qwen_instruction_only(dev)
+        )
         plan = plan_images_edit_qualification(
             resolved, **_plan_inputs(sha256, route_id=QWEN_ROUTE, strength=None)
         )
@@ -1842,7 +1906,7 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     assert job.spawned[0]["argv"][-1] == "qwen-image-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_served_qualification_v6"
+    assert report["schema_version"] == "images_edit_served_qualification_v7"
     assert report["test"] == "managed_images_edit_endpoint"
     assert report["listener_mode"] == "micro_batch"
     # WP12-B2e QA P3-1: the compared runtime identity and the served listener URL.
@@ -1859,6 +1923,9 @@ def test_live_runner_publishes_weellm_evidence_with_the_listener_budget(
     assert report["served"]["server_pid_checked"] is True
     assert report["mask_encoding"] == "none" and report["partial_box"] is None
     assert report["managed_listener_budget"]["backend"] == "qwen_image_2_1"
+    # R2 P4a (D3): the listener's GGUF package identity is recorded.
+    assert report["package_identity"]["package_id"] == plan.local.model_package_id
+    assert report["package_identity"]["weight_format"] == "gguf"
     assert report["overflow_reference_count"] == 1 and report["references"] == []
     assert [case["case"] for case in report["cases"]][-1] == "instruction"
     evidence = json.loads((root / summary["evidence"]).read_text(encoding="utf-8"))
@@ -1999,7 +2066,7 @@ def test_live_runner_refuses_to_publish_while_the_endpoint_still_accepts(
     assert partial["candidate_check_passed"] is True and partial["outside_mae"] == 0.0
     assert [item["size"] for item in partial["batches"]] == [1]
     assert len(failure["rounds"]) == 1 and failure["rounds"][0]["micro_batched"] is True
-    assert failure["schema_version"] == "images_edit_served_qualification_v6"
+    assert failure["schema_version"] == "images_edit_served_qualification_v7"
     assert failure["timings"]["inference_steps"] == plan.local.inference_steps
     assert failure["reference_prompt"] is None
     assert not (plan.output_directory / "images-edit-qualification.json").exists()

@@ -307,6 +307,20 @@ def condition_dimensions(resolution: int, width: int, height: int) -> tuple[int,
     return _shared_condition_dimensions(resolution, width, height)
 
 
+def condition_frames(resolution: int, sizes: Sequence[tuple[int, int]]) -> int:
+    """Return the pinned RoPE frames that ordered condition images (source first) advance.
+
+    Evidence validators recompute a recorded budget with this independent copy of the
+    per-condition ``max(latent_width, latent_height)`` rule.
+    """
+
+    total = 0
+    for width, height in sizes:
+        condition_width, condition_height = condition_dimensions(resolution, width, height)
+        total += max(condition_width // _VAE_SCALE, condition_height // _VAE_SCALE)
+    return total
+
+
 def prompt_position_budget(
     tokenizer: Any,
     prompt: str,
@@ -600,7 +614,16 @@ class Qwen21ReferenceEditBackend:
             SAFETENSORS_RUNTIME_REVISION,
         )
 
-    def _validate_request(self, request: EditRequest) -> None:
+    def position_budget(self, request: EditRequest) -> Qwen21PositionBudget:
+        """Validate ``request`` and return its counted RoPE budget (CPU tokenizer only).
+
+        Qualification records this budget so the report shows that every ordered
+        reference condition advanced the frame index before the target block.
+        """
+
+        return self._validate_request(request)
+
+    def _validate_request(self, request: EditRequest) -> Qwen21PositionBudget:
         capabilities = request.capabilities
         if (
             capabilities.backend_id != self.backend_id
@@ -652,7 +675,7 @@ class Qwen21ReferenceEditBackend:
         prompt = request_prompt_text(request)
         if len(prompt) > self.config.max_prompt_characters:
             raise LocalEditorError(QWEN21_PROMPT_TOO_LONG, "Qwen instruction is too long.")
-        self._check_prompt(
+        return self._check_prompt(
             prompt,
             [
                 _SizedImage(size.width, size.height),

@@ -23,6 +23,7 @@ from image_correction.r1_cli_manifests import (
     load_editor_live_smoke_manifest,
     resolve_managed_output_path,
     runtime_settings_sha256,
+    write_editor_live_smoke_manifest,
 )
 from image_correction.visual_verifier import VisualVerificationRequest
 
@@ -468,6 +469,129 @@ def test_editor_manifest_rejects_path_escape_and_hash_mismatch(project_root: Pat
     path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(R1ManifestError, match="image artifact"):
         load_editor_live_smoke_manifest(resolved, path)
+
+
+def test_editor_manifest_writer_binds_the_source_and_round_trips(project_root: Path) -> None:
+    """R2 P4a: ``editor-live-smoke-manifest`` writes what the smoke loader accepts."""
+
+    resolved = _resolved(project_root)
+    root = _run_dir(project_root)
+    source = _png(root / "source.png", (1, 2, 3))
+    relative = f"runs/{root.name}"
+    manifest = write_editor_live_smoke_manifest(
+        resolved,
+        service_id="sdxl-editor",
+        source_path=f"{relative}/source.png",
+        manifest_path=f"{relative}/editor.json",
+    )
+    assert manifest.config_sha256 == runtime_settings_sha256(resolved)
+    assert manifest.source.path == f"{relative}/source.png"
+    assert manifest.source.descriptor.sha256 == hashlib.sha256(source).hexdigest()
+    assert (manifest.source.descriptor.size.width, manifest.source.descriptor.size.height) == (3, 2)
+    assert load_editor_live_smoke_manifest(resolved, root / "editor.json") == manifest
+    written = (root / "editor.json").read_bytes()
+    with pytest.raises(R1ManifestError, match="exclusively"):
+        write_editor_live_smoke_manifest(
+            resolved,
+            service_id="sdxl-editor",
+            source_path=f"{relative}/source.png",
+            manifest_path=f"{relative}/editor.json",
+        )
+    assert (root / "editor.json").read_bytes() == written
+    with pytest.raises(R1ManifestError, match="selected managed SDXL service"):
+        write_editor_live_smoke_manifest(
+            resolved,
+            service_id="flux2-klein-editor",
+            source_path=f"{relative}/source.png",
+            manifest_path=f"{relative}/other.json",
+        )
+    for source_path, manifest_path in (
+        ("configs/dev.yaml", f"{relative}/other.json"),
+        (f"{relative}/missing.png", f"{relative}/other.json"),
+        (f"{relative}/source.png", "configs/other.json"),
+    ):
+        with pytest.raises(R1ManifestError, match=r"(output root|source is invalid)"):
+            write_editor_live_smoke_manifest(
+                resolved,
+                service_id="sdxl-editor",
+                source_path=source_path,
+                manifest_path=manifest_path,
+            )
+    assert not (root / "other.json").exists()
+    assert not (project_root / "configs" / "other.json").exists()
+
+
+def _bilevel_png(path: Path, size: tuple[int, int]) -> bytes:
+    """A large but tiny-to-store PNG; the header bound is checked without decoding."""
+
+    Image.new("1", size).save(path, format="PNG")
+    return path.read_bytes()
+
+
+def test_editor_manifest_is_bounded_by_the_selected_editor_not_correction(
+    project_root: Path,
+) -> None:
+    """R2 P4a R4: the writer and its loader use the editor's ``max_image_pixels``."""
+
+    resolved = _resolved(project_root)
+    settings = resolved.settings  # type: ignore[attr-defined]
+    editor_bound = settings.editor.local.max_image_pixels
+    correction_bound = settings.correction.service.max_image_pixels
+    assert editor_bound == 4096 * 4096 < 4097 * 4096 <= correction_bound
+    root = _run_dir(project_root)
+    relative = f"runs/{root.name}"
+    _bilevel_png(root / "at-bound.png", (4096, 4096))
+    accepted = write_editor_live_smoke_manifest(
+        resolved,
+        service_id="sdxl-editor",
+        source_path=f"{relative}/at-bound.png",
+        manifest_path=f"{relative}/at-bound.json",
+    )
+    assert (accepted.source.descriptor.size.width, accepted.source.descriptor.size.height) == (
+        4096,
+        4096,
+    )
+    over = _bilevel_png(root / "over.png", (4097, 4096))
+    with pytest.raises(R1ManifestError, match="source is invalid"):
+        write_editor_live_smoke_manifest(
+            resolved,
+            service_id="sdxl-editor",
+            source_path=f"{relative}/over.png",
+            manifest_path=f"{relative}/over.json",
+        )
+    assert not (root / "over.json").exists()
+    # A hand-written manifest naming the same source is refused by the loader too.
+    descriptor = _descriptor("source-1", "source", over)
+    descriptor["size"] = {"width": 4097, "height": 4096}
+    manifest = {
+        "schema_version": "r1-editor-live-smoke-v1",
+        "service_id": "sdxl-editor",
+        "backend": "sdxl_inpainting",
+        "config_sha256": runtime_settings_sha256(resolved),
+        "source": {"path": f"{relative}/over.png", "descriptor": descriptor},
+    }
+    (root / "hand.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(R1ManifestError, match="image artifact"):
+        load_editor_live_smoke_manifest(resolved, root / "hand.json")
+
+
+def test_editor_manifest_writer_accepts_a_standalone_editor_profile(project_root: Path) -> None:
+    """R2 P4a R4: an editor-only profile has no correction block and still works."""
+
+    resolved = load_runtime_settings("configs/services/editor-sdxl.example.yaml", project_root)
+    assert resolved.settings.correction is None
+    root = _run_dir(project_root)
+    relative = f"runs/{root.name}"
+    source = _png(root / "source.png", (4, 5, 6))
+    manifest = write_editor_live_smoke_manifest(
+        resolved,
+        service_id="sdxl-editor",
+        source_path=f"{relative}/source.png",
+        manifest_path=f"{relative}/editor.json",
+    )
+    assert manifest.config_sha256 == runtime_settings_sha256(resolved)
+    assert manifest.source.descriptor.sha256 == hashlib.sha256(source).hexdigest()
+    assert load_editor_live_smoke_manifest(resolved, root / "editor.json") == manifest
 
 
 def test_editor_manifest_rejects_hash_valid_non_image_bytes(project_root: Path) -> None:

@@ -53,6 +53,7 @@ from image_correction.images_edit_served_evidence import (
     ServedReportKind,
     implementation_files_sha256,
     implementation_sha256,
+    served_package_identity,
     served_runtime_identity,
     validate_served_report,
 )
@@ -189,6 +190,8 @@ def _report(
         "managed_listener_budget": json.loads(json.dumps(evidence["managed_listener_budget"])),
         "served": _served(project_root, listener),
         "runtime": {**served_runtime_identity(), "platform": "recorded-platform-string"},
+        # R2 P4a (D3): the editor package the listener served.
+        "package_identity": served_package_identity(ProjectPaths(project_root), listener),
     }
 
 
@@ -375,6 +378,22 @@ def _set_first_lease_counter(report: dict[str, Any]) -> None:
             lambda r: r.update(schema_version="images_edit_served_qualification_v4"),
             "report kind or schema is not the current one",
         ),
+        # R2 P4a (D3): a v6 report predates the package identity.
+        (
+            lambda r: r.update(schema_version="images_edit_served_qualification_v6"),
+            "report kind or schema is not the current one",
+        ),
+        (lambda r: r.pop("package_identity"), "records no package identity"),
+        (lambda r: r.update(package_identity=None), "package identity differs"),
+        (lambda r: r.update(package_identity="gguf"), "package identity is not an object"),
+        (
+            lambda r: r["package_identity"].update(weight_format="safetensors"),
+            "package weight format is not the listener's",
+        ),
+        (
+            lambda r: r["package_identity"].update(transformer_digest="0" * 64),
+            "names another package than the listener's",
+        ),
         (lambda r: r.update(listener_mode="capacity_one"), "report kind or schema"),
         (lambda r: r.update(passed=False), "not a passing live report"),
         (lambda r: r.update(evidence_type="contract_probe"), "not a passing live report"),
@@ -455,6 +474,29 @@ def test_a_report_that_does_not_describe_the_current_route_is_refused(
     path, bound = _bind(project_tmp, report, evidence)
     with pytest.raises(ServedReportError, match=message):
         _validate(project_root, editor, path, bound)
+
+
+def test_only_flux_and_qwen_listeners_record_a_package_identity(
+    project_root: Path, editor: EditorSettings
+) -> None:
+    """R2 P4a (D3): SDXL has no package identity; its served report records null."""
+
+    paths = ProjectPaths(project_root)
+    _, flux = _route(editor, FLUX_ROUTE)
+    _, qwen = _route(editor, CAPACITY_ONE_ROUTE)
+    assert served_package_identity(paths, flux)["package_id"] == flux.model_package_id
+    assert served_package_identity(paths, qwen)["package_id"] == qwen.model_package_id
+    sdxl = flux.model_copy(update={"backend": "sdxl_inpainting"})
+    assert served_package_identity(paths, sdxl) is None
+    # A listener whose configured manifest is absent fails closed, never records null.
+    missing = flux.model_copy(update={"transformer_artifact_manifest_path": None})
+    with pytest.raises(ServedReportError, match="package identity is unavailable"):
+        served_package_identity(paths, missing)
+    # A report of an identity-less listener cannot name a package either.
+    evidence = _evidence_payload(*_route(editor, FLUX_ROUTE))
+    report = _report(editor, evidence, project_root=project_root)
+    with pytest.raises(ServedReportError, match="package identity differs"):
+        served_module._require_package_identity(report, paths, sdxl)
 
 
 @pytest.mark.parametrize("absent", [False, True], ids=["installed", "absent"])

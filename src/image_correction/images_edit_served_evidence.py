@@ -17,7 +17,10 @@ still composed. ``validate_served_report`` now re-reads the sibling report and r
   after the report) and the managed listener it names equal to the current settings;
 * the listener URL it served, and the served Images Edit advertisement, capacity and GPU
   lease configuration, equal to what the current listener settings produce (P3-1);
-* the served capability identity and listener budget equal to the evidence's.
+* the served capability identity and listener budget equal to the evidence's;
+* the editor package identity of a FLUX.2 Klein or Qwen-Image-2.1 listener (layout,
+  weight format, manifests and transformer digest) equal to the one its current
+  settings configure, so GGUF evidence never qualifies a safetensors package (R2 P4a).
 
 The report's ``profile`` digests are not compared (WP12-B2e decision): the operator binds
 the evidence path and digest into that same profile after the report is written, which
@@ -52,6 +55,7 @@ from types import SimpleNamespace
 from typing import Any, Final
 
 from .config import (
+    WEELLM_EDITOR_BACKENDS,
     EditorSettings,
     LocalEditorSettings,
     OpenAIImagesEditorSettings,
@@ -76,15 +80,18 @@ MAX_REPORT_BYTES: Final = 4 * 1024 * 1024
 # ``reference_geometry_mismatch`` refusals, and the import-closed file list. v5 (R2
 # WP12-B2e): the live ``reference_size_not_multiple`` refusal, every reference resized to
 # the size multiple, and the compared runtime identity. v6 binds Git install provenance.
-MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v6"
+# v7 (R2 P4a, D3) records the listener's editor package identity.
+MICRO_BATCH_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v7"
 MICRO_BATCH_REPORT_TEST: Final = "managed_images_edit_endpoint"
-# v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance.
-CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v3"
+# v2 (R2 WP12-B2e): the compared runtime identity. v3 binds Git provenance. v4 (R2 P4a)
+# records the listener's editor package identity.
+CAPACITY_ONE_REPORT_SCHEMA_VERSION: Final = "images_edit_capacity_one_qualification_v4"
 CAPACITY_ONE_REPORT_TEST: Final = "managed_images_edit_capacity_one_endpoint"
-# Protocol-bound: TLS/key-aware B3 reports never use the anonymous normal schemas.
-MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v7_loopback_tls_v1"
+# Protocol-bound: TLS/key-aware B3 reports never use the anonymous normal schemas. Each
+# is one version above its normal schema (R2 P4a moved both with the package identity).
+MICRO_BATCH_TLS_REPORT_SCHEMA_VERSION: Final = "images_edit_served_qualification_v8_loopback_tls_v1"
 CAPACITY_ONE_TLS_REPORT_SCHEMA_VERSION: Final = (
-    "images_edit_capacity_one_qualification_v4_loopback_tls_v1"
+    "images_edit_capacity_one_qualification_v5_loopback_tls_v1"
 )
 LOOPBACK_SERVED_SECURITY_SCHEMA: Final = "images_edit_loopback_security_v1"
 # Protocol-bound: the served report's evidence type and passing flag.
@@ -190,6 +197,8 @@ MICRO_BATCH_IMPLEMENTATION_FILES: Final = (
     "editor_concurrency_smoke.py",
     "editor_model_packages.py",
     "editor_safetensors.py",
+    # R2 P4a (D3): the package identity the served report records.
+    "editor_package_identity.py",
     "editor_smoke.py",
     "external_openai_services.py",
     "flux2_artifacts.py",
@@ -747,12 +756,52 @@ def validate_served_report(
         None if budget is None else budget.model_dump(mode="json")
     ):
         raise ServedReportError("its listener budget differs from the evidence")
+    _require_package_identity(report, project_paths, listener)
     served = report.get("served")
     if not isinstance(served, Mapping):
         raise ServedReportError("its served capability differs from the evidence")
     capabilities = _served_capabilities(served, evidence)
     _require_served_configuration(served, project_paths, listener, capabilities)
     return report
+
+
+def served_package_identity(
+    project_paths: ProjectPaths, listener: LocalEditorSettings
+) -> dict[str, Any] | None:
+    """Return the editor package identity a managed listener serves (``None`` for SDXL).
+
+    R2 P4a (D3): a FLUX.2 Klein or Qwen-Image-2.1 listener records the package it loads,
+    so a served report of one weight layout never qualifies another.
+    """
+
+    if listener.backend not in WEELLM_EDITOR_BACKENDS:
+        return None
+    # Imported on use, like the editor service below: it loads the adapter modules.
+    from .editor_package_identity import PackageIdentityError, configured_package_identity
+
+    try:
+        return configured_package_identity(project_paths, listener).model_dump(mode="json")
+    except PackageIdentityError as error:
+        raise ServedReportError("the listener's package identity is unavailable") from error
+
+
+def _require_package_identity(
+    report: Mapping[str, Any], project_paths: ProjectPaths, listener: LocalEditorSettings
+) -> None:
+    if "package_identity" not in report:
+        raise ServedReportError("it records no package identity")
+    recorded = report["package_identity"]
+    expected = served_package_identity(project_paths, listener)
+    if expected is None or recorded is None:
+        if recorded is not expected:
+            raise ServedReportError("its package identity differs from the listener's")
+        return
+    if not isinstance(recorded, Mapping):
+        raise ServedReportError("its package identity is not an object")
+    if recorded.get("weight_format") != expected["weight_format"]:
+        raise ServedReportError("its package weight format is not the listener's")
+    if dict(recorded) != expected:
+        raise ServedReportError("it names another package than the listener's")
 
 
 def _load_report(
@@ -1001,6 +1050,7 @@ __all__ = [
     "loopback_served_security_identity",
     "loopback_served_security_report",
     "require_loopback_served_transport",
+    "served_package_identity",
     "served_runtime_identity",
     "tls_report_schema_version",
     "validate_loopback_external_served_report",

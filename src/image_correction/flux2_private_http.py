@@ -70,6 +70,12 @@ from .editor_contracts import (
     RawCandidateProvenance,
     reference_input_manifest,
 )
+from .editor_package_identity import (
+    EditorPackageIdentity,
+    configured_package_identity,
+    require_package_identity,
+    require_served_labels,
+)
 from .editor_process import (
     _creation_flags,
     _process_tree_rss_bytes,
@@ -77,14 +83,13 @@ from .editor_process import (
     project_editor_python,
 )
 from .editor_service import editor_service_config_from_settings
-from .flux2_artifacts import verify_flux2_artifact_bundle
-from .flux2_editor import Flux2RuntimeRevision
 from .flux2_smoke import (
     GpuSample,
     _backend_config,
     _process_config,
     _recompute_reported_resource_envelope,
     _resources_returned,
+    _verified_package,
     validate_flux2_qualification_report,
 )
 from .flux_reference_prompt import (
@@ -124,8 +129,8 @@ from .sam3_process_ownership import (
 
 REPORT_NAME = "flux2-http-qualification.json"
 # 0.4 (R2 WP12-B2c): capped references with retained files, the listener's per-reference
-# refusal and the memory-budget marker.
-REPORT_SCHEMA_VERSION = "0.4"
+# refusal and the memory-budget marker. 0.5 (R2 P4a, D3): the package identity.
+REPORT_SCHEMA_VERSION = "0.5"
 MAX_REPORT_BYTES = 4 * 1024 * 1024
 MAX_PROVENANCE_BYTES = 65_536
 CALLER_IDS = frozenset({"flux-http-a", "flux-http-b"})
@@ -203,6 +208,8 @@ IMPLEMENTATION_FILES = (
     "editor_artifacts.py",
     "editor_model_packages.py",
     "editor_safetensors.py",
+    # R2 P4a (D3): the package identity every managed report records.
+    "editor_package_identity.py",
     "editor_smoke.py",
     "gpu_lease.py",
     "host_service_set.py",
@@ -430,7 +437,8 @@ class HttpReferenceCase(_Evidence):
 class FluxHttpReport(_Evidence):
     # 0.3 (R2 WP12-B2b): the reference case records its compact transport prompt.
     # 0.4 (R2 WP12-B2c): capped references, the cap refusal and the memory-budget marker.
-    schema_version: Literal["0.4"]
+    # 0.5 (R2 P4a, D3): the package identity, GGUF or safetensors, the labels belong to.
+    schema_version: Literal["0.5"]
     evidence_type: Literal["http_gpu_live"]
     test: Literal["flux2_two_http_callers"]
     passed: Literal[True]
@@ -444,13 +452,14 @@ class FluxHttpReport(_Evidence):
     managed_service_id: str = Field(min_length=1, max_length=128)
     server_pid: StrictInt = Field(ge=1)
     base_url: str = Field(min_length=1, max_length=2048)
-    package_id: Literal["flux2-klein-4b-distilled-native-mask-gguf-v1"]
+    package_id: str = Field(min_length=1, max_length=128)
     capability_id: str = Field(min_length=1, max_length=128)
     backend_id: Literal["flux2_klein_native_mask"]
-    provider_id: Literal["weellm_diffusers"]
-    model_id: Literal["flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m"]
-    model_revision: Literal["e7b7dc27f91deacad38e78976d1f2b499d76a294"]
-    runtime_revision: Flux2RuntimeRevision
+    provider_id: str = Field(min_length=1, max_length=128)
+    model_id: str = Field(min_length=1, max_length=128)
+    model_revision: str = Field(pattern=r"^[0-9a-f]{40}$")
+    runtime_revision: str = Field(min_length=1, max_length=128)
+    package_identity: EditorPackageIdentity
     base_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     service_report_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     implementation_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -492,6 +501,16 @@ class FluxHttpReport(_Evidence):
 
     @model_validator(mode="after")
     def require_measured_two_callers(self) -> Self:
+        require_served_labels(
+            self.package_identity,
+            backend_id=self.backend_id,
+            provider_id=self.provider_id,
+            model_id=self.model_id,
+            model_revision=self.model_revision,
+            runtime_revision=self.runtime_revision,
+        )
+        if self.package_id != self.package_identity.package_id:
+            raise ValueError("HTTP package differs from its recorded identity")
         expected_requests = 2 + (self.reference_case is not None)
         if (
             self.scheduler_admitted != expected_requests
@@ -664,6 +683,10 @@ def validate_flux_http_report(
         report = FluxHttpReport.model_validate_json(raw)
         local = resolved.settings.editor.local_for_route(binding.route_id)
         assert local is not None
+        # R2 P4a (D3): evidence of another layout never qualifies this package.
+        require_package_identity(
+            report.package_identity, configured_package_identity(resolved.project_paths, local)
+        )
         _require_enforced_memory_budget(report, local)
         capacity_sha256, transport_sha256 = _wire_config_digests(resolved, binding)
         if (
@@ -787,9 +810,14 @@ def run_flux_http_qualification(
             "FLUX HTTP qualification requires a plaintext listener without an inbound key"
         )
     if (
-        local.model_snapshot_path is None
-        or local.transformer_gguf_path is None
-        or local.text_encoder_gguf_path is None
+        (
+            local.safetensors_package is None
+            and (
+                local.model_snapshot_path is None
+                or local.transformer_gguf_path is None
+                or local.text_encoder_gguf_path is None
+            )
+        )
         or local.gpu_ids is None
         or len(local.gpu_ids) != 1
     ):
@@ -867,12 +895,8 @@ def run_flux_http_qualification(
         if local.reference_evaluation_enabled
         else None
     )
-    bundle = verify_flux2_artifact_bundle(
-        resolved.project_paths,
-        component_snapshot_path=local.model_snapshot_path,
-        transformer_gguf_path=local.transformer_gguf_path,
-        text_encoder_gguf_path=local.text_encoder_gguf_path,
-    )
+    # R2 P4a (D3): the configured GGUF bundle or reviewed safetensors package.
+    bundle = _verified_package(resolved.project_paths, local)
     envelope = _recompute_reported_resource_envelope(local, base.resource_envelope)
     assert envelope.effective_device_vram_bytes is not None
     backend = _backend_config(
@@ -1118,6 +1142,7 @@ def run_flux_http_qualification(
         "model_id": binding.capabilities.model_id,
         "model_revision": binding.capabilities.model_revision,
         "runtime_revision": binding.capabilities.runtime_revision,
+        "package_identity": base.package_identity.model_dump(mode="json"),
         "base_report_sha256": binding.base_report_sha256,
         "service_report_sha256": binding.service_report_sha256,
         "implementation_sha256": implementation_sha256(),

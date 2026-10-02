@@ -34,6 +34,7 @@ from image_correction.qwen21_editor import (
     verify_qwen21_runtime_components,
 )
 from image_correction.qwen21_qualification import _base_capabilities, qwen21_request
+from tests.config_factories import gguf_package_identity
 
 _SYSTEM = "<|im_start|>system\nComprehend and analyze the provided prompt.<|im_end|>\n"
 
@@ -283,7 +284,9 @@ def request(
 ) -> EditRequest:
     from image_correction.contracts import ImageSize
 
-    capabilities = _base_capabilities("a" * 64, len(references), bool(references))
+    capabilities = _base_capabilities(
+        gguf_package_identity(QWEN21_BACKEND_ID), "a" * 64, len(references), bool(references)
+    )
     return qwen21_request(
         request_id,
         png_bytes(size, size, color),

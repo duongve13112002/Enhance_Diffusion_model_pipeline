@@ -45,6 +45,10 @@ from .editor_artifacts import (
     bootstrap_sdxl_inpaint_snapshot,
     verify_sdxl_inpaint_snapshot,
 )
+from .editor_concurrency_smoke import (
+    EditorServiceConcurrencyError,
+    run_sdxl_editor_service_concurrency_smoke,
+)
 from .editor_service import qwen21_bundle_from_settings
 from .editor_smoke import EditorLiveSmokeError, run_sdxl_editor_live_smoke
 from .embedding_live_smoke import (
@@ -122,7 +126,9 @@ from .r1_cli_manifests import (
     import_verify_replay_manifest,
     load_editor_live_smoke_manifest,
     resolve_managed_output_path,
+    write_editor_live_smoke_manifest,
 )
+from .resource_envelope import ResourceEnvelopeError
 from .sam3_smoke import Sam3LiveSmokeError, run_sam3_live_smoke
 from .secrets import SecretLoader, SecretLoadError
 from .service_contracts import unconfigured_service_info
@@ -321,6 +327,27 @@ def _build_parser() -> argparse.ArgumentParser:
     editor_smoke.add_argument("--request-manifest", type=Path, required=True)
     editor_smoke.add_argument("--output-dir", type=Path, required=True)
     editor_smoke.add_argument("--confirm-live", action="store_true")
+
+    smoke_manifest = subparsers.add_parser(
+        "editor-live-smoke-manifest",
+        help="Write the hash-bound editor-live-smoke request manifest for one source image",
+    )
+    smoke_manifest.add_argument("--project-root", type=Path, default=Path.cwd())
+    smoke_manifest.add_argument("--config", type=Path, default=Path("configs/dev.yaml"))
+    smoke_manifest.add_argument("--service-id", required=True)
+    smoke_manifest.add_argument("--source-image", type=Path, required=True)
+    smoke_manifest.add_argument("--manifest", type=Path, required=True)
+
+    sdxl_service = subparsers.add_parser(
+        "sdxl-service-qualification",
+        help="Run the bounded two-request SDXL service-concurrency GPU qualification",
+    )
+    sdxl_service.add_argument("--project-root", type=Path, default=Path.cwd())
+    sdxl_service.add_argument("--config", type=Path, required=True)
+    sdxl_service.add_argument("--route-id", required=True)
+    sdxl_service.add_argument("--base-report", type=Path, required=True)
+    sdxl_service.add_argument("--output-dir", type=Path, required=True)
+    sdxl_service.add_argument("--confirm-live", action="store_true")
 
     editor_serve = subparsers.add_parser(
         "editor-serve",
@@ -1183,6 +1210,79 @@ def _editor_live_smoke(args: argparse.Namespace) -> int:
     return 0 if result.passed else 3
 
 
+def _editor_live_smoke_manifest(args: argparse.Namespace) -> int:
+    """Write the request manifest ``editor-live-smoke`` loads, so no digest is hand-written."""
+
+    try:
+        resolved = load_runtime_settings(args.config, args.project_root)
+        _require_project_environment(resolved)
+        manifest = write_editor_live_smoke_manifest(
+            resolved,
+            service_id=args.service_id,
+            source_path=args.source_image,
+            manifest_path=args.manifest,
+        )
+    except (ConfigurationError, OSError, R1ManifestError, ValueError):
+        print(json.dumps({"status": "failed", "reason": "editor_live_smoke_manifest"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "written",
+                "schema_version": manifest.schema_version,
+                "service_id": manifest.service_id,
+                "config_sha256": manifest.config_sha256,
+                "source_path": manifest.source.path,
+                "source_sha256": manifest.source.descriptor.sha256,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
+def _sdxl_service_qualification(args: argparse.Namespace) -> int:
+    """Run the SDXL two-request service qualification against a current base report."""
+
+    try:
+        if not args.confirm_live:
+            raise ConfigurationError("SDXL service qualification requires --confirm-live")
+        resolved = _flux_route_settings(args, backend="sdxl_inpainting")
+        local = resolved.settings.editor.local
+        service = None if local is None else local.service
+        if service is None:
+            raise ConfigurationError("SDXL service qualification requires a managed service")
+        with managed_runtime_environment(resolved, service.service_id):
+            result = run_sdxl_editor_service_concurrency_smoke(
+                resolved, args.base_report, args.output_dir
+            )
+    except (
+        ConfigurationError,
+        EditorLiveSmokeError,
+        EditorServiceConcurrencyError,
+        ManagedServiceServerError,
+        ResourceEnvelopeError,
+        SdxlArtifactError,
+        OSError,
+        ValueError,
+    ):
+        print(json.dumps({"status": "failed", "reason": "sdxl_service_qualification"}))
+        return 2
+    print(
+        json.dumps(
+            {
+                "status": "passed" if result.passed else "failed",
+                "evidence_type": "gpu_live",
+                "case_count": result.case_count,
+                "concurrent_overlap_observed": result.concurrent_overlap_observed,
+                "service_stopped": result.service_stopped,
+            },
+            sort_keys=True,
+        )
+    )
+    return 0 if result.passed else 3
+
+
 def _editor_serve(args: argparse.Namespace) -> int:
     try:
         resolved = load_service_settings(args.config, args.project_root, "editor")
@@ -1200,7 +1300,8 @@ def _flux_route_settings(
     """Resolve the profile with ``editor.local`` bound to the selected managed route.
 
     A capacity-one listener (R2 WP12-B2b decision 56) has no ``project_editor_v1``
-    route; it is selected by its ``local_services`` key alone.
+    route; it is selected by its ``local_services`` key alone. The SDXL service
+    qualification (R2 P4a) selects its route through the same check.
     """
 
     resolved = load_runtime_settings(args.config, args.project_root)
@@ -1640,6 +1741,10 @@ def main(
         return _qwen21_bootstrap(args)
     if args.command == "editor-live-smoke":
         return _editor_live_smoke(args)
+    if args.command == "editor-live-smoke-manifest":
+        return _editor_live_smoke_manifest(args)
+    if args.command == "sdxl-service-qualification":
+        return _sdxl_service_qualification(args)
     if args.command == "editor-serve":
         return _editor_serve(args)
     if args.command == "flux2-live-qualification":

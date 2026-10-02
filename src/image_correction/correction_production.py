@@ -57,17 +57,22 @@ from image_correction.editor_contracts import (
     MaskTransport,
     ReferenceSupport,
 )
+from image_correction.editor_package_identity import (
+    PackageIdentityError,
+    configured_package_identity,
+)
 from image_correction.external_openai_services import (
     ExternalServiceConfigurationError,
     openai_images_config_from_settings,
     openai_images_credential_provider,
     openai_images_prompt_token_counter,
 )
-from image_correction.flux2_editor import FLUX2_BACKEND_ID, FLUX2_MODEL_ID
+from image_correction.flux2_editor import FLUX2_BACKEND_ID
 from image_correction.flux_prompt_preflight import compile_flux_plan_prompt
 from image_correction.flux_prompt_tokens import FluxPromptTokenCounter, FluxPromptTokenizerError
 from image_correction.gemini_correction_route import GeminiCorrectionRouteExecutor
 from image_correction.gemini_editor import gemini_editor_capabilities_from_settings
+from image_correction.image_headers import read_encoded_image_header
 from image_correction.managed_service_server import (
     ManagedServiceServerError,
     _load_editor_capabilities,
@@ -87,7 +92,7 @@ from image_correction.private_flux_evaluation import (
 )
 from image_correction.production_prompt_formats import build_verified_prompt_envelope
 from image_correction.prompts import PromptRole
-from image_correction.qwen21_editor import QWEN21_BACKEND_ID, QWEN21_MODEL_ID
+from image_correction.qwen21_editor import QWEN21_BACKEND_ID
 from image_correction.qwen_client import LocalImageAttachment
 from image_correction.qwen_prompt_tokens import QwenPromptCounter, QwenPromptError
 from image_correction.reference_pipeline import BoundReferenceContext
@@ -105,6 +110,7 @@ from image_correction.service_boundary import (
     load_inbound_security,
     wrap_inbound_app,
 )
+from image_correction.support_assembly import SupportAssemblyRequest
 from image_correction.vlm_prompts import ImageManifestEntry
 
 # Protocol-bound: the correction API's liveness route stays reachable without the key.
@@ -185,6 +191,8 @@ class CorrectionProductionComposition:
             authorization.support_request.reviewed_plan.plan,
             assets.request.source_size,
             self.qwen_budget_routes[authorization.service_id],
+            assets.references,
+            authorization.support_request,
         ):
             raise CorrectionProductionError(
                 "Qwen prompt budget is unsupported before authorization"
@@ -355,7 +363,10 @@ def correction_production_from_settings(
                 ):
                     return True
                 if route_id in qwen_budget_routes and _qwen_route_budget_fits(
-                    plan, assets.request.source_size, qwen_budget_routes[route_id]
+                    plan,
+                    assets.request.source_size,
+                    qwen_budget_routes[route_id],
+                    assets.references,
                 ):
                     return True
             except Exception:
@@ -472,6 +483,8 @@ def _import_reviewed_authorization(
             authorization.support_request.reviewed_plan.plan,
             assets.request.source_size,
             qwen_budget_routes[authorization.service_id],
+            assets.references,
+            authorization.support_request,
         )
     ):
         raise CorrectionProductionError("Qwen prompt budget is unsupported before authorization")
@@ -508,34 +521,74 @@ def _qwen_route_budget_fits(
     plan: AuditPlan,
     source_size: ImageSize,
     route: _QwenRouteBudget,
+    references: BoundReferenceContext | None = None,
+    support_request: SupportAssemblyRequest | None = None,
 ) -> bool:
-    """Check the final V06 text and exact sent source geometry before authority.
+    """Check the final V06 text and the sent condition geometry before authority.
 
-    Current correction Qwen routes qualify no references. A future route with
-    references needs verified image dimensions at this boundary and remains refused.
+    The pinned Qwen RoPE counts the sent source plus every ordered reference. With
+    ``support_request`` (registration and import) each reference is counted at its
+    exact hash-bound header size, which a Qwen route sends unchanged because it
+    forbids a reference pixel cap. Pre-review has no reference bytes yet, so it counts
+    each reference as a square condition, the fewest frames any aspect ratio yields:
+    a plan refused there can never fit, and registration rechecks the exact sizes.
     """
 
-    if route.max_reference_images != 0 or any(edit.reference_ids for edit in plan.edits):
+    ordered = tuple(
+        dict.fromkeys(reference_id for edit in plan.edits for reference_id in edit.reference_ids)
+    )
+    if len(ordered) > route.max_reference_images:
         return False
     try:
         width, height = source_size.width, source_size.height
         sent = sent_geometry(width, height, route.max_resolution, route.size_multiple)
         if sent[0] % route.size_multiple or sent[1] % route.size_multiple:
             return False
+        if support_request is None:
+            side = route.counter.contract.condition_resolution
+            reference_sizes: tuple[tuple[int, int], ...] = ((side, side),) * len(ordered)
+        else:
+            reference_sizes = _qwen_reference_sizes(ordered, references, support_request)
         prompt = compile_flux_plan_prompt(
             plan,
             projection="edit_instruction_v06",
             mask_transport=MaskTransport.NONE,
+            references=references,
         )
         route.counter.check(
             prompt,
-            condition_sizes=(sent,),
+            condition_sizes=(sent, *reference_sizes),
             target_size=sent,
             max_prompt_characters=route.max_prompt_characters,
         )
         return True
     except (AttributeError, TypeError, ValueError, QwenPromptError):
         return False
+
+
+def _qwen_reference_sizes(
+    ordered: tuple[str, ...],
+    references: BoundReferenceContext | None,
+    support_request: SupportAssemblyRequest,
+) -> tuple[tuple[int, int], ...]:
+    """Read each ordered reference's header size from its frozen-hash-bound bytes."""
+
+    evidence = support_request.evidence
+    if references is None or evidence is None:
+        raise ValueError("Qwen reference evidence is absent")
+    digests: dict[str, set[str]] = {}
+    for entry in references.editor_references:
+        digests.setdefault(entry.reference_asset_id, set()).add(entry.reference_sha256)
+    sizes: list[tuple[int, int]] = []
+    for asset_id in ordered:
+        image = evidence.reference_images.get(asset_id)
+        if image is None or digests.get(asset_id) != {hashlib.sha256(image.data).hexdigest()}:
+            raise ValueError("Qwen reference bytes differ from the destination reference")
+        header = read_encoded_image_header(
+            image.data, max_image_pixels=support_request.max_image_pixels
+        )
+        sizes.append((header.width, header.height))
+    return tuple(sizes)
 
 
 def _candidate_flux_budget_fits(
@@ -802,7 +855,7 @@ def _load_route_capabilities(
             raise CorrectionProductionError(
                 "FLUX route evidence is unavailable or stale"
             ) from error
-        expected_model_id = FLUX2_MODEL_ID
+        expected_model_id = _package_model_id(route_resolved, local)
     elif backend == "qwen_image_2_1":
         if not isinstance(route_resolved, ResolvedRuntimeSettings):
             raise CorrectionProductionError("Qwen-Image requires exact resolved route settings")
@@ -826,7 +879,7 @@ def _load_route_capabilities(
             raise CorrectionProductionError(
                 "Qwen-Image route evidence is unavailable or stale"
             ) from error
-        expected_model_id = QWEN21_MODEL_ID
+        expected_model_id = _package_model_id(route_resolved, local)
     if backend == "external":
         capabilities = _load_external_route_capabilities(resolved, service_id)
         expected_model_id = selected.model_id
@@ -856,6 +909,19 @@ def _load_route_capabilities(
     ):
         raise CorrectionProductionError("editor route capability identity or capacity differs")
     return capabilities
+
+
+def _package_model_id(resolved: ResolvedRuntimeSettings, local: LocalEditorSettings) -> str:
+    """Return the served model label of the route's configured FLUX or Qwen package.
+
+    R2 P4a (D3): GGUF and safetensors packages serve different labels, so the expected
+    capability identity comes from the configured package, never from a GGUF constant.
+    """
+
+    try:
+        return configured_package_identity(resolved.project_paths, local).model_id
+    except PackageIdentityError as error:
+        raise CorrectionProductionError("editor package identity is unavailable") from error
 
 
 def _openai_images_route_config(

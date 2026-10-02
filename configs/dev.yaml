@@ -313,7 +313,10 @@ editor:
       output_format: png
       fixed_output_width: null
       fixed_output_height: null
-      max_reference_images: 0
+      # R2 P4a (user decision 105 item 2; user decision 114, 2026-10-02): the route
+      # sends up to three ordered references, the listener's hard limit. Qwen forbids a
+      # client-side reference cap, so each reference is sent at its own size.
+      max_reference_images: 3
       reference_max_pixels: null
       max_raw_reference_pixels: null
       prompt_tokenizer_path: ./models/editors/qwen-image-2.1/official/processor
@@ -739,11 +742,16 @@ editor:
       max_image_bytes: 16777216
       max_image_pixels: 16777216
       max_request_body_bytes: 67108864
-      reference_evaluation_enabled: false
-      reference_hard_limit: 0
-      reference_soft_limit: 0
+      # R2 P4a (user decision 114, 2026-10-02): N = 3 ordered references, each up to
+      # 1536x1024 (3 x 1572864 pixels). P4b steps this down to 2, then 1, if a reference
+      # edit thrashes. A reference request never shares a micro-batch (the service gives
+      # it a unique batch key), and the pinned RoPE counts every reference's frames.
+      # Qwen's pipeline resizes each reference itself, so no per-reference cap applies.
+      reference_evaluation_enabled: true
+      reference_hard_limit: 3
+      reference_soft_limit: 3
       reference_overflow_mode: strict
-      max_total_reference_pixels: 1
+      max_total_reference_pixels: 4718592
       max_pixels_per_reference: null
       max_output_bytes: 16777216
       max_prompt_characters: 16384
@@ -764,7 +772,9 @@ editor:
       max_cpu_workers: 1
       worker_shutdown_seconds: 5.0
       worker_kill_seconds: 5.0
-      worker_max_frame_bytes: 134217728
+      # R2 P4a: a reference batch frame needs 179485360 bytes at this request body and
+      # batch size (editor_worker_protocol.minimum_reference_request_frame_bytes).
+      worker_max_frame_bytes: 268435456
       worker_cpu_threads: 2
       resource_residency: unload_when_idle
       idle_grace_seconds: 0
@@ -994,7 +1004,7 @@ editor:
       enabled: true
       production_eligible: true
       evaluation_only: false
-      reference_evaluation_enabled: false
+      reference_evaluation_enabled: true
       http_evidence_path: ./runs/r2-d76-g1/20260928-093818/qwen-http-dev/qwen21-http-qualification.json
       http_evidence_sha256: 8661d41c85226c781705205bcc5aff5a555fcfb0c0827b6aa45a6770fb0d38b1
       http_qualification:

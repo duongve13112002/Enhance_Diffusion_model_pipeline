@@ -41,10 +41,16 @@ from image_correction.flux2_service_concurrency_smoke import (
 from image_correction.local_editor import EditorBackendRegistry, EditorWorkItem
 from image_correction.paths import ProjectPaths
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.config_factories import gguf_package_identity, safetensors_package_identity
+
+FLUX_IDENTITY = gguf_package_identity("flux2_klein_native_mask")
 
 
-def _base() -> object:
+def _base(**changes: object) -> object:
     return SimpleNamespace(
+        provider_id=FLUX_IDENTITY.provider_id,
+        model_id=FLUX_IDENTITY.model_id,
+        package_identity=changes.get("package_identity", FLUX_IDENTITY),
         model_revision="e7b7dc27f91deacad38e78976d1f2b499d76a294",
         runtime_revision=FLUX2_RUNTIME_REVISION,
         mask_convention="white pixels identify editable source pixels",
@@ -62,7 +68,7 @@ def _png(color: tuple[int, int, int]) -> bytes:
     return buffer.getvalue()
 
 
-def test_default_service_factory_forwards_the_resource_probe(
+def test_default_service_factory_forwards_the_probe_and_package(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sentinel = object()
@@ -85,11 +91,14 @@ def test_default_service_factory_forwards_the_resource_probe(
         object(),
         object(),  # type: ignore[arg-type]
         lambda _observation: None,
+        package_identity=FLUX_IDENTITY,
         resource_inventory_probe=probe,
     )
 
     assert result is sentinel
     assert observed["kwargs"]["resource_inventory_probe"] is probe  # type: ignore[index]
+    # R2 P4a R1: the gate compares the base report's full package identity.
+    assert observed["kwargs"]["package_identity"] is FLUX_IDENTITY  # type: ignore[index]
 
 
 class _Backend:
@@ -301,6 +310,7 @@ def test_flux_report_rejects_sequential_callers() -> None:
         "model_id": "flux2-klein-4b-q4-k-m-qwen3-4b-q5-k-m",
         "model_revision": "e7b7dc27f91deacad38e78976d1f2b499d76a294",
         "runtime_revision": FLUX2_RUNTIME_REVISION,
+        "package_identity": FLUX_IDENTITY.model_dump(mode="python"),
         "base_report_sha256": "a" * 64,
         "base_implementation_sha256": "b" * 64,
         "base_config_sha256": "c" * 64,
@@ -382,6 +392,12 @@ def test_flux_report_rejects_sequential_callers() -> None:
 
     with pytest.raises(ValueError, match="did not overlap"):
         Flux2ServiceReport.model_validate(payload)
+    # R2 P4a (D3): the labels belong to the recorded package identity.
+    other = safetensors_package_identity("flux2_klein_native_mask")
+    with pytest.raises(ValueError, match="served labels differ"):
+        Flux2ServiceReport.model_validate(
+            {**payload, "package_identity": other.model_dump(mode="python")}
+        )
 
     payload["callers"][1]["submitted_monotonic"] = 1.1
     payload["callers"][1]["completed_monotonic"] = 2.1
@@ -674,6 +690,15 @@ def test_flux_service_orchestration_and_report_validation_are_cpu_bound(
     )
     validated = validate_report(resolved, base_path, output / "flux2-service-concurrency.json")
     assert validated == report
+    assert report.package_identity == FLUX_IDENTITY
+    # R2 P4a (D3): a current base of another package makes the service report foreign.
+    other_base = _base(
+        package_identity=FLUX_IDENTITY.model_copy(update={"transformer_digest": "f" * 64})
+    )
+    monkeypatch.setattr(smoke_module, "validate_flux2_qualification_report", lambda *_: other_base)
+    with pytest.raises(Flux2ServiceConcurrencyError, match="names another package"):
+        validate_report(resolved, base_path, output / "flux2-service-concurrency.json")
+    monkeypatch.setattr(smoke_module, "validate_flux2_qualification_report", lambda *_: base)
     (output / report.candidates[0].output_file).write_bytes(b"changed")
     assert (output / report.candidates[0].output_file).read_bytes() == b"changed"
     with pytest.raises(Flux2ServiceConcurrencyError, match="raw candidate changed"):

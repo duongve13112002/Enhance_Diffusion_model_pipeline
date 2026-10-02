@@ -48,8 +48,10 @@ from image_correction.editor_service import EditorBatchObservation
 from image_correction.local_editor import EditorWorkItem, LocalEditorError
 from image_correction.qwen21_editor import Qwen21ReferenceEditBackend
 from image_correction.resource_envelope import DeviceMemory, HostMemory, ResourceInventory
+from tests.config_factories import gguf_package_identity, safetensors_package_identity
 
 GIB = 1 << 30
+QWEN_IDENTITY = gguf_package_identity("qwen_image_2_1")
 
 
 def _probe(_timeout: float, include_gpus: bool) -> ResourceInventory:
@@ -124,6 +126,9 @@ class FakeAdapter:
     def _owned_process_ids(self) -> tuple[int, ...]:
         return (4242,)
 
+    def qwen_position_budget(self, request: Any) -> Any:
+        return self._backend().position_budget(request)
+
     def edit_batch(self, items: Sequence[EditorWorkItem]) -> tuple[EditorResult, ...]:
         backend = self._backend()
         for item in items:
@@ -142,9 +147,37 @@ def run_dir(project_root: Path) -> Iterator[str]:
     shutil.rmtree(project_root / relative, ignore_errors=True)
 
 
+def _dev_payload(project_root: Path, *, references: bool = False) -> dict[str, Any]:
+    """The dev profile, by default with the ``qwen-image`` references disabled.
+
+    R2 P4a enabled three references on the dev listener; the instruction-only tests
+    keep exercising the unchanged no-reference path.
+    """
+
+    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
+        mode="python"
+    )
+    if not references:
+        payload["editor"]["local_services"]["qwen-image"].update(
+            reference_evaluation_enabled=False,
+            reference_hard_limit=0,
+            reference_soft_limit=0,
+            max_total_reference_pixels=1,
+        )
+        payload["editor"]["services"]["qwen-image"]["reference_evaluation_enabled"] = False
+        routes = payload["editor"]["openai_images_routes"]
+        routes["qwen-image-images-edit"]["max_reference_images"] = 0
+    return payload
+
+
+def _dev_settings(project_root: Path, *, references: bool = False) -> Any:
+    payload = _dev_payload(project_root, references=references)
+    return resolve_runtime_settings(RuntimeSettings.model_validate(payload), project_root)
+
+
 @pytest.fixture
 def qwen_resolved(project_root: Path) -> Any:
-    loaded = load_runtime_settings("configs/dev.yaml", project_root)
+    loaded = _dev_settings(project_root)
     return q._route_resolved(loaded, loaded.settings.editor.local_services["qwen-image"])
 
 
@@ -186,6 +219,18 @@ def fakes(monkeypatch: pytest.MonkeyPatch, project_tmp: Path) -> list[FakeAdapte
     monkeypatch.setattr(q, "_service_config_sha256", lambda _resolved: "e" * 64)
     monkeypatch.setattr(q, "_gpu_memory_snapshot", _gpu)
     monkeypatch.setattr(q, "_process_tree_rss_bytes", lambda _ids: 1_000_000)
+    # The parent counts HTTP budgets with the real backend and the test tokenizer.
+    monkeypatch.setattr(
+        q,
+        "_position_budgets",
+        lambda _backend, requests: {
+            request.request_id: q.Qwen21PositionBudgetEvidence.from_budget(
+                FakeAdapter(project_tmp).qwen_position_budget(request),
+                1 + len(request.references),
+            )
+            for request in requests
+        },
+    )
     return adapters
 
 
@@ -238,6 +283,23 @@ def test_closure_failure_is_a_qualification_error(monkeypatch: pytest.MonkeyPatc
     )
     with pytest.raises(q.Qwen21QualificationError, match="closure"):
         q._prove_closure(backend)  # type: ignore[arg-type]
+
+
+def _qualification_service(project_tmp: Path, expected_identity: object) -> Any:
+    """Stand in for the service factory; R2 P4a R1 requires the base package identity."""
+
+    def factory(
+        _resolved: object,
+        *,
+        base_capabilities: object,
+        batch_observer: Any,
+        package_identity: object,
+        resource_inventory_probe: object,
+    ) -> FakeService:
+        assert package_identity == expected_identity
+        return FakeService(project_tmp, batch_observer)
+
+    return factory
 
 
 class FakeService:
@@ -344,9 +406,7 @@ def test_base_service_and_route_binding_contract(
     monkeypatch.setattr(
         q,
         "editor_service_for_concurrency_qualification_from_settings",
-        lambda _resolved, *, base_capabilities, batch_observer, resource_inventory_probe: (
-            FakeService(project_tmp, batch_observer)
-        ),
+        _qualification_service(project_tmp, base.package_identity),
     )
     service = q.run_qwen21_service_concurrency_qualification(
         qwen_resolved,
@@ -361,9 +421,7 @@ def test_base_service_and_route_binding_contract(
     service_path = project_root / run_dir / "service" / q.SERVICE_REPORT
     assert q.validate_qwen21_service_report(qwen_resolved, base_path, service_path) == service
 
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = _dev_payload(project_root)
     managed = payload["editor"]["local_services"]["qwen-image"]["service"]
     managed["capability_evidence_path"] = f"./{run_dir}/base/{q.BASE_REPORT}"
     managed["capability_evidence_sha256"] = _sha(base_path)
@@ -397,6 +455,29 @@ def test_base_service_and_route_binding_contract(
     assert served_binding.capabilities == capabilities
     assert q.validate_qwen21_http_report(served, served_binding).route_id == "qwen-image"
     assert _load_route_capabilities(served, "qwen-image") == capabilities
+    # R2 P4a (D3): GGUF evidence never qualifies a configured safetensors package, and
+    # evidence of another GGUF package never qualifies this one, at every loader.
+    for other, message in (
+        (
+            safetensors_package_identity("qwen_image_2_1"),
+            "gguf evidence cannot qualify a safetensors package",
+        ),
+        (
+            QWEN_IDENTITY.model_copy(update={"transformer_digest": "f" * 64}),
+            "names another package than the profile",
+        ),
+    ):
+        with monkeypatch.context() as scoped:
+            scoped.setattr(q, "configured_package_identity", lambda *_args, o=other: o)
+            with pytest.raises(q.Qwen21QualificationError, match=message):
+                q.validate_qwen21_qualification_report(qwen_resolved, base_path)
+            with pytest.raises(q.Qwen21QualificationError, match=message):
+                q.validate_qwen21_service_report(qwen_resolved, base_path, service_path)
+            with pytest.raises(q.Qwen21QualificationError, match=message):
+                q.load_qwen21_route_binding(served, "qwen-image")
+            with pytest.raises(q.Qwen21QualificationError) as raised:
+                q.validate_qwen21_http_report(served, served_binding)
+            assert message in str(raised.value.__cause__)
 
     doubles = _install_managed_qwen_doubles(project_root, monkeypatch)
     verified_bundles, backend_budgets, admission_loads = (
@@ -620,7 +701,9 @@ def _write_http_report(
             prompt="Paint the mug cobalt blue.",
             seed=index,
         )
-        result = FakeAdapter(backend_root).edit_batch((EditorWorkItem(request),))[0]
+        adapter = FakeAdapter(backend_root)
+        budget = adapter.qwen_position_budget(request)
+        result = adapter.edit_batch((EditorWorkItem(request),))[0]
         assert result.candidate is not None and result.provenance is not None
         image = result.candidate.data
         provenance = result.provenance.model_dump_json().encode()
@@ -632,6 +715,7 @@ def _write_http_report(
                 source_sha256=binding.source_sha256,
                 reference_sha256s=(),
                 seed=index,
+                position_budget=q.Qwen21PositionBudgetEvidence.from_budget(budget, 1),
                 output_file=f"candidate-{request_id}.png",
                 provenance_file=f"provenance-{request_id}.json",
                 image_sha256=hashlib.sha256(image).hexdigest(),
@@ -669,6 +753,7 @@ def _write_http_report(
         model_id="qwen-image-2.1-q4-k-m-qwen3vl-8b-int8-convrot-vae-f32",
         model_revision="b3179ad355be050328e483a9dfdd9e60cd62adfa",
         runtime_revision=binding.capabilities.runtime_revision,
+        package_identity=QWEN_IDENTITY,
         base_report_sha256=binding.base_report_sha256,
         service_report_sha256=binding.service_report_sha256,
         implementation_sha256=q._files_sha256(q.HTTP_IMPLEMENTATION_FILES),
@@ -759,7 +844,7 @@ def test_prompt_rejection_proof_requires_a_pre_compute_token_rejection(
     project_tmp: Path, qwen_resolved: Any
 ) -> None:
     local = qwen_resolved.settings.editor.local
-    capabilities = q._base_capabilities("c" * 64, 0, False)
+    capabilities = q._base_capabilities(QWEN_IDENTITY, "c" * 64, 0, False)
     source = _png((40, 80, 120))
     size = ImageSize(width=1024, height=1024)
     adapter = FakeAdapter(project_tmp)
@@ -805,10 +890,10 @@ def test_resource_sampler_ends_on_its_deadline(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_request_builder_and_capabilities_are_maskless() -> None:
-    capabilities = q._base_capabilities("a" * 64, 2, True)
+    capabilities = q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, True)
     assert capabilities.max_reference_images == 2
     assert capabilities.reference_support.value == "multiple"
-    assert q._base_capabilities("a" * 64, 2, False).max_reference_images == 0
+    assert q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, False).max_reference_images == 0
     reference = _png((0, 0, 200), size=64)
     request = q.qwen21_request(
         "qwen-ref",
@@ -830,13 +915,26 @@ def test_request_builder_and_capabilities_are_maskless() -> None:
         "qwen-plain",
         _png((1, 2, 3), size=64),
         ImageSize(width=64, height=64),
-        q._base_capabilities("a" * 64, 0, False),
+        q._base_capabilities(QWEN_IDENTITY, "a" * 64, 0, False),
         prompt="Paint it.",
         seed=0,
         requirement_texts=("First.", "Second."),
     )
     assert plain.schema_version == "0.1"
     assert [item.text for item in plain.requirements] == ["First.", "Second."]
+
+
+def _budget(**updates: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "condition_count": 1,
+        "prompt_tokens": 12,
+        "text_tokens": 46,
+        "condition_frames": 64,
+        "target_frame": 110,
+        "rope_limit": 8192,
+    }
+    values.update(updates)
+    return values
 
 
 def _case(**updates: Any) -> dict[str, Any]:
@@ -847,6 +945,7 @@ def _case(**updates: Any) -> dict[str, Any]:
         "reference_sha256s": (),
         "seed": 1,
         "prompt_tokens_checked": True,
+        "position_budget": _budget(),
         "output_file": "candidate-instruction.png",
         "output_sha256": "b" * 64,
         "provenance_file": "provenance-instruction.json",
@@ -873,12 +972,99 @@ def _case(**updates: Any) -> dict[str, Any]:
         {"request_id": "qwen-base-reference"},
         {"reference_sha256s": ("d" * 64,)},
         {"inference_seconds": 5.0},
+        # R2 P4a: the recorded budget must count every condition image.
+        {"position_budget": _budget(condition_count=2)},
     ),
 )
 def test_case_evidence_rejects_inconsistent_claims(updates: dict[str, Any]) -> None:
     q.Qwen21CaseEvidence.model_validate(_case())
     with pytest.raises(ValueError):
         q.Qwen21CaseEvidence.model_validate(_case(**updates))
+
+
+@pytest.mark.parametrize(
+    ("updates", "accepted"),
+    (
+        ({}, True),
+        # The target frame is the first position after the text and every condition.
+        ({"target_frame": 111}, False),
+        ({"target_frame": 109}, False),
+        ({"condition_frames": 8145, "target_frame": 8191}, True),
+        ({"condition_frames": 8146, "target_frame": 8192}, False),
+        ({"condition_count": 2, "condition_frames": 1, "target_frame": 47}, False),
+        ({"prompt_tokens": 46}, False),
+        ({"rope_limit": 4096}, False),
+    ),
+)
+def test_position_budget_evidence_requires_the_sum_and_rope_limit(
+    updates: dict[str, Any], accepted: bool
+) -> None:
+    """R2 P4a T2: ``target_frame == text_tokens + condition_frames`` below the RoPE table."""
+
+    if accepted:
+        q.Qwen21PositionBudgetEvidence.model_validate(_budget(**updates))
+        return
+    with pytest.raises(ValueError, match="position budget evidence is inconsistent"):
+        q.Qwen21PositionBudgetEvidence.model_validate(_budget(**updates))
+
+
+def test_position_budgets_counts_with_the_real_admission_backend(
+    project_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R2 P4a T3: the real ``_position_budgets`` body, with only the tokenizer doubled."""
+
+    import image_correction.qwen21_editor as qwen_editor_module
+    from image_correction.qwen21_editor import condition_frames
+
+    loads: list[object] = []
+
+    def tokenizer(config: Any) -> tuple[Any, int]:
+        loads.append(config)
+        return _tokenizer_loader(config)
+
+    monkeypatch.setattr(qwen_editor_module, "_load_pinned_tokenizer", tokenizer)
+    config = replace(
+        qwen_config(project_tmp),
+        reference_evaluation_enabled=True,
+        reference_hard_limit=2,
+        reference_soft_limit=2,
+        max_total_reference_pixels=2 * 64 * 32,
+    )
+    capabilities = q._base_capabilities(QWEN_IDENTITY, "a" * 64, 2, True)
+    source = _png((1, 2, 3), size=64)
+    plain = q.qwen21_request(
+        "qwen-plain",
+        source,
+        ImageSize(width=64, height=64),
+        capabilities,
+        prompt="Paint the mug cobalt blue.",
+        seed=1,
+    )
+    reference = q.qwen21_request(
+        "qwen-reference",
+        source,
+        ImageSize(width=64, height=64),
+        capabilities,
+        prompt="Paint the mug like the references.",
+        seed=2,
+        references=(_png((9, 9, 9), size=(64, 32)), _png((8, 8, 8), size=(32, 64))),
+    )
+    budgets = q._position_budgets(config, (plain, reference))
+    assert loads, "the pinned tokenizer loader was not used"
+    assert set(budgets) == {"qwen-plain", "qwen-reference"}
+    assert budgets["qwen-plain"].condition_count == 1
+    assert budgets["qwen-reference"].condition_count == 3
+    resolution = config.condition_resolution
+    assert budgets["qwen-plain"].condition_frames == condition_frames(resolution, [(64, 64)])
+    assert budgets["qwen-reference"].condition_frames == condition_frames(
+        resolution, [(64, 64), (64, 32), (32, 64)]
+    )
+    assert budgets["qwen-reference"].condition_frames > budgets["qwen-plain"].condition_frames
+    for budget in budgets.values():
+        assert budget.target_frame == budget.text_tokens + budget.condition_frames
+    # A backend that refuses references refuses the whole budget before any launch.
+    with pytest.raises(q.Qwen21QualificationError, match="position budget is refused"):
+        q._position_budgets(qwen_config(project_tmp), (plain, reference))
 
 
 def test_rejection_evidence_must_exercise_the_token_budget() -> None:
@@ -973,6 +1159,82 @@ def test_base_runner_exercises_the_profile_reference_limit(
         q.validate_qwen21_qualification_report(resolved, path)
 
 
+class ThreeReferenceAdapter(FakeAdapter):
+    """Test double whose real backend admits the dev profile's three references."""
+
+    def _backend(self) -> Qwen21ReferenceEditBackend:
+        base = super()._backend()
+        config = replace(
+            with_references(base.config),
+            reference_hard_limit=3,
+            reference_soft_limit=3,
+            max_total_reference_pixels=4_718_592,
+        )
+        return Qwen21ReferenceEditBackend(
+            config,
+            pipeline_loader=lambda _config: (QwenPipeline(), fake_torch()),
+            tokenizer_loader=_tokenizer_loader,
+        )
+
+
+def test_dev_base_runner_counts_the_three_references_in_the_position_budget(
+    project_root: Path,
+    project_tmp: Path,
+    run_dir: str,
+    fakes: list[FakeAdapter],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R2 P4a: the dev listener's N = 3 references raise the recorded RoPE frames."""
+
+    loaded = _dev_settings(project_root, references=True)
+    local = loaded.settings.editor.local_services["qwen-image"]
+    assert local.reference_hard_limit == 3 and local.reference_evaluation_enabled
+    resolved = q._route_resolved(loaded, local)
+    monkeypatch.setattr(
+        q, "EditorProcessAdapter", lambda _config: ThreeReferenceAdapter(project_tmp)
+    )
+    inputs = project_root / run_dir / "input"
+    inputs.mkdir(parents=True)
+    (inputs / "source.png").write_bytes(_png((40, 80, 120), size=_profile_size(resolved)))
+    sizes = ((512, 512), (640, 320), (320, 960))
+    names = []
+    for index, size in enumerate(sizes):
+        (inputs / f"reference-{index}.png").write_bytes(_png((200, 30, 30 + index), size=size))
+        names.append(f"{run_dir}/input/reference-{index}.png")
+    report = q.run_qwen21_live_qualification(
+        resolved,
+        f"{run_dir}/input/source.png",
+        f"{run_dir}/base",
+        prompt="Paint the mug cobalt blue.",
+        seed=11,
+        reference_images=tuple(names),
+        reference_prompt="Put the emblems from the reference images on the mug.",
+        resource_inventory_probe=_probe,
+    )
+
+    instruction, reference = report.cases
+    assert instruction.position_budget.condition_count == 1
+    assert reference.position_budget.condition_count == 4
+    assert reference.position_budget.condition_frames > instruction.position_budget.condition_frames
+    assert reference.position_budget.target_frame == (
+        reference.position_budget.text_tokens + reference.position_budget.condition_frames
+    )
+    assert report.reference_files == ("reference-0.png", "reference-1.png", "reference-2.png")
+    path = project_root / run_dir / "base" / q.BASE_REPORT
+    assert q.validate_qwen21_qualification_report(resolved, path) == report
+    with pytest.raises(q.Qwen21QualificationError, match="reference hard limit"):
+        q.run_qwen21_live_qualification(
+            resolved,
+            f"{run_dir}/input/source.png",
+            f"{run_dir}/base-two",
+            prompt="Paint the mug cobalt blue.",
+            seed=11,
+            reference_images=tuple(names[:2]),
+            reference_prompt="Put the emblems from the reference images on the mug.",
+            resource_inventory_probe=_probe,
+        )
+
+
 def test_base_runner_records_a_case_failure_and_closes_the_adapter(
     project_root: Path,
     run_dir: str,
@@ -1024,7 +1286,7 @@ def _capability_client(
 def test_wrong_capability_probe_requires_a_pre_admission_422(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    capabilities = q._base_capabilities("c" * 64, 0, False)
+    capabilities = q._base_capabilities(QWEN_IDENTITY, "c" * 64, 0, False)
     request = q.qwen21_request(
         "qwen-http-a",
         _png((40, 80, 120), size=256),
@@ -1117,9 +1379,7 @@ def _bound_qwen_route(
     monkeypatch.setattr(
         q,
         "editor_service_for_concurrency_qualification_from_settings",
-        lambda _resolved, *, base_capabilities, batch_observer, resource_inventory_probe: (
-            FakeService(project_tmp, batch_observer)
-        ),
+        _qualification_service(project_tmp, QWEN_IDENTITY),
     )
     q.run_qwen21_service_concurrency_qualification(
         qwen_resolved,
@@ -1130,9 +1390,7 @@ def _bound_qwen_route(
         resource_inventory_probe=_probe,
     )
     service_path = project_root / run_dir / "service" / q.SERVICE_REPORT
-    payload = load_runtime_settings("configs/dev.yaml", project_root).settings.model_dump(
-        mode="python"
-    )
+    payload = _dev_payload(project_root)
     managed = payload["editor"]["local_services"]["qwen-image"]["service"]
     managed["capability_evidence_path"] = f"./{run_dir}/base/{q.BASE_REPORT}"
     managed["capability_evidence_sha256"] = _sha(base_path)
@@ -1185,6 +1443,15 @@ def test_qualification_environment_scopes_temp_and_caches(
         pass
 
 
+def _shifted(candidate: dict[str, Any], frames: int) -> dict[str, Any]:
+    """A copy whose budget counts ``frames`` more condition frames, still self-consistent."""
+
+    changed = json.loads(json.dumps(candidate))
+    changed["position_budget"]["condition_frames"] += frames
+    changed["position_budget"]["target_frame"] += frames
+    return changed
+
+
 def _without(payload: dict[str, Any], **updates: Any) -> dict[str, Any]:
     changed = json.loads(json.dumps(payload))
     changed.update(updates)
@@ -1205,11 +1472,18 @@ def test_report_models_reject_untruthful_claims(
     base = json.loads(base_path.read_text(encoding="utf-8"))
     q.Qwen21QualificationReport.model_validate(base)
     instruction = base["cases"][0]
+    budget = instruction["position_budget"]
     reference = {
         **instruction,
         "name": "reference",
         "request_id": "qwen-base-reference",
         "reference_sha256s": ["d" * 64],
+        "position_budget": {
+            **budget,
+            "condition_count": 2,
+            "condition_frames": 2 * budget["condition_frames"],
+            "target_frame": budget["text_tokens"] + 2 * budget["condition_frames"],
+        },
         "output_file": "candidate-reference.png",
         "provenance_file": "provenance-reference.json",
     }
@@ -1227,6 +1501,19 @@ def test_report_models_reject_untruthful_claims(
                 cases=[instruction, reference],
             ),
             "references are inconsistent",
+        ),
+        (
+            # R2 P4a: a reference case whose budget counts no reference frames.
+            _without(
+                base,
+                reference_files=["reference-0.png"],
+                reference_sha256s=["d" * 64],
+                cases=[
+                    instruction,
+                    {**reference, "position_budget": {**budget, "condition_count": 2}},
+                ],
+            ),
+            "did not count its reference frames",
         ),
         (
             _without(base, cases=[{**instruction, "mean_absolute_error": 0.1}]),
@@ -1564,10 +1851,41 @@ def test_http_runner_publishes_a_report_its_validator_accepts(
             _without(wire, after_gpu={**wire["after_gpu"], "memory_used_mib": 4096}),
             "did not return",
         ),
+        # R2 P4a T2: both callers send the same source, so they count the same frames.
+        (
+            _without(
+                wire,
+                candidates=[wire["candidates"][0], _shifted(wire["candidates"][1], 1)],
+            ),
+            "position budgets are inconsistent",
+        ),
     )
     for changed, message in wire_cases:
         with pytest.raises(ValueError, match=message):
             q.Qwen21HttpReport.model_validate(changed)
+
+    def with_reference(extra_frames: int) -> dict[str, Any]:
+        reference_case = {
+            **_shifted(candidate, extra_frames),
+            "request_id": q.HTTP_REFERENCE_ID,
+            "output_file": f"candidate-{q.HTTP_REFERENCE_ID}.png",
+            "provenance_file": f"provenance-{q.HTTP_REFERENCE_ID}.json",
+            "reference_sha256s": ["d" * 64],
+        }
+        reference_case["position_budget"]["condition_count"] = 2
+        return _without(
+            wire,
+            reference_case=reference_case,
+            exercised_reference_count=1,
+            scheduler_admitted=3,
+            scheduler_completed=3,
+        )
+
+    # The reference case must count more frames than the same source alone.
+    q.Qwen21HttpReport.model_validate(with_reference(16))
+    for extra_frames in (0, -1):
+        with pytest.raises(ValueError, match="position budgets are inconsistent"):
+            q.Qwen21HttpReport.model_validate(with_reference(extra_frames))
     with pytest.raises(ValueError, match="identity is inconsistent"):
         q.Qwen21HttpCandidate.model_validate(
             {**candidate, "output_file": "candidate-qwen-http-x.png"}

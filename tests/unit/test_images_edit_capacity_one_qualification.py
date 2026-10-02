@@ -775,7 +775,10 @@ def test_runner_publishes_capacity_one_evidence_through_an_in_process_endpoint(
     assert job.spawned[0]["argv"][-1] == "qwen-image-2048-editor"
     root = resolved.project_paths.root
     report = json.loads((root / summary["report"]).read_text(encoding="utf-8"))
-    assert report["schema_version"] == "images_edit_capacity_one_qualification_v3"
+    assert report["schema_version"] == "images_edit_capacity_one_qualification_v4"
+    # R2 P4a (D3): the served listener's package is recorded.
+    assert report["package_identity"]["package_id"] == "qwen-image-2.1-weellm-components-v1"
+    assert report["package_identity"]["weight_format"] == "gguf"
     assert report["test"] == "managed_images_edit_capacity_one_endpoint"
     assert report["listener_mode"] == "capacity_one"
     assert report["capacity_rejection_observed"] is True

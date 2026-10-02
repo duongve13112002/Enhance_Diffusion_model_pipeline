@@ -78,8 +78,17 @@ from image_correction.images_edit_served_evidence import (
 from image_correction.openai_images_editor import OpenAIImagesEditCapabilityEvidence
 from image_correction.paths import ProjectPaths
 from image_correction.service_boundary import load_inbound_security, wrap_inbound_app
+from tests.config_factories import copy_gguf_package_manifests
 
 pytestmark = pytest.mark.usefixtures("stub_served_runtime_metadata")
+
+
+@pytest.fixture(autouse=True)
+def _package_manifests(tmp_path: Path) -> None:
+    """R2 P4a (D3): served checks recompute each listener's package identity from the
+    reviewed manifests, which the temporary project root otherwise lacks."""
+
+    copy_gguf_package_manifests(tmp_path)
 
 
 def _contexts(
@@ -92,6 +101,7 @@ def _contexts(
 ) -> tuple[Any, Any, str]:
     """Separate run roots and filenames share only the generated CA and outbound key."""
 
+    copy_gguf_package_manifests(tmp_path)
     dev = yaml.safe_load((project_root / "configs/dev.yaml").read_text(encoding="utf-8"))
     source_editor = dev["editor"]
     binding = source_editor["openai_images_routes"][route_id]
@@ -254,8 +264,8 @@ def test_normal_schema_and_report_bytes_remain_unchanged(
     binding, listener = _route(normal.settings.editor, FLUX_ROUTE)
     payload = _evidence_payload(binding, listener)
     report = _report(normal.settings.editor, payload, project_root=tmp_path)
-    assert report["schema_version"] == "images_edit_served_qualification_v6"
-    assert CAPACITY_ONE_REPORT_KIND.schema_version == "images_edit_capacity_one_qualification_v3"
+    assert report["schema_version"] == "images_edit_served_qualification_v7"
+    assert CAPACITY_ONE_REPORT_KIND.schema_version == "images_edit_capacity_one_qualification_v4"
     encoded = json.dumps(report, indent=3).encode() + b"\n\n"
     path, evidence = _bind(tmp_path, encoded, payload)
     assert _validate(normal, path, evidence) == report

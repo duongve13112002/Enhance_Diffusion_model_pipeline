@@ -1025,3 +1025,19 @@ Read this before starting a task. Append an entry when a mistake recurs or needs
   - Measure the output against the expected values.
   - Read the provider's documented limits.
   - State the confidence and the hypotheses that are not ruled out.
+
+## 2026-10-02 R2 P4a dev-profile capability flip
+
+- **Symptom:** Enabling three Qwen references in `configs/dev.yaml` and recording package identities broke tests in about a dozen files, over several rounds:
+  - instruction-only qualification tests hit "reference count must equal the binding's max_reference_images";
+  - tests with temporary project roots failed with "artifact manifest could not be loaded safely".
+
+  A preflight assertion that skips in the worktree (no Qwen processor) was nearly flipped to the new semantics. It still refuses on main, but for a different reason: the unscaled 1000-pixel side is not a multiple of 32.
+- **Root cause:**
+  - Many tests load the shared dev profile and silently assume its current capability.
+  - New loaders recompute identities from tracked `configs/artifacts` manifests, which a test-owned project root lacks.
+  - An assertion that never runs locally gives no feedback when it is edited.
+- **Prevention:**
+  - Before changing a shared profile's capability, grep every test that loads that profile and listener. Pin the old capability explicitly in tests that exercise the old path (for example `_qwen_instruction_only`).
+  - Give temporary roots the reviewed manifests (`copy_gguf_package_manifests`).
+  - Before editing an assertion that skips locally, list every refusal cause in its path. Put new semantics in a test that runs everywhere.
