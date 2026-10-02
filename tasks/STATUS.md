@@ -3028,3 +3028,29 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
 - **Not chosen:** batching GPU requalification, and local `-n 2`. The local suite stays serial for laptop heat.
 - **Applied:** AGENTS.md and CLAUDE.md (byte-identical) are updated.
 - **R-F1 still gets two reviewers,** because it is high-risk: shared scheduler and evidence binding.
+
+## User decision 121 (2026-10-02, before the user went away)
+- **GPU requalification after R-F1: only the key reports, not all of them.** The PM takes the stale-report list from the R-F1 hash-scope table. It requalifies the reports of the production ordered chain first: the default FLUX route `flux2-klein-images-edit`, then `sdxl-images-edit`, with their service and HTTP reports. It records every other stale report (for example Qwen, which is outside `ordered_service_ids`) as `stale`, pending a later batch. Rebinding must never point at a stale or failed report. Each choice is logged as a PM decision pending user review.
+- **If the plain SDXL service CLI still fails for a new reason:** the PM fixes it (assign, review), then reruns on the GPU at most once.
+- **Counter semantics:** the PM may change what `rejected` means, or add a counter, provided the result is deterministic, tested, documented and logged as pending user review.
+
+## User decision 122 (2026-10-02): speed up Plan R2
+- **Code first, GPU once at the end.** All remaining code work lands first: R-F1, C2 missing-object placement, and the P3 residual bundle. Then a single GPU batch runs: requalification of the FLUX and SDXL key reports (decision 121), D2 (at most 2 Gemini calls), WP10 and the WP8 E2E. Then the P8 Astra audit and the final report.
+- **Independent work runs in parallel,** with at most 2-3 agents at once. Right now: R-F1 (Sol 6.1, `.tmp/worktrees/rf1-20261002`) and C2 (Opus 5.5, `opus-implementer-high`, `.tmp/worktrees/c2-20261002`, `tasks/R2_C2_MISSING_OBJECT_PLACEMENT_TASK.md`). The P3 residual bundle starts when a slot frees.
+- **Less paperwork:** short task records, and docs, PROJECT_CONTEXT and implementation-notes updated once per integration. Mutants only for high-risk code.
+- **Not chosen:** batched reviews.
+- **C2 moves from after WP8 to before the GPU batch,** so that the WP8 E2E covers placement.
+- **B3 smoke (P6):** if the B3 smoke needs only loopback or TLS on CPU, it runs while code work is in flight; if it needs a GPU, it joins the final batch.
+
+## User decision 123 (2026-10-02): C2 placement semantics
+1. **Placement without a named host:** the pipeline may choose the placement itself. Qwen proposes a plausible free or background location. It is validated for no protected overlap, size bounds, and the implied relations and counts; if it fails, it routes to review with a reason code. A named host found by SAM constrains the placement.
+2. **Occlusion:** partial occlusion of non-protected content is allowed up to a configurable threshold. Protected regions and objects that another requirement must preserve are never touched.
+3. **Qwen budget per placed object:** one call plus one schema repair, configurable, then review. No multi-candidate search.
+- Relayed to the C2 implementer. The user also asked that speedups never lower code quality: review, test and audit gates stay unchanged.
+
+## User decision 124 (2026-10-02): run GitHub Actions once
+- **No code pushes until Plan R2's code and the GPU batch are done.** Then one push and one Windows + Ubuntu run. Docs-only pushes stay allowed, since they do not trigger CI.
+- **Until then:** local integration on main with lint, mypy and the delta's tests.
+- **PM choice to keep quality (pending user review):** since no CI will run until the end, the PM runs the local serial full suite once at code freeze, before the final GPU batch. A late failure would otherwise force a hash-scoped fix after the GPU evidence exists.
+- **Already running:** dispatch run 37018074230 (P4b) is read once when it ends.
+- AGENTS.md and CLAUDE.md are updated (byte-identical).
