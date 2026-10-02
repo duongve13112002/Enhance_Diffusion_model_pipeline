@@ -1,5 +1,23 @@
 # Implementation Status
 
+## 2026-10-02 R2 pre-P4b residuals Attempt 2
+
+REVIEWING the same uncommitted base-4c19808 candidate. PM fixes implemented: legacy
+native ACCEPT, narrow production/gate budget callers, unchanged generic D6 recovery
+with exception-class-only logging and corrected docs. No configuration delta.
+Focused run: 463 passed, 21 processor skips, one unchanged operator CLI failure
+(missing worktree .venv conflicts with mandated canonical environment); 22 new
+regressions and copied origin passed; five changed-line mutants killed. All static
+checks and win32/linux mypy pass. Old probes superseded, no full-suite/live/publication.
+319 owned .tmp targets deleted, 397165404 logical bytes reclaimed; no undeleted .tmp
+scratch. Operator test unexpectedly wrote two synthetic runs files (1188 bytes),
+inventoried but untouched under the runs restriction. See task Attempt 2 and
+.tmp/resid2-final.md; fresh delta review and PM environment/fixture reconciliation remain.
+
+## 2026-10-02 R2 pre-P4b residuals Attempt 1
+
+REVIEWING on codex/resid-20261002, base 4c19808; uncommitted. Persisted review-route binding and two narrow AttributeError handlers fixed, with explicit missing-evidence validation preserving D6 settlement. All 10 grep-discovered files plus D6/hash scopes invoked: 548 tracked cases have passing evidence, 21 Qwen artifact-dependent skips; final coordinator 162 passed. Six targeted mutants killed; Flake8/Ruff and both mypy platforms pass. Full audit/self-review and commands: R2_PRE_P4B_RESIDUALS_TASK.md Attempt 1. Manifest/handoff: .tmp/resid/candidate-manifest.json and .tmp/resid-final.md. Cleanup reclaimed 420,797,612 bytes across 498 owned paths; no undeleted scratch. Fresh independent Sol/Opus review and P4b remain pending. No full suite, live calls, secrets, installs or publication.
+
 ## 2026-10-02 R2 D6 Attempt 1
 
 REVIEWING in codex/d6-composite-20261002 from b35d2ab. Automatic composite

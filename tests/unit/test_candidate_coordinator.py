@@ -2020,3 +2020,249 @@ async def test_resumed_later_composite_route_rechecks_durable_evidence(project_t
     assert outcome.reason_code == COMPOSITE_EVIDENCE_UNBOUND
     assert outcome.candidate_index == 1
     assert len(store.candidates_for_job(job.job_id)) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["max_edit_rounds", "strategy", "service", "unchanged"])
+async def test_review_accept_binds_persisted_route_after_configuration_change(
+    project_tmp, change: str
+) -> None:
+    from test_support_assembly import SOURCE
+
+    result = composite_result("review-route-change")
+    store = job_store(project_tmp)
+    first = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    second = replace(first, service_id="later")
+    job = queue_candidate(store, result.job_id, "sdxl", "later", capability_id=first.capability_id)
+    store.add_artifact(job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE)
+    original_settings = settings("sdxl", "later")
+    coordinator = CandidateCoordinator(
+        store=store, routes=(first, second), settings=original_settings
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    queued = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+    )
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=queued.etag)
+    assert paused.state is CorrectionJobState.AWAITING_CANDIDATE_REVIEW
+    assert paused.reason_code == "candidate_review_required"
+    assert paused.candidate_index == 1
+    changed_settings = original_settings
+    if change == "max_edit_rounds":
+        changed_settings = replace(original_settings, max_edit_rounds=1)
+    elif change == "strategy":
+        second = replace(second, preservation_strategy=PreservationStrategyName.NATIVE_ONLY)
+    elif change == "service":
+        second = replace(second, service_id="replacement")
+        changed_settings = replace(original_settings, ordered_service_ids=("sdxl", "replacement"))
+    # Reconstruct the coordinator as on restart, without changing the persisted evidence.
+    reloaded = CandidateCoordinator(store=store, routes=(first, second), settings=changed_settings)
+    records = store.candidates_for_job(job.job_id)
+    if change == "unchanged":
+        accepted = reloaded.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+        )
+        assert accepted.state is CorrectionJobState.COMPLETED
+    else:
+        with pytest.raises(CandidateCoordinatorError, match=r"^candidate_review_route_mismatch$"):
+            reloaded.review_candidate(
+                job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+            )
+        assert store.get_job(job.job_id) == paused
+        assert store.candidates_for_job(job.job_id) == records
+        rejected = reloaded.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+        )
+        assert rejected.state is CorrectionJobState.CANDIDATE_QUEUED
+        assert rejected.candidate_index == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["both", "strategy_only", "provenance_only"])
+async def test_review_accept_identifies_composite_from_persisted_evidence(
+    project_tmp, identity: str
+) -> None:
+    from test_support_assembly import SOURCE
+
+    result = composite_result("persisted-composite-identity")
+    if identity == "strategy_only":
+        result = result.model_copy(update={"composite": None})
+    elif identity == "provenance_only":
+        result = result.model_copy(
+            update={"preservation_strategy": PreservationStrategyName.NATIVE_ONLY}
+        )
+    store = job_store(project_tmp)
+    selected = replace(
+        composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    source, _ = store.add_artifact(
+        job.job_id, CorrectionArtifactKind.SOURCE_IMAGE, "image/png", SOURCE
+    )
+    coordinator = CandidateCoordinator(store=store, routes=(selected,), settings=settings("sdxl"))
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert paused.reason_code == "candidate_review_required"
+    (project_tmp / "candidate-artifacts" / source.relative_path).unlink()
+    reloaded = CandidateCoordinator(
+        store=store,
+        routes=(replace(selected, preservation_strategy=PreservationStrategyName.NATIVE_ONLY),),
+        settings=settings("sdxl"),
+    )
+    with pytest.raises(CandidateCoordinatorError, match=r"^composite_evidence_unbound$"):
+        reloaded.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+        )
+    assert store.get_job(job.job_id) == paused
+    rejected = reloaded.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+    )
+    assert rejected.state is CorrectionJobState.CANDIDATE_QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("site", ["record", "composite_artifact"])
+async def test_composite_persistence_programming_error_propagates(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, site: str
+) -> None:
+    result = composite_result("persistence-programming-error")
+    store = job_store(project_tmp)
+    cleaned: list[str] = []
+    selected = replace(
+        composite_route(lambda _ctx: result),
+        capability_id=result.replay_key.capability_id,
+        cancel_and_cleanup=cleaned.append,
+    )
+    job = queue_candidate(store, result.job_id, capability_id=selected.capability_id)
+    error = AttributeError("test-owned programming defect")
+    if site == "record":
+
+        def record_failure(_record):
+            raise error
+
+        monkeypatch.setattr(store, "record_candidate", record_failure)
+    else:
+        original_add = store.add_artifact
+
+        def artifact_failure(job_id, kind, media_type, data, **kwargs):
+            if kind is CorrectionArtifactKind.COMPOSITE_CANDIDATE:
+                raise error
+            return original_add(job_id, kind, media_type, data, **kwargs)
+
+        monkeypatch.setattr(store, "add_artifact", artifact_failure)
+    coordinator = CandidateCoordinator(
+        store=store,
+        routes=(selected,),
+        settings=settings("sdxl", review_mode=CandidateReviewMode.AUTOMATIC),
+    )
+    with pytest.raises(AttributeError) as raised:
+        await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    assert raised.value is error
+    current = store.get_job(job.job_id)
+    assert current is not None and current.state is CorrectionJobState.CANDIDATE_RUNNING
+    assert store.candidates_for_job(job.job_id) == ()
+    assert cleaned == [job.job_id]
+    assert coordinator._admitted == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evidence", ["native", "provenance", "composite"])
+async def test_review_accept_legacy_strategy_requires_null_composite(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, evidence: str
+) -> None:
+    store = job_store(project_tmp)
+    if evidence == "composite":
+        result = composite_result("legacy-native-report")
+        selected = replace(
+            composite_route(lambda _ctx: result), capability_id=result.replay_key.capability_id
+        )
+    else:
+        selected = route("sdxl", lambda ctx: passed_result(ctx.job_id), lambda: None)
+    job = queue_candidate(store, "legacy-native-report", capability_id=selected.capability_id)
+    coordinator = CandidateCoordinator(store=store, routes=(selected,), settings=settings("sdxl"))
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    record = store.candidates_for_job(job.job_id)[0]
+    summary = json.loads(store.read_artifact(record.result_artifact_id))
+    summary.pop("preservation_strategy")
+    if evidence == "provenance":
+        summary["composite"] = {}
+    artifact, _ = store.add_artifact(
+        job.job_id,
+        CorrectionArtifactKind.FINAL_REPORT,
+        "application/json",
+        json.dumps(summary).encode(),
+    )
+    record = replace(record, result_artifact_id=artifact.artifact_id, result_sha256=artifact.sha256)
+    monkeypatch.setattr(store, "candidates_for_job", lambda _job_id: (record,))
+
+    def forbid_composite_check(_record):
+        raise AssertionError("legacy native acceptance must not require composite integrity")
+
+    monkeypatch.setattr(coordinator, "_has_durable_composite_integrity", forbid_composite_check)
+    if evidence == "native":
+        accepted = coordinator.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+        )
+        assert accepted.state is CorrectionJobState.COMPLETED
+    else:
+        with pytest.raises(CandidateCoordinatorError, match=r"^composite_evidence_unbound$"):
+            coordinator.review_candidate(
+                job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+            )
+        assert store.get_job(job.job_id) == paused
+        rejected = coordinator.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+        )
+        assert rejected.state is CorrectionJobState.CANDIDATE_QUEUED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fault", ["hash", "job", "root", "json", "strategy", "strategy_type", "missing"]
+)
+async def test_review_accept_requires_bound_persisted_report(
+    project_tmp, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    store = job_store(project_tmp)
+    selected = route("sdxl", lambda ctx: passed_result(ctx.job_id), lambda: None)
+    job = queue_candidate(store, "review-report-binding")
+    coordinator = CandidateCoordinator(store=store, routes=(selected,), settings=settings("sdxl"))
+    paused = await coordinator.run_until_pause(job.job_id, expected_etag=job.etag)
+    record = store.candidates_for_job(job.job_id)[0]
+    if fault == "hash":
+        record = replace(record, result_sha256="d" * 64)
+    elif fault == "missing":
+        artifact = next(
+            item
+            for item in store.artifacts_for_job(job.job_id)
+            if item.artifact_id == record.result_artifact_id
+        )
+        (project_tmp / "candidate-artifacts" / artifact.relative_path).unlink()
+    else:
+        summary = json.loads(store.read_artifact(record.result_artifact_id))
+        if fault == "job":
+            summary["job_id"] = "other-job"
+        elif fault == "strategy":
+            summary["preservation_strategy"] = "unknown"
+        elif fault == "strategy_type":
+            summary["preservation_strategy"] = None
+        elif fault == "root":
+            summary = []
+        data = b"invalid-json" if fault == "json" else json.dumps(summary).encode()
+        artifact, _ = store.add_artifact(
+            job.job_id, CorrectionArtifactKind.FINAL_REPORT, "application/json", data
+        )
+        record = replace(
+            record, result_artifact_id=artifact.artifact_id, result_sha256=artifact.sha256
+        )
+    monkeypatch.setattr(store, "candidates_for_job", lambda _job_id: (record,))
+    with pytest.raises(CandidateCoordinatorError, match=r"^composite_evidence_unbound$"):
+        coordinator.review_candidate(
+            job.job_id, decision=CandidateReviewDecision.ACCEPT, expected_etag=paused.etag
+        )
+    assert store.get_job(job.job_id) == paused
+    rejected = coordinator.review_candidate(
+        job.job_id, decision=CandidateReviewDecision.REJECT, expected_etag=paused.etag
+    )
+    assert rejected.state is CorrectionJobState.CANDIDATE_QUEUED

@@ -21,10 +21,13 @@ from image_correction.correction_production import (
     _import_reviewed_authorization,
     _load_route_capabilities,
     _planning_invocation,
+    _qwen_route_budget_fits,
+    _QwenRouteBudget,
     correction_production_from_settings,
     correction_retention_plan,
     serve_correction_jobs,
 )
+from image_correction.correction_runtime import CorrectionRuntimeError
 from image_correction.paths import ProjectPaths
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -699,3 +702,209 @@ def test_production_helpers_reject_unqualified_routes_and_absent_secrets(monkeyp
     monkeypatch.setattr(production_module, "technical_profiles_from_runtime", lambda _r: {})
     with pytest.raises(CorrectionProductionError, match="qualified production adapter"):
         correction_production_from_settings(enabled)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("failure", ["programming", "type", "value", "prompt"])
+def test_qwen_budget_programming_error_propagates_but_input_errors_refuse(failure: str) -> None:
+    from test_audit_plan import valid_plan, validate
+
+    from image_correction.contracts import ImageSize
+    from image_correction.qwen_prompt_tokens import QwenPromptError
+
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []
+    plan = validate(payload)
+    error = {
+        "programming": AttributeError("test-owned programming defect"),
+        "type": TypeError("test-owned invalid input"),
+        "value": ValueError("test-owned invalid input"),
+        "prompt": QwenPromptError("test_owned", "test-owned prompt refusal"),
+    }[failure]
+
+    def check(*_args, **_kwargs):
+        raise error
+
+    counter = SimpleNamespace(contract=SimpleNamespace(condition_resolution=512), check=check)
+    route = _QwenRouteBudget(counter, 16384, None, 32, 0)
+    size = ImageSize(width=256, height=256)
+    if failure == "programming":
+        with pytest.raises(AttributeError) as raised:
+            _qwen_route_budget_fits(plan, size, route)
+        assert raised.value is error
+    else:
+        assert not _qwen_route_budget_fits(plan, size, route)
+
+
+def _pre_review_budget_check(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    route_ids: tuple[str, ...],
+    cloud_route_ids: frozenset[str],
+    load_request_assets,
+    counter_check,
+):
+    """Compose production with test doubles and return its captured pre-review check."""
+
+    from test_audit_plan import valid_plan, validate
+
+    from image_correction.qwen_prompt_tokens import QwenPromptCounter
+
+    # Typed test double: construction must never load a tokenizer/model/provider.
+    counter = QwenPromptCounter.__new__(QwenPromptCounter)
+    counter.contract = SimpleNamespace(condition_resolution=512)
+    monkeypatch.setattr(counter, "check", counter_check)
+    captured = {}
+
+    class RuntimeDouble:
+        def __init__(self, **_kwargs):
+            pass
+
+        def load_request_assets(self, *args, **kwargs):
+            return load_request_assets(*args, **kwargs)
+
+    class ExecutorDouble:
+        def __init__(self, **_kwargs):
+            pass
+
+        def supports(self, *_args):
+            raise AssertionError("pre-review must not execute an editor")
+
+        execute = cancel_and_cleanup = supports
+
+    def capture_requirement(_resolved, **kwargs):
+        captured.update(kwargs)
+        return object()
+
+    resolved = SimpleNamespace(
+        settings=SimpleNamespace(
+            correction=SimpleNamespace(
+                service=SimpleNamespace(
+                    enabled=True, trusted_gateway_required=False, gateway_actor_id=None
+                ),
+                candidate_policy=SimpleNamespace(ordered_service_ids=route_ids),
+                preservation={
+                    route_id: SimpleNamespace(max_resolution=None) for route_id in route_ids
+                },
+            ),
+            editor=SimpleNamespace(
+                services={
+                    route_id: SimpleNamespace(protocol="openai_images_edit")
+                    for route_id in route_ids
+                },
+                openai_images_for_route=lambda _service_id: SimpleNamespace(),
+                route_uses_cloud_boundary=lambda service_id: service_id in cloud_route_ids,
+            ),
+        )
+    )
+    replacements = {
+        "correction_store_from_runtime": lambda _resolved: object(),
+        "correction_settings_from_runtime": lambda _resolved: SimpleNamespace(
+            config_sha256="c" * 64
+        ),
+        "ReviewedExecutionRegistry": lambda *_args, **_kwargs: object(),
+        "technical_profiles_from_runtime": lambda _resolved: {
+            route_id: object() for route_id in route_ids
+        },
+        "_load_route_capabilities": lambda *_args: SimpleNamespace(capability_id="qwen-capability"),
+        "_openai_images_route_config": lambda *_args: SimpleNamespace(
+            prompt_projection="edit_instruction_v06",
+            model_variant="qwen-image-2.1",
+            max_prompt_characters=16384,
+            source_size_multiple=32,
+            max_reference_images=0,
+        ),
+        "_openai_images_token_counter": lambda *_args: counter,
+        "OpenAIImagesCorrectionRouteExecutor": ExecutorDouble,
+        "openai_images_credential_provider": lambda *_args: None,
+        "candidate_routes_from_runtime": lambda *_args: (),
+        "candidate_settings_from_runtime": lambda *_args: object(),
+        "CandidateCoordinator": lambda **_kwargs: object(),
+        "requirement_audit_runtime_from_settings": capture_requirement,
+        "DurableCorrectionRuntime": RuntimeDouble,
+        "correction_jobs_app_from_runtime": lambda **_kwargs: object(),
+    }
+    for name, value in replacements.items():
+        monkeypatch.setattr(production_module, name, value)
+    correction_production_from_settings(resolved)  # type: ignore[arg-type]
+    payload = valid_plan()
+    payload["edits"][0]["reference_ids"] = []
+    plan = validate(payload)
+    invocation = SimpleNamespace(request=SimpleNamespace(request_id="pre-review-job"))
+    pre_review_check = captured["pre_review_check"]
+    return lambda: pre_review_check(plan, invocation)
+
+
+@pytest.mark.parametrize("site", ["counter", "assets"])
+@pytest.mark.parametrize(
+    "failure", ["programming", "unexpected", "type", "value", "prompt", "flux", "refused"]
+)
+def test_production_pre_review_budget_preserves_programming_error(
+    monkeypatch: pytest.MonkeyPatch, site: str, failure: str
+) -> None:
+    from image_correction.contracts import ImageSize
+    from image_correction.flux_prompt_tokens import FluxPromptTokenizerError
+    from image_correction.qwen_prompt_tokens import QwenPromptError
+
+    error = {
+        "programming": AttributeError("test-owned programming defect"),
+        "unexpected": RuntimeError("test-owned unexpected defect"),
+        "type": TypeError("test-owned invalid input"),
+        "value": ValueError("test-owned invalid input"),
+        "prompt": QwenPromptError("test_owned", "test-owned prompt refusal"),
+        "flux": FluxPromptTokenizerError("test-owned prompt refusal"),
+        "refused": CorrectionRuntimeError("test-owned route input refusal"),
+    }[failure]
+    size = ImageSize(width=256, height=256)
+
+    def broken_check(*_args, **_kwargs):
+        raise error
+
+    def load_request_assets(*_args, **_kwargs):
+        if site == "assets":
+            raise error
+        return SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=("qwen",),
+        cloud_route_ids=frozenset(),
+        load_request_assets=load_request_assets,
+        counter_check=broken_check,
+    )
+    if failure in {"programming", "unexpected"}:
+        with pytest.raises(type(error)) as raised:
+            check()
+        assert raised.value is error
+    else:
+        assert check() == "qwen_prompt_budget_unsupported"
+
+
+@pytest.mark.parametrize(
+    ("route_ids", "expected"),
+    [(("cloud-qwen", "local-qwen"), True), (("cloud-qwen",), "qwen_prompt_budget_unsupported")],
+)
+def test_production_pre_review_skips_route_whose_inputs_the_runtime_refuses(
+    monkeypatch: pytest.MonkeyPatch, route_ids: tuple[str, ...], expected: bool | str
+) -> None:
+    from image_correction.contracts import CorrectionPolicy, ImageSize
+
+    # The real binder refuses a cloud route under the default policy.
+    assert CorrectionPolicy().allow_cloud is False
+    size = ImageSize(width=256, height=256)
+    loaded: list[bool] = []
+
+    def load_request_assets(*_args, cloud_editor: bool, **_kwargs):
+        loaded.append(cloud_editor)
+        if cloud_editor:
+            raise CorrectionRuntimeError("cloud editor is disallowed by correction policy")
+        return SimpleNamespace(references=None, request=SimpleNamespace(source_size=size))
+
+    check = _pre_review_budget_check(
+        monkeypatch,
+        route_ids=route_ids,
+        cloud_route_ids=frozenset({"cloud-qwen"}),
+        load_request_assets=load_request_assets,
+        counter_check=lambda *_args, **_kwargs: None,
+    )
+    assert check() == expected
+    assert loaded == [route_id == "cloud-qwen" for route_id in route_ids]

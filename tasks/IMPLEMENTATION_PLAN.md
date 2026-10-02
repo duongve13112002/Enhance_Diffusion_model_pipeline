@@ -1,5 +1,24 @@
 # Implementation Roadmap and Planning Contract
 
+## 2026-10-02 R2 pre-P4b residuals Attempt 2
+
+1. Apply the single PM-triaged list; completed Configuration impact is in `.tmp/resid2/task-brief.md`. Preserve Attempt 1 and both review reports.
+2. In candidate_coordinator.review_candidate, infer native_only only for an absent strategy key and null composite. Keep present invalid strategies and all composite integrity obligations fail-closed; add the Opus legacy regression and provenance controls.
+3. Inspect Qwen/FLUX budget contracts and narrow production.pre_review_check and RequirementAuditCoordinator.run to TypeError/ValueError/FluxPromptTokenizerError input failures (QwenPromptError inherits ValueError). Track the real production callback and downstream gate programming/error controls.
+4. Preserve DurableCorrectionRuntime.run_candidates generic recovery exactly; add one structured event carrying only the exception class if no log exists. Track the Sol runtime probe with PM-approved settlement and cleanup assertions plus log redaction.
+5. Correct overstated propagation and HTTP/native-report wording in the task and contradictory docs. No configuration, API/refusal code, dependency, module or lifecycle changes.
+6. Grep tests for every changed symbol, run discovered files plus evidence_hash_scopes serially; Flake8, Ruff check/format and win32/linux mypy use local caches. Run 3-6 focused sequential changed-line copied-source mutants with both import-path settings and asserted origins.
+7. Self-review every acceptance/audit dimension, record fix table and configuration audit delta, freeze base-4c19808 manifest chained to Attempt 1, write short handoff and remove only owned scratch. No publication or live/P4b qualification.
+
+## 2026-10-02 R2 pre-P4b residuals Attempt 1
+
+1. Read the persisted, hash-bound final report at ACCEPT to identify preservation strategy and composite provenance; retain the shared D6 integrity guard independently of live routes.
+2. Bounds-check the current eligible route and compare its service and strategy with the stored candidate before any acceptance transition. Refuse with fixed candidate_review_route_mismatch; REJECT remains independent of live routes. Invalid durable reports retain composite_evidence_unbound.
+3. Remove AttributeError from the composite persistence and Qwen budget input-error handlers; retain existing documented store/input exceptions. No interfaces, configuration keys, defaults, profiles, modules, library APIs or resources are added.
+4. Add existing-file regressions for lowered max_edit_rounds, switched service/strategy, stored composite identification, unchanged refusal state/ETag and REJECT, and both programming-exception paths. Prove failure on copied base source with origin assertions.
+5. Grep every changed symbol plus max_edit_rounds/review_candidate across tests; run all discovered files and D6/runtime/production/hash-scope files serially. Run required Flake8/Ruff and both platform mypy checks; use 3-6 changed-line copied-source mutants with focused tests and asserted origins.
+6. Self-review every dimension, update editor behavior documentation once, complete the task audit and short handoff, freeze SHA-256 manifest against 4c19808, and attempt containment-checked owned scratch cleanup. Leave uncommitted. Existing live evidence is not rebound; independent review and PM qualification remain pending.
+
 ## 2026-10-02 R2 D6 Attempt 1 plan
 
 1. Bind each configured preservation strategy to CandidateRoute; lift only the

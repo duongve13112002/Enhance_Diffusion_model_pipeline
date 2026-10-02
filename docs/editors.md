@@ -558,6 +558,27 @@ Every correction route declares an explicit preservation strategy in `correction
   records written before this change (zero counts, no identity) always go to human
   review and never complete automatically. Human ACCEPT
   requires the same durable artifact integrity but can resolve automated visual quality.
+  ACCEPT identifies composites from the persisted, hash-bound report's strategy or
+  composite provenance, so changing a live route cannot waive integrity. It also
+  requires the current ordinal's route to retain the stored service and strategy;
+  a missing or changed route refuses with `candidate_review_route_mismatch` without
+  changing the job or ETag. Over HTTP, both review refusals map to
+  `422 candidate_review_invalid`. REJECT remains available. A native candidate with
+  a missing or corrupt report also refuses with `composite_evidence_unbound`
+  (fail-closed). A legacy report with no `preservation_strategy` is treated as
+  `native_only` only when its `composite` is null; present invalid strategies and
+  composite provenance remain subject to durable evidence checks.
+  Programming errors propagate to the durable runtime instead of being diagnosed as a
+  composite evidence or budget refusal. In candidate work (coordinator and composite
+  persistence) its designed generic recovery settles
+  `needs_review / candidate_outcome_ambiguous` or
+  `failed / candidate_coordination_failed` with a structured exception-class-only
+  log. In the planning pre-review budget check (production and gate) the generic
+  planning recovery settles `needs_review / planning_outcome_ambiguous`. A route
+  whose inputs the runtime refuses (cloud disallowed by policy, unusable reference
+  bundle, binding deadline) is skipped, and the next route is tried. Missing
+  composite provenance/raw technical evidence remains an explicit input error,
+  retaining D6 settlement.
   This measures the composite final, never the editor's preservation. Empty-mask no-ops
   retain their existing pause; native-only automatic acceptance is unchanged.
 - Example override: copy `configs/services/correction.example.yaml` to an ignored local

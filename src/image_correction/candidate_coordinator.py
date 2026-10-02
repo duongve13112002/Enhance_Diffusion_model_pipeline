@@ -53,6 +53,8 @@ from image_correction.technical_verifier import (
 COMPOSITE_EMPTY_MASK_JOB_REASON = "candidate_support_mask_empty"
 # Protocol-bound refusal: missing or mismatched durable composite evidence.
 COMPOSITE_EVIDENCE_UNBOUND = "composite_evidence_unbound"
+# Protocol-bound refusal: a paused candidate no longer matches its live route.
+CANDIDATE_REVIEW_ROUTE_MISMATCH = "candidate_review_route_mismatch"
 
 
 class CandidateCoordinatorError(RuntimeError):
@@ -563,7 +565,7 @@ class CandidateCoordinator:
             )
             try:
                 self._persist_candidate(route, ordinal, result)
-            except (CorrectionJobStoreError, ValueError, TypeError, AttributeError, OSError):
+            except (CorrectionJobStoreError, ValueError, TypeError, OSError):
                 if not composite_automation:
                     raise
                 return self._store.transition(
@@ -673,14 +675,37 @@ class CandidateCoordinator:
             raise CandidateCoordinatorError("current candidate is not human-reviewable")
         candidate = matching[0]
         if decision is CandidateReviewDecision.ACCEPT:
-            routes = self._eligible_routes(job_id)
+            try:
+                report = self._store.read_artifact(candidate.result_artifact_id)
+                if hashlib.sha256(report).hexdigest() != candidate.result_sha256:
+                    raise ValueError("candidate report hash mismatch")
+                summary = json.loads(report)
+                if not isinstance(summary, dict) or summary.get("job_id") != job_id:
+                    raise ValueError("candidate report identity mismatch")
+                stored_strategy = summary.get("preservation_strategy")
+                # Pre-strategy native reports have no composite provenance.
+                if "preservation_strategy" not in summary and summary.get("composite") is None:
+                    stored_strategy = PreservationStrategyName.NATIVE_ONLY.value
+                if not isinstance(stored_strategy, str):
+                    raise ValueError("candidate report preservation strategy is missing or invalid")
+                strategy = PreservationStrategyName(stored_strategy)
+            except (CorrectionJobStoreError, ValueError, TypeError, OSError):
+                raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND) from None
+            # Persisted evidence determines integrity obligations even after a route change.
             if (
-                routes[job.candidate_index].preservation_strategy
-                is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                strategy is PreservationStrategyName.DETERMINISTIC_COMPOSITE
+                or summary.get("composite") is not None
                 or job.reason_code == COMPOSITE_EVIDENCE_UNBOUND
             ) and not self._has_durable_composite_integrity(candidate):
                 # A reviewer can resolve quality, but cannot waive durable artifact integrity.
                 raise CandidateCoordinatorError(COMPOSITE_EVIDENCE_UNBOUND)
+            routes = self._eligible_routes(job_id)
+            if (
+                job.candidate_index >= len(routes)
+                or routes[job.candidate_index].service_id != candidate.service_id
+                or routes[job.candidate_index].preservation_strategy is not strategy
+            ):
+                raise CandidateCoordinatorError(CANDIDATE_REVIEW_ROUTE_MISMATCH)
             if candidate.production_eligible and not candidate.evaluation_only:
                 return self._store.transition(
                     job_id,
@@ -780,6 +805,11 @@ class CandidateCoordinator:
         ordinal: int,
         result: CorrectionPipelineResult,
     ) -> None:
+        # Missing composite evidence is an input failure, not a programming exception.
+        if result.composite is not None and (
+            result.composite.provenance is None or result.composite.raw_technical_report is None
+        ):
+            raise ValueError("composite persistence requires provenance and raw technical report")
         candidate = None if result.editor_result is None else result.editor_result.candidate
         raw_artifact_id: str | None = None
         if candidate is not None:
@@ -1425,6 +1455,7 @@ def _result_summary(
 
 
 __all__ = [
+    "CANDIDATE_REVIEW_ROUTE_MISMATCH",
     "COMPOSITE_EMPTY_MASK_JOB_REASON",
     "COMPOSITE_EVIDENCE_UNBOUND",
     "CandidateAdmissionError",

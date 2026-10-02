@@ -44,6 +44,7 @@ from image_correction.correction_jobs_api import (
     correction_jobs_app_from_runtime,
 )
 from image_correction.correction_runtime import (
+    CorrectionRuntimeError,
     CorrectionSubmission,
     DurableCorrectionRuntime,
     _planning_request,
@@ -369,7 +370,11 @@ def correction_production_from_settings(
                     assets.references,
                 ):
                     return True
-            except Exception:
+            # CorrectionRuntimeError is the loader's documented refusal for this route's
+            # inputs (cloud disallowed by policy, unusable reference bundle, binding
+            # deadline, ambiguous or invalid recovery artifacts), so the next route is
+            # tried and an all-refused job stays blocked. Programming errors propagate.
+            except (CorrectionRuntimeError, TypeError, ValueError, FluxPromptTokenizerError):
                 continue
         return "qwen_prompt_budget_unsupported" if qwen_budget_routes else False
 
@@ -562,7 +567,7 @@ def _qwen_route_budget_fits(
             max_prompt_characters=route.max_prompt_characters,
         )
         return True
-    except (AttributeError, TypeError, ValueError, QwenPromptError):
+    except (TypeError, ValueError, QwenPromptError):
         return False
 
 
