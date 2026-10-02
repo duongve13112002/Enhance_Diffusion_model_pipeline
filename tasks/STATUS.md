@@ -424,7 +424,15 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
         - Fresh Sonnet 5.5: READY with five P3s (F1 unmapped refusal codes, F2 test gaps with 3 surviving mutants, F3 stale docs, F4 silent no-op on whitespace input, F5 rewritten `playwright-config.test.ts`).
         - Fresh Sol 6.1: NOT READY. P2 SOL61-D7B-01 (reproduced): after a committed create loses its response and the asset head moves, an unchanged retry creates a second region with a new key and pin. P3 02: pin lookups continue after unmount. P3 03 (merged with Sonnet F1): `review_not_found` is shown as "feature disabled"; ten codes lack messages.
         - PM e2e rerun on the same bytes: 6/6 Playwright passed.
-        - **PM triage:** one list (01, 02, 03+F1, F2, F4, docs F3) goes to Attempt 2 (Sol, tier 2 attempt 2). **F5 PM decision (reversible):** restore the base `playwright-config.test.ts`; the PM runs it on main at integration. Delta re-review by Sol 6.1 and Sonnet 5.5 (P2 fix).
+        - **D7b Attempt 2 (Sol):** all seven items fixed; Vitest 128, e2e 6/6, 6/6 mutants killed. Delta re-reviews by fresh Sonnet 5.5 and fresh Sol 6.1: both READY, no new finding. Committed as `9d16c5a`.
+          - Residual notes (Sonnet, non-blocking): the pending create tuple is lost when the curator switches asset or leaves the page, so a later fresh create after a committed-but-lost response can still add a second region; conflict create keeps a body-derived key after a definitive refusal.
+      - **Integration batch D6 + D7a + D7b on main (2026-10-02):**
+        - D6 committed as `794506e` (both Attempt 2 delta re-reviews READY; PM added the legacy-record sentence to `docs/editors.md`). D6, D7a and D7b merged with no-ff merges; the doc-log conflicts were append-only and kept both sides. The decisions-115 "pending user review" wording was replaced in `implementation-notes.md` and `docs/knowledge-platform.md`.
+        - flake8, Ruff check/format and mypy (win32 and linux) clean.
+        - Canonical full suite (after D6 + D7a): 6982 passed, 47 skipped, 1 failed, coverage 88.20%, 29 min. The failure was `test_config_r1_edges.py::test_knowledge_api_public_limits_cannot_exceed_transport_or_index_contract`: D7a's new validator requires the conflict payload limit to fit `public_max_payload_bytes`, and the test lowers that limit to 1,024. PM fix `4077884` lowers the conflict limit in the test and adds the refusal case; the file passes 71/71. A lesson recurrence was added.
+        - Frontend on main after the D7b merge: eslint and `tsc -b` clean; Vitest 130 passed, including the restored real-filesystem `playwright-config.test.ts`.
+        - One batched push follows, then one CI read.
+      - **PM triage:** one list (01, 02, 03+F1, F2, F4, docs F3) goes to Attempt 2 (Sol, tier 2 attempt 2). **F5 PM decision (reversible):** restore the base `playwright-config.test.ts`; the PM runs it on main at integration. Delta re-review by Sol 6.1 and Sonnet 5.5 (P2 fix).
       - **D6 Attempt 1 is done** (Sol): 8/8 mutants killed, lint and mypy clean. The first reviews are fresh Opus 5.5 (running) and fresh Sol 6.1 (queued).
       - **D6 Attempt 1 reviews:** both NOT READY, with three reproduced P2 findings.
         - Opus F1: a persistence failure leaves a job paused with no reviewable record.
