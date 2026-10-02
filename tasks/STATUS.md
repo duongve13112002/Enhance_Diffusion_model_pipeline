@@ -347,7 +347,13 @@ REVIEWING: payload v3/wire v4, prompt V11, validated same-segment bindings and G
           1. "Count reference positions in the prompt budget" means the existing RoPE-frame counting plus `position_budget` evidence fields. The 2,048-token text cap and the prompt contract revision are unchanged. The alternative, a new prompt revision that charges references to the text cap, is left for the user.
           2. The Qwen 1536 listener starts at N = 3 references and steps down on thrash. The 2048 listener keeps references disabled.
           3. Only the 13 `dev.yaml` reports are in scope. Example and evaluation profiles stay historical.
-        - **P4a is running:** Opus 5.5 xhigh, tier 3 attempt 1, worktree `.tmp/worktrees/p4a-tooling-20261002` (base `a1a9aba`). Task file: [R2_P4A_QUALIFICATION_TOOLING_TASK.md](R2_P4A_QUALIFICATION_TOOLING_TASK.md).
+        - **P4a Attempt 1 is done:** Opus 5.5 xhigh, tier 3 attempt 1, worktree `.tmp/worktrees/p4a-tooling-20261002` (base `a1a9aba`). Task file: [R2_P4A_QUALIFICATION_TOOLING_TASK.md](R2_P4A_QUALIFICATION_TOOLING_TASK.md).
+          - Implemented: Qwen references counted in the correction budget at all three call sites; `position_budget` evidence; `editor_package_identity_v1` on FLUX and Qwen reports, with loaders refusing a foreign package; the `sdxl-service-qualification` and `editor-live-smoke-manifest` CLIs; both checkers under `scripts/`.
+          - Author results: 690 + 817 focused tests passed, 10/10 mutants killed, lint and mypy (win32 and linux) clean. The PM verified the 48-entry manifest.
+          - Stale effect: the 13 editor reports plus the D2 Gemini report.
+          - Reviews: GPT-6.1 Sol (cross-family) is running; a fresh Opus 5.5 is queued to keep at most 2 heavy jobs.
+          - PM integration note: its research note is numbered N051, which collides with the D2 note on main, so it will be renumbered N052.
+      - **D7a Attempt 1 is done:** 335 tests passed, 10/10 mutants killed, lint and mypy clean; manifest of 36 entries verified. The fresh Sol review is running; the Opus review is queued.
       - **User decisions 114 (2026-10-02, user back):**
         1. **P4 reference budget:** option A is confirmed by the user, so the PM decision is resolved. Keep the 2,048-token text cap and the 8,192-position limit that counts condition frames, and record `position_budget` in evidence. No prompt contract change.
         2. **D6:** option B. Bind the composite evidence into automatic review and lift the automatic-review refusal only for routes with bound composite evidence. The mixed-strategy rule (one preservation strategy per `ordered_service_ids`) is **approved as a rule**; drop its "pending user review" wording.
