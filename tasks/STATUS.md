@@ -3087,3 +3087,8 @@ Status at the user's return: CI run 36980766883 for `9ba3ae3` is in progress, an
   - **P7:** Sol 6.1 wrote `tasks/R2_P7_WP8_PLAN.md` (48 slots: 16 case or variant rows times 3 routes). A fresh Sol review is running (decision 90).
   - **C2:** Attempt 4 (the last tier-3 attempt) is in delta review by Sol 6.1 and Opus 5.5.
 - **126. C2 kept-host exemption approved (user, 2026-10-03).** Only the anchor host may be partly covered. The relation must be `on` or `in`, the kept item must match the anchor box at IoU 0.9 or more, and the covered part still counts toward the occlusion threshold (20% in dev). Every other kept item gets zero overlap. This closes the PM decision that was pending review.
+- 2026-10-03 PM (paused for the user's machine restart):
+  - **C2 Attempt 4:** both delta reviews FAIL on narrow count-parser bypasses: `< exactly 3 cats` (Sol) and `doesn't have two cups` (Opus). The tier-3 budget is used, so the next step is one tier-4 attempt (Astra first) to validate the whole quantity prefix and refuse negation contractions.
+  - **WP8 plan:** the fresh Sol review is FAIL (the dilation experiment was dropped; references must stay in the reviewed-plan lane). Plan attempt 2 is next.
+  - **AGENTS.md and CLAUDE.md** were condensed from 46 KB to 35 KB (`4d709ed`) after a clause-by-clause Sonnet check.
+  - **Resume point:** the START HERE section of `PROJECT_CONTEXT.md`.

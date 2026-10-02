@@ -1,5 +1,63 @@
 # Project Context Snapshot
 
+## 2026-10-03 START HERE: code phase before the final GPU batch (paused for a machine restart)
+
+- **State:** IMPLEMENTING and REVIEWING. Main is local only; **do not push**. Decision 124 holds code pushes until the end of Plan R2, then one push and one Windows plus Ubuntu CI run. Docs-only pushes are allowed, but main now holds unpushed code commits, so any push triggers CI.
+- **Main HEAD:** `4d709ed`, local.
+  - Since the last push it contains the R-F1 merge (`890e7ad`), the P3 residual bundle merge (`40b5696`), the briefs, the STATUS records and the condensed AGENTS.md and CLAUDE.md (`4d709ed`).
+- **New user decisions:** 125 (WP8 excludes Qwen this time) and 126 (C2 kept-host exemption approved). CA F2 was already approved by decision 115.
+- **Rule:** while the user is away, never block on a question; decide conservatively, log it, and continue.
+
+### Work in flight (worktrees under `.tmp/worktrees/`)
+
+1. **C2 missing-object placement** (`c2-20261002`, base `2601c54`, uncommitted; manifest `.tmp/c2/reports/candidate-manifest.json`, 43 entries).
+   - Opus 5.5 implementer, tier 3. All **4 of 4 attempts are used**.
+   - Attempt 4 delta reviews: **both FAIL**, each on one narrow lexical bypass of the count parser.
+     - Sol `C2A4_REVIEW_SOL61.md`: "< exactly 3 cats" gives 3; the parser checks only the token directly before the number.
+     - Opus `C2A4_REVIEW_OPUS55.md`: "doesn't have two cups", "cannot", "nor", "neither" and "nobody" give 2.
+   - Everything else is confirmed fixed across Attempts 1-4: relations, kept host, occlusion, negation, keep boxes, host contact on the SAM mask, the V08 scene objects, the profile round trip, and the deadline validator.
+   - **Next:** tier 4 escalation, one attempt (Astra first, because this is code). Fix list:
+     - (a) validate the **entire** quantity prefix: every token before the cardinal must come from the closed lead list; any other token, including a separated symbol, gives `placement_count_unestablished`;
+     - (b) refuse `n't`/`n’t` contractions, `cannot`, `nor`, `neither`, `nobody` and `nothing`;
+     - (c) add billion and trillion (P3);
+     - (d) a tracked test pinning the exact noun-phrase rule for outside COUNT requirements (Opus N5);
+     - tracked cases for every probe.
+
+     Then a delta re-review by Sol 6.1 and Opus 5.5.
+   - **PM wording fixes at integration:** the docstring at `observation_audit.py:9` still says V07; Attempt 1 F4 in `docs/architecture.md:39`; Opus N4 on the count sentence.
+   - **Before the live C05 run,** the add proposal must say "children" ("child" does not bind).
+   - Main moved since the C2 base (R-F1 and P3 touched other modules), so the PM merges and resolves.
+2. **P6 B3 launcher** (`b3l-20261003`, base `5083f0c`).
+   - Sol 6.1 implementer, tier 2 attempt 1, resumed after the PM ruling: device check by bounded active-lease observation, with `not_observed` never counted as a pass, and no `service-info` contract change.
+   - Its result is `.tmp/b3l/final2.md` (see the status line below).
+   - Reviews: a fresh Sol 6.1 and Opus 5.5 (high-risk lifecycle).
+3. **P7 WP8 plan** (`wp8p-20261003`; the plan is `tasks/R2_P7_WP8_PLAN.md`).
+   - The fresh Sol review (decision 90) is **FAIL** (`.tmp/review/WP8_PLAN_REVIEW_SOL61.md`).
+     - F1: the 2/4-px mask-dilation experiment (decision 37 area) was replaced by feathering; restore the dilation runs.
+     - F2: audit references do not reach the SOURCE-only observation audit; keep reference comparisons in the reviewed-plan lane (decision 77).
+   - Apply option B (decision 125) everywhere, using the edit map in the review.
+   - **Next:** plan attempt 2 by Sol 6.1, then a delta review, then the WP8 harness implementation (code before GPU).
+
+### After the code phase
+
+1. Merge C2, B3 and the WP8 harness into main.
+2. Run lint, mypy and the local full suite once (`.tmp/pm-scripts/full_suite.ps1`, about 48 min).
+3. Final GPU batch, one heavy job at a time, about 5 min of cool-down, and at least about 17.5 GB of free RAM:
+   - requalify the SDXL service (plain CLI), SDXL served, FLUX service, FLUX HTTP and FLUX served reports, then rebind `configs/dev.yaml`;
+   - D2, at most 2 Gemini calls (runbook `R2_D2_GEMINI_REFERENCE_EVIDENCE_TASK.md:1315-1353`);
+   - WP10: a fresh job, review registration, `stages` and `manifest`; rebuild `wp10-reauth.local.yaml` from the current `dev.yaml`;
+   - B3 live;
+   - WP8 with SDXL and FLUX only, including the C2 V08 grounding check; set `approved_scope` in dev only if it passes (decision 124b).
+
+   The 6 Qwen reports stay stale.
+4. One push, then one Windows plus Ubuntu dispatch, read once.
+5. The P8 Astra audit.
+6. The final Vietnamese report (artifact plus chat).
+
+### Cleanup pending
+
+- **rf1 and p3b:** remove these worktrees after CI is green, archiving the cited reviews under `.tmp/pm-archive/`.
+- **Ignored `configs/evaluation/*.local.yaml`:** profiles reused in the GPU batch need `placement_planning: null`, because the key is now required.
 ## 2026-10-02 START HERE: P4b live requalification integrated on main
 
 - **State:** TESTING, then delivery.
